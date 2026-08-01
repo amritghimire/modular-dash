@@ -9,7 +9,7 @@
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', sans-serif;
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            background: linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%);
             min-height: 100vh;
             padding: 20px;
             color: #333;
@@ -66,8 +66,8 @@
         }
         .form-group input:focus {
             outline: none;
-            border-color: #3b82f6;
-            box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.1);
+            border-color: #7c3aed;
+            box-shadow: 0 0 0 3px rgba(124, 58, 237, 0.1);
         }
         .button-group {
             display: flex;
@@ -83,11 +83,11 @@
             transition: all 0.2s ease;
         }
         .btn-primary {
-            background: #3b82f6;
+            background: #7c3aed;
             color: white;
         }
         .btn-primary:hover {
-            background: #2563eb;
+            background: #6d28d9;
         }
         .btn-secondary {
             background: #6b7280;
@@ -107,6 +107,7 @@
     </style>
 </head>
 <body>
+<!--NAV-->
     <div class="header">
         <h1>⚙️ Settings</h1>
         <p>Configure your dashboard preferences</p>
@@ -115,49 +116,6 @@
     <div class="settings-container">
         <div id="success-message" class="success-message">
             Settings saved successfully!
-        </div>
-
-        <form id="settings-form">
-            <div class="section">
-                <h3>🥇 Precious Metals</h3>
-                <p style="color: #6b7280; margin-bottom: 15px;">Set your purchase prices to track profit/loss on the dashboard.</p>
-
-                <div class="form-group">
-                    <label for="gold_purchase_price">Gold Purchase Price (per tola)</label>
-                    <input type="number" id="gold_purchase_price" name="gold_purchase_price"
-                           value="{{gold_purchase_price}}" placeholder="Enter your gold purchase price" step="0.01">
-                </div>
-
-                <div class="form-group">
-                    <label for="silver_purchase_price">Silver Purchase Price (per tola)</label>
-                    <input type="number" id="silver_purchase_price" name="silver_purchase_price"
-                           value="{{silver_purchase_price}}" placeholder="Enter your silver purchase price" step="0.01">
-                </div>
-            </div>
-
-            <div class="button-group">
-                <button type="submit" class="btn btn-primary">Save Settings</button>
-                <button type="button" onclick="window.location.href='/'" class="btn btn-secondary">
-                    Back to Dashboard
-                </button>
-            </div>
-        </form>
-
-        <div class="section" style="margin-top: 20px;">
-            <h3>📈 NEPSE Watchlist</h3>
-            <p style="color: #6b7280; margin-bottom: 15px;">
-                Comma-separated tickers to track in the NEPSE Market Pulse widget (e.g. NABIL, SHIVM, CHDC).
-                Changes apply on the next refresh.
-            </p>
-            <div class="form-group">
-                <label for="nepse_watchlist">Watchlist tickers</label>
-                <input type="text" id="nepse_watchlist" name="nepse_watchlist"
-                       placeholder="NABIL, SHIVM, CHDC">
-            </div>
-            <div class="button-group">
-                <button type="button" id="save-watchlist" class="btn btn-primary">Save Watchlist</button>
-            </div>
-            <div id="watchlist-success" class="success-message">Watchlist saved.</div>
         </div>
 
         <div class="section" style="margin-top: 20px;">
@@ -171,7 +129,7 @@
             <p style="color:#6b7280; font-size:12px; margin-bottom:6px;">
                 Columns like <code>symbol, balance_quantity, purchase_price</code> (extra columns ignored).
             </p>
-            <textarea id="pf-csv" rows="5" style="width:100%; box-sizing:border-box; font-family:monospace; font-size:12px;"
+            <textarea id="pf-csv" rows="5" style="width:100%; box-sizing:border-box; font-size:12px;"
                       placeholder="symbol,balance_quantity,purchase_price&#10;NABIL,100,500"></textarea>
             <div class="button-group">
                 <button type="button" id="pf-replace" class="btn btn-primary">Import CSV (replace all)</button>
@@ -184,7 +142,7 @@
                 (<code>transaction_type</code>=buy/sell, <code>type</code>=ipo/secondary/bonus/right).
                 Holdings and average cost are re-derived across the whole history.
             </p>
-            <textarea id="tx-csv" rows="6" style="width:100%; box-sizing:border-box; font-family:monospace; font-size:12px;"
+            <textarea id="tx-csv" rows="6" style="width:100%; box-sizing:border-box; font-size:12px;"
                       placeholder="symbol,transaction_type,date,quantity,price,type,include_dp_charge&#10;EBL,buy,2025-07-27 19:21:56,500,748,secondary,Y&#10;MBL,sell,2026-07-27 13:56:55,400,263.9,secondary,Y"></textarea>
             <div class="button-group">
                 <button type="button" id="tx-replace" class="btn btn-primary">Import transactions (replace all)</button>
@@ -249,6 +207,49 @@
             <div id="ai-model-msg" style="color:#6b7280; font-size:12px; margin-top:6px;"></div>
         </div>
 
+        <form id="settings-form">
+            <div class="section">
+                <h3>🥇 Precious Metals</h3>
+                <p style="color: #6b7280; margin-bottom: 15px;">Set your purchase prices to track profit/loss on the dashboard.</p>
+
+                <div class="form-group">
+                    <label for="gold_purchase_price">Gold Purchase Price (per tola)</label>
+                    <input type="number" id="gold_purchase_price" name="gold_purchase_price"
+                           value="{{gold_purchase_price}}" placeholder="Enter your gold purchase price" step="0.01">
+                </div>
+
+                <div class="form-group">
+                    <label for="silver_purchase_price">Silver Purchase Price (per tola)</label>
+                    <input type="number" id="silver_purchase_price" name="silver_purchase_price"
+                           value="{{silver_purchase_price}}" placeholder="Enter your silver purchase price" step="0.01">
+                </div>
+            </div>
+
+            <div class="button-group">
+                <button type="submit" class="btn btn-primary">Save Settings</button>
+                <button type="button" onclick="window.location.href='/'" class="btn btn-secondary">
+                    Back to Dashboard
+                </button>
+            </div>
+        </form>
+
+        <div class="section" style="margin-top: 20px;">
+            <h3>📈 NEPSE Watchlist</h3>
+            <p style="color: #6b7280; margin-bottom: 15px;">
+                Comma-separated tickers to track in the NEPSE Market Pulse widget (e.g. NABIL, SHIVM, CHDC).
+                Changes apply on the next refresh.
+            </p>
+            <div class="form-group">
+                <label for="nepse_watchlist">Watchlist tickers</label>
+                <input type="text" id="nepse_watchlist" name="nepse_watchlist"
+                       placeholder="NABIL, SHIVM, CHDC">
+            </div>
+            <div class="button-group">
+                <button type="button" id="save-watchlist" class="btn btn-primary">Save Watchlist</button>
+            </div>
+            <div id="watchlist-success" class="success-message">Watchlist saved.</div>
+        </div>
+
         <div class="section" style="margin-top: 20px;">
             <h3>🔔 Price Alerts</h3>
             <p style="color: #6b7280; margin-bottom: 15px;">
@@ -278,6 +279,12 @@
 
     <script>
         function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+        // Don't show a fabricated P/L for a brand-new user: blank the price inputs
+        // when the injected value is empty or "0" so they render as placeholder-only.
+        ['gold_purchase_price', 'silver_purchase_price'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el && (el.value.trim() === '' || Number(el.value) === 0)) el.value = '';
+        });
         document.getElementById('settings-form').addEventListener('submit', async function(e) {
             e.preventDefault();
 
@@ -353,7 +360,7 @@
             const txns = data.transactions || [], holds = data.holdings || [];
             document.getElementById('tx-count').textContent = txns.length;
             document.getElementById('hold-count').textContent = holds.length;
-            document.getElementById('tx-body').innerHTML = txns.map((t, i) =>
+            document.getElementById('tx-body').innerHTML = txns.length ? txns.map((t, i) =>
                 `<tr style="border-bottom:1px solid #f0f0f0;">
                     <td style="padding:4px 6px;">${t.date || '—'}</td>
                     <td style="padding:4px 6px; text-transform:capitalize;">${t.kind}</td>
@@ -363,13 +370,15 @@
                     <td style="padding:4px 6px; text-align:right;">
                         <button class="tx-del" data-i="${i}" style="color:#dc2626; background:none; border:none; cursor:pointer;">✕</button>
                     </td>
-                </tr>`).join('');
-            document.getElementById('hold-body').innerHTML = holds.map(h =>
+                </tr>`).join('')
+                : `<tr><td colspan="6" style="padding:10px 6px; color:#6b7280;">No transactions yet — record one above or import a CSV.</td></tr>`;
+            document.getElementById('hold-body').innerHTML = holds.length ? holds.map(h =>
                 `<tr style="border-bottom:1px solid #f0f0f0;">
                     <td style="padding:4px 6px; font-weight:600;">${h.symbol}</td>
                     <td style="padding:4px 6px; text-align:right;">${h.quantity}</td>
                     <td style="padding:4px 6px; text-align:right;">${(h.purchase_price).toFixed(2)}</td>
-                </tr>`).join('');
+                </tr>`).join('')
+                : `<tr><td colspan="3" style="padding:10px 6px; color:#6b7280;">No holdings yet — record a buy above or import a CSV.</td></tr>`;
             document.querySelectorAll('.tx-del').forEach(b =>
                 b.addEventListener('click', () => delTx(b.dataset.i)));
         }
@@ -378,6 +387,7 @@
             catch (e) { /* ignore */ }
         }
         document.getElementById('pf-replace').addEventListener('click', async () => {
+            if (!confirm('This REPLACES your entire ledger/history with the pasted rows. Continue?')) return;
             const csv = document.getElementById('pf-csv').value;
             try {
                 const r = await fetch('/api/nepse/portfolio/csv', {
@@ -389,6 +399,7 @@
             } catch (e) { alert('Error importing CSV'); }
         });
         document.getElementById('tx-replace').addEventListener('click', async () => {
+            if (!confirm('This REPLACES your entire ledger/history with the pasted rows. Continue?')) return;
             const csv = document.getElementById('tx-csv').value;
             const btn = document.getElementById('tx-replace');
             btn.disabled = true; btn.textContent = 'Importing…';
@@ -429,6 +440,7 @@
             } catch (e) { alert('Error recording transaction'); }
         });
         async function delTx(i) {
+            if (!confirm('Delete this entry?')) return;
             try {
                 const r = await fetch('/api/nepse/transactions/' + i, { method: 'DELETE' });
                 if (r.ok) { renderTx(await r.json()); pfToast(); }
@@ -500,6 +512,7 @@
                 </tr>`;
             }).join('');
             b.querySelectorAll('.al-del').forEach(x => x.addEventListener('click', async () => {
+                if (!confirm('Delete this entry?')) return;
                 await fetch('/api/nepse/alerts/' + x.dataset.id, { method: 'DELETE' });
                 loadAlertsCfg(); alToast();
             }));

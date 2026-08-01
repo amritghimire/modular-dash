@@ -34,53 +34,56 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', sans-serif;
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            background: #f4f5f7;
             min-height: 100vh;
-            padding: 20px;
-            color: #333;
+            padding: 0;
+            color: #1f2937;
         }
         .header {
-            text-align: center;
-            margin-bottom: 40px;
-            color: white;
-            text-shadow: 0 2px 4px rgba(0,0,0,0.3);
-            position: relative;
-        }
-        .header-actions {
-            position: absolute;
-            top: 0;
-            right: 0;
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 22px 24px 6px;
             display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 16px;
+            flex-wrap: wrap;
+        }
+        .brand { display: flex; align-items: center; gap: 12px; }
+        .brand-flag { font-size: 1.9rem; line-height: 1; }
+        .header-actions {
+            display: flex;
+            align-items: center;
             gap: 10px;
         }
         /* Per-widget refresh icons are superseded by the header "Refresh all". */
         .refresh-button { display: none; }
         .header h1 {
-            font-size: 2.5rem;
-            margin-bottom: 8px;
-            font-weight: 700;
+            font-size: 1.6rem;
+            font-weight: 800;
+            color: #111827;
+            line-height: 1.15;
         }
         .header p {
-            font-size: 1.1rem;
-            opacity: 0.9;
-            margin-bottom: 20px;
+            font-size: 0.9rem;
+            color: #6b7280;
         }
         .settings-button {
-            background: rgba(255, 255, 255, 0.1);
-            border: 1px solid rgba(255, 255, 255, 0.2);
-            color: white;
-            padding: 8px 16px;
+            background: #7c3aed;
+            border: none;
+            color: #fff;
+            padding: 9px 16px;
             border-radius: 8px;
             cursor: pointer;
             display: flex;
             align-items: center;
             gap: 8px;
             font-size: 0.9rem;
+            font-weight: 600;
             transition: all 0.2s ease;
         }
         .settings-button:hover {
-            background: rgba(255, 255, 255, 0.2);
-            border-color: rgba(255, 255, 255, 0.3);
+            background: #6d28d9;
         }
         .dashboard {
             display: grid;
@@ -88,19 +91,18 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
             gap: 24px;
             max-width: 1200px;
             margin: 0 auto;
+            padding: 8px 24px 40px;
         }
         .widget {
-            background: rgba(255, 255, 255, 0.95);
-            backdrop-filter: blur(10px);
-            border-radius: 16px;
+            background: #ffffff;
+            border-radius: 14px;
             padding: 24px;
-            box-shadow: 0 8px 32px rgba(0,0,0,0.1);
-            border: 1px solid rgba(255,255,255,0.2);
-            transition: all 0.3s ease;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+            border: 1px solid #e5e7eb;
+            transition: box-shadow 0.2s ease;
         }
         .widget:hover {
-            transform: translateY(-4px);
-            box-shadow: 0 12px 40px rgba(0,0,0,0.15);
+            box-shadow: 0 4px 16px rgba(0,0,0,0.09);
         }
         .widget.full-width {
             grid-column: 1 / -1;
@@ -122,7 +124,7 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
         }
         /* Clickable widget titles link to their detail page but read as headings. */
         .widget h2 a.title-content { color: inherit; text-decoration: none; }
-        .widget h2 a.title-content:hover { color: #4c51bf; }
+        .widget h2 a.title-content:hover { color: #6d28d9; }
         .price-grid {
             display: grid;
             gap: 16px;
@@ -204,18 +206,14 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
             font-style: italic;
         }
         .connection-status {
-            position: fixed;
-            top: 20px;
-            right: 20px;
-            padding: 8px 16px;
-            border-radius: 20px;
-            font-size: 0.85rem;
+            padding: 5px 12px;
+            border-radius: 999px;
+            font-size: 0.76rem;
             font-weight: 600;
-            backdrop-filter: blur(10px);
-            border: 1px solid rgba(255,255,255,0.2);
+            white-space: nowrap;
         }
-        .connected { background: rgba(72, 187, 120, 0.9); color: white; }
-        .disconnected { background: rgba(245, 101, 101, 0.9); color: white; }
+        .connected { background: #dcfce7; color: #166534; }
+        .disconnected { background: #fee2e2; color: #991b1b; }
         /* Refresh button styles */
         .precious-metals-header {
             display: flex;
@@ -229,20 +227,20 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
             font-size: 1.2rem;
         }
         .refresh-button {
-            background: rgba(59, 130, 246, 0.1);
-            border: 1px solid rgba(59, 130, 246, 0.3);
+            background: rgba(124, 58, 237, 0.1);
+            border: 1px solid rgba(124, 58, 237, 0.3);
             border-radius: 8px;
             padding: 8px;
             cursor: pointer;
-            color: #3b82f6;
+            color: #7c3aed;
             transition: all 0.2s ease;
             display: flex;
             align-items: center;
             justify-content: center;
         }
         .refresh-button:hover {
-            background: rgba(59, 130, 246, 0.2);
-            border-color: rgba(59, 130, 246, 0.5);
+            background: rgba(124, 58, 237, 0.2);
+            border-color: rgba(124, 58, 237, 0.5);
         }
         .refresh-button:active {
             transform: scale(0.95);
@@ -279,30 +277,37 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
             to { transform: rotate(360deg); }
         }
         @media (max-width: 768px) {
-            .dashboard { grid-template-columns: 1fr; }
-            .header h1 { font-size: 2rem; }
+            .dashboard { grid-template-columns: 1fr; padding: 8px 16px 32px; }
+            .header { padding: 16px; }
+            .header h1 { font-size: 1.4rem; }
             .widget { padding: 20px; }
-            .header-actions { position: static; justify-content: center; margin-top: 14px; }
         }
     </style>
 </head>
 <body>
+<!--NAV-->
     <div class="header">
-        <h1>🇳🇵 ModularDash</h1>
-        <p>Nepal Financial Dashboard</p>
+        <div class="brand">
+            <span class="brand-flag" aria-hidden="true">🇳🇵</span>
+            <div>
+                <h1>ModularDash</h1>
+                <p>Nepal Financial Dashboard</p>
+            </div>
+        </div>
         <div class="header-actions">
-        <button id="refresh-all" onclick="refreshAll()" class="settings-button" title="Refresh all data">🔄 Refresh all</button>
-        <button onclick="showSettings()" class="settings-button" title="Settings">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <circle cx="12" cy="12" r="3"/>
-                <path d="M12 1v6M12 17v6M4.22 4.22l4.24 4.24M15.54 15.54l4.24 4.24M1 12h6M17 12h6M4.22 19.78l4.24-4.24M15.54 8.46l4.24-4.24"/>
-            </svg>
-            Settings
-        </button>
+            <span id="connection-status" class="connection-status disconnected" role="status" aria-live="polite">Connecting…</span>
+            <button id="refresh-all" onclick="refreshAll()" class="settings-button" title="Refresh all data">🔄 Refresh all</button>
         </div>
     </div>
 
-    <div id="connection-status" class="connection-status disconnected">Connecting...</div>
+    <div id="firstrun" style="display:none;max-width:1200px;margin:6px auto 16px;box-sizing:border-box;background:#fff;border:1px solid #e5e7eb;border-left:4px solid #7c3aed;border-radius:10px;padding:12px 16px;align-items:center;gap:12px;justify-content:space-between;color:#1f2937;">
+        <span>👋 <b>New here?</b> ModularDash tracks your NEPSE portfolio, news, notices, bills, forex &amp; gold — with an AI daily brief. Start by <a href="/settings" style="color:#6d28d9;font-weight:600;">adding your portfolio &amp; picking an AI model in Settings</a>. AI features need <a href="/settings" style="color:#6d28d9;">Ollama</a> running on the host.</span>
+        <button onclick="dismissFirstRun()" style="flex:0 0 auto;background:#7c3aed;color:#fff;border:none;border-radius:999px;padding:6px 14px;cursor:pointer;font-weight:600;">Got it</button>
+    </div>
+    <script>
+        function dismissFirstRun(){ try{ localStorage.setItem('md-firstrun','1'); }catch(e){} var el=document.getElementById('firstrun'); if(el) el.style.display='none'; }
+        (function(){ try{ if(!localStorage.getItem('md-firstrun')){ var el=document.getElementById('firstrun'); if(el) el.style.display='flex'; } }catch(e){} })();
+    </script>
 
     <div id="dashboard" class="dashboard" hx-ext="ws" ws-connect="/ws">
         <!-- 1. Daily Brief (collapsible; state remembered) -->
@@ -540,18 +545,25 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
         }
 
         // Daily Brief on the homepage: peek for a cached brief on load; generate + poll on click.
-        function showBrief(text, model) {
+        function showBrief(text, model, at) {
             const out = document.getElementById('brief-result');
-            const foot = '<div style="margin-top:10px;padding-top:8px;border-top:1px solid #eef0f3;color:#9ca3af;font-size:11px">⚠ AI synthesis of today’s feeds — verify specifics before relying on them.' + (model ? ' · ' + model : '') + '</div>';
+            const meta = (at ? 'Generated ' + at : '') + (model ? (at ? ' · ' : '') + model : '');
+            const foot = '<div style="margin-top:10px;padding-top:8px;border-top:1px solid #eef0f3;color:#6b7280;font-size:11px">⚠ AI synthesis of today’s feeds — verify specifics before relying on them.' + (meta ? '<br>' + meta : '') + '</div>';
             out.innerHTML = mdToHtml(text) + foot;
             const b = document.getElementById('brief-gen'); if (b) b.textContent = '↻ Regenerate';
+        }
+        function briefEmpty(msg) {
+            const out = document.getElementById('brief-result');
+            out.innerHTML = '<span style="color:#6b7280">' + msg + '</span>';
         }
         async function peekBrief() {
             try {
                 const r = await fetch('/api/nepse/brief');
                 const d = await r.json();
-                if (d.brief) showBrief(d.brief, d.model);
-            } catch (e) {}
+                if (d.brief) showBrief(d.brief, d.model, d.at);
+                else if (d.error) briefEmpty(d.error);
+                else briefEmpty('No brief yet — click ✨ Generate. Needs Ollama running on the host; takes ~1 min.');
+            } catch (e) { briefEmpty('No brief yet — click ✨ Generate.'); }
         }
         async function generateBrief() {
             const out = document.getElementById('brief-result');
@@ -565,9 +577,10 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
                 try {
                     const r = await fetch('/api/nepse/brief');
                     const d = await r.json();
-                    if (d.brief) { clearInterval(t); showBrief(d.brief, d.model); if (b) b.disabled = false; return; }
+                    if (d.brief) { clearInterval(t); showBrief(d.brief, d.model, d.at); if (b) b.disabled = false; return; }
+                    if (d.error) { clearInterval(t); briefEmpty(d.error); if (b) b.disabled = false; return; }
                 } catch (e) {}
-                if (tries >= 90) { clearInterval(t); out.innerHTML = '<span style="color:#991b1b;">Timed out — try again.</span>'; if (b) b.disabled = false; }
+                if (tries >= 90) { clearInterval(t); briefEmpty('Timed out — is Ollama running? Set your model in Settings → AI Model, then try again.'); if (b) b.disabled = false; }
                 else { out.textContent = 'Generating today’s brief… ' + (tries * 4) + 's'; }
             }, 4000);
         }
@@ -653,7 +666,7 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
                             </div>
                             <div style="display: flex; gap: 8px;">
                                 <button type="submit" style="
-                                    flex: 1; padding: 8px; background: #3b82f6; color: white;
+                                    flex: 1; padding: 8px; background: #7c3aed; color: white;
                                     border: none; border-radius: 4px; cursor: pointer;
                                 ">Add Income</button>
                                 <button type="button" onclick="closeIncomeModal()" style="
@@ -988,7 +1001,7 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
                 'style="width: 100%; padding: 8px; border: 1px solid #d1d5db; border-radius: 6px;" ' +
                 'value="' + date + '" required></div>' +
                 '<div style="display: flex; gap: 8px;">' +
-                '<button type="submit" style="flex: 1; background: #3b82f6; color: white; border: none; padding: 10px 16px; border-radius: 6px; cursor: pointer;">Update</button>' +
+                '<button type="submit" style="flex: 1; background: #7c3aed; color: white; border: none; padding: 10px 16px; border-radius: 6px; cursor: pointer;">Update</button>' +
                 '<button type="button" onclick="closeEditModal()" style="flex: 1; background: #6b7280; color: white; border: none; padding: 10px 16px; border-radius: 6px; cursor: pointer;">Cancel</button>' +
                 '</div></form></div></div>';
 
@@ -1076,7 +1089,7 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
 </html>
     "#;
 
-    Html(dashboard_html.replace("/*MD_JS*/", MD_JS))
+    Html(dashboard_html.replace("/*MD_JS*/", MD_JS).replace("<!--NAV-->", &nav_bar("home")))
 }
 
 /// Settings page handler
@@ -1096,7 +1109,8 @@ pub async fn settings_handler(State(state): State<AppState>) -> impl IntoRespons
     let template_content = include_str!("../../templates/settings.html");
     let rendered = template_content
         .replace("{{gold_purchase_price}}", &gold_purchase_price)
-        .replace("{{silver_purchase_price}}", &silver_purchase_price);
+        .replace("{{silver_purchase_price}}", &silver_purchase_price)
+        .replace("<!--NAV-->", &nav_bar("settings"));
 
     Html(rendered)
 }
@@ -1271,11 +1285,12 @@ pub async fn currency_analysis_page_handler(State(_state): State<AppState>) -> i
         .badge.conversion { background: #fef3c7; color: #92400e; }
         .pos { color: #16a34a; }
         .neg { color: #dc2626; }
-        .muted { color: #9ca3af; }
+        .muted { color: #6b7280; }
         .state { text-align: center; padding: 48px; color: #6b7280; }
     </style>
 </head>
 <body>
+<!--NAV-->
     <div class="container">
         <div class="page-header">
             <h1>📊 Currency Analysis — Detailed</h1>
@@ -1379,7 +1394,7 @@ pub async fn currency_analysis_page_handler(State(_state): State<AppState>) -> i
     </script>
 </body>
 </html>
-"##)
+"##.replace("<!--NAV-->", &nav_bar("")))
 }
 
 // ---- Government notices -----------------------------------------------------
@@ -1571,33 +1586,34 @@ pub async fn gov_notices_page_handler(State(_state): State<AppState>) -> impl In
         .sidebar h3 { font-size: 12px; text-transform: uppercase; color: #6b7280; letter-spacing: .05em; padding: 8px; }
         .filter { display: block; width: 100%; text-align: left; border: none; background: none; padding: 8px 10px; border-radius: 8px; cursor: pointer; font-size: 13px; color: #374151; }
         .filter:hover { background: #f3f4f6; }
-        .filter.active { background: #2563eb; color: #fff; font-weight: 600; }
+        .filter.active { background: #7c3aed; color: #fff; font-weight: 600; }
         .main { background: #fff; border-radius: 12px; padding: 6px 6px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); min-height: 300px; }
         .notice { display: flex; gap: 12px; padding: 14px 16px; border-bottom: 1px solid #f3f4f6; text-decoration: none; color: inherit; }
         .notice:hover { background: #f9fafb; }
         .notice.read { background: #eceff3; }
-        .notice.read .title { color: #8a94a6; }
+        .notice.read .title { color: #6b7280; }
         .notice .body { flex: 1; }
         .notice .title { font-size: 15px; line-height: 1.4; margin-bottom: 6px; }
         .notice .meta { display: flex; gap: 12px; font-size: 12px; color: #6b7280; flex-wrap: wrap; }
-        .ministry { font-weight: 600; color: #2563eb; }
+        .ministry { font-weight: 600; color: #7c3aed; }
         .new { background: #dc2626; color: #fff; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 4px; margin-right: 8px; vertical-align: middle; }
         .state { text-align: center; padding: 48px; color: #6b7280; }
         .daygroup { margin-bottom: 6px; }
         .daygroup > summary { cursor: pointer; font-weight: 700; color: #374151; padding: 10px 12px; border-bottom: 2px solid #e5e7eb; list-style: none; position: sticky; top: 56px; background: #fff; z-index: 5; box-shadow: 0 2px 4px rgba(0,0,0,0.05); }
         .daygroup > summary::-webkit-details-marker { display: none; }
-        .daygroup > summary::before { content: '▸ '; color: #9ca3af; }
+        .daygroup > summary::before { content: '▸ '; color: #6b7280; }
         .daygroup[open] > summary::before { content: '▾ '; }
-        .daycount { color: #9ca3af; font-weight: 500; font-size: 12px; }
+        .daycount { color: #6b7280; font-weight: 500; font-size: 12px; }
         .loadmore { display: block; width: 100%; margin: 12px 0; padding: 12px; background: #dbeafe; color: #1e40af; border: none; border-radius: 8px; font-weight: 700; font-size: 14px; cursor: pointer; }
         .loadmore:hover { background: #bfdbfe; }
         .loadmore:disabled { opacity: .6; cursor: default; }
-        .refresh-all { background: #2563eb; color: #fff; border: none; border-radius: 8px; padding: 8px 14px; cursor: pointer; font-weight: 600; font-size: 13px; }
+        .refresh-all { background: #7c3aed; color: #fff; border: none; border-radius: 8px; padding: 8px 14px; cursor: pointer; font-weight: 600; font-size: 13px; }
         .refresh-all:disabled { opacity: .6; cursor: default; }
-        @media (max-width: 760px) { .layout { grid-template-columns: 1fr; } .sidebar { position: static; max-height: none; } }
+        @media (max-width: 760px) { .layout { grid-template-columns: 1fr; } .sidebar { position: static; max-height: none; } .topbar { position: static; } .daygroup > summary { top: 0; } .filter { padding: 12px 10px; } }
     </style>
 </head>
 <body>
+<!--NAV-->
     <div class="topbar">
         <h1>📢 Government Notices</h1>
         <div style="display:flex; gap:12px; align-items:center;">
@@ -1729,7 +1745,7 @@ pub async fn gov_notices_page_handler(State(_state): State<AppState>) -> impl In
     </script>
 </body>
 </html>
-"##)
+"##.replace("<!--NAV-->", &nav_bar("gov")))
 }
 
 // ---- News -------------------------------------------------------------------
@@ -1932,7 +1948,7 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
         .story { display: block; padding: 14px 16px; border-bottom: 1px solid #f3f4f6; color: inherit; }
         .story:hover { background: #f9fafb; }
         .story.read { background: #eceff3; }
-        .story.read .title a { color: #8a94a6; }
+        .story.read .title a { color: #6b7280; }
         .story .title { font-size: 15px; line-height: 1.4; margin-bottom: 5px; font-weight: 600; }
         .story .title a { color: #1f2937; text-decoration: none; }
         .story .title a:hover { text-decoration: underline; }
@@ -1948,9 +1964,9 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
         .daygroup { margin-bottom: 10px; }
         .daygroup > summary { cursor: pointer; font-weight: 700; color: #374151; padding: 10px 8px; border-bottom: 2px solid #e5e7eb; list-style: none; position: sticky; top: 56px; background: #fff; z-index: 5; box-shadow: 0 2px 4px rgba(0,0,0,0.05); }
         .daygroup > summary::-webkit-details-marker { display: none; }
-        .daygroup > summary::before { content: '▸ '; color: #9ca3af; }
+        .daygroup > summary::before { content: '▸ '; color: #6b7280; }
         .daygroup[open] > summary::before { content: '▾ '; }
-        .daycount { color: #9ca3af; font-weight: 500; font-size: 12px; }
+        .daycount { color: #6b7280; font-weight: 500; font-size: 12px; }
         .loadmore { display: block; width: 100%; margin: 12px 0; padding: 12px; background: #ede9fe; color: #6d28d9; border: none; border-radius: 8px; font-weight: 700; font-size: 14px; cursor: pointer; }
         .loadmore:hover { background: #ddd6fe; }
         .loadmore:disabled { opacity: .6; cursor: default; }
@@ -1961,10 +1977,11 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
         .bill-analysis { display: none; margin-top: 8px; padding: 10px 12px; background: #f8fafc; border: 1px solid #e5e7eb; border-radius: 8px; line-height: 1.5; font-size: 13.5px; }
         .new { background: #dc2626; color: #fff; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 4px; margin-right: 8px; vertical-align: middle; }
         .state { text-align: center; padding: 48px; color: #6b7280; }
-        @media (max-width: 760px) { .layout { grid-template-columns: 1fr; } .sidebar { position: static; } }
+        @media (max-width: 760px) { .layout { grid-template-columns: 1fr; } .sidebar { position: static; } .topbar { position: static; } .daygroup > summary { top: 0; } .filter { padding: 12px 10px; } }
     </style>
 </head>
 <body>
+<!--NAV-->
     <div class="topbar">
         <h1>📰 News at a Glance</h1>
         <div style="display:flex; gap:12px; align-items:center;">
@@ -1992,11 +2009,15 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
             if (!q) return;
             out.style.display = 'block';
             out.textContent = 'Thinking…';
+            const ctrl = new AbortController();
+            const to = setTimeout(() => ctrl.abort(), 90000);
             try {
-                const r = await fetch('/api/news/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: q }) });
+                const r = await fetch('/api/news/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: q }), signal: ctrl.signal });
                 const d = await r.json();
-                out.innerHTML = mdToHtml(d.answer || 'No answer.');
-            } catch (e) { out.textContent = 'Failed to reach the assistant.'; }
+                if (d.answer) out.innerHTML = mdToHtml(d.answer);
+                else out.innerHTML = '<span style="color:#991b1b;">' + (d.error || 'No answer.') + '</span>';
+            } catch (e) { out.innerHTML = '<span style="color:#991b1b;">' + (e.name === 'AbortError' ? 'Timed out — is Ollama running? Try again.' : 'Failed to reach the assistant.') + '</span>'; }
+            finally { clearTimeout(to); }
         }
         document.getElementById('news-ask-btn').addEventListener('click', askNews);
         document.getElementById('news-ask-q').addEventListener('keydown', e => { if (e.key === 'Enter') askNews(); });
@@ -2126,21 +2147,23 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
             ab.disabled = true; ab.textContent = cached ? '📄 Loading…' : '🔍 Analyzing… (reading the PDF)';
             res.style.display = 'block';
             res.textContent = cached ? 'Loading cached analysis…' : 'Fetching and analyzing the bill PDF…';
+            const ctrl = new AbortController();
+            const to = setTimeout(() => ctrl.abort(), 120000);
             try {
-                const r = await fetch('/api/nepse/bill-analyze?url=' + encodeURIComponent(ab.dataset.url));
+                const r = await fetch('/api/nepse/bill-analyze?url=' + encodeURIComponent(ab.dataset.url), { signal: ctrl.signal });
                 const d = await r.json();
                 if (d.analysis) {
                     res.innerHTML = mdToHtml(d.analysis) +
-                        '<div style="opacity:.55;font-size:11px;margin-top:6px">' + (d.model || '') + (d.cached ? ' · cached' : '') + '</div>';
+                        '<div style="opacity:.55;font-size:11px;margin-top:6px">' + (d.model || '') + (d.cached ? ' · cached' : '') + ' · AI summary — verify against the bill text.</div>';
                     ab.textContent = '✓ Analyzed';
                 } else {
                     res.innerHTML = '<span style="color:#991b1b;">' + (d.error || 'Analysis failed.') + '</span>';
                     ab.disabled = false; ab.textContent = orig;
                 }
             } catch (err) {
-                res.innerHTML = '<span style="color:#991b1b;">Analysis failed.</span>';
+                res.innerHTML = '<span style="color:#991b1b;">' + (err.name === 'AbortError' ? 'Timed out — is Ollama running? Try again.' : 'Analysis failed — try again.') + '</span>';
                 ab.disabled = false; ab.textContent = orig;
-            }
+            } finally { clearTimeout(to); }
         });
 
         (function () {
@@ -2160,7 +2183,7 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
     </script>
 </body>
 </html>
-"##.replace("/*MD_JS*/", MD_JS))
+"##.replace("/*MD_JS*/", MD_JS).replace("<!--NAV-->", &nav_bar("news")))
 }
 
 /// Fetch historical rate from NRB API and cache in database
@@ -3331,6 +3354,47 @@ fn ollama_url() -> String {
 /// Minimal, self-contained Markdown→HTML for LLM answers (bold/italic/code/links/
 /// bullets/headers). Injected into pages via the `/*MD_JS*/` marker (raw-string pages)
 /// or the `{md_js}` placeholder (format! pages). Input HTML is escaped first.
+/// Client-side sort + filter for the /nepse holdings table. Injected verbatim via a
+/// `/*HTBL*/` marker so it lives outside the page's `format!` (no brace-escaping).
+const HOLDINGS_JS: &str = r#"
+(function(){
+  var tables = document.querySelectorAll('table.np-holdings');
+  var tbl = null;
+  tables.forEach(function(t){
+    var hs = t.querySelectorAll('thead th');
+    for (var i=0;i<hs.length;i++){ if (hs[i].textContent.trim().indexOf('Weight')===0){ tbl = t; break; } }
+  });
+  if (!tbl || !tbl.tBodies[0]) return;
+  var wrap = tbl.closest('.np-tablewrap') || tbl.parentElement;
+  var box = document.createElement('input');
+  box.type='search'; box.placeholder='Filter holdings by symbol…'; box.className='np-hsearch';
+  wrap.parentElement.insertBefore(box, wrap);
+  function rows(){ return Array.prototype.slice.call(tbl.tBodies[0].rows); }
+  box.addEventListener('input', function(){
+    var q = box.value.trim().toUpperCase();
+    rows().forEach(function(r){ r.style.display = (!q || r.cells[0].textContent.toUpperCase().indexOf(q)>=0) ? '' : 'none'; });
+  });
+  var ths = tbl.tHead.rows[0].cells;
+  Array.prototype.forEach.call(ths, function(th, i){
+    th.style.cursor='pointer'; th.title='Click to sort';
+    var dir = 1;
+    th.addEventListener('click', function(){
+      dir = -dir;
+      var sorted = rows().sort(function(a,b){
+        var at = a.cells[i].textContent, bt = b.cells[i].textContent;
+        var an = parseFloat(at.replace(/[^0-9.\-]/g,'')), bn = parseFloat(bt.replace(/[^0-9.\-]/g,''));
+        if (!isNaN(an) && !isNaN(bn) && /[0-9]/.test(at) && /[0-9]/.test(bt)) return (an-bn)*dir;
+        return at.localeCompare(bt)*dir;
+      });
+      var tb = tbl.tBodies[0];
+      sorted.forEach(function(r){ tb.appendChild(r); });
+      Array.prototype.forEach.call(ths, function(h){ h.textContent = h.textContent.replace(/ [▲▼]$/,''); });
+      th.textContent = th.textContent + (dir>0 ? ' ▲' : ' ▼');
+    });
+  });
+})();
+"#;
+
 const MD_JS: &str = r#"
 function mdToHtml(s){
   const esc = t => String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
@@ -3441,8 +3505,30 @@ async fn read_cached_summary(pool: &sqlx::PgPool, key: &str) -> Option<(String, 
     ))
 }
 
+/// The human-readable "generated at" timestamp for a cached summary. Prefers the stored
+/// `at` field; falls back to the row's `updated_at` (so briefs cached before this field
+/// existed still show a time), formatted in Nepal time.
+async fn read_cached_at(pool: &sqlx::PgPool, key: &str) -> Option<String> {
+    use sqlx::Row;
+    let row = sqlx::query("SELECT value, updated_at FROM user_preferences WHERE user_id = $1 AND key = $2")
+        .bind(1i32)
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+        .ok()??;
+    let v: serde_json::Value = row.get("value");
+    if let Some(at) = v.get("at").and_then(|x| x.as_str()) {
+        if !at.is_empty() {
+            return Some(at.to_string());
+        }
+    }
+    let updated: chrono::DateTime<chrono::Utc> = row.try_get("updated_at").ok()?;
+    let npt = chrono::FixedOffset::east_opt(5 * 3600 + 45 * 60).unwrap();
+    Some(updated.with_timezone(&npt).format("%b %d, %Y %H:%M NPT").to_string())
+}
+
 async fn save_cached_summary(pool: &sqlx::PgPool, key: &str, date: &str, text: &str, model: &str) {
-    let value = json!({ "date": date, "text": text, "model": model });
+    let value = json!({ "date": date, "text": text, "model": model, "at": npt_now_str() });
     let _ = sqlx::query(
         "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)
          ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = NOW()",
@@ -3871,6 +3957,48 @@ fn xirr(txns: &[Transaction], market_value: f64, today: chrono::NaiveDate) -> Op
 
 /// Read the stored portfolio summary and render the metrics cards for /nepse
 /// (Portfolio value · Invested/XIRR · Investment return · Daily gain).
+/// Shared top navigation bar rendered on every page. `active` is one of
+/// "home" | "nepse" | "news" | "gov" | "settings"; it highlights the current tab.
+fn nav_bar(active: &str) -> String {
+    let items = [
+        ("/", "home", "Dashboard"),
+        ("/nepse", "nepse", "NEPSE"),
+        ("/news", "news", "News"),
+        ("/gov-notices", "gov", "Gov Notices"),
+        ("/settings", "settings", "Settings"),
+    ];
+    let links: String = items
+        .iter()
+        .map(|(href, key, label)| {
+            let cls = if *key == active { "mdnav-a active" } else { "mdnav-a" };
+            format!(r#"<a href="{href}" class="{cls}">{label}</a>"#)
+        })
+        .collect();
+    format!(
+        r#"<nav class="mdnav" aria-label="Primary"><div class="mdnav-in">{links}</div></nav><style>
+.mdnav{{background:#111827;}}
+.mdnav-in{{max-width:1200px;margin:0 auto;display:flex;gap:2px;padding:0 24px;flex-wrap:wrap;}}
+.mdnav-a{{color:#cbd5e1;text-decoration:none;font:600 13px -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;padding:12px 14px;border-bottom:2px solid transparent;}}
+.mdnav-a:hover{{color:#fff;background:rgba(255,255,255,.05);}}
+.mdnav-a.active{{color:#fff;border-bottom-color:#7c3aed;}}
+</style>"#
+    )
+}
+
+/// Current time in Nepal (UTC+5:45) as "HH:MM" — for "prices as of" labels.
+fn npt_hhmm() -> String {
+    use chrono::{FixedOffset, Utc};
+    let npt = FixedOffset::east_opt(5 * 3600 + 45 * 60).unwrap();
+    Utc::now().with_timezone(&npt).format("%H:%M").to_string()
+}
+
+/// Current Nepal date-time as e.g. "Aug 01, 2026 20:00 NPT" — for "generated at" labels.
+fn npt_now_str() -> String {
+    use chrono::{FixedOffset, Utc};
+    let npt = FixedOffset::east_opt(5 * 3600 + 45 * 60).unwrap();
+    Utc::now().with_timezone(&npt).format("%b %d, %Y %H:%M NPT").to_string()
+}
+
 async fn render_portfolio_metrics(pool: &sqlx::PgPool) -> String {
     use sqlx::Row;
     let row = sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2")
@@ -3900,8 +4028,8 @@ async fn render_portfolio_metrics(pool: &sqlx::PgPool) -> String {
     let col = |n: f64| if n >= 0.0 { "#16a34a" } else { "#dc2626" };
     let total = value + cash;
     let xirr_html = match xirr {
-        Some(r) => format!(r#"<div class="npm-sub"><span style="color:{c}">{p:+.2}%</span> / year (XIRR)</div>"#, c = col(r), p = r * 100.0),
-        None => r#"<div class="npm-sub">XIRR: —</div>"#.to_string(),
+        Some(r) => format!(r#"<div class="npm-sub" title="XIRR: annualized return that accounts for the timing of your buys and sells"><span style="color:{c}">{p:+.2}%</span> / year (XIRR)</div>"#, c = col(r), p = r * 100.0),
+        None => r#"<div class="npm-sub" title="XIRR: annualized return that accounts for the timing of your buys and sells">XIRR: —</div>"#.to_string(),
     };
 
     format!(
@@ -3912,19 +4040,20 @@ async fn render_portfolio_metrics(pool: &sqlx::PgPool) -> String {
           .npm-label {{ font-size:14px; font-weight:600; opacity:.95; margin-bottom:6px; }}
           .npm-big {{ font-size:22px; font-weight:800; line-height:1.2; }}
           .npm-mid {{ font-size:16px; font-weight:800; }}
-          .npm-sub {{ font-size:12px; opacity:.92; margin-top:4px; }}
-          .npm-mini {{ font-size:11px; opacity:.9; }}
+          .npm-sub {{ font-size:13px; opacity:.92; margin-top:4px; }}
+          .npm-mini {{ font-size:12px; opacity:.9; }}
           .npm-tworow {{ display:flex; gap:16px; margin-top:4px; }}
+          .npm-asof {{ font-size:12px; color:#6b7280; margin-top:8px; }}
         </style>
         <div class="npm-grid">
           <div class="npm-card" style="background:#16a34a">
-            <div class="npm-label">Portfolio Value (NPR)</div>
-            <div class="npm-big">{value}</div>
-            <div class="npm-sub">invested NPR {cost} · cash NPR {cash}</div>
-            <div class="npm-sub">total NPR {total}</div>
+            <div class="npm-label">Total Value (holdings + cash)</div>
+            <div class="npm-big">NPR {total}</div>
+            <div class="npm-sub">holdings NPR {value} · cash NPR {cash}</div>
+            <div class="npm-sub">invested NPR {cost}</div>
           </div>
-          <div class="npm-card" style="background:#2563eb">
-            <div class="npm-label">Current Investment</div>
+          <div class="npm-card" style="background:#7c3aed">
+            <div class="npm-label">Invested (cost)</div>
             <div class="npm-big">NPR {cost}</div>
             {xirr_html}
           </div>
@@ -3937,10 +4066,12 @@ async fn render_portfolio_metrics(pool: &sqlx::PgPool) -> String {
           </div>
           <div class="npm-card" style="background:{daily_bg}">
             <div class="npm-label">Daily Gain</div>
-            <div class="npm-big">{daily_pct:+.3}%</div>
+            <div class="npm-big">{daily_pct:+.2}%</div>
             <div class="npm-sub">{daily_amt}</div>
           </div>
-        </div></section>"#,
+        </div>
+        <div class="npm-asof">Prices as of {asof} NPT · unofficial NEPSE data — not investment advice.</div></section>"#,
+        asof = npt_hhmm(),
         value = group_thousands(value),
         cost = group_thousands(cost),
         cash = group_thousands(cash),
@@ -4338,11 +4469,18 @@ pub async fn nepse_brief_handler(
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
     let key = "nepse_daily_brief";
 
-    // Peek: return the same-day cached brief, or null (the UI then offers "generate").
+    // Peek: return the same-day cached brief, a same-day failure reason, or null (the UI
+    // then offers "generate").
     if !refresh {
         if let Some((date, text, model)) = read_cached_summary(&state.database_pool, key).await {
             if date == today {
-                return Json(json!({ "brief": text, "cached": true, "date": date, "model": model })).into_response();
+                let at = read_cached_at(&state.database_pool, key).await.unwrap_or_default();
+                return Json(json!({ "brief": text, "cached": true, "date": date, "model": model, "at": at })).into_response();
+            }
+        }
+        if let Some((date, msg, _)) = read_cached_summary(&state.database_pool, "nepse_daily_brief_err").await {
+            if date == today {
+                return Json(json!({ "brief": null, "error": msg })).into_response();
             }
         }
         return Json(json!({ "brief": null })).into_response();
@@ -4351,7 +4489,7 @@ pub async fn nepse_brief_handler(
     // Generate in the background (the 27B synthesis can take minutes) so we don't hold
     // the request open. Clear any prior brief first so the client's poll waits for the
     // freshly-generated one. The client polls the peek endpoint until it appears.
-    let _ = sqlx::query("DELETE FROM user_preferences WHERE user_id = 1 AND key = $1")
+    let _ = sqlx::query("DELETE FROM user_preferences WHERE user_id = 1 AND key IN ($1, 'nepse_daily_brief_err')")
         .bind(key)
         .execute(&state.database_pool)
         .await;
@@ -4394,13 +4532,21 @@ pub async fn generate_and_cache_brief(state: &AppState) {
     );
     let url = ollama_url();
     let model = resolved_model(&state.database_pool).await;
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
     match ollama_generate_to(&url, &model, &prompt, 600).await {
         Ok(text) => {
-            let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
             save_cached_summary(&state.database_pool, "nepse_daily_brief", &today, &text, &model).await;
+            // Clear any prior failure marker on success.
+            let _ = sqlx::query("DELETE FROM user_preferences WHERE user_id = 1 AND key = 'nepse_daily_brief_err'")
+                .execute(&state.database_pool).await;
             info!("daily brief generated ({} chars)", text.len());
         }
-        Err(e) => warn!("daily brief generation failed: {e}"),
+        Err(e) => {
+            warn!("daily brief generation failed: {e}");
+            // Persist a user-facing reason so the client stops polling and explains what to fix.
+            let msg = format!("AI unavailable — is Ollama running with model '{model}'? ({e})");
+            save_cached_summary(&state.database_pool, "nepse_daily_brief_err", &today, &msg, "error").await;
+        }
     }
 }
 
@@ -4771,7 +4917,7 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
     let cash = read_cash(&state.database_pool).await;
     let cash_card = format!(
         r#"<section class="np-block" id="cash-block"><h2>💵 Investable cash</h2>
-        <p class="np-note">Grows automatically when you record a <b>sell</b> and shrinks on a <b>buy</b> (Settings → NEPSE Portfolio ledger). Seeds thesis position-sizing.</p>
+        <p class="np-note">Grows automatically when you record a <b>sell</b> and shrinks on a <b>buy</b> (<a href="/settings">Settings → NEPSE Portfolio</a> ledger). Seeds thesis position-sizing.</p>
         <div class="np-cash-row">
           <div class="np-cash-val">NPR <b id="cash-amt">{cash}</b></div>
           <input type="number" id="cash-input" placeholder="amount" step="any" min="0">
@@ -4784,7 +4930,7 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
     // Record a buy/sell/bonus straight from the details page. A sell credits cash,
     // a buy debits it (see add_transaction_handler); holdings re-derive on reload.
     let txn_form = r#"<section class="np-block" id="txn-block"><h2>➕ Record transaction</h2>
-        <p class="np-note">A <b>sell</b> tops up your cash, a <b>buy</b> draws it down, and holdings update on save. Full history import lives in Settings → NEPSE Portfolio.</p>
+        <p class="np-note">A <b>sell</b> tops up your cash, a <b>buy</b> draws it down, and holdings update on save. Full history import lives in <a href="/settings">Settings → NEPSE Portfolio</a>.</p>
         <form id="txn-form" class="np-txn-form">
           <select id="txn-kind">
             <option value="buy">Buy</option>
@@ -4794,6 +4940,7 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
           <input type="text" id="txn-sym" placeholder="SYMBOL" style="text-transform:uppercase">
           <input type="number" id="txn-qty" placeholder="qty" step="any" min="0">
           <input type="number" id="txn-price" placeholder="price" step="any" min="0">
+          <input type="date" id="txn-date" title="Trade date (defaults to today)">
           <button type="submit">Record</button>
         </form>
         <div id="txn-msg" class="np-note"></div></section>"#;
@@ -4803,9 +4950,9 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
 <title>NEPSE — Full Analysis</title>
 <style>
   body {{ font-family: -apple-system, Segoe UI, Roboto, sans-serif; margin:0; background:#f3f4f6; color:#1f2937; }}
-  .np-top {{ background:#111827; color:#fff; padding:14px 20px; display:flex; align-items:center; gap:14px; }}
+  .np-top {{ background:#fff; color:#111827; border-bottom:1px solid #e5e7eb; padding:14px 24px; display:flex; align-items:center; gap:14px; box-shadow:0 1px 3px rgba(0,0,0,.05); }}
   .np-top h1 {{ font-size:18px; margin:0; }}
-  .np-top a {{ color:#c4b5fd; text-decoration:none; font-size:14px; }}
+  .np-top a {{ color:#6d28d9; text-decoration:none; font-size:14px; }}
   .np-refresh-all {{ margin-left:auto; background:#7c3aed; color:#fff; border:none; border-radius:8px; padding:8px 14px; cursor:pointer; font-weight:600; font-size:13px; }}
   .np-refresh-all:disabled {{ opacity:.6; cursor:default; }}
   .np-container {{ max-width:900px; margin:20px auto; padding:0 16px; }}
@@ -4819,10 +4966,10 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
   .np-lookup-opts {{ display:flex; gap:18px; align-items:center; flex-wrap:wrap; margin-top:10px; }}
   .np-check {{ display:inline-flex; align-items:center; gap:7px; font-size:13px; color:#374151; cursor:pointer; white-space:nowrap; }}
   .np-check input {{ width:16px; height:16px; cursor:pointer; accent-color:#7c3aed; margin:0; }}
-  .np-hint {{ color:#9ca3af; font-size:12px; }}
+  .np-hint {{ color:#6b7280; font-size:12px; }}
   .np-block {{ background:#fff; border-radius:10px; padding:16px 18px; margin-bottom:16px; box-shadow:0 1px 3px rgba(0,0,0,.08); font-size:13px; }}
   .np-block h2 {{ font-size:16px; margin:0 0 10px; }}
-  .np-ts {{ color:#9ca3af; font-weight:400; font-size:12px; }}
+  .np-ts {{ color:#6b7280; font-weight:400; font-size:12px; }}
   .np-index {{ font-size:17px; font-weight:700; color:#111827; background:#f9fafb; padding:8px 12px; border-radius:6px; margin-bottom:10px; }}
   .np-badges {{ display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px; }}
   .np-badge {{ flex:1 1 auto; min-width:110px; border-radius:8px; padding:8px 10px; color:#fff; }}
@@ -4843,17 +4990,17 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
   .np-details {{ margin-top:12px; }}
   .np-details summary {{ cursor:pointer; font-weight:600; color:#7c3aed; }}
   .np-qa {{ display:flex; gap:8px; padding:5px 0; border-bottom:1px solid #f0f0f0; }}
-  .np-dot {{ flex:0 0 auto; width:9px; height:9px; border-radius:50%; margin-top:5px; }}
-  .np-good {{ background:#16a34a; }} .np-info {{ background:#9ca3af; }} .np-warnc {{ background:#dc2626; }}
+  .np-dot {{ flex:0 0 auto; width:14px; height:14px; border-radius:50%; margin-top:3px; color:#fff; font:700 10px/14px sans-serif; text-align:center; }}
+  .np-good {{ background:#16a34a; }} .np-good::before {{ content:'✓'; }} .np-info {{ background:#6b7280; }} .np-info::before {{ content:'·'; }} .np-warnc {{ background:#dc2626; }} .np-warnc::before {{ content:'!'; }}
   .np-qtext {{ line-height:1.35; }} .np-rat {{ display:block; color:#6b7280; font-size:12px; }}
   .np-qa {{ display:flex; gap:8px; padding:5px 0; border-bottom:1px solid #f0f0f0; }}
-  .np-dot {{ flex:0 0 auto; width:9px; height:9px; border-radius:50%; margin-top:5px; }}
-  .np-good {{ background:#16a34a; }} .np-info {{ background:#9ca3af; }} .np-warnc {{ background:#dc2626; }}
+  .np-dot {{ flex:0 0 auto; width:14px; height:14px; border-radius:50%; margin-top:3px; color:#fff; font:700 10px/14px sans-serif; text-align:center; }}
+  .np-good {{ background:#16a34a; }} .np-good::before {{ content:'✓'; }} .np-info {{ background:#6b7280; }} .np-info::before {{ content:'·'; }} .np-warnc {{ background:#dc2626; }} .np-warnc::before {{ content:'!'; }}
   .np-qtext {{ line-height:1.35; }} .np-rat {{ display:block; color:#6b7280; font-size:12px; }}
   .np-warn {{ background:#fef3c7; color:#92400e; padding:6px 8px; border-radius:6px; margin-bottom:8px; font-size:12px; }}
-  .np-foot {{ margin-top:10px; font-size:11px; color:#9ca3af; }}
+  .np-foot {{ margin-top:10px; font-size:11px; color:#6b7280; }}
   .error {{ background:#fee2e2; color:#991b1b; padding:8px 10px; border-radius:6px; }}
-  .loading {{ color:#9ca3af; }}
+  .loading {{ color:#6b7280; }}
   .np-note {{ color:#6b7280; font-size:12px; margin:6px 0; }}
   .np-news {{ margin:6px 0; padding-left:18px; }}
   .np-news li {{ margin:4px 0; line-height:1.35; }}
@@ -4870,13 +5017,14 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
   .np-prog {{ height:8px; background:#e5e7eb; border-radius:6px; overflow:hidden; margin:6px 0; }}
   .np-prog-bar {{ height:100%; background:#7c3aed; transition:width .8s ease; }}
   .np-tablewrap {{ overflow-x:auto; }}
+  .np-hsearch {{ width:100%; box-sizing:border-box; margin:0 0 8px; padding:8px 11px; border:1px solid #d1d5db; border-radius:8px; font-size:13px; }}
   .np-holdings {{ width:100%; border-collapse:collapse; font-size:12px; white-space:nowrap; }}
   .np-holdings th {{ text-align:left; color:#6b7280; border-bottom:1px solid #e5e7eb; padding:5px 8px; font-weight:600; }}
   .np-holdings td {{ padding:5px 8px; border-bottom:1px solid #f3f4f6; }}
   .np-holdings .np-sym {{ font-weight:700; }}
   .np-holdings .np-num {{ text-align:right; font-variant-numeric:tabular-nums; }}
   .np-exec {{ margin:6px 0 10px; line-height:1.45; }}
-  .np-note-sm {{ color:#9ca3af; font-size:11px; }}
+  .np-note-sm {{ color:#6b7280; font-size:11px; }}
   .np-actblock {{ margin:10px 0; }}
   .np-actblock h4 {{ font-size:13px; margin:0 0 6px; display:flex; align-items:center; gap:10px; }}
   .np-actions {{ margin:0; padding-left:18px; }}
@@ -4889,7 +5037,7 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
   .np-alert-row.np-alert-on {{ background:#fffbeb; }}
   .np-hit {{ color:#b45309; font-weight:700; }}
   .np-watch {{ color:#6b7280; }}
-  .np-alert-label {{ color:#9ca3af; font-size:11px; flex:1; }}
+  .np-alert-label {{ color:#6b7280; font-size:11px; flex:1; }}
   .np-alert-del {{ color:#dc2626; background:none; border:none; cursor:pointer; }}
   .np-cash-row {{ display:flex; gap:10px; align-items:center; flex-wrap:wrap; }}
   .np-cash-val {{ font-size:17px; font-weight:600; margin-right:6px; }}
@@ -4904,12 +5052,20 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
   .npm-mini {{ font-size:11px; opacity:.9; }}
   .npm-tworow {{ display:flex; gap:16px; margin-top:4px; }}
   .np-txn-form {{ display:flex; gap:8px; align-items:center; flex-wrap:wrap; }}
+  @media (max-width:640px) {{
+    .np-top {{ flex-wrap:wrap; gap:8px; }} .np-top h1 {{ font-size:16px; }}
+    .np-container {{ margin:14px auto; }}
+    .np-txn-form, .np-cash-row, .np-lookup-row {{ flex-direction:column; align-items:stretch; }}
+    .np-txn-form input, .np-txn-form select, .np-cash-row input, .np-lookup select, .np-lookup input[type="text"] {{ width:100%; }}
+    .np-cashbtn, .np-txn-form button {{ min-height:44px; }}
+  }}
   .np-txn-form select, .np-txn-form input {{ padding:8px 10px; border:1px solid #d1d5db; border-radius:8px; font-size:14px; }}
   .np-txn-form input {{ width:120px; }}
   .np-txn-form button {{ padding:8px 16px; background:#7c3aed; color:#fff; border:none; border-radius:8px; cursor:pointer; font-weight:600; }}
 </style></head>
 <body>
-  <div class="np-top"><h1>📈 NEPSE — Full Analysis</h1><a href="/">← Dashboard</a><button id="refresh-all" class="np-refresh-all" title="Refresh all data">🔄 Refresh all</button></div>
+  {nav}
+  <div class="np-top"><h1>📈 NEPSE — Full Analysis</h1><button id="refresh-all" class="np-refresh-all" title="Refresh all data">🔄 Refresh all</button></div>
   <div class="np-container">
     <div class="np-lookup">
       <form id="lk-form">
@@ -4951,7 +5107,7 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
       <div id="ask-answer" class="np-summary"></div>
     </section>
     <section class="np-block" id="alerts-block" style="display:none;"><h2>🔔 Alerts</h2><div id="alerts-list"></div></section>
-    {metrics}
+    <div id="metrics-wrap">{metrics}</div>
     <section class="np-block" id="index-chart-block"><h2>📉 NEPSE Index — history</h2>
       <div id="index-chart"><p class="np-note">Loading chart…</p></div></section>
     {cash_card}
@@ -4987,10 +5143,10 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
           '<path d="' + area + '" fill="' + col + '" opacity="0.08"/>' +
           '<path d="' + line + '" fill="none" stroke="' + col + '" stroke-width="2"/>' +
           '<circle cx="' + x(pts.length - 1).toFixed(1) + '" cy="' + y(last.index).toFixed(1) + '" r="3" fill="' + col + '"/>' +
-          '<text x="4" y="' + (y(max) + 4) + '" font-size="10" fill="#9ca3af">' + max.toFixed(0) + '</text>' +
-          '<text x="4" y="' + (y(min) + 4) + '" font-size="10" fill="#9ca3af">' + min.toFixed(0) + '</text>' +
-          '<text x="' + padL + '" y="' + (H - 8) + '" font-size="10" fill="#9ca3af">' + first.date + '</text>' +
-          '<text x="' + (W - padR) + '" y="' + (H - 8) + '" font-size="10" fill="#9ca3af" text-anchor="end">' + last.date + '</text>' +
+          '<text x="4" y="' + (y(max) + 4) + '" font-size="10" fill="#6b7280">' + max.toFixed(0) + '</text>' +
+          '<text x="4" y="' + (y(min) + 4) + '" font-size="10" fill="#6b7280">' + min.toFixed(0) + '</text>' +
+          '<text x="' + padL + '" y="' + (H - 8) + '" font-size="10" fill="#6b7280">' + first.date + '</text>' +
+          '<text x="' + (W - padR) + '" y="' + (H - 8) + '" font-size="10" fill="#6b7280" text-anchor="end">' + last.date + '</text>' +
           '</svg>' +
           '<div class="np-note">Latest <b>' + last.index.toLocaleString() + '</b> (' + last.date + ') · ' + pts.length + ' sessions · range ' + min.toFixed(0) + '–' + max.toFixed(0) + '</div>';
       }} catch (e) {{ el.innerHTML = '<p class="np-note">Chart unavailable.</p>'; }}
@@ -5001,8 +5157,16 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
         rb.disabled = true; rb.textContent = '⏳ Refreshing…';
         try {{ await fetch('/api/refresh-all', {{ method: 'POST' }}); }} catch (e) {{}}
         let n = 12;
-        const t = setInterval(() => {{ rb.textContent = '⏳ Refreshing… ' + (--n) + 's'; if (n <= 0) {{ clearInterval(t); location.reload(); }} }}, 1000);
+        const t = setInterval(() => {{ rb.textContent = '⏳ Refreshing… ' + (--n) + 's'; if (n <= 0) {{ clearInterval(t); try {{ sessionStorage.setItem('npScroll', String(window.scrollY)); }} catch (e) {{}} location.reload(); }} }}, 1000);
       }});
+    }})();
+
+    // Restore scroll position after a record/refresh reload so the user keeps their place.
+    (function () {{
+      try {{
+        const y = sessionStorage.getItem('npScroll');
+        if (y !== null) {{ sessionStorage.removeItem('npScroll'); window.scrollTo(0, parseInt(y, 10) || 0); }}
+      }} catch (e) {{}}
     }})();
 
     // Daily Brief: peek for a cached brief on load; generate/regenerate on click.
@@ -5011,16 +5175,19 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
       const btn = document.getElementById('brief-btn');
       const rf = document.getElementById('brief-refresh');
       if (!out || !btn) return;
-      function show(text, model) {{
+      function show(text, model, at) {{
         out.style.display = 'block';
-        const foot = '<div style="margin-top:10px;padding-top:8px;border-top:1px solid #eef0f3;color:#9ca3af;font-size:11px">⚠ AI synthesis of today’s feeds — verify specifics before relying on them.' + (model ? ' · ' + model : '') + '</div>';
+        const meta = (at ? 'Generated ' + at : '') + (model ? (at ? ' · ' : '') + model : '');
+        const foot = '<div style="margin-top:10px;padding-top:8px;border-top:1px solid #eef0f3;color:#6b7280;font-size:11px">⚠ AI synthesis of today’s feeds — verify specifics before relying on them.' + (meta ? '<br>' + meta : '') + '</div>';
         out.innerHTML = mdToHtml(text) + foot;
       }}
+      function empty(msg, color) {{ out.style.display = 'block'; out.innerHTML = '<span style="color:' + (color || '#6b7280') + '">' + msg + '</span>'; }}
       async function peek() {{
         try {{
           const r = await fetch('/api/nepse/brief');
           const d = await r.json();
-          if (d.brief) {{ show(d.brief, d.model); btn.textContent = '↻ Regenerate'; return true; }}
+          if (d.brief) {{ show(d.brief, d.model, d.at); btn.textContent = '↻ Regenerate'; return true; }}
+          if (d.error) {{ empty(d.error); return true; }}
         }} catch (e) {{}}
         return false;
       }}
@@ -5035,9 +5202,10 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
           try {{
             const r = await fetch('/api/nepse/brief');
             const d = await r.json();
-            if (d.brief) {{ clearInterval(t); show(d.brief, d.model); btn.textContent = '↻ Regenerate'; btn.disabled = false; rf.disabled = false; return; }}
+            if (d.brief) {{ clearInterval(t); show(d.brief, d.model, d.at); btn.textContent = '↻ Regenerate'; btn.disabled = false; rf.disabled = false; return; }}
+            if (d.error) {{ clearInterval(t); empty(d.error); btn.disabled = false; rf.disabled = false; return; }}
           }} catch (e) {{}}
-          if (tries >= 90) {{ clearInterval(t); out.innerHTML = '<span style="color:#991b1b;">Timed out generating — try again.</span>'; btn.disabled = false; rf.disabled = false; }}
+          if (tries >= 90) {{ clearInterval(t); empty('Timed out — is Ollama running? Set your model in Settings → AI Model, then try again.'); btn.disabled = false; rf.disabled = false; }}
           else {{ out.textContent = 'Generating today’s brief… ' + (tries * 4) + 's'; }}
         }}, 4000);
       }}
@@ -5076,36 +5244,48 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
           + `</p>`;
       }};
       render();
+      // Cap the poll so a stuck job doesn't spin forever at 96%.
+      const maxTries = Math.max(120, Math.ceil(estimate * 3));
+      let polls = 0;
       lkPoll = setInterval(async () => {{
         render();
+        polls++;
         try {{
           const r = await fetch('/api/nepse/lookup/status?job=' + jobId);
           const d = await r.json();
-          if (d.done) {{ clearInterval(lkPoll); lkPoll = null; out.innerHTML = d.html || '<div class="error">No result.</div>'; }}
+          if (d.done) {{ clearInterval(lkPoll); lkPoll = null; out.innerHTML = d.html || '<div class="error">No result.</div>'; return; }}
         }} catch (err) {{ /* keep polling */ }}
+        if (polls >= maxTries) {{ clearInterval(lkPoll); lkPoll = null; out.innerHTML = '<div class="error">Timed out — the analysis is taking too long. Try again, or check that mih/Ollama are reachable.</div>'; }}
       }}, 1000);
     }});
 
+    // Default the trade-date to today.
+    (function () {{ var td = document.getElementById('txn-date'); if (td) td.value = new Date().toISOString().split('T')[0]; }})();
     document.getElementById('txn-form').addEventListener('submit', async function (e) {{
       e.preventDefault();
+      const btn = this.querySelector('button[type="submit"]');
       const kind = document.getElementById('txn-kind').value;
       const symbol = document.getElementById('txn-sym').value.trim().toUpperCase();
       const quantity = parseFloat(document.getElementById('txn-qty').value || '0');
       const price = kind === 'bonus' ? 0 : parseFloat(document.getElementById('txn-price').value || '0');
+      const date = document.getElementById('txn-date').value || '';
       const msg = document.getElementById('txn-msg');
       if (!symbol || !(quantity > 0)) {{ msg.textContent = 'Enter a symbol and quantity.'; return; }}
+      if (btn) btn.disabled = true;
       msg.textContent = 'Saving…';
       try {{
         const r = await fetch('/api/nepse/transactions', {{
           method: 'POST', headers: {{ 'Content-Type': 'application/json' }},
-          body: JSON.stringify({{ kind: kind, symbol: symbol, quantity: quantity, price: price }}),
+          body: JSON.stringify({{ kind: kind, symbol: symbol, quantity: quantity, price: price, date: date }}),
         }});
         const d = await r.json();
         if (d.ok) {{
-          msg.textContent = `Recorded ${{kind}} ${{quantity}} ${{symbol}}. Cash: NPR ${{Math.round(d.cash).toLocaleString('en-US')}}. Reloading…`;
-          setTimeout(() => window.location.reload(), 900);
-        }} else {{ msg.textContent = d.error || 'Failed.'; }}
-      }} catch (err) {{ msg.textContent = 'Failed to save.'; }}
+          msg.textContent = `Recorded ${{kind}} ${{quantity}} ${{symbol}}. Cash: NPR ${{Math.round(d.cash).toLocaleString('en-US')}}. Updating…`;
+          // Preserve scroll position across the refresh so the user keeps their place.
+          try {{ sessionStorage.setItem('npScroll', String(window.scrollY)); }} catch (e) {{}}
+          setTimeout(() => window.location.reload(), 600);
+        }} else {{ msg.textContent = d.error || 'Failed.'; if (btn) btn.disabled = false; }}
+      }} catch (err) {{ msg.textContent = 'Failed to save.'; if (btn) btn.disabled = false; }}
     }});
 
     document.getElementById('txn-price').disabled = false;
@@ -5118,9 +5298,12 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
     document.querySelectorAll('.np-cashbtn').forEach(function (btn) {{
       btn.addEventListener('click', async function () {{
         const inp = document.getElementById('cash-input');
-        const amount = parseFloat(inp.value || '0');
+        const raw = inp.value.trim();
+        const amount = parseFloat(raw || '0');
         const op = btn.dataset.op;
+        if (raw === '' || isNaN(amount) || amount < 0) {{ inp.focus(); return; }}
         if (op !== 'set' && !(amount > 0)) {{ inp.focus(); return; }}
+        if (op === 'set' && !confirm('Set investable cash to NPR ' + Math.round(amount).toLocaleString('en-US') + '? This overwrites the current balance.')) {{ return; }}
         try {{
           const r = await fetch('/api/nepse/cash', {{
             method: 'POST', headers: {{ 'Content-Type': 'application/json' }},
@@ -5131,6 +5314,11 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
             document.getElementById('cash-amt').textContent =
               Math.round(d.cash).toLocaleString('en-US');
             inp.value = '';
+            // Keep the Portfolio-performance card's cash/total in sync (no stale numbers).
+            try {{
+              const mw = document.getElementById('metrics-wrap');
+              if (mw) {{ const mr = await fetch('/api/nepse/metrics'); if (mr.ok) mw.innerHTML = await mr.text(); }}
+            }} catch (e) {{}}
           }}
         }} catch (err) {{ /* ignore */ }}
       }});
@@ -5222,7 +5410,11 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
       if (!tm) return null;
       const target = parseFloat(tm[1].replace(/,/g, ''));
       if (!(target > 0)) return null;
-      return {{ symbol: m[2], target: target, condition: 'above', label: text.trim() }};
+      // Direction follows the action's intent: CUT/DROP a falling name = watch the
+      // downside (below); BOOK/SELL into strength = watch the upside (above).
+      const verb = m[1];
+      const condition = (verb === 'CUT' || verb === 'DROP') ? 'below' : 'above';
+      return {{ symbol: m[2], target: target, condition: condition, label: text.trim() }};
     }}
     function decorateActions() {{
       document.querySelectorAll('.np-actions li').forEach(li => {{
@@ -5251,26 +5443,37 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
       e.preventDefault();
       const q = document.getElementById('ask-q').value.trim();
       const out = document.getElementById('ask-answer');
+      const askBtn = this.querySelector('button[type="submit"]');
       if (!q) return;
       out.style.display = 'block';
       out.textContent = 'Thinking… (asking the model with MIH context)';
+      if (askBtn) askBtn.disabled = true;
+      const ctrl = new AbortController();
+      const to = setTimeout(() => ctrl.abort(), 90000);
       try {{
         const r = await fetch('/api/nepse/ask', {{
           method: 'POST', headers: {{ 'Content-Type': 'application/json' }},
-          body: JSON.stringify({{ question: q }})
+          body: JSON.stringify({{ question: q }}), signal: ctrl.signal
         }});
         const d = await r.json();
-        out.innerHTML = mdToHtml(d.answer || 'No answer.') + (d.model ? '<div style="opacity:.6;font-size:11px;margin-top:6px">(' + d.model + ')</div>' : '');
-      }} catch (err) {{ out.innerHTML = '<span style="color:#991b1b;">Ask failed.</span>'; }}
+        if (d.answer) out.innerHTML = mdToHtml(d.answer) + (d.model ? '<div style="opacity:.6;font-size:11px;margin-top:6px">(' + d.model + ')</div>' : '') + '<div style="margin-top:8px;color:#6b7280;font-size:11px">⚠ AI over live context — verify before relying on it. Not investment advice.</div>';
+        else out.innerHTML = '<span style="color:#991b1b;">' + (d.error || 'No answer.') + '</span>';
+      }} catch (err) {{ out.innerHTML = '<span style="color:#991b1b;">' + (err.name === 'AbortError' ? 'Timed out — is Ollama running? Try again.' : 'Ask failed — try again.') + '</span>'; }}
+      finally {{ clearTimeout(to); if (askBtn) askBtn.disabled = false; }}
     }});
+    /*HTBL*/
   </script>
+  <footer style="max-width:900px;margin:0 auto;padding:16px;color:#6b7280;font-size:12px;text-align:center;">
+    Educational analysis of <b>unofficial</b> NEPSE data — <b>not investment advice</b>. Verify prices and do your own research before trading.
+  </footer>
 </body></html>"##,
         body = body,
         portfolio = portfolio,
         actions = actions,
-        news = news
+        news = news,
+        nav = nav_bar("nepse")
     );
-    Html(page)
+    Html(page.replace("/*HTBL*/", HOLDINGS_JS))
 }
 
 // ── lookup cache (heavy mih runs are cached and refreshed on demand) ───────────

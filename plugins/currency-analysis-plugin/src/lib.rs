@@ -642,7 +642,7 @@ impl CurrencyAnalysisPlugin {
                         }
                     },
                     CurrencyEntryType::Conversion => {
-                        ("🔄 USD → NPR".to_string(), format!("₨{:.2}", entry.amount_npr), "conversion-amount")
+                        ("🔄 USD → NPR".to_string(), format!("NPR {:.2}", entry.amount_npr), "conversion-amount")
                     }
                 };
 
@@ -678,8 +678,8 @@ impl CurrencyAnalysisPlugin {
                         </div>
                         <div class="entry-description">{}</div>
                         <div class="entry-rates">
-                            <span class="forex-rate">Rate: ₨{:.2}</span>
-                            <span class="npr-value">NPR: ₨{:.2}</span>
+                            <span class="forex-rate">Rate: NPR {:.2}</span>
+                            <span class="npr-value">NPR {:.2}</span>
                         </div>
                         <div class="entry-status">{}</div>
                     </div>"#,
@@ -732,7 +732,7 @@ impl CurrencyAnalysisPlugin {
                             </div>
 
                             <div class="benefit-summary" style="{}">
-                                <div class="benefit-amount">{}₨{:.2}</div>
+                                <div class="benefit-amount">{}NPR {:.2}</div>
                                 <div class="benefit-percentage">({}{}%)</div>
                                 <div class="benefit-label">vs Immediate Conversion</div>
                             </div>

@@ -126,7 +126,7 @@ impl NepsePlugin {
 .np-chip {{ color:#fff; font-size:11px; font-weight:600; padding:1px 7px; border-radius:10px; }}
 .np-stk-exec {{ margin-top:3px; line-height:1.35; }}
 .np-stk-why {{ color:#6b7280; font-size:12px; margin-top:2px; }}
-.np-stk-pending {{ color:#9ca3af; font-style:italic; margin-left:8px; }}
+.np-stk-pending {{ color:#6b7280; font-style:italic; margin-left:8px; }}
 </style>"#
         )
     }
@@ -671,12 +671,12 @@ fn render_pulse(
 .np-details summary {{ cursor:pointer; font-weight:600; color:#7c3aed; }}
 .np-qalist {{ margin-top:6px; }}
 .np-qa {{ display:flex; gap:8px; padding:5px 0; border-bottom:1px solid #f0f0f0; }}
-.np-dot {{ flex:0 0 auto; width:9px; height:9px; border-radius:50%; margin-top:5px; }}
-.np-good {{ background:#16a34a; }} .np-info {{ background:#9ca3af; }} .np-warnc {{ background:#dc2626; }}
+.np-dot {{ flex:0 0 auto; width:14px; height:14px; border-radius:50%; margin-top:3px; color:#fff; font:700 10px/14px sans-serif; text-align:center; }}
+.np-good {{ background:#16a34a; }} .np-good::before {{ content:'✓'; }} .np-info {{ background:#6b7280; }} .np-info::before {{ content:'·'; }} .np-warnc {{ background:#dc2626; }} .np-warnc::before {{ content:'!'; }}
 .np-qtext {{ line-height:1.35; }}
 .np-rat {{ display:block; color:#6b7280; font-size:12px; }}
 .np-warn {{ background:#fef3c7; color:#92400e; padding:6px 8px; border-radius:6px; margin-bottom:8px; font-size:12px; }}
-.np-foot {{ margin-top:10px; font-size:11px; color:#9ca3af; }}
+.np-foot {{ margin-top:10px; font-size:11px; color:#6b7280; }}
 </style>"#,
         index_banner = index_banner,
         pf_banner = pf_banner,
@@ -1221,9 +1221,16 @@ fn bullets(items: &[String]) -> String {
 
 fn badge(label: &str, value: &str, color: &str) -> String {
     let shown = if value.is_empty() { "—" } else { value };
+    let tip = match label {
+        "Market evidence" => "How strong today's market trend/breadth signals are",
+        "Stance" => "Suggested capital posture, from defensive to aggressive",
+        "Opportunity" => "How favorable the current setup is for new buys",
+        _ => "",
+    };
     format!(
-        r#"<div class="np-badge" style="background:{color}"><div class="np-blabel">{label}</div><div class="np-bval">{value}</div></div>"#,
+        r#"<div class="np-badge" style="background:{color}" title="{tip}"><div class="np-blabel">{label}</div><div class="np-bval">{value}</div></div>"#,
         color = color,
+        tip = html_escape(tip),
         label = html_escape(label),
         value = html_escape(shown),
     )
