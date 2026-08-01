@@ -1,0 +1,29 @@
+[package]
+name = "gov-notices-plugin"
+version = "0.1.0"
+edition = "2021"
+description = "Government notices aggregator plugin for ModularDash"
+
+[lib]
+name = "gov_notices_plugin"
+path = "src/lib.rs"
+
+[dependencies]
+# Core plugin framework
+modular-dash-plugins = { path = "../../modular-dash-plugins" }
+
+# Workspace dependencies
+tokio = { workspace = true }
+reqwest = { workspace = true }
+scraper = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+chrono = { workspace = true }
+async-trait = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+sqlx = { workspace = true }
+futures = { workspace = true }
+regex = "1.10"
+adtobs = { workspace = true }

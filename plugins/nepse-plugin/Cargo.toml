@@ -1,0 +1,17 @@
+[package]
+name = "nepse-plugin"
+version = "0.1.0"
+edition = "2021"
+description = "NEPSE market intelligence plugin for ModularDash, backed by the MIH binary"
+
+[dependencies]
+modular-dash-plugins = { path = "../../modular-dash-plugins" }
+
+anyhow.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+sqlx = { workspace = true }

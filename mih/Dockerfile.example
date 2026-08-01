@@ -1,0 +1,41 @@
+# Example: embedding the standalone `mih` binary in a Debian-bookworm Docker image.
+#
+# This is a self-contained demo (build it from the MIH repo root:
+#   docker build -f Dockerfile.example -t mih .
+#   docker run --rm mih prepare eod            # live
+#   docker run --rm -e MIH_PROVIDER_MODE=demo mih prepare eod
+# ).
+#
+# To embed in the ModularDash image instead, copy the `mih-builder` stage into that
+# Dockerfile and add the single COPY line (marked below) to its runtime stage. Building
+# on python:3.12-slim-bookworm guarantees the binary's glibc matches ModularDash's
+# debian:bookworm-slim runtime.
+
+# ── mih-builder stage: compile the single-file binary ─────────────────────────
+FROM python:3.12-slim-bookworm AS mih-builder
+
+# git: installs the nepse git dependency. binutils: used by PyInstaller.
+RUN apt-get update && apt-get install -y --no-install-recommends git binutils \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /mih
+COPY . .
+RUN pip install --no-cache-dir -e '.[live,build]' && bash scripts/build-binary.sh
+# -> /mih/dist/mih  (self-contained; no Python needed at runtime)
+
+# ── runtime stage: debian:bookworm-slim, matching ModularDash ─────────────────
+FROM debian:bookworm-slim AS runtime
+
+# ca-certificates is required for outbound TLS to the NEPSE upstreams.
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN useradd --create-home --shell /bin/bash app
+
+# >>> The one line to add to ModularDash's runtime stage: <<<
+COPY --from=mih-builder /mih/dist/mih /usr/local/bin/mih
+
+USER app
+WORKDIR /home/app
+ENTRYPOINT ["mih"]
+CMD ["prepare", "eod"]

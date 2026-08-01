@@ -1,0 +1,105 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from mih.config import Settings
+
+from .base import FetchResult, MarketDataProvider
+from .demo import DemoProvider
+from .merolagani import MerolaganiProvider
+from .nepalstock import NepalstockProvider
+
+
+class ProviderRouter:
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.demo = DemoProvider()
+        self.merolagani = MerolaganiProvider(timeout_secs=settings.request_timeout_secs)
+        self._live_primary: MarketDataProvider | None = None
+
+    def _primary(self) -> MarketDataProvider:
+        if self.settings.provider_mode == "demo":
+            return self.demo
+        if self._live_primary is None:
+            self._live_primary = NepalstockProvider()
+        return self._live_primary
+
+    def fetch_market_quotes(self) -> FetchResult:
+        try:
+            return self._primary().fetch_market_quotes()
+        except Exception as exc:  # noqa: BLE001 - degrade rather than crash the command
+            # The live market-breadth source (Nepalstock) needs an optional
+            # package/session. If it is unavailable, degrade to an empty partial
+            # result so downstream analysis still runs on other sources with
+            # explicitly lowered confidence, instead of failing the command.
+            return FetchResult(
+                data=[],
+                provider=self._primary_name(),
+                dataset="market_quotes",
+                fetched_at=datetime.now(timezone.utc).isoformat(),
+                is_partial=True,
+                warnings=[f"live market-quote source unavailable ({exc}); market breadth is degraded"],
+            )
+
+    def _primary_name(self) -> str:
+        return self.demo.name if self.settings.provider_mode == "demo" else NepalstockProvider.name
+
+    def _degraded(self, dataset: str, empty, message: str) -> FetchResult:
+        return FetchResult(
+            data=empty,
+            provider=self._primary_name(),
+            dataset=dataset,
+            fetched_at=datetime.now(timezone.utc).isoformat(),
+            is_partial=True,
+            warnings=[message],
+        )
+
+    def fetch_sector_indices(self) -> FetchResult:
+        try:
+            return self._primary().fetch_sector_indices()
+        except Exception as exc:  # noqa: BLE001 - degrade rather than crash the command
+            return self._degraded(
+                "sector_indices", [], f"sector index source unavailable ({exc}); sector view is degraded"
+            )
+
+    def fetch_sector_constituents(self) -> FetchResult:
+        try:
+            return self._primary().fetch_sector_constituents()
+        except Exception as exc:  # noqa: BLE001 - degrade rather than crash the command
+            return self._degraded(
+                "sector_constituents", {}, f"sector constituents source unavailable ({exc})"
+            )
+
+    def fetch_market_index(self) -> FetchResult:
+        try:
+            return self._primary().fetch_market_index()
+        except Exception as exc:  # noqa: BLE001 - degrade rather than crash the command
+            return self._degraded(
+                "market_index", {}, f"market index source unavailable ({exc}); headline index omitted"
+            )
+
+    def fetch_index_history(self) -> FetchResult:
+        try:
+            return self._primary().fetch_index_history()
+        except Exception as exc:  # noqa: BLE001 - degrade rather than crash the command
+            return self._degraded(
+                "index_history", [], f"index history source unavailable ({exc}); multi-horizon context omitted"
+            )
+
+    def fetch_stock_history(self, symbol: str, days: int = 365) -> FetchResult:
+        if self.settings.provider_mode == "demo":
+            return self.demo.fetch_stock_history(symbol, days=days)
+        return self.merolagani.fetch_stock_history(symbol, days=days)
+
+    def fetch_company_profile(self, symbol: str) -> FetchResult:
+        if self.settings.provider_mode == "demo":
+            return self.demo.fetch_company_profile(symbol)
+        return self.merolagani.fetch_company_profile(symbol)
+
+    def batch_info(self) -> dict[str, object]:
+        return {
+            "provider_mode": self.settings.provider_mode,
+            "resolved_at": datetime.now(timezone.utc).isoformat(),
+            "primary_live_provider": self._primary().name,
+            "history_provider": self.demo.name if self.settings.provider_mode == "demo" else self.merolagani.name,
+        }

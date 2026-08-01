@@ -1,0 +1,14 @@
+command: prepare_rebalance
+required_inputs:
+  - rebalance
+questions:
+  - id: rebalance_concentration
+    prompt: Do the sells bring the top sector within target?
+    evaluator: rebalance_concentration
+    affects:
+      - risk_level
+  - id: rebalance_cash
+    prompt: How much capital is freed to redeploy?
+    evaluator: rebalance_cash
+    affects:
+      - opportunity_confidence

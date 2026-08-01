@@ -1,0 +1,12 @@
+# Keep host build output and envs out of the Docker build context so the
+# mih-builder stage compiles cleanly from source.
+build/
+dist/
+.venv/
+venv/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.benchmarks/
+.git/
+REVIEWS/

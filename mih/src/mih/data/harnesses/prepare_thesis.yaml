@@ -1,0 +1,48 @@
+command: prepare_thesis
+required_inputs:
+  - market_snapshot
+  - stock_snapshot
+questions:
+  - id: market_favorable
+    prompt: Is the broad market favorable?
+    evaluator: market_favorable
+    affects:
+      - market_confidence
+      - capital_deployment
+  - id: sector_favorable
+    prompt: Is the sector favorable?
+    evaluator: sector_favorable
+    affects:
+      - opportunity_confidence
+  - id: fundamental_valuation
+    prompt: Is the valuation attractive?
+    evaluator: fundamental_valuation
+    affects:
+      - opportunity_confidence
+      - risk_level
+  - id: fundamental_income
+    prompt: Is the company fundamentally sound (earnings, dividend)?
+    evaluator: fundamental_income
+    affects:
+      - opportunity_confidence
+  - id: stock_trend
+    prompt: Is there a valid technical setup?
+    evaluator: stock_trend
+    affects:
+      - opportunity_confidence
+  - id: volume_context
+    prompt: Is volume confirming the move?
+    evaluator: volume_context
+    affects:
+      - opportunity_confidence
+  - id: thesis_risk
+    prompt: What can invalidate the thesis?
+    evaluator: thesis_risk
+    affects:
+      - risk_level
+      - capital_deployment
+  - id: entry_timing
+    prompt: Is now a reasonable time to enter?
+    evaluator: entry_timing
+    affects:
+      - capital_deployment

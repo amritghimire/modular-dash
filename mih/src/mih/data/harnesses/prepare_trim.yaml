@@ -1,0 +1,17 @@
+command: prepare_trim
+required_inputs:
+  - trim_summary
+questions:
+  - id: trim_profit
+    prompt: Is there bankable profit to take?
+    evaluator: trim_profit
+    affects:
+      - opportunity_confidence
+  - id: trim_clutter
+    prompt: Are there immaterial positions to prune?
+    evaluator: trim_clutter
+  - id: trim_broken
+    prompt: Are there broken names to cut rather than average?
+    evaluator: trim_broken
+    affects:
+      - risk_level

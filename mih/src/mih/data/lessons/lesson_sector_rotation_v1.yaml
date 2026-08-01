@@ -1,0 +1,22 @@
+# Lesson: teach prepare_eod to reason about sector leadership and rotation once
+# a sector data source (Nepalstock sub-indices) is available. Added append-only
+# via the lesson store — no change to prepare_eod code paths or CLI usage.
+lesson_id: lesson_sector_rotation_v1
+applies_to:
+  - prepare_eod
+adds_questions:
+  - id: sector_strength
+    prompt: Which sector was strongest?
+    evaluator: sector_strength
+    affects:
+      - opportunity_confidence
+  - id: sector_weakness
+    prompt: Which sector was weakest?
+    evaluator: sector_weakness
+    affects:
+      - risk_level
+  - id: sector_rotation
+    prompt: Is sector rotation occurring?
+    evaluator: sector_rotation
+    affects:
+      - things_to_monitor

@@ -1,0 +1,45 @@
+//! Thin wrapper around the standalone `mih` binary. Runs `mih prepare … --json`
+//! as a subprocess and deserializes the report. The binary is embedded in the
+//! image (see the Dockerfile `mih-builder` stage) and must be on PATH.
+
+use std::time::Duration;
+
+use tokio::process::Command;
+
+use crate::models::IntelligenceReport;
+
+const MIH_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Invoke `mih <args> --json` and parse the resulting IntelligenceReport.
+/// `provider_mode` is forwarded as `MIH_PROVIDER_MODE` ("live" or "demo").
+pub async fn run_mih(args: &[&str], provider_mode: &str) -> anyhow::Result<IntelligenceReport> {
+    let mut cmd = Command::new("mih");
+    cmd.args(args).env("MIH_PROVIDER_MODE", provider_mode);
+
+    // trim / rebalance / --deep fetch per-holding history (rate-limited to
+    // 0.5 req/s), so a book of ~20+ names needs far longer than the default.
+    let slow = args
+        .iter()
+        .any(|a| *a == "--deep" || *a == "trim" || *a == "rebalance");
+    let timeout = if slow {
+        Duration::from_secs(300)
+    } else {
+        MIH_TIMEOUT
+    };
+    let output = tokio::time::timeout(timeout, cmd.output())
+        .await
+        .map_err(|_| anyhow::anyhow!("mih {:?} timed out after {:?}", args, MIH_TIMEOUT))?
+        .map_err(|e| anyhow::anyhow!("failed to spawn mih (is the binary on PATH?): {e}"))?;
+
+    if !output.status.success() {
+        anyhow::bail!(
+            "mih {:?} exited with {}: {}",
+            args,
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+
+    serde_json::from_slice::<IntelligenceReport>(&output.stdout)
+        .map_err(|e| anyhow::anyhow!("failed to parse mih JSON output: {e}"))
+}

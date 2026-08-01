@@ -1,0 +1,21 @@
+command: prepare_sector
+required_inputs:
+  - sector_snapshot
+  - market_snapshot
+questions:
+  - id: sector_today
+    prompt: How did the sector perform today?
+    evaluator: sector_today
+    affects:
+      - opportunity_confidence
+  - id: sector_vs_market
+    prompt: Is the sector out- or under-performing the broad market?
+    evaluator: sector_vs_market
+    affects:
+      - market_confidence
+      - capital_deployment
+  - id: sector_leadership
+    prompt: Which names are leading the sector?
+    evaluator: sector_leadership
+    affects:
+      - opportunity_confidence

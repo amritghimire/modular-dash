@@ -1,0 +1,26 @@
+# --- Rust build artifacts (huge) ---
+/target/
+**/*.rs.bk
+
+# --- Environment / secrets (copy .env.example -> .env) ---
+.env
+.env.local
+*.env.local
+
+# --- Personal / local-only working notes ---
+/REVIEWS/
+.claude/
+
+# --- MIH (Python) build artifacts ---
+mih/dist/
+mih/build/
+mih/*.egg-info/
+mih/**/__pycache__/
+**/__pycache__/
+*.pyc
+
+# --- OS / editor / misc ---
+.DS_Store
+Thumbs.db
+*.log
+node_modules/

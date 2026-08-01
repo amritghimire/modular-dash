@@ -1,0 +1,185 @@
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from typing import Any
+
+
+@dataclass
+class Provenance:
+    provider: str
+    dataset: str
+    fetched_at: str
+    notes: list[str] = field(default_factory=list)
+
+
+@dataclass
+class DataQuality:
+    freshness: str
+    completeness: str
+    warnings: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Quote:
+    symbol: str
+    security_name: str
+    sector: str
+    last_traded_price: float
+    previous_close: float | None = None
+    percentage_change: float | None = None
+    total_trade_quantity: float | None = None
+
+
+@dataclass
+class MarketSnapshot:
+    as_of: str
+    source: str
+    market_open: bool
+    quotes: list[Quote]
+    breadth_label: str = "unknown"
+    advancers_pct: float | None = None
+    decliners_pct: float | None = None
+    volume_signal: str = "unknown"
+    index_name: str = "NEPSE Index"
+    index_value: float | None = None
+    index_change: float | None = None
+    index_pct_change: float | None = None
+    provenance: list[Provenance] = field(default_factory=list)
+    quality: DataQuality = field(default_factory=lambda: DataQuality("unknown", "partial"))
+
+
+@dataclass
+class OHLCVPoint:
+    date: str
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float
+
+
+@dataclass
+class StockSnapshot:
+    symbol: str
+    security_name: str
+    sector: str
+    price: float | None
+    trend: str
+    sma_20: float | None
+    sma_50: float | None
+    rsi_14: float | None
+    candles: list[OHLCVPoint]
+    company_profile: dict[str, Any] = field(default_factory=dict)
+    fundamentals: dict[str, Any] = field(default_factory=dict)
+    corporate_actions: list[dict[str, Any]] = field(default_factory=list)
+    provenance: list[Provenance] = field(default_factory=list)
+    quality: DataQuality = field(default_factory=lambda: DataQuality("unknown", "partial"))
+
+
+@dataclass
+class SectorSnapshot:
+    name: str
+    per_change: float | None = None
+    change: float | None = None
+    current_value: float | None = None
+    constituent_count: int = 0
+    leaders: list[str] = field(default_factory=list)
+    laggards: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Holding:
+    symbol: str
+    quantity: float
+    cost_price: float
+    price: float | None = None
+    percentage_change: float | None = None
+    sector: str = "unknown"
+    action: str = ""
+    note: str = ""
+
+    @property
+    def value(self) -> float:
+        return self.quantity * (self.price if self.price is not None else self.cost_price)
+
+    @property
+    def cost(self) -> float:
+        return self.quantity * self.cost_price
+
+    @property
+    def pl(self) -> float:
+        return self.value - self.cost
+
+    @property
+    def pl_pct(self) -> float:
+        return (self.pl / self.cost * 100.0) if self.cost else 0.0
+
+
+@dataclass
+class PortfolioSnapshot:
+    holdings: list[Holding]
+    total_value: float = 0.0
+    total_cost: float = 0.0
+    sector_allocation: dict[str, float] = field(default_factory=dict)
+    top_sector: str = ""
+    top_sector_pct: float = 0.0
+
+    @property
+    def unrealized_pl(self) -> float:
+        return self.total_value - self.total_cost
+
+    @property
+    def unrealized_pl_pct(self) -> float:
+        return (self.unrealized_pl / self.total_cost * 100.0) if self.total_cost else 0.0
+
+
+@dataclass
+class ConfidenceAssessment:
+    market_confidence: str
+    opportunity_confidence: str
+    risk_level: str
+    capital_deployment: str
+
+
+@dataclass
+class QuestionResult:
+    id: str
+    prompt: str
+    answer: str
+    rationale: str
+    severity: str = "info"
+    affects: list[str] = field(default_factory=list)
+
+
+@dataclass
+class CoreQuestion:
+    """A top-level canonical question with a synthesized answer and the
+    supporting facts/harness findings used to reach it."""
+
+    id: str
+    question: str
+    answer: str
+    supporting: list[str] = field(default_factory=list)
+
+
+@dataclass
+class IntelligenceReport:
+    command: str
+    subject: str | None
+    generated_at: str
+    executive_summary: str
+    key_findings: list[str]
+    opportunities: list[str]
+    risks: list[str]
+    stocks_requiring_further_analysis: list[str]
+    things_to_monitor: list[str]
+    recommended_next_actions: list[str]
+    confidence: ConfidenceAssessment
+    question_results: list[QuestionResult]
+    data_warnings: list[str] = field(default_factory=list)
+    core_questions: list[CoreQuestion] = field(default_factory=list)
+    holdings: list[dict[str, Any]] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+

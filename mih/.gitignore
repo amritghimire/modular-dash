@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+.pytest_cache/
+.benchmarks/
+
+# PyInstaller build output (mih.spec is tracked; its outputs are not)
+/build/
+/dist/
+
+# Local data the binary reads at runtime (supplied via volume/env in Docker)
+/data/cache/
+
+# Virtualenvs
+.venv/
+venv/

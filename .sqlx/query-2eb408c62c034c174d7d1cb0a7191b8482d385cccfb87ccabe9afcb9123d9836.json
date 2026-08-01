@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)\n         ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = NOW()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Varchar",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2eb408c62c034c174d7d1cb0a7191b8482d385cccfb87ccabe9afcb9123d9836"
+}

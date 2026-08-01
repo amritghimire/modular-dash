@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mih"
+version = "0.1.0"
+description = "Market Intelligence Harness for NEPSE"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+  "PyYAML>=6.0.1",
+  "requests>=2.32.0",
+  "beautifulsoup4>=4.12.0",
+]
+
+[project.optional-dependencies]
+# Live market-breadth source (Nepalstock). Merolagani history works without this.
+# Install with: pip install -e '.[live]'
+live = [
+  "nepse @ git+https://github.com/basic-bgnr/NepseUnofficialApi.git@2f09fbfdcbaf23545d5755b6f11b367324d5b8a4",
+]
+# Toolchain for building the standalone single-file binary (see mih.spec).
+build = [
+  "pyinstaller==6.11.1",
+]
+
+[project.scripts]
+mih = "mih.cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

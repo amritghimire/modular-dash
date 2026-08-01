@@ -1,0 +1,103 @@
+//! Typed mirror of MIH's `IntelligenceReport` JSON (`mih prepare … --json`).
+//! Optional fields use `#[serde(default)]` so MIH can add fields (or lessons can
+//! add questions) without breaking deserialization here.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IntelligenceReport {
+    pub command: String,
+    #[serde(default)]
+    pub subject: Option<String>,
+    #[serde(default)]
+    pub generated_at: String,
+    #[serde(default)]
+    pub executive_summary: String,
+    #[serde(default)]
+    pub key_findings: Vec<String>,
+    #[serde(default)]
+    pub opportunities: Vec<String>,
+    #[serde(default)]
+    pub risks: Vec<String>,
+    #[serde(default)]
+    pub stocks_requiring_further_analysis: Vec<String>,
+    #[serde(default)]
+    pub things_to_monitor: Vec<String>,
+    #[serde(default)]
+    pub recommended_next_actions: Vec<String>,
+    pub confidence: Confidence,
+    #[serde(default)]
+    pub question_results: Vec<QuestionResult>,
+    #[serde(default)]
+    pub data_warnings: Vec<String>,
+    #[serde(default)]
+    pub core_questions: Vec<CoreQuestion>,
+    #[serde(default)]
+    pub holdings: Vec<HoldingRow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HoldingRow {
+    #[serde(default)]
+    pub symbol: String,
+    #[serde(default)]
+    pub sector: String,
+    #[serde(default)]
+    pub quantity: f64,
+    #[serde(default)]
+    pub cost_price: f64,
+    pub price: Option<f64>,
+    #[serde(default)]
+    pub value: f64,
+    #[serde(default)]
+    pub weight_pct: f64,
+    #[serde(default)]
+    pub pl: f64,
+    #[serde(default)]
+    pub pl_pct: f64,
+    pub percentage_change: Option<f64>,
+    #[serde(default)]
+    pub action: String,
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CoreQuestion {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub question: String,
+    #[serde(default)]
+    pub answer: String,
+    #[serde(default)]
+    pub supporting: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Confidence {
+    #[serde(default)]
+    pub market_confidence: String,
+    #[serde(default)]
+    pub opportunity_confidence: String,
+    #[serde(default)]
+    pub risk_level: String,
+    #[serde(default)]
+    pub capital_deployment: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuestionResult {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(default)]
+    pub answer: String,
+    #[serde(default)]
+    pub rationale: String,
+    #[serde(default)]
+    pub severity: String, // good | info | warn
+    #[serde(default)]
+    pub affects: Vec<String>,
+}

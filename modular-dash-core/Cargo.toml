@@ -1,0 +1,43 @@
+[package]
+name = "modular-dash-core"
+version = "0.1.0"
+edition = "2021"
+description = "Core application server for ModularDash"
+
+[[bin]]
+name = "modular-dash"
+path = "src/main.rs"
+
+[dependencies]
+# Workspace dependencies
+axum = { workspace = true }
+tokio = { workspace = true }
+sqlx = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+chrono = { workspace = true }
+reqwest = { workspace = true }
+rust_decimal = { workspace = true }
+askama = { workspace = true }
+tokio-tungstenite = { workspace = true }
+config = { workspace = true }
+dotenvy = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+thiserror = { workspace = true }
+
+# Internal dependencies
+modular-dash-plugins = { path = "../modular-dash-plugins" }
+
+# Plugin dependencies
+gold-silver-plugin = { path = "../plugins/gold-silver-plugin" }
+forex-plugin = { path = "../plugins/forex-plugin" }
+currency-analysis-plugin = { path = "../plugins/currency-analysis-plugin" }
+gov-notices-plugin = { path = "../plugins/gov-notices-plugin" }
+news-plugin = { path = "../plugins/news-plugin" }
+nepse-plugin = { path = "../plugins/nepse-plugin" }
+
+# Additional dependencies
+futures = { workspace = true }
+uuid = { workspace = true }

@@ -1,0 +1,29 @@
+[package]
+name = "gold-silver-plugin"
+version = "0.1.0"
+edition = "2021"
+description = "Gold and silver price tracking plugin for ModularDash"
+
+[lib]
+name = "gold_silver_plugin"
+path = "src/lib.rs"
+
+[dependencies]
+# Core plugin framework
+modular-dash-plugins = { path = "../../modular-dash-plugins" }
+
+# Workspace dependencies
+tokio = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+chrono = { workspace = true }
+rust_decimal = { workspace = true }
+async-trait = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+# Additional dependencies for this plugin
+sqlx = { workspace = true }
+chrono-tz = "0.8"

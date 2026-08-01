@@ -1,0 +1,76 @@
+//! Registry of the government notice sources we scrape, and the adapter that
+//! knows how to parse each one.
+
+/// Which HTML structure a source uses (drives the parser in `adapters.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Adapter {
+    /// Shared "highlights-content" CMS used by most ministries.
+    SharedCms,
+    /// moha.gov.np `/archive` — Livewire table.
+    MohaArchive,
+    /// mofaga.gov.np `/notices` — Bootstrap table.
+    MofagaTable,
+    /// moljpa.gov.np `/notice` — modal cards (no per-notice permalink).
+    MoljpaCards,
+    /// rajpatra.dop.gov.np — table-of-contents list; date lives on detail page.
+    Rajpatra,
+    /// hr.parliament.gov.np — Bootstrap table.
+    ParliamentTable,
+    /// rajpatra.gandaki.gov.np — table with an `englishDate` attribute (AD date).
+    GandakiRajpatra,
+    /// Drupal news/notices listing (e.g. pokharamun.gov.np) — h2 links + a
+    /// `dc:date` content attribute (AD datetime).
+    PokharaDrupal,
+}
+
+/// A scrape target.
+pub struct Source {
+    pub key: &'static str,
+    pub name_en: &'static str,
+    pub name_np: &'static str,
+    pub url: &'static str,
+    /// Scheme + host, used to resolve relative links.
+    pub base: &'static str,
+    pub adapter: Adapter,
+}
+
+/// The full list of sources (20 URLs across 6 adapters).
+pub const SOURCES: &[Source] = &[
+    // ---- Shared CMS (/category/highlights-content/) -------------------------
+    Source { key: "opmcm", name_en: "Office of the Prime Minister & Council of Ministers", name_np: "प्रधानमन्त्री तथा मन्त्रिपरिषद्को कार्यालय", url: "https://opmcm.gov.np/category/highlights-content/", base: "https://opmcm.gov.np", adapter: Adapter::SharedCms },
+    Source { key: "mod", name_en: "Ministry of Defence", name_np: "रक्षा मन्त्रालय", url: "https://mod.gov.np/category/highlights-content/", base: "https://mod.gov.np", adapter: Adapter::SharedCms },
+    Source { key: "mof", name_en: "Ministry of Finance", name_np: "अर्थ मन्त्रालय", url: "https://mof.gov.np/category/highlights-content/", base: "https://mof.gov.np", adapter: Adapter::SharedCms },
+    Source { key: "mofa", name_en: "Ministry of Foreign Affairs", name_np: "परराष्ट्र मन्त्रालय", url: "https://mofa.gov.np/category/highlights-content/", base: "https://mofa.gov.np", adapter: Adapter::SharedCms },
+    Source { key: "mopit", name_en: "Ministry of Physical Infrastructure & Transport", name_np: "भौतिक पूर्वाधार तथा यातायात मन्त्रालय", url: "https://www.mopit.gov.np/category/highlights-content/", base: "https://www.mopit.gov.np", adapter: Adapter::SharedCms },
+    Source { key: "moest", name_en: "Ministry of Education, Science & Technology", name_np: "शिक्षा, विज्ञान तथा प्रविधि मन्त्रालय", url: "https://moest.gov.np/category/highlights-content/", base: "https://moest.gov.np", adapter: Adapter::SharedCms },
+    Source { key: "mowcsc", name_en: "Ministry of Women, Children & Senior Citizens", name_np: "महिला, बालबालिका तथा जेष्ठ नागरिक मन्त्रालय", url: "https://mowcsc.gov.np/category/highlights-content/", base: "https://mowcsc.gov.np", adapter: Adapter::SharedCms },
+    Source { key: "mohp", name_en: "Ministry of Health & Population", name_np: "स्वास्थ्य तथा जनसंख्या मन्त्रालय", url: "https://mohp.gov.np/category/highlights-content/", base: "https://mohp.gov.np", adapter: Adapter::SharedCms },
+    Source { key: "tourism", name_en: "Ministry of Culture, Tourism & Civil Aviation", name_np: "संस्कृति, पर्यटन तथा नागरिक उड्डयन मन्त्रालय", url: "https://tourism.gov.np/category/highlights-content/", base: "https://tourism.gov.np", adapter: Adapter::SharedCms },
+    Source { key: "mocit", name_en: "Ministry of Communication & Information Technology", name_np: "सञ्चार तथा सूचना प्रविधि मन्त्रालय", url: "https://www.mocit.gov.np/category/highlights-content/", base: "https://www.mocit.gov.np", adapter: Adapter::SharedCms },
+    Source { key: "moald", name_en: "Ministry of Agriculture & Livestock Development", name_np: "कृषि तथा पशुपन्छी विकास मन्त्रालय", url: "https://moald.gov.np/category/highlights-content/", base: "https://moald.gov.np", adapter: Adapter::SharedCms },
+    Source { key: "moics", name_en: "Ministry of Industry, Commerce & Supplies", name_np: "उद्योग, वाणिज्य तथा आपूर्ति मन्त्रालय", url: "https://moics.gov.np/category/highlights-content/", base: "https://moics.gov.np", adapter: Adapter::SharedCms },
+    Source { key: "moless", name_en: "Ministry of Labour, Employment & Social Security", name_np: "श्रम, रोजगार तथा सामाजिक सुरक्षा मन्त्रालय", url: "https://www.moless.gov.np/category/highlights-content/", base: "https://www.moless.gov.np", adapter: Adapter::SharedCms },
+
+    // ---- Outliers -----------------------------------------------------------
+    Source { key: "moha", name_en: "Ministry of Home Affairs", name_np: "गृह मन्त्रालय", url: "https://www.moha.gov.np/archive", base: "https://www.moha.gov.np", adapter: Adapter::MohaArchive },
+    Source { key: "mofaga", name_en: "Ministry of Federal Affairs & General Administration", name_np: "संघीय मामिला तथा सामान्य प्रशासन मन्त्रालय", url: "https://mofaga.gov.np/notices", base: "https://mofaga.gov.np", adapter: Adapter::MofagaTable },
+    Source { key: "moljpa", name_en: "Ministry of Law, Justice & Parliamentary Affairs", name_np: "कानून, न्याय तथा संसदीय मामिला मन्त्रालय", url: "https://www.moljpa.gov.np/notice?categoryId=13", base: "https://www.moljpa.gov.np", adapter: Adapter::MoljpaCards },
+
+    // rajpatra: {t}/{bs_year}. The BS year in the URL is rewritten to the
+    // current year at scrape time (see lib.rs) so it stays current.
+    Source { key: "rajpatra_extra", name_en: "Nepal Gazette — Extraordinary", name_np: "नेपाल राजपत्र — अतिरिक्ताङ्क", url: "http://rajpatra.dop.gov.np/welcome/list_by_type/1/2083", base: "http://rajpatra.dop.gov.np", adapter: Adapter::Rajpatra },
+    Source { key: "rajpatra_regular", name_en: "Nepal Gazette — Regular", name_np: "नेपाल राजपत्र — साधारण", url: "http://rajpatra.dop.gov.np/welcome/list_by_type/0/2083", base: "http://rajpatra.dop.gov.np", adapter: Adapter::Rajpatra },
+
+    Source { key: "parliament_notices", name_en: "Federal Parliament — Parliamentary Notices", name_np: "संघीय संसद — संसदीय सूचना", url: "https://hr.parliament.gov.np/np/parliamentary-notices", base: "https://hr.parliament.gov.np", adapter: Adapter::ParliamentTable },
+    Source { key: "parliament_bills", name_en: "Federal Parliament — Bills", name_np: "संघीय संसद — विधेयक", url: "https://hr.parliament.gov.np/np/bills?type=reg&ref=BILL", base: "https://hr.parliament.gov.np", adapter: Adapter::ParliamentTable },
+
+    Source { key: "gandaki_rajpatra_2", name_en: "Gandaki Province Gazette — Part 2", name_np: "गण्डकी प्रदेश राजपत्र (खण्ड ९, भाग २)", url: "https://rajpatra.gandaki.gov.np/rajpatra/khanda-9/book-type-2", base: "https://rajpatra.gandaki.gov.np", adapter: Adapter::GandakiRajpatra },
+    Source { key: "gandaki_rajpatra_1", name_en: "Gandaki Province Gazette — Part 1", name_np: "गण्डकी प्रदेश राजपत्र (खण्ड ९, भाग १)", url: "https://rajpatra.gandaki.gov.np/rajpatra/khanda-9/book-type-1", base: "https://rajpatra.gandaki.gov.np", adapter: Adapter::GandakiRajpatra },
+
+    Source { key: "pokhara", name_en: "Pokhara Metropolitan City", name_np: "पोखरा महानगरपालिका", url: "https://pokharamun.gov.np/news-notices", base: "https://pokharamun.gov.np", adapter: Adapter::PokharaDrupal },
+];
+
+/// Look up a source by key.
+pub fn source_by_key(key: &str) -> Option<&'static Source> {
+    SOURCES.iter().find(|s| s.key == key)
+}

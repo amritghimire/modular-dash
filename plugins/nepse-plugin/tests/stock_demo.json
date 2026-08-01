@@ -1,0 +1,112 @@
+{
+  "command": "prepare_stock",
+  "subject": "NABIL",
+  "generated_at": "2026-07-26T11:33:00.122707+00:00",
+  "executive_summary": "NABIL at 718.00. Trend structure is not yet decisive.",
+  "key_findings": [
+    "Trend: neutral.",
+    "SMA20: 699.00",
+    "RSI14: 100.00",
+    "Fundamentals: EPS 33.34, P/E 16.65, PBV 2.28, Div 12.5%, MktCap 150.0B."
+  ],
+  "opportunities": [
+    "If the trend remains constructive, build a deeper thesis around sector context and recent catalysts."
+  ],
+  "risks": [
+    "Avoid treating the current setup as self-sufficient confirmation without checking broader market context.",
+    "Watch for trend failure, weakening volume confirmation, or overextended momentum."
+  ],
+  "stocks_requiring_further_analysis": [],
+  "things_to_monitor": [
+    "Whether price continues to hold above short-term trend references.",
+    "Whether the next sessions confirm or reject the current setup."
+  ],
+  "recommended_next_actions": [
+    "Compare NABIL against sector peers before sizing conviction.",
+    "Re-run `mih prepare stock NABIL` after the next meaningful session if conditions change."
+  ],
+  "confidence": {
+    "market_confidence": "Medium",
+    "opportunity_confidence": "High",
+    "risk_level": "Medium",
+    "capital_deployment": "Conservative"
+  },
+  "question_results": [
+    {
+      "id": "market_favorable",
+      "prompt": "Is the market favorable?",
+      "answer": "yes",
+      "rationale": "Broad market context is supportive.",
+      "severity": "good",
+      "affects": [
+        "market_confidence",
+        "capital_deployment"
+      ]
+    },
+    {
+      "id": "stock_trend",
+      "prompt": "Is there a valid technical setup?",
+      "answer": "unclear",
+      "rationale": "Trend setup is not yet decisive.",
+      "severity": "info",
+      "affects": [
+        "opportunity_confidence"
+      ]
+    },
+    {
+      "id": "volume_context",
+      "prompt": "Is volume confirming the move?",
+      "answer": "confirming",
+      "rationale": "Recent volume is at or above the short baseline.",
+      "severity": "good",
+      "affects": [
+        "opportunity_confidence"
+      ]
+    },
+    {
+      "id": "thesis_risk",
+      "prompt": "What can invalidate the thesis?",
+      "answer": "overextended",
+      "rationale": "RSI suggests the move is extended and vulnerable to mean reversion.",
+      "severity": "warn",
+      "affects": [
+        "risk_level",
+        "capital_deployment"
+      ]
+    },
+    {
+      "id": "why_now",
+      "prompt": "Why should this stock be considered now?",
+      "answer": "watch_only",
+      "rationale": "The setup looks more appropriate for monitoring than immediate thesis building.",
+      "severity": "info",
+      "affects": [
+        "opportunity_confidence"
+      ]
+    },
+    {
+      "id": "fundamental_valuation",
+      "prompt": "Is the valuation attractive?",
+      "answer": "fair",
+      "rationale": "Valuation is fair (P/E 16.65, PBV 2.28).",
+      "severity": "info",
+      "affects": [
+        "opportunity_confidence",
+        "risk_level"
+      ]
+    },
+    {
+      "id": "fundamental_income",
+      "prompt": "Is the company fundamentally sound (earnings, dividend)?",
+      "answer": "profitable_payer",
+      "rationale": "Profitable (EPS 33.34) and pays a 12.5% cash dividend.",
+      "severity": "good",
+      "affects": [
+        "opportunity_confidence"
+      ]
+    }
+  ],
+  "data_warnings": [],
+  "core_questions": [],
+  "holdings": []
+}

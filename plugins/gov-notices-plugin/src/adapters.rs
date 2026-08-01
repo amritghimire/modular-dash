@@ -1,0 +1,348 @@
+//! Per-site HTML parsers. Each adapter is defensive: it skips malformed rows,
+//! never panics, and returns whatever notices it can extract. Selectors are the
+//! main maintenance surface — if a site redesigns, only its adapter changes.
+
+use scraper::{Html, Selector};
+
+use crate::sources::{Adapter, Source};
+
+/// A notice as scraped, before date conversion / persistence.
+#[derive(Debug, Clone)]
+pub struct RawNotice {
+    pub title: String,
+    /// Absolute URL to the notice (dedup key).
+    pub url: String,
+    /// Raw date text from the listing, if the site shows one. `None` means the
+    /// date must be derived elsewhere (parliament: from title; rajpatra: from
+    /// the detail page).
+    pub date_raw: Option<String>,
+}
+
+/// Collapse whitespace and trim.
+fn clean(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Resolve a possibly-relative href against the source's base origin.
+fn absolutize(base: &str, href: &str) -> String {
+    let h = href.trim();
+    if h.starts_with("http://") || h.starts_with("https://") {
+        h.to_string()
+    } else if let Some(rest) = h.strip_prefix('/') {
+        format!("{}/{}", base.trim_end_matches('/'), rest)
+    } else {
+        format!("{}/{}", base.trim_end_matches('/'), h)
+    }
+}
+
+/// Parse a source's HTML into raw notices using the right adapter.
+pub fn parse(source: &Source, html: &str) -> Vec<RawNotice> {
+    let doc = Html::parse_document(html);
+    match source.adapter {
+        Adapter::SharedCms => shared_cms(&doc, source),
+        Adapter::MohaArchive => moha_archive(&doc, source),
+        Adapter::MofagaTable => mofaga_table(&doc, source),
+        Adapter::MoljpaCards => moljpa_cards(&doc, source),
+        Adapter::Rajpatra => rajpatra(&doc, source),
+        Adapter::ParliamentTable => parliament_table(&doc, source),
+        Adapter::GandakiRajpatra => gandaki_rajpatra(&doc, source),
+        Adapter::PokharaDrupal => pokhara_drupal(&doc, source),
+    }
+}
+
+// -- Shared CMS (/category/highlights-content/) -------------------------------
+// <div class="card__details">
+//   <h3 class="card__title"><a href="/content/574/slug/">Title</a></h3>
+//   <div class="post__meta"><div class="meta post__date"><p><i></i> ५ साउन, २०८३</p></div></div>
+// </div>
+fn shared_cms(doc: &Html, src: &Source) -> Vec<RawNotice> {
+    let card = Selector::parse("div.card__details").unwrap();
+    let link = Selector::parse("h3.card__title a, .card__title a").unwrap();
+    let date = Selector::parse(".post__date").unwrap();
+    let mut out = Vec::new();
+    for c in doc.select(&card) {
+        let Some(a) = c.select(&link).next() else { continue };
+        let title = clean(&a.text().collect::<String>());
+        let Some(href) = a.value().attr("href") else { continue };
+        if title.is_empty() {
+            continue;
+        }
+        let date_raw = c.select(&date).next().map(|d| clean(&d.text().collect::<String>()));
+        out.push(RawNotice { title, url: absolutize(src.base, href), date_raw });
+    }
+    out
+}
+
+// -- moha.gov.np/archive ------------------------------------------------------
+// <tr><td><span class="np">2083-04-04</span></td>
+//     <td><a href="https://.../post/slug"><h6>Title</h6>...</a></td> ...</tr>
+fn moha_archive(doc: &Html, src: &Source) -> Vec<RawNotice> {
+    let row = Selector::parse("table tbody tr").unwrap();
+    let post_link = Selector::parse("a[href*='/post/']").unwrap();
+    let np = Selector::parse("span.np").unwrap();
+    let td = Selector::parse("td").unwrap();
+    let mut out = Vec::new();
+    for r in doc.select(&row) {
+        let Some(a) = r.select(&post_link).next() else { continue };
+        let title = clean(&a.text().collect::<String>());
+        let Some(href) = a.value().attr("href") else { continue };
+        if title.is_empty() {
+            continue;
+        }
+        let date_raw = r
+            .select(&np)
+            .next()
+            .map(|e| clean(&e.text().collect::<String>()))
+            .or_else(|| r.select(&td).next().map(|e| clean(&e.text().collect::<String>())));
+        out.push(RawNotice { title, url: absolutize(src.base, href), date_raw });
+    }
+    out
+}
+
+// -- mofaga.gov.np/notices ----------------------------------------------------
+// <tr><td>SN</td><td><a href=".../detail/ID"><i></i> Title</a></td>
+//     <td>type</td><td>div</td><td class="text-center">२०८३-०४-०४</td><td>...</td></tr>
+fn mofaga_table(doc: &Html, src: &Source) -> Vec<RawNotice> {
+    let row = Selector::parse("table tbody tr").unwrap();
+    let detail_link = Selector::parse("a[href*='/detail/']").unwrap();
+    let date_cell = Selector::parse("td.text-center").unwrap();
+    let mut out = Vec::new();
+    for r in doc.select(&row) {
+        let Some(a) = r.select(&detail_link).next() else { continue };
+        let title = clean(&a.text().collect::<String>());
+        let Some(href) = a.value().attr("href") else { continue };
+        if title.is_empty() {
+            continue;
+        }
+        let date_raw = r.select(&date_cell).next().map(|e| clean(&e.text().collect::<String>()));
+        out.push(RawNotice { title, url: absolutize(src.base, href), date_raw });
+    }
+    out
+}
+
+// -- moljpa.gov.np/notice -----------------------------------------------------
+// List cards carry a modal target (modal copies lack it). No permalink, so we
+// build a stable unique URL from the list page + the modal anchor.
+// <div class="notice__card" data-bs-target="#notice-modal-0">
+//   <h3 class="fs2a">Title</h3>
+//   <div class="date-wrapper"><span class="date">Thu Jul 16 2026 ...</span></div>
+fn moljpa_cards(doc: &Html, src: &Source) -> Vec<RawNotice> {
+    let card = Selector::parse(".notice__card[data-bs-target]").unwrap();
+    let title_sel = Selector::parse("h3").unwrap();
+    let date_sel = Selector::parse(".date-wrapper .date, .date").unwrap();
+    let mut out = Vec::new();
+    for (i, c) in doc.select(&card).enumerate() {
+        let Some(h3) = c.select(&title_sel).next() else { continue };
+        let title = clean(&h3.text().collect::<String>());
+        if title.is_empty() {
+            continue;
+        }
+        let date_raw = c.select(&date_sel).next().map(|e| clean(&e.text().collect::<String>()));
+        // No per-notice permalink; anchor to the list page + modal id for a
+        // unique, dedup-safe URL.
+        let anchor = c.value().attr("data-bs-target").unwrap_or("").trim_start_matches('#');
+        let frag = if anchor.is_empty() { format!("n{i}") } else { anchor.to_string() };
+        out.push(RawNotice { title, url: format!("{}#{}", src.url, frag), date_raw });
+    }
+    out
+}
+
+// -- rajpatra.dop.gov.np ------------------------------------------------------
+// Table-of-contents list; date is NOT here (fetched from the detail page later).
+// <div class="list-content"><a href=".../welcome/book/?ref=26309">Title</a></div>
+fn rajpatra(doc: &Html, src: &Source) -> Vec<RawNotice> {
+    let link = Selector::parse(".list-content a").unwrap();
+    let mut out = Vec::new();
+    for a in doc.select(&link) {
+        let title = clean(&a.text().collect::<String>());
+        let Some(href) = a.value().attr("href") else { continue };
+        if title.is_empty() {
+            continue;
+        }
+        out.push(RawNotice { title, url: absolutize(src.base, href), date_raw: None });
+    }
+    out
+}
+
+// -- hr.parliament.gov.np -----------------------------------------------------
+// <tr><td>SN</td><td><a target="_blank" href=".../np/notices/ID">Title</a></td>...</tr>
+// No date column; a BS date is sometimes embedded in the title.
+fn parliament_table(doc: &Html, src: &Source) -> Vec<RawNotice> {
+    let row = Selector::parse("table tbody tr").unwrap();
+    let link = Selector::parse("td a[href*='/np/']").unwrap();
+    let mut out = Vec::new();
+    for r in doc.select(&row) {
+        let Some(a) = r.select(&link).next() else { continue };
+        let title = clean(&a.text().collect::<String>());
+        let Some(href) = a.value().attr("href") else { continue };
+        if title.is_empty() {
+            continue;
+        }
+        // date_raw None: the plugin will try to parse a date out of the title.
+        out.push(RawNotice { title, url: absolutize(src.base, href), date_raw: None });
+    }
+    out
+}
+
+// -- rajpatra.gandaki.gov.np --------------------------------------------------
+// <tr><td>SN</td><td class="text-left">Subject</td>
+//     <td><span class="nepaliDate" englishDate="2026-06-11"></span></td>
+//     <td><a class="view" href=".../rajpatra-view-pdf/slug">View</a></td>
+//     <td><a class="download" href="....pdf">Download</a></td></tr>
+// The date is the AD `englishDate` attribute (handled as AD, not BS, in lib.rs).
+fn gandaki_rajpatra(doc: &Html, src: &Source) -> Vec<RawNotice> {
+    let row = Selector::parse("table tbody tr").unwrap();
+    let subject = Selector::parse("td.text-left").unwrap();
+    let view = Selector::parse("a.view, a[href*='rajpatra-view-pdf']").unwrap();
+    let date = Selector::parse("span.nepaliDate").unwrap();
+    let mut out = Vec::new();
+    for r in doc.select(&row) {
+        let Some(title_el) = r.select(&subject).next() else { continue };
+        let title = clean(&title_el.text().collect::<String>());
+        if title.is_empty() {
+            continue;
+        }
+        // Prefer the View page; fall back to the first link in the row.
+        let href = r
+            .select(&view)
+            .next()
+            .and_then(|a| a.value().attr("href"))
+            .or_else(|| {
+                Selector::parse("a")
+                    .ok()
+                    .and_then(|sel| r.select(&sel).next().and_then(|a| a.value().attr("href")))
+            });
+        let Some(href) = href else { continue };
+        // html5ever lowercases attribute names, so `englishDate` -> `englishdate`.
+        let date_raw = r
+            .select(&date)
+            .next()
+            .and_then(|e| e.value().attr("englishdate"))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        out.push(RawNotice { title, url: absolutize(src.base, href), date_raw });
+    }
+    out
+}
+
+// -- Drupal news/notices (e.g. pokharamun.gov.np) -----------------------------
+// <div typeof="sioc:Item ...">
+//   <h2><a href="/content/<slug>">Title</a></h2>
+//   <div class="meta submitted">Submitted on:
+//     <span property="dc:date dc:created" content="2026-07-24T13:54:43+05:45">…</span>
+//   </div> ...
+// </div>
+// The date is the AD `content` attribute (handled as AD, not BS, in lib.rs).
+fn pokhara_drupal(doc: &Html, src: &Source) -> Vec<RawNotice> {
+    let row = Selector::parse(r#"[typeof~="sioc:Item"]"#).unwrap();
+    let link = Selector::parse("h2 a[href*='/content/']").unwrap();
+    let date = Selector::parse(r#"span[property~="dc:date"]"#).unwrap();
+    let mut out = Vec::new();
+    for r in doc.select(&row) {
+        let Some(a) = r.select(&link).next() else { continue };
+        let title = clean(&a.text().collect::<String>());
+        let Some(href) = a.value().attr("href") else { continue };
+        if title.is_empty() {
+            continue;
+        }
+        let date_raw = r
+            .select(&date)
+            .next()
+            .and_then(|e| e.value().attr("content"))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        out.push(RawNotice { title, url: absolutize(src.base, href), date_raw });
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sources::source_by_key;
+
+    #[test]
+    fn absolutize_variants() {
+        assert_eq!(absolutize("https://mof.gov.np", "/content/1/x/"), "https://mof.gov.np/content/1/x/");
+        assert_eq!(absolutize("https://mof.gov.np/", "https://x.np/a"), "https://x.np/a");
+    }
+
+    #[test]
+    fn shared_cms_parses() {
+        let html = r#"<div class="card__details">
+            <h3 class="card__title"><a href="/content/574/slug/">  लगानी बोर्ड सूचना  </a></h3>
+            <div class="post__meta"><div class="meta post__date"><p><i class="fas"></i> ५ साउन, २०८३</p></div></div>
+        </div>"#;
+        let n = parse(source_by_key("mof").unwrap(), html);
+        assert_eq!(n.len(), 1);
+        assert_eq!(n[0].title, "लगानी बोर्ड सूचना");
+        assert_eq!(n[0].url, "https://mof.gov.np/content/574/slug/");
+        assert_eq!(n[0].date_raw.as_deref(), Some("५ साउन, २०८३"));
+    }
+
+    #[test]
+    fn mofaga_parses() {
+        let html = r#"<table><tbody><tr>
+            <td>१.</td>
+            <td><a href="https://mofaga.gov.np/detail/4105"><i class="fa"></i> विपद् सम्बन्धमा</a></td>
+            <td><span>परिपत्र</span></td><td>शाखा</td>
+            <td class="text-center">२०८३-०४-०४</td>
+            <td align="center"><a href="x.pdf">pdf</a></td>
+        </tr></tbody></table>"#;
+        let n = parse(source_by_key("mofaga").unwrap(), html);
+        assert_eq!(n.len(), 1);
+        assert_eq!(n[0].url, "https://mofaga.gov.np/detail/4105");
+        assert_eq!(n[0].date_raw.as_deref(), Some("२०८३-०४-०४"));
+    }
+
+    #[test]
+    fn rajpatra_parses() {
+        let html = r#"<div class="list-content"><a href='http://rajpatra.dop.gov.np/welcome/book/?ref=26309'>सहकारी अध्यादेश, २०८३ </a></div>"#;
+        let n = parse(source_by_key("rajpatra_extra").unwrap(), html);
+        assert_eq!(n.len(), 1);
+        assert_eq!(n[0].url, "http://rajpatra.dop.gov.np/welcome/book/?ref=26309");
+        assert!(n[0].date_raw.is_none());
+    }
+
+    #[test]
+    fn gandaki_parses() {
+        let html = r#"<table><tbody><tr>
+            <td>१</td>
+            <td class="text-left">गण्डकी प्रदेश अपाङ्गता नियमावली, २०८३</td>
+            <td><span class="nepaliDate" englishDate="2026-06-11"></span></td>
+            <td><a class="view" href="https://rajpatra.gandaki.gov.np/rajpatra-view-pdf/gandaki-disability-2083">View</a></td>
+            <td><a class="download" href="https://rajpatra.gandaki.gov.np/images/x.pdf">Download</a></td>
+        </tr></tbody></table>"#;
+        let n = parse(source_by_key("gandaki_rajpatra_2").unwrap(), html);
+        assert_eq!(n.len(), 1);
+        assert_eq!(n[0].url, "https://rajpatra.gandaki.gov.np/rajpatra-view-pdf/gandaki-disability-2083");
+        assert_eq!(n[0].date_raw.as_deref(), Some("2026-06-11"));
+    }
+
+    #[test]
+    fn pokhara_parses() {
+        let html = r#"<div typeof="sioc:Item foaf:Document">
+            <h2><a href="/content/nyayik-samiti-suchana">न्यायिक समितिको सूचना।</a></h2>
+            <div class="meta submitted">Submitted on:
+              <span property="dc:date dc:created" content="2026-07-24T13:54:43+05:45">Fri, 07/24/2026 - 13:54</span>
+            </div>
+        </div>"#;
+        let n = parse(source_by_key("pokhara").unwrap(), html);
+        assert_eq!(n.len(), 1);
+        assert_eq!(n[0].url, "https://pokharamun.gov.np/content/nyayik-samiti-suchana");
+        assert_eq!(n[0].date_raw.as_deref(), Some("2026-07-24T13:54:43+05:45"));
+    }
+
+    #[test]
+    fn parliament_parses() {
+        let html = r#"<table><tbody><tr>
+            <td>1.</td>
+            <td><a target="_blank" href="https://hr.parliament.gov.np/np/notices/1784100861">सूचनापत्र २०८३-०३-३१</a></td>
+            <td><a href="https://hr.parliament.gov.np/np/notices/1784100861">पढ्नुहोस्</a></td>
+        </tr></tbody></table>"#;
+        let n = parse(source_by_key("parliament_notices").unwrap(), html);
+        assert_eq!(n.len(), 1);
+        assert_eq!(n[0].url, "https://hr.parliament.gov.np/np/notices/1784100861");
+        assert_eq!(n[0].title, "सूचनापत्र २०८३-०३-३१");
+    }
+}

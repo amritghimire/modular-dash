@@ -1,0 +1,19 @@
+market:
+  healthy_breadth_threshold: 55.0
+  bearish_breadth_threshold: 40.0
+  supportive_volume_quantity: 1000000
+stock:
+  overbought_rsi: 70.0
+  oversold_rsi: 30.0
+  # Valuation bands (tuned for NEPSE financials/dev-banks; edit per sector as lessons accrue)
+  cheap_pe: 15.0
+  expensive_pe: 30.0
+  cheap_pbv: 2.0
+  expensive_pbv: 4.0
+portfolio:
+  max_sector_pct: 35.0   # single-sector weight above this flags concentration risk
+trim:
+  min_profit_margin_pct: 5.0   # only suggest a profit exit if target margin clears this
+  cleanup_weight_pct: 1.0      # positions smaller than this % of book = prune clutter
+  cut_loss_pct: -15.0          # loss worse than this + below SMA50 = cut candidate
+

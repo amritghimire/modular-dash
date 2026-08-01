@@ -1,0 +1,32 @@
+command: prepare_stock
+required_inputs:
+  - market_snapshot
+  - stock_snapshot
+questions:
+  - id: market_favorable
+    prompt: Is the market favorable?
+    evaluator: market_favorable
+    affects:
+      - market_confidence
+      - capital_deployment
+  - id: stock_trend
+    prompt: Is there a valid technical setup?
+    evaluator: stock_trend
+    affects:
+      - opportunity_confidence
+  - id: volume_context
+    prompt: Is volume confirming the move?
+    evaluator: volume_context
+    affects:
+      - opportunity_confidence
+  - id: thesis_risk
+    prompt: What can invalidate the thesis?
+    evaluator: thesis_risk
+    affects:
+      - risk_level
+      - capital_deployment
+  - id: why_now
+    prompt: Why should this stock be considered now?
+    evaluator: why_now
+    affects:
+      - opportunity_confidence

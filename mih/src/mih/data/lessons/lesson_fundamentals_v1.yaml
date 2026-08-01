@@ -1,0 +1,18 @@
+# Lesson: once real fundamentals (EPS/PE/PBV/dividend from Merolagani) are
+# available, teach prepare_stock to judge valuation and earnings quality.
+# Added append-only — prepare_stock's code and CLI are unchanged.
+lesson_id: lesson_fundamentals_v1
+applies_to:
+  - prepare_stock
+adds_questions:
+  - id: fundamental_valuation
+    prompt: Is the valuation attractive?
+    evaluator: fundamental_valuation
+    affects:
+      - opportunity_confidence
+      - risk_level
+  - id: fundamental_income
+    prompt: Is the company fundamentally sound (earnings, dividend)?
+    evaluator: fundamental_income
+    affects:
+      - opportunity_confidence

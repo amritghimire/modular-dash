@@ -1,0 +1,1417 @@
+//! NEPSE market intelligence plugin for ModularDash.
+//!
+//! Surfaces MIH's daily market read (breadth, four-dimensional confidence, and
+//! the hidden-question harness findings) as a dashboard widget. Rather than
+//! reimplementing MIH's analysis in Rust, it invokes the embedded standalone
+//! `mih` binary (`mih prepare eod --json`) and renders the parsed report.
+//!
+//! Following the news-plugin pattern, a background task periodically fetches the
+//! report and persists it to `historical_data` (source `MIH`); `render_widget`
+//! reads the latest stored report so the widget stays responsive and degrades
+//! gracefully when the upstream is unavailable.
+
+use std::cmp::Ordering;
+use std::time::Duration;
+
+use anyhow::Result;
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use sqlx::PgPool;
+use tracing::{info, warn};
+
+use modular_dash_plugins::*;
+
+mod mih_client;
+mod models;
+
+use models::{CoreQuestion, HoldingRow, IntelligenceReport};
+
+const SOURCE: &str = "MIH";
+const DATA_TYPE: &str = "eod";
+const EOW_DATA_TYPE: &str = "eow";
+const DEFAULT_INTERVAL_SECS: u64 = 3600; // NEPSE is EOD-oriented; hourly is plenty.
+
+pub struct NepsePlugin {
+    context: Option<PluginContext>,
+    provider_mode: String,
+    update_interval: u64,
+    watchlist: Vec<String>,
+}
+
+fn provider_mode() -> String {
+    std::env::var("MIH_PROVIDER_MODE").unwrap_or_else(|_| "live".to_string())
+}
+
+fn update_interval() -> u64 {
+    std::env::var("NEPSE_UPDATE_INTERVAL")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(DEFAULT_INTERVAL_SECS)
+}
+
+/// Comma-separated tickers from NEPSE_WATCHLIST (e.g. "NABIL,SHIVM,CHDC").
+fn watchlist() -> Vec<String> {
+    std::env::var("NEPSE_WATCHLIST")
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_ascii_uppercase())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// JSONB row key for a watchlist stock report (`stock:NABIL`).
+fn stock_data_type(ticker: &str) -> String {
+    format!("stock:{ticker}")
+}
+
+/// Effective watchlist: the `nepse_watchlist` user preference (editable from the
+/// Settings page) if set, otherwise the env seed. An explicitly-saved empty list
+/// is honored (the user cleared it).
+async fn db_watchlist(pool: &PgPool, env_default: &[String]) -> Vec<String> {
+    use sqlx::Row;
+    if let Ok(Some(row)) = sqlx::query(
+        "SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2",
+    )
+    .bind(1i32)
+    .bind("nepse_watchlist")
+    .fetch_optional(pool)
+    .await
+    {
+        let value: serde_json::Value = row.get("value");
+        if let Some(arr) = value.as_array() {
+            return arr
+                .iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect();
+        }
+    }
+    env_default.to_vec()
+}
+
+impl NepsePlugin {
+    pub fn new() -> Self {
+        Self {
+            context: None,
+            provider_mode: provider_mode(),
+            update_interval: update_interval(),
+            watchlist: watchlist(),
+        }
+    }
+
+    /// Render the configured watchlist as a section of compact per-stock rows,
+    /// each from that ticker's latest stored `mih prepare stock` report.
+    async fn render_watchlist(&self, pool: &PgPool) -> String {
+        let watchlist = db_watchlist(pool, &self.watchlist).await;
+        if watchlist.is_empty() {
+            return String::new();
+        }
+        let mut rows = String::new();
+        for ticker in &watchlist {
+            match latest_report(pool, &stock_data_type(ticker)).await {
+                Ok(Some((report, _ts))) => rows.push_str(&render_stock_row(ticker, &report)),
+                _ => rows.push_str(&format!(
+                    r#"<div class="np-stock"><span class="np-ticker">{}</span><span class="np-stk-pending">pending…</span></div>"#,
+                    html_escape(ticker)
+                )),
+            }
+        }
+        format!(
+            r#"<div class="np-sec np-watch"><h4>Watchlist</h4>{rows}</div>
+<style>
+.nepse-widget .np-watch {{ margin-top:12px; }}
+.np-stock {{ padding:7px 0; border-bottom:1px solid #f0f0f0; }}
+.np-stk-head {{ display:flex; gap:8px; align-items:center; }}
+.np-ticker {{ font-weight:700; font-size:14px; color:#111827; }}
+.np-chip {{ color:#fff; font-size:11px; font-weight:600; padding:1px 7px; border-radius:10px; }}
+.np-stk-exec {{ margin-top:3px; line-height:1.35; }}
+.np-stk-why {{ color:#6b7280; font-size:12px; margin-top:2px; }}
+.np-stk-pending {{ color:#9ca3af; font-style:italic; margin-left:8px; }}
+</style>"#
+        )
+    }
+}
+
+impl Default for NepsePlugin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Fetch a fresh EOD report (and each watchlist stock) and persist; publish a
+/// DataFetchError on failure but keep going so one bad ticker can't sink the rest.
+async fn fetch_and_store(pool: &PgPool, mode: &str, watchlist: &[String], bus: &EventBus) {
+    match mih_client::run_mih(&["prepare", "eod", "--json"], mode).await {
+        Ok(report) => match store_report(pool, DATA_TYPE, &report).await {
+            Ok(()) => info!(
+                "nepse: stored EOD report (market={}, deploy={})",
+                report.confidence.market_confidence, report.confidence.capital_deployment
+            ),
+            Err(e) => warn!("nepse: failed to persist EOD report: {e}"),
+        },
+        Err(e) => {
+            warn!("nepse: mih eod fetch failed: {e}; keeping last stored report");
+            publish_fetch_error(bus, "eod", &e).await;
+        }
+    }
+
+    // Weekly view (EOW) — same 9 questions, stored under its own data_type.
+    match mih_client::run_mih(&["prepare", "eow", "--json"], mode).await {
+        Ok(report) => {
+            if let Err(e) = store_report(pool, EOW_DATA_TYPE, &report).await {
+                warn!("nepse: failed to persist EOW report: {e}");
+            }
+        }
+        Err(e) => {
+            warn!("nepse: mih eow fetch failed: {e}");
+            publish_fetch_error(bus, "eow", &e).await;
+        }
+    }
+
+    for ticker in watchlist {
+        match mih_client::run_mih(&["prepare", "stock", ticker, "--json"], mode).await {
+            Ok(report) => {
+                if let Err(e) = store_report(pool, &stock_data_type(ticker), &report).await {
+                    warn!("nepse: failed to persist stock {ticker}: {e}");
+                }
+            }
+            Err(e) => {
+                warn!("nepse: mih stock {ticker} fetch failed: {e}");
+                publish_fetch_error(bus, &format!("stock:{ticker}"), &e).await;
+            }
+        }
+    }
+}
+
+async fn publish_fetch_error(bus: &EventBus, source_detail: &str, err: &anyhow::Error) {
+    let _ = bus
+        .publish(DashboardEvent::DataFetchError {
+            plugin: "nepse".to_string(),
+            source: format!("mih:{source_detail}"),
+            error: err.to_string(),
+            timestamp: Utc::now(),
+        })
+        .await;
+}
+
+async fn store_report(pool: &PgPool, data_type: &str, report: &IntelligenceReport) -> Result<()> {
+    let value = serde_json::to_value(report)?;
+    sqlx::query(
+        "INSERT INTO historical_data (source, data_type, timestamp, value) VALUES ($1, $2, NOW(), $3)",
+    )
+    .bind(SOURCE)
+    .bind(data_type)
+    .bind(value)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The most recent `limit` stored reports of a data_type, newest first.
+async fn latest_reports(
+    pool: &PgPool,
+    data_type: &str,
+    limit: i64,
+) -> Result<Vec<(IntelligenceReport, DateTime<Utc>)>> {
+    use sqlx::Row;
+    let rows = sqlx::query(
+        "SELECT value, timestamp FROM historical_data
+         WHERE source = $1 AND data_type = $2
+         ORDER BY timestamp DESC LIMIT $3",
+    )
+    .bind(SOURCE)
+    .bind(data_type)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    let mut out = Vec::new();
+    for r in rows {
+        let value: serde_json::Value = r.get("value");
+        let ts: DateTime<Utc> = r.get("timestamp");
+        if let Ok(report) = serde_json::from_value::<IntelligenceReport>(value) {
+            out.push((report, ts));
+        }
+    }
+    Ok(out)
+}
+
+/// Portfolio (value, cost, pl, pl_pct) stored by the core `compute_portfolio_summary`.
+/// Portfolio summary (value, cost, pl, pl_pct, daily_gain, daily_pct) stored by the
+/// core `compute_portfolio_summary`. Daily fields default to 0 for older snapshots.
+async fn portfolio_summary(pool: &PgPool) -> Option<(f64, f64, f64, f64, f64, f64)> {
+    use sqlx::Row;
+    let row = sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2")
+        .bind(1i32)
+        .bind("nepse_portfolio_summary")
+        .fetch_optional(pool)
+        .await
+        .ok()??;
+    let v: serde_json::Value = row.get("value");
+    Some((
+        v.get("value")?.as_f64()?,
+        v.get("cost")?.as_f64()?,
+        v.get("pl")?.as_f64()?,
+        v.get("pl_pct")?.as_f64()?,
+        v.get("daily_gain").and_then(|x| x.as_f64()).unwrap_or(0.0),
+        v.get("daily_pct").and_then(|x| x.as_f64()).unwrap_or(0.0),
+    ))
+}
+
+/// Investable-cash balance stored by the core (`nepse_cash`), shown in the banner.
+async fn cash_balance(pool: &PgPool) -> Option<f64> {
+    use sqlx::Row;
+    let row = sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2")
+        .bind(1i32)
+        .bind("nepse_cash")
+        .fetch_optional(pool)
+        .await
+        .ok()??;
+    let v: serde_json::Value = row.get("value");
+    v.as_f64().filter(|c| *c > 0.0)
+}
+
+async fn latest_report(
+    pool: &PgPool,
+    data_type: &str,
+) -> Result<Option<(IntelligenceReport, DateTime<Utc>)>> {
+    use sqlx::Row;
+    let row = sqlx::query(
+        "SELECT value, timestamp FROM historical_data
+         WHERE source = $1 AND data_type = $2
+         ORDER BY timestamp DESC LIMIT 1",
+    )
+    .bind(SOURCE)
+    .bind(data_type)
+    .fetch_optional(pool)
+    .await?;
+
+    match row {
+        Some(r) => {
+            let value: serde_json::Value = r.get("value");
+            let ts: DateTime<Utc> = r.get("timestamp");
+            let report: IntelligenceReport = serde_json::from_value(value)?;
+            Ok(Some((report, ts)))
+        }
+        None => Ok(None),
+    }
+}
+
+#[async_trait]
+impl DashboardPlugin for NepsePlugin {
+    fn name(&self) -> &'static str {
+        "nepse"
+    }
+
+    fn version(&self) -> &'static str {
+        "0.1.0"
+    }
+
+    async fn initialize(&mut self, context: PluginContext) -> Result<(), PluginError> {
+        info!(
+            "Initializing NEPSE plugin (provider_mode={}, interval={}s, watchlist={:?})",
+            self.provider_mode, self.update_interval, self.watchlist
+        );
+        self.context = Some(context.clone());
+
+        let pool = context.database_pool.clone();
+        let bus = context.event_bus.clone();
+        let mode = self.provider_mode.clone();
+        let interval = self.update_interval;
+        let env_default = self.watchlist.clone();
+
+        tokio::spawn(async move {
+            // Re-read the (editable) watchlist each cycle so Settings edits take
+            // effect on the next fetch without a restart.
+            let wl = db_watchlist(&pool, &env_default).await;
+            fetch_and_store(&pool, &mode, &wl, &bus).await;
+            let mut ticker = tokio::time::interval(Duration::from_secs(interval));
+            ticker.tick().await; // the first tick fires immediately; skip it
+            loop {
+                ticker.tick().await;
+                let wl = db_watchlist(&pool, &env_default).await;
+                fetch_and_store(&pool, &mode, &wl, &bus).await;
+            }
+        });
+
+        Ok(())
+    }
+
+    async fn handle_event(
+        &mut self,
+        _event: DashboardEvent,
+    ) -> Result<Vec<DashboardEvent>, PluginError> {
+        Ok(Vec::new())
+    }
+
+    async fn render_widget(&self, _user_id: u32) -> Result<WidgetHtml, PluginError> {
+        let content = match &self.context {
+            Some(ctx) => {
+                let pool = &ctx.database_pool;
+                let pf = portfolio_summary(pool).await;
+                let cash = cash_balance(pool).await;
+                let pulse = match latest_reports(pool, DATA_TYPE, 60).await {
+                    Ok(reports) if !reports.is_empty() => {
+                        let (cur, ts) = &reports[0];
+                        let cur_day = session_day(cur);
+                        // Only a report from a *different* session counts as "previous".
+                        let prev = reports
+                            .iter()
+                            .skip(1)
+                            .map(|(r, _)| r)
+                            .find(|r| session_day(r) != cur_day);
+                        render_pulse(cur, *ts, prev, pf, cash)
+                    }
+                    Ok(_) => {
+                        r#"<div class="loading">Fetching NEPSE market intelligence…</div>"#.to_string()
+                    }
+                    Err(e) => {
+                        warn!("nepse: widget render failed: {e}");
+                        r#"<div class="loading">NEPSE data temporarily unavailable.</div>"#.to_string()
+                    }
+                };
+                format!("{pulse}{}", self.render_watchlist(pool).await)
+            }
+            None => r#"<div class="loading">Loading…</div>"#.to_string(),
+        };
+        Ok(WidgetHtml {
+            content,
+            css_classes: vec!["nepse-widget".to_string()],
+            refresh_interval: Some(self.update_interval),
+        })
+    }
+
+    async fn refresh(&mut self) -> Result<(), PluginError> {
+        info!("nepse: manual refresh requested");
+        if let Some(ctx) = &self.context {
+            let wl = db_watchlist(&ctx.database_pool, &self.watchlist).await;
+            fetch_and_store(&ctx.database_pool, &self.provider_mode, &wl, &ctx.event_bus).await;
+        }
+        Ok(())
+    }
+
+    fn get_routes(&self) -> Vec<PluginRoute> {
+        Vec::new()
+    }
+
+    async fn shutdown(&mut self) -> Result<(), PluginError> {
+        info!("Shutting down NEPSE plugin");
+        Ok(())
+    }
+}
+
+// ── widget rendering ──────────────────────────────────────────────────────────
+
+/// A key finding is the headline index if its label (before ": ") ends in "Index"
+/// — e.g. "NEPSE Index: 2,650.42 (+0.85%, +22.31)".
+fn is_index_line(f: &str) -> bool {
+    f.splitn(2, ": ")
+        .next()
+        .map(|k| k.trim_end().ends_with("Index"))
+        .unwrap_or(false)
+}
+
+/// Render the full 9-question flow, each question its own collapsible block
+/// (summary = question, body = synthesized answer + supporting facts). The first
+/// question opens by default so the widget shows something at a glance.
+fn render_core_questions(cqs: &[CoreQuestion]) -> String {
+    let mut out = String::new();
+    for (i, cq) in cqs.iter().enumerate() {
+        let supporting = if cq.supporting.is_empty() {
+            String::new()
+        } else {
+            let items: String = cq
+                .supporting
+                .iter()
+                .map(|s| format!("<li>{}</li>", html_escape(s)))
+                .collect();
+            format!(r#"<ul class="np-cq-sup">{items}</ul>"#)
+        };
+        let open = if i == 0 { " open" } else { "" };
+        out.push_str(&format!(
+            r#"<details class="np-cq"{open}><summary class="np-cq-q">{n}. {q}</summary><div class="np-cq-body"><div class="np-cq-a">{a}</div>{supporting}</div></details>"#,
+            open = open,
+            n = i + 1,
+            q = html_escape(&cq.question),
+            a = html_escape(&cq.answer),
+            supporting = supporting,
+        ));
+    }
+    out
+}
+
+fn conf_rank(s: &str) -> i32 {
+    match s.to_ascii_lowercase().as_str() {
+        "high" => 2,
+        "medium" => 1,
+        "low" => 0,
+        _ => -1,
+    }
+}
+
+/// Headline index numeric value parsed out of the "NEPSE Index: 2,650.42 (…)" finding.
+fn parse_index_value(r: &IntelligenceReport) -> Option<f64> {
+    let line = r.key_findings.iter().find(|f| is_index_line(f))?;
+    let after = line.split(": ").nth(1)?;
+    let num = after.split(" (").next()?;
+    num.replace(',', "").trim().parse::<f64>().ok()
+}
+
+fn parse_breadth(r: &IntelligenceReport) -> Option<String> {
+    let line = r
+        .key_findings
+        .iter()
+        .find(|f| f.starts_with("Breadth state:"))?;
+    Some(
+        line.trim_start_matches("Breadth state:")
+            .trim()
+            .trim_end_matches('.')
+            .to_string(),
+    )
+}
+
+fn parse_leading(r: &IntelligenceReport) -> Option<String> {
+    let line = r
+        .key_findings
+        .iter()
+        .find(|f| f.starts_with("Leading sectors:"))?;
+    Some(
+        line.trim_start_matches("Leading sectors:")
+            .trim()
+            .trim_end_matches('.')
+            .to_string(),
+    )
+}
+
+/// Day-over-day "what changed": diffs the current report against the previous
+/// stored one. Lives in the plugin because only it retains session history.
+fn compute_what_changed(cur: &IntelligenceReport, prev: &IntelligenceReport) -> CoreQuestion {
+    // Always show the compared rows (previous → today) as evidence, even when a
+    // dimension is unchanged — never conclude "no change" without showing why.
+    let mut rows = Vec::new();
+    if let (Some(c), Some(p)) = (parse_index_value(cur), parse_index_value(prev)) {
+        rows.push(format!("NEPSE index: {p:.2} → {c:.2} ({:+.2}).", c - p));
+    }
+    if let (Some(c), Some(p)) = (parse_breadth(cur), parse_breadth(prev)) {
+        rows.push(format!("Breadth: {p} → {c}."));
+    }
+    rows.push(format!(
+        "Market evidence: {} → {}.",
+        evidence_label(&prev.confidence.market_confidence),
+        evidence_label(&cur.confidence.market_confidence)
+    ));
+    rows.push(format!(
+        "Stance: {} → {}.",
+        stance_label(&prev.confidence.capital_deployment),
+        stance_label(&cur.confidence.capital_deployment)
+    ));
+    if let (Some(c), Some(p)) = (parse_leading(cur), parse_leading(prev)) {
+        rows.push(format!("Leaders: {p} → {c}."));
+    }
+
+    let dir = match conf_rank(&cur.confidence.market_confidence)
+        .cmp(&conf_rank(&prev.confidence.market_confidence))
+    {
+        Ordering::Greater => "improved",
+        Ordering::Less => "deteriorated",
+        Ordering::Equal => "remained similar",
+    };
+
+    CoreQuestion {
+        id: "what_changed".to_string(),
+        question: "What changed?".to_string(),
+        answer: format!("Market health {dir} versus the previous session."),
+        supporting: rows,
+    }
+}
+
+fn group_plain(n: f64) -> String {
+    group(n.abs()).trim_start_matches('+').to_string()
+}
+
+fn render_pulse(
+    r: &IntelligenceReport,
+    ts: DateTime<Utc>,
+    prev: Option<&IntelligenceReport>,
+    pf: Option<(f64, f64, f64, f64, f64, f64)>,
+    cash: Option<f64>,
+) -> String {
+    let c = &r.confidence;
+
+    // Portfolio summary banner (value / invested / P&L / daily / cash) when present.
+    let cash_suffix = cash
+        .map(|c| format!(r#" · cash <b>NPR {}</b>"#, group_plain(c)))
+        .unwrap_or_default();
+    let pf_banner = match pf {
+        Some((value, cost, pl, pl_pct, daily, daily_pct)) => {
+            let color = if pl >= 0.0 { "#16a34a" } else { "#dc2626" };
+            let dcolor = if daily >= 0.0 { "#16a34a" } else { "#dc2626" };
+            let daily_html = format!(
+                r#" · today <span style="color:{dcolor}">{ds} ({dp:+.2}%)</span>"#,
+                dcolor = dcolor,
+                ds = group(daily),
+                dp = daily_pct,
+            );
+            format!(
+                r#"<div class="np-pf">Portfolio <b>NPR {v}</b> · invested NPR {c} · P/L <span style="color:{color}">{pls} ({pp:+.1}%)</span>{daily_html}{cash_suffix}</div>"#,
+                v = group_plain(value),
+                c = group_plain(cost),
+                color = color,
+                pls = group(pl),
+                pp = pl_pct,
+                daily_html = daily_html,
+                cash_suffix = cash_suffix,
+            )
+        }
+        None if cash.is_some() => {
+            format!(r#"<div class="np-pf">Investable cash <b>NPR {}</b></div>"#, group_plain(cash.unwrap()))
+        }
+        None => String::new(),
+    };
+
+    // Fill Q7 "what changed" from the previous stored session (MIH ships a
+    // placeholder because a single snapshot can't compute it).
+    let mut core: Vec<CoreQuestion> = r.core_questions.clone();
+    if let Some(prev) = prev {
+        let wc = compute_what_changed(r, prev);
+        match core.iter_mut().find(|q| q.id == "what_changed") {
+            Some(slot) => *slot = wc,
+            None => core.push(wc),
+        }
+    }
+
+    // Pull the headline index out of key_findings into its own banner.
+    let mut index_line: Option<&str> = None;
+    let mut findings: Vec<String> = Vec::new();
+    for f in &r.key_findings {
+        if index_line.is_none() && is_index_line(f) {
+            index_line = Some(f);
+        } else {
+            findings.push(f.clone());
+        }
+    }
+    let index_banner = index_line
+        .map(|line| {
+            let color = if line.contains("(-") {
+                "#dc2626"
+            } else if line.contains("(+") {
+                "#16a34a"
+            } else {
+                "#6b7280"
+            };
+            format!(
+                r#"<div class="np-index" style="border-left:5px solid {color}">{}</div>"#,
+                html_escape(line)
+            )
+        })
+        .unwrap_or_default();
+
+    let badges = format!(
+        r#"<div class="np-badges">{}{}{}{}</div>"#,
+        badge("Market evidence", evidence_label(&c.market_confidence), conf_color(&c.market_confidence)),
+        badge("Stance", stance_label(&c.capital_deployment), stance_color(stance_label(&c.capital_deployment))),
+        badge("Opportunity", opportunity_label(&c.opportunity_confidence), conf_color(&c.opportunity_confidence)),
+        badge("Investment risk", "Not assessed", "#6b7280"),
+    );
+
+    let warn = warnings_html(&r.data_warnings);
+
+    let qa = render_harness(r);
+
+    // Primary flow = the compressed core questions. Fall back to the old
+    // exec/findings layout only if MIH emitted no core questions.
+    let body = if !core.is_empty() {
+        format!(
+            r#"<div class="np-cqflow">{}</div>"#,
+            render_core_questions(&core)
+        )
+    } else {
+        format!(
+            r#"<div class="np-exec">{exec}</div><div class="np-sec"><h4>Key findings</h4>{findings}</div>{risks}{monitor}"#,
+            exec = html_escape(&r.executive_summary),
+            findings = bullets(&findings),
+            risks = section("Risks", &r.risks),
+            monitor = section("Watch next", &r.things_to_monitor),
+        )
+    };
+
+    format!(
+        r#"<div class="np-wrap">
+    {index_banner}
+    {pf_banner}
+    {badges}
+    {warn}
+    {body}
+    <details class="np-details"><summary>Supporting questions ({nq})</summary><div class="np-qalist">{qa}</div></details>
+    <div class="np-foot"><a class="np-more" href="/nepse">Full analysis →</a> · MIH · {command} · {ts}</div>
+</div>
+<style>
+.nepse-widget .np-wrap {{ font-size:13px; color:#1f2937; }}
+.np-index {{ font-size:17px; font-weight:700; color:#111827; background:#f9fafb; padding:8px 12px; border-radius:6px; margin-bottom:10px; }}
+.np-pf {{ font-size:14px; color:#374151; background:#f9fafb; padding:8px 12px; border-radius:6px; margin-bottom:10px; }}
+.np-badges {{ display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px; }}
+.np-badge {{ flex:1 1 auto; min-width:110px; border-radius:8px; padding:8px 10px; color:#fff; }}
+.np-badge .np-blabel {{ font-size:10px; text-transform:uppercase; letter-spacing:.04em; opacity:.9; }}
+.np-badge .np-bval {{ font-size:15px; font-weight:700; }}
+.np-cqflow {{ margin-top:4px; }}
+.np-cq {{ border-bottom:1px solid #eef0f3; }}
+.np-cq > summary.np-cq-q {{ cursor:pointer; font-weight:700; color:#111827; padding:9px 0; list-style:none; }}
+.np-cq > summary.np-cq-q::-webkit-details-marker {{ display:none; }}
+.np-cq > summary.np-cq-q::before {{ content:"\25B8  "; color:#7c3aed; }}
+.np-cq[open] > summary.np-cq-q::before {{ content:"\25BE  "; }}
+.np-cq-body {{ padding:0 0 10px 16px; }}
+.np-cq-a {{ line-height:1.4; }}
+.np-cq-sup {{ margin:6px 0 0; padding-left:18px; color:#6b7280; font-size:12px; }}
+.np-cq-sup li {{ margin:2px 0; }}
+.np-exec {{ margin:6px 0 10px; line-height:1.4; }}
+.np-sec {{ margin-top:10px; }}
+.np-sec h4 {{ margin:0 0 4px; font-size:12px; text-transform:uppercase; letter-spacing:.03em; color:#6b7280; }}
+.np-sec ul {{ margin:0; padding-left:18px; }}
+.np-sec li {{ margin:2px 0; line-height:1.35; }}
+.np-details {{ margin-top:10px; }}
+.np-details summary {{ cursor:pointer; font-weight:600; color:#7c3aed; }}
+.np-qalist {{ margin-top:6px; }}
+.np-qa {{ display:flex; gap:8px; padding:5px 0; border-bottom:1px solid #f0f0f0; }}
+.np-dot {{ flex:0 0 auto; width:9px; height:9px; border-radius:50%; margin-top:5px; }}
+.np-good {{ background:#16a34a; }} .np-info {{ background:#9ca3af; }} .np-warnc {{ background:#dc2626; }}
+.np-qtext {{ line-height:1.35; }}
+.np-rat {{ display:block; color:#6b7280; font-size:12px; }}
+.np-warn {{ background:#fef3c7; color:#92400e; padding:6px 8px; border-radius:6px; margin-bottom:8px; font-size:12px; }}
+.np-foot {{ margin-top:10px; font-size:11px; color:#9ca3af; }}
+</style>"#,
+        index_banner = index_banner,
+        pf_banner = pf_banner,
+        badges = badges,
+        warn = warn,
+        body = body,
+        nq = r.question_results.len(),
+        qa = qa,
+        command = html_escape(&r.command),
+        ts = ts.format("%b %d %Y, %H:%M UTC"),
+    )
+}
+
+/// The raw harness question_results as severity-dotted rows (supporting questions).
+fn render_harness(r: &IntelligenceReport) -> String {
+    r.question_results
+        .iter()
+        .map(|q| {
+            format!(
+                r#"<div class="np-qa"><span class="np-dot np-{sev}"></span><span class="np-qtext"><b>{prompt}</b> → {answer}<span class="np-rat">{rationale}</span></span></div>"#,
+                sev = sev_class(&q.severity),
+                prompt = html_escape(&q.prompt),
+                answer = html_escape(&q.answer),
+                rationale = html_escape(&q.rationale),
+            )
+        })
+        .collect()
+}
+
+/// Header (index banner + confidence badges + warnings) shared by pulse and details.
+fn render_header(r: &IntelligenceReport) -> String {
+    let c = &r.confidence;
+    let index_banner = r
+        .key_findings
+        .iter()
+        .find(|f| is_index_line(f))
+        .map(|line| {
+            let color = if line.contains("(-") {
+                "#dc2626"
+            } else if line.contains("(+") {
+                "#16a34a"
+            } else {
+                "#6b7280"
+            };
+            format!(
+                r#"<div class="np-index" style="border-left:5px solid {color}">{}</div>"#,
+                html_escape(line)
+            )
+        })
+        .unwrap_or_default();
+    let badges = format!(
+        r#"<div class="np-badges">{}{}{}{}</div>"#,
+        badge("Market evidence", evidence_label(&c.market_confidence), conf_color(&c.market_confidence)),
+        badge("Stance", stance_label(&c.capital_deployment), stance_color(stance_label(&c.capital_deployment))),
+        badge("Opportunity", opportunity_label(&c.opportunity_confidence), conf_color(&c.opportunity_confidence)),
+        badge("Investment risk", "Not assessed", "#6b7280"),
+    );
+    let warn = warnings_html(&r.data_warnings);
+    format!("{index_banner}{badges}{warn}")
+}
+
+/// Render data-quality warnings, separating benign "market closed" after-hours
+/// notes (shown calmly, blue) from genuinely degraded ones (amber, ⚠). An empty
+/// live feed while the market is closed is expected, not a data problem.
+fn warnings_html(warnings: &[String]) -> String {
+    if warnings.is_empty() {
+        return String::new();
+    }
+    // Informational caveats (market closed, weekly-proxy note, "not yet available")
+    // are expected — show them calmly, not as an alarming "Degraded data" banner.
+    let is_benign = |w: &str| {
+        let w = w.to_lowercase();
+        w.contains("market closed") || w.contains("proxy") || w.contains("not yet available")
+    };
+    let (benign, real): (Vec<&String>, Vec<&String>) =
+        warnings.iter().partition(|w| is_benign(w));
+    let mut out = String::new();
+    if !real.is_empty() {
+        let joined = real.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("; ");
+        out.push_str(&format!(
+            r#"<div class="np-warn">⚠ Degraded data: {}</div>"#,
+            html_escape(&joined)
+        ));
+    }
+    if !benign.is_empty() {
+        let joined = benign.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("; ");
+        out.push_str(&format!(
+            r#"<div class="np-warn" style="background:#eff6ff;color:#1e40af">ℹ️ {}</div>"#,
+            html_escape(&joined)
+        ));
+    }
+    out
+}
+
+/// Full report for the details page: the 9 core answers + a Next-Session block,
+/// with all supporting evidence + the harness behind a "Details & evidence" toggle
+/// (the report reads cleanly instead of repeating the same facts across sections).
+pub fn render_full_report(r: &IntelligenceReport, prev: Option<&IntelligenceReport>) -> String {
+    let mut core: Vec<CoreQuestion> = r.core_questions.clone();
+    if let Some(prev) = prev {
+        let wc = compute_what_changed(r, prev);
+        match core.iter_mut().find(|q| q.id == "what_changed") {
+            Some(slot) => *slot = wc,
+            None => core.push(wc),
+        }
+    }
+
+    // Main flow: the 9 answers only.
+    let core_html: String = core
+        .iter()
+        .enumerate()
+        .map(|(i, cq)| {
+            format!(
+                r#"<div class="np-fcq"><div class="np-cq-q">{n}. {q}</div><div class="np-cq-a">{a}</div></div>"#,
+                n = i + 1,
+                q = html_escape(&cq.question),
+                a = html_escape(&cq.answer),
+            )
+        })
+        .collect();
+
+    // Next-session block (market EOD/EOW reports).
+    let next_html = if r.command == "prepare_eod" || r.command == "prepare_eow" {
+        let invalidation = core
+            .iter()
+            .find(|c| c.id == "watch_next")
+            .and_then(|c| c.supporting.iter().find(|s| s.starts_with("Invalidate if")))
+            .map(|s| s.trim_start_matches("Invalidate if:").trim().to_string())
+            .unwrap_or_else(|| "breadth rolls over, or leaders give back gains.".to_string());
+        format!(
+            r#"<div class="np-sec np-next"><h4>Next session</h4>
+<div class="np-next-sub">Watch</div>{watch}
+<div class="np-next-sub">Research</div>{research}
+<div class="np-next-sub">Invalidation</div><ul><li>{inval}</li></ul></div>"#,
+            watch = bullets(&r.things_to_monitor),
+            research = bullets(&r.stocks_requiring_further_analysis),
+            inval = html_escape(&invalidation),
+        )
+    } else {
+        String::new()
+    };
+
+    // Behind the toggle: per-question supporting + the harness.
+    let evidence: String = core
+        .iter()
+        .enumerate()
+        .filter(|(_, cq)| !cq.supporting.is_empty())
+        .map(|(i, cq)| {
+            let items: String = cq
+                .supporting
+                .iter()
+                .map(|s| format!("<li>{}</li>", html_escape(s)))
+                .collect();
+            format!(
+                r#"<div class="np-ev"><b>{n}. {q}</b><ul>{items}</ul></div>"#,
+                n = i + 1,
+                q = html_escape(&cq.question),
+                items = items,
+            )
+        })
+        .collect();
+
+    // EOD/EOW carry everything in the core questions; other reports (trim,
+    // rebalance, portfolio, stock, sector, thesis) carry their content in the
+    // report sections — render those so the actionable detail (which names, amounts)
+    // is visible rather than dropped.
+    let content = if core.is_empty() {
+        let mut s = String::new();
+        if !r.executive_summary.is_empty() {
+            s.push_str(&format!(r#"<div class="np-exec">{}</div>"#, html_escape(&r.executive_summary)));
+        }
+        s.push_str(&section("Key findings", &r.key_findings));
+        s.push_str(&section("Opportunities", &r.opportunities));
+        s.push_str(&section("Risks", &r.risks));
+        s.push_str(&section("Stocks to research", &r.stocks_requiring_further_analysis));
+        s.push_str(&section("Recommended next actions", &r.recommended_next_actions));
+        s
+    } else {
+        format!(r#"<div class="np-sec">{core_html}</div>{next_html}"#)
+    };
+
+    format!(
+        r#"<div class="np-wrap">
+{header}
+{content}
+{holdings_table}
+<details class="np-details"><summary>Details &amp; evidence</summary>{evidence}<h4>Supporting questions ({nq})</h4><div class="np-qalist">{qa}</div></details>
+<div class="np-foot">MIH · {command}{subject}</div>
+</div>"#,
+        header = render_header(r),
+        content = content,
+        holdings_table = render_holdings_table(&r.holdings),
+        evidence = evidence,
+        nq = r.question_results.len(),
+        qa = render_harness(r),
+        command = html_escape(&r.command),
+        subject = r
+            .subject
+            .as_ref()
+            .map(|s| format!(" · {}", html_escape(s)))
+            .unwrap_or_default(),
+    )
+}
+
+/// Session day (YYYY-MM-DD) from a report's generated_at, for distinguishing a
+/// genuine prior *session* from a re-fetch of the same one.
+fn session_day(r: &IntelligenceReport) -> &str {
+    r.generated_at.get(..10).unwrap_or(&r.generated_at)
+}
+
+fn fmt_opt(v: Option<f64>) -> String {
+    v.map(|x| format!("{x:.2}")).unwrap_or_else(|| "—".to_string())
+}
+
+/// Signed integer with thousands separators (Rust's format! has no grouping).
+fn group(n: f64) -> String {
+    let neg = n < 0.0;
+    let mut i = n.abs().round() as i64;
+    let mut digits = String::new();
+    if i == 0 {
+        digits.push('0');
+    }
+    let mut cnt = 0;
+    while i > 0 {
+        if cnt > 0 && cnt % 3 == 0 {
+            digits.push(',');
+        }
+        digits.push(char::from(b'0' + (i % 10) as u8));
+        i /= 10;
+        cnt += 1;
+    }
+    let mut out: String = digits.chars().rev().collect();
+    out.insert(0, if neg { '-' } else { '+' });
+    out
+}
+
+/// Per-holding table with signals (weight, P/L, today, structural action).
+fn render_holdings_table(holdings: &[HoldingRow]) -> String {
+    if holdings.is_empty() {
+        return String::new();
+    }
+    let mut rows = String::new();
+    for h in holdings {
+        let plc = if h.pl_pct > 0.0 {
+            "#16a34a"
+        } else if h.pl_pct < 0.0 {
+            "#dc2626"
+        } else {
+            "#6b7280"
+        };
+        let today = match h.percentage_change {
+            Some(c) => {
+                let col = if c > 0.0 { "#16a34a" } else if c < 0.0 { "#dc2626" } else { "#6b7280" };
+                format!(r#"<span style="color:{col}">{c:+.2}%</span>"#)
+            }
+            None => "—".to_string(),
+        };
+        let signal = if !h.action.is_empty() {
+            html_escape(&h.action)
+        } else if h.price.is_none() {
+            "no live price".to_string()
+        } else if h.pl_pct > 0.0 {
+            "in profit".to_string()
+        } else if h.pl_pct < 0.0 {
+            "in loss".to_string()
+        } else {
+            "flat".to_string()
+        };
+        // Surface the deep structural reason under the signal, when present.
+        let note = if h.note.is_empty() {
+            String::new()
+        } else {
+            format!(r#"<div class="np-note-sm">{}</div>"#, html_escape(&h.note))
+        };
+        rows.push_str(&format!(
+            r#"<tr><td class="np-sym">{sym}</td><td>{sector}</td><td class="np-num">{qty:.0}</td><td class="np-num">{wt:.1}%</td><td class="np-num">{cost:.2}</td><td class="np-num">{ltp}</td><td class="np-num" style="color:{plc}">{plpct:+.1}%</td><td class="np-num" style="color:{plc}">{pl}</td><td class="np-num">{today}</td><td>{signal}{note}</td></tr>"#,
+            sym = html_escape(&h.symbol),
+            sector = html_escape(&h.sector),
+            qty = h.quantity,
+            wt = h.weight_pct,
+            cost = h.cost_price,
+            ltp = fmt_opt(h.price),
+            plc = plc,
+            plpct = h.pl_pct,
+            pl = group(h.pl),
+            today = today,
+            signal = signal,
+            note = note,
+        ));
+    }
+    format!(
+        r#"<div class="np-sec"><h4>Holdings ({n})</h4><div class="np-tablewrap"><table class="np-holdings"><thead><tr><th>Symbol</th><th>Sector</th><th>Qty</th><th>Weight</th><th>Cost</th><th>LTP</th><th>P/L&nbsp;%</th><th>P/L</th><th>Today</th><th>Signal</th></tr></thead><tbody>{rows}</tbody></table></div></div>"#,
+        n = holdings.len(),
+        rows = rows,
+    )
+}
+
+/// Details-page body: the full EOD report + each watchlist stock's full report,
+/// from stored data. Public so the core `/nepse` handler can embed it.
+pub async fn details_body(pool: &PgPool, watchlist: &[String]) -> String {
+    let mut out = String::new();
+
+    match latest_reports(pool, DATA_TYPE, 60).await {
+        Ok(reports) if !reports.is_empty() => {
+            let (cur, ts) = &reports[0];
+            let cur_day = session_day(cur);
+            let prev = reports
+                .iter()
+                .skip(1)
+                .map(|(r, _)| r)
+                .find(|r| session_day(r) != cur_day);
+            out.push_str(&format!(
+                r#"<section class="np-block"><h2>Market — EOD <span class="np-ts">({})</span></h2>{}</section>"#,
+                ts.format("%b %d %Y, %H:%M UTC"),
+                render_full_report(cur, prev)
+            ));
+        }
+        _ => out.push_str(
+            r#"<section class="np-block"><p class="loading">No EOD report stored yet.</p></section>"#,
+        ),
+    }
+
+    if let Ok(Some((eow, ts))) = latest_report(pool, EOW_DATA_TYPE).await {
+        out.push_str(&format!(
+            r#"<section class="np-block"><h2>Market — EOW <span class="np-ts">({})</span></h2>{}</section>"#,
+            ts.format("%b %d %Y, %H:%M UTC"),
+            render_full_report(&eow, None)
+        ));
+    }
+
+    for ticker in watchlist {
+        let body = match latest_report(pool, &stock_data_type(ticker)).await {
+            Ok(Some((r, _))) => render_full_report(&r, None),
+            _ => r#"<p class="loading">No report stored yet.</p>"#.to_string(),
+        };
+        out.push_str(&format!(
+            r#"<section class="np-block"><h2>Stock — {}</h2>{}</section>"#,
+            html_escape(ticker),
+            body
+        ));
+    }
+    out
+}
+
+/// Recommended next actions from a trim/rebalance run (structured, for the
+/// /nepse "Recommended actions" section).
+pub async fn recommended_actions(kind: &str, portfolio_csv: Option<&str>) -> Vec<String> {
+    let mode = provider_mode();
+    let mut args = vec!["prepare".to_string(), kind.to_string()];
+    if let Some(p) = portfolio_csv {
+        args.push("--file".into());
+        args.push(p.to_string());
+    }
+    args.push("--json".into());
+    let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+    match mih_client::run_mih(&argv, &mode).await {
+        Ok(report) => report.recommended_next_actions,
+        Err(e) => vec![format!("Unable to run {kind}: {e}")],
+    }
+}
+
+/// Live LTP per holding (symbol, price) from a portfolio run — for evaluating alerts.
+pub async fn holding_prices(portfolio_csv: Option<&str>) -> Vec<(String, f64)> {
+    holding_quotes(portfolio_csv)
+        .await
+        .into_iter()
+        .map(|(s, ltp, _)| (s, ltp))
+        .collect()
+}
+
+/// Like `holding_prices` but also returns each holding's today % change (LTP, pct),
+/// so callers can compute daily P/L from a single `mih prepare portfolio` run.
+pub async fn holding_quotes(portfolio_csv: Option<&str>) -> Vec<(String, f64, f64)> {
+    let mode = provider_mode();
+    let mut args = vec!["prepare".to_string(), "portfolio".to_string()];
+    if let Some(p) = portfolio_csv {
+        args.push("--file".into());
+        args.push(p.to_string());
+    }
+    args.push("--json".into());
+    let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+    match mih_client::run_mih(&argv, &mode).await {
+        Ok(report) => report
+            .holdings
+            .iter()
+            .filter_map(|h| h.price.map(|p| (h.symbol.clone(), p, h.percentage_change.unwrap_or(0.0))))
+            .collect(),
+        Err(_) => vec![],
+    }
+}
+
+/// Per-stock assessment via `mih prepare stock` — evidence / stance / opportunity
+/// / action for one symbol. Returned as a small JSON-ish tuple for the caller.
+pub async fn stock_signal(symbol: &str) -> Option<(String, String, String, String)> {
+    let mode = provider_mode();
+    let report = mih_client::run_mih(&["prepare", "stock", symbol, "--json"], &mode)
+        .await
+        .ok()?;
+    let c = &report.confidence;
+    let evidence = evidence_label(&c.market_confidence).to_string();
+    let stance = stance_label(&c.capital_deployment).to_string();
+    let opportunity = opportunity_label(&c.opportunity_confidence).to_string();
+    // A per-stock action from opportunity + risk (research-stage, not a trade call).
+    let action = match (c.opportunity_confidence.to_ascii_lowercase().as_str(), c.risk_level.to_ascii_lowercase().as_str()) {
+        ("high", r) if r != "high" => "research / add-watch",
+        ("low", _) => "avoid / trim",
+        _ => "hold / watch",
+    }
+    .to_string();
+    Some((evidence, stance, opportunity, action))
+}
+
+/// Compact stock analysis text for a symbol (for the Ask-MIH LLM context) —
+/// executive summary + key findings + harness Q&A + confidence.
+pub async fn stock_context(symbol: &str) -> String {
+    let mode = provider_mode();
+    match mih_client::run_mih(&["prepare", "stock", symbol, "--json"], &mode).await {
+        Ok(r) => {
+            let mut s = format!("### {}\n{}\n", symbol, r.executive_summary);
+            for k in &r.key_findings {
+                s.push_str(&format!("- {k}\n"));
+            }
+            for q in &r.question_results {
+                s.push_str(&format!("- {} → {}: {}\n", q.prompt, q.answer, q.rationale));
+            }
+            s.push_str(&format!(
+                "- Confidence: market {}, opportunity {}, risk {}\n",
+                r.confidence.market_confidence, r.confidence.opportunity_confidence, r.confidence.risk_level
+            ));
+            s
+        }
+        Err(e) => format!("### {symbol}: stock analysis unavailable ({e})\n"),
+    }
+}
+
+/// Run an on-demand MIH command and render it as a full report (for the details
+/// page lookup form). `kind` ∈ stock|sector|thesis|portfolio|trim|rebalance.
+pub async fn lookup_fragment(
+    kind: &str,
+    arg: &str,
+    portfolio_csv: Option<&str>,
+    deep: bool,
+    budget: Option<f64>,
+    no_loss: bool,
+) -> String {
+    let mode = provider_mode();
+    let arg = arg.trim();
+    let args: Vec<String> = match kind {
+        "stock" | "sector" | "thesis" if !arg.is_empty() => {
+            let a = if kind == "sector" { arg.to_string() } else { arg.to_uppercase() };
+            let mut v = vec!["prepare".into(), kind.into(), a, "--json".into()];
+            // Thesis sizing uses the caller's investable cash instead of MIH's 60k default.
+            if kind == "thesis" {
+                if let Some(b) = budget {
+                    v.push("--budget".into());
+                    v.push(format!("{b:.0}"));
+                }
+            }
+            v
+        }
+        "eod" | "eow" => vec!["prepare".into(), kind.into(), "--json".into()],
+        "portfolio" | "trim" | "rebalance" => {
+            let mut a = vec!["prepare".to_string(), kind.to_string()];
+            if let Some(path) = portfolio_csv {
+                a.push("--file".into());
+                a.push(path.to_string());
+            }
+            if kind == "portfolio" && deep {
+                a.push("--deep".into()); // per-holding hold/add/cut signals
+            }
+            // trim / rebalance: keep underwater positions instead of selling at a loss.
+            if no_loss && matches!(kind, "trim" | "rebalance") {
+                a.push("--no-loss".into());
+            }
+            a.push("--json".into());
+            a
+        }
+        _ => {
+            return r#"<div class="error">Enter a ticker or sector to look up.</div>"#.to_string()
+        }
+    };
+    let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+    match mih_client::run_mih(&argv, &mode).await {
+        Ok(report) => render_full_report(&report, None),
+        Err(e) => format!(
+            r#"<div class="error">Lookup failed: {}</div>"#,
+            html_escape(&e.to_string())
+        ),
+    }
+}
+
+fn render_stock_row(ticker: &str, r: &IntelligenceReport) -> String {
+    let opp = &r.confidence.opportunity_confidence;
+    let risk = &r.confidence.risk_level;
+    let why = qa_answer(r, "why_now").unwrap_or("");
+    let why_html = if why.is_empty() {
+        String::new()
+    } else {
+        format!(r#"<div class="np-stk-why">{}</div>"#, html_escape(why))
+    };
+    format!(
+        r#"<div class="np-stock"><div class="np-stk-head"><span class="np-ticker">{ticker}</span><span class="np-chip" style="background:{opp_c}">Opp {opp}</span><span class="np-chip" style="background:{risk_c}">Risk {risk}</span></div><div class="np-stk-exec">{exec}</div>{why_html}</div>"#,
+        ticker = html_escape(ticker),
+        opp = html_escape(opp),
+        risk = html_escape(risk),
+        opp_c = conf_color(opp),
+        risk_c = risk_color(risk),
+        exec = html_escape(&r.executive_summary),
+        why_html = why_html,
+    )
+}
+
+fn qa_answer<'a>(r: &'a IntelligenceReport, id: &str) -> Option<&'a str> {
+    r.question_results
+        .iter()
+        .find(|q| q.id == id)
+        .map(|q| q.answer.as_str())
+}
+
+fn section(title: &str, items: &[String]) -> String {
+    if items.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<div class="np-sec"><h4>{}</h4>{}</div>"#,
+            html_escape(title),
+            bullets(items)
+        )
+    }
+}
+
+fn bullets(items: &[String]) -> String {
+    if items.is_empty() {
+        return String::new();
+    }
+    let lis: String = items
+        .iter()
+        .map(|i| format!("<li>{}</li>", html_escape(i)))
+        .collect();
+    format!("<ul>{}</ul>", lis)
+}
+
+fn badge(label: &str, value: &str, color: &str) -> String {
+    let shown = if value.is_empty() { "—" } else { value };
+    format!(
+        r#"<div class="np-badge" style="background:{color}"><div class="np-blabel">{label}</div><div class="np-bval">{value}</div></div>"#,
+        color = color,
+        label = html_escape(label),
+        value = html_escape(shown),
+    )
+}
+
+/// High = green, Medium = amber, Low = red (for confidence dimensions).
+fn conf_color(v: &str) -> &'static str {
+    match v.to_ascii_lowercase().as_str() {
+        "high" => "#16a34a",
+        "medium" => "#d97706",
+        "low" => "#dc2626",
+        _ => "#6b7280",
+    }
+}
+
+/// Risk is inverted: Low risk = green, High risk = red.
+fn risk_color(v: &str) -> &'static str {
+    match v.to_ascii_lowercase().as_str() {
+        "low" => "#16a34a",
+        "medium" => "#d97706",
+        "high" => "#dc2626",
+        _ => "#6b7280",
+    }
+}
+
+/// Market stance (NOT capital deployment — too early in the lessons for allocation).
+/// Maps MIH's internal posture to a stance label.
+fn stance_label(deploy: &str) -> &'static str {
+    match deploy.to_ascii_lowercase().as_str() {
+        "aggressive" => "Favorable",
+        "moderate" => "Selective",
+        "conservative" => "Cautious",
+        "wait" => "Defensive",
+        _ => "Selective",
+    }
+}
+
+fn stance_color(stance: &str) -> &'static str {
+    match stance.to_ascii_lowercase().as_str() {
+        "favorable" => "#16a34a",
+        "selective" => "#0d9488",
+        "cautious" => "#d97706",
+        "defensive" => "#6b7280",
+        _ => "#6b7280",
+    }
+}
+
+/// Market *evidence* strength — deliberately not "confidence", and never claims
+/// investment risk (which we haven't the tools to assess yet).
+fn evidence_label(market_conf: &str) -> &'static str {
+    match market_conf.to_ascii_lowercase().as_str() {
+        "high" => "Strong",
+        "medium" => "Moderate",
+        "low" => "Weak",
+        _ => "—",
+    }
+}
+
+fn opportunity_label(opp: &str) -> &'static str {
+    match opp.to_ascii_lowercase().as_str() {
+        "high" => "Promising",
+        "medium" => "Mixed",
+        "low" => "Limited",
+        _ => "—",
+    }
+}
+
+fn sev_class(severity: &str) -> &'static str {
+    match severity.to_ascii_lowercase().as_str() {
+        "good" => "good",
+        "warn" => "warnc",
+        _ => "info",
+    }
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FIXTURE: &str = include_str!("../tests/eod_demo.json");
+    const STOCK_FIXTURE: &str = include_str!("../tests/stock_demo.json");
+
+    fn fixture() -> IntelligenceReport {
+        serde_json::from_str(FIXTURE).expect("fixture should deserialize")
+    }
+
+    #[test]
+    fn parses_eod_report() {
+        let r = fixture();
+        assert_eq!(r.command, "prepare_eod");
+        assert!(!r.question_results.is_empty(), "expected harness questions");
+        assert!(!r.confidence.market_confidence.is_empty());
+        assert!(!r.key_findings.is_empty());
+    }
+
+    #[test]
+    fn tolerates_unknown_and_missing_fields() {
+        // Extra fields ignored; a minimal report with only confidence still parses.
+        let json = r#"{"command":"prepare_eod","confidence":{},"future_field":42}"#;
+        let r: IntelligenceReport = serde_json::from_str(json).expect("should parse");
+        assert_eq!(r.command, "prepare_eod");
+        assert!(r.question_results.is_empty());
+        assert_eq!(r.confidence.market_confidence, "");
+    }
+
+    #[test]
+    fn renders_widget_html() {
+        let r = fixture();
+        let ts = DateTime::from_timestamp(0, 0).unwrap();
+        let html = render_pulse(&r, ts, None, Some((1000.0, 900.0, 100.0, 11.1, 12.5, 1.25)), Some(50000.0));
+        assert!(html.contains("np-badges"), "confidence badges present");
+        assert!(html.contains("np-index"), "headline index banner present");
+        assert!(html.contains("NEPSE Index:"), "index value in banner");
+        assert!(html.contains("np-pf"), "portfolio summary banner present");
+        assert!(html.contains("np-cqflow"), "core-question flow present");
+        assert!(html.contains("What happened"), "core question rendered");
+        assert!(html.contains("Supporting questions"), "supporting harness section present");
+        assert!(html.contains("nepse-widget") || html.contains("np-wrap"));
+        // A known demo finding fragment should survive rendering/escaping.
+        assert!(html.contains("Breadth"), "key findings rendered");
+    }
+
+    #[test]
+    fn renders_all_core_questions_collapsible() {
+        let r = fixture();
+        let html = render_core_questions(&r.core_questions);
+        assert_eq!(
+            html.matches(r#"<details class="np-cq""#).count(),
+            9,
+            "all 9 core questions should render as collapsible blocks"
+        );
+        assert!(html.contains("What happened"));
+        assert!(html.contains("What should I monitor next?"));
+        assert!(html.contains("market stance"));
+    }
+
+    #[test]
+    fn what_changed_diffs_previous_session() {
+        let mut prev = fixture();
+        prev.confidence.market_confidence = "Low".to_string();
+        prev.confidence.capital_deployment = "Wait".to_string();
+        let cur = fixture(); // High / Aggressive in the demo fixture
+        let wc = compute_what_changed(&cur, &prev);
+        assert_eq!(wc.id, "what_changed");
+        assert!(wc.answer.contains("improved"), "High vs prior Low = improved");
+        assert!(
+            wc.supporting.iter().any(|s| s.contains("Market evidence: Weak → Strong")),
+            "should show the market-evidence comparison row"
+        );
+        // Comparison rows are always present as evidence.
+        assert!(wc.supporting.iter().any(|s| s.starts_with("Stance:")));
+    }
+
+    #[test]
+    fn renders_stock_row() {
+        let r: IntelligenceReport =
+            serde_json::from_str(STOCK_FIXTURE).expect("stock fixture should deserialize");
+        let html = render_stock_row("NABIL", &r);
+        assert!(html.contains("np-ticker"));
+        assert!(html.contains("NABIL"));
+        assert!(html.contains("Opp "));
+        assert!(html.contains("Risk "));
+        // executive summary carries the price/trend line
+        assert!(html.contains("NABIL at"));
+    }
+
+    #[test]
+    fn watchlist_env_parsing() {
+        std::env::set_var("NEPSE_WATCHLIST", " nabil , shivm ,, chdc ");
+        assert_eq!(watchlist(), vec!["NABIL", "SHIVM", "CHDC"]);
+        std::env::remove_var("NEPSE_WATCHLIST");
+        assert!(watchlist().is_empty());
+        assert_eq!(stock_data_type("NABIL"), "stock:NABIL");
+    }
+
+    #[test]
+    fn stance_and_risk_colors_are_distinct() {
+        assert_eq!(stance_label("Aggressive"), "Favorable");
+        assert_eq!(stance_label("Wait"), "Defensive");
+        assert_ne!(stance_color("Favorable"), stance_color("Defensive"));
+        assert_ne!(risk_color("Low"), risk_color("High"));
+        assert_eq!(conf_color("HIGH"), conf_color("high")); // case-insensitive
+    }
+}

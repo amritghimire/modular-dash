@@ -1,0 +1,5707 @@
+//! HTTP request handlers for ModularDash API endpoints
+
+use std::collections::HashMap;
+
+use axum::{
+    extract::{Path, Query, State},
+    http::StatusCode,
+    response::{Html, IntoResponse, Response},
+    Json,
+};
+use serde::Deserialize;
+use chrono;
+use reqwest;
+use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive;
+use serde_json::json;
+use tracing::{error, info, warn};
+
+use crate::{database, AppState};
+
+
+/// Dashboard home page handler
+pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoResponse {
+    let dashboard_html = r#"
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ModularDash - Nepal Financial Dashboard</title>
+    <script src="https://unpkg.com/htmx.org@1.9.10"></script>
+    <script src="https://unpkg.com/htmx.org@1.9.10/dist/ext/ws.js"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            padding: 20px;
+            color: #333;
+        }
+        .header {
+            text-align: center;
+            margin-bottom: 40px;
+            color: white;
+            text-shadow: 0 2px 4px rgba(0,0,0,0.3);
+            position: relative;
+        }
+        .header-actions {
+            position: absolute;
+            top: 0;
+            right: 0;
+            display: flex;
+            gap: 10px;
+        }
+        /* Per-widget refresh icons are superseded by the header "Refresh all". */
+        .refresh-button { display: none; }
+        .header h1 {
+            font-size: 2.5rem;
+            margin-bottom: 8px;
+            font-weight: 700;
+        }
+        .header p {
+            font-size: 1.1rem;
+            opacity: 0.9;
+            margin-bottom: 20px;
+        }
+        .settings-button {
+            background: rgba(255, 255, 255, 0.1);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            color: white;
+            padding: 8px 16px;
+            border-radius: 8px;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 0.9rem;
+            transition: all 0.2s ease;
+        }
+        .settings-button:hover {
+            background: rgba(255, 255, 255, 0.2);
+            border-color: rgba(255, 255, 255, 0.3);
+        }
+        .dashboard {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(450px, 1fr));
+            gap: 24px;
+            max-width: 1200px;
+            margin: 0 auto;
+        }
+        .widget {
+            background: rgba(255, 255, 255, 0.95);
+            backdrop-filter: blur(10px);
+            border-radius: 16px;
+            padding: 24px;
+            box-shadow: 0 8px 32px rgba(0,0,0,0.1);
+            border: 1px solid rgba(255,255,255,0.2);
+            transition: all 0.3s ease;
+        }
+        .widget:hover {
+            transform: translateY(-4px);
+            box-shadow: 0 12px 40px rgba(0,0,0,0.15);
+        }
+        .widget.full-width {
+            grid-column: 1 / -1;
+        }
+        .widget h2 {
+            font-size: 1.4rem;
+            color: #2d3748;
+            margin-bottom: 20px;
+            padding-bottom: 12px;
+            border-bottom: 2px solid #e2e8f0;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+        .widget h2 .title-content {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        /* Clickable widget titles link to their detail page but read as headings. */
+        .widget h2 a.title-content { color: inherit; text-decoration: none; }
+        .widget h2 a.title-content:hover { color: #4c51bf; }
+        .price-grid {
+            display: grid;
+            gap: 16px;
+        }
+        .price-item {
+            display: flex;
+            justify-content: between;
+            align-items: center;
+            padding: 16px;
+            background: #f8fafc;
+            border-radius: 12px;
+            border-left: 4px solid;
+        }
+        .price-item.gold { border-left-color: #f6ad55; }
+        .price-item.silver { border-left-color: #a0aec0; }
+        .price-item.usd { border-left-color: #4299e1; }
+        .price-label {
+            font-weight: 600;
+            color: #4a5568;
+            font-size: 1.1rem;
+        }
+        .price-value {
+            font-weight: 700;
+            font-size: 1.3rem;
+            color: #2d3748;
+            margin-left: auto;
+        }
+        .price-unit {
+            font-size: 0.9rem;
+            color: #718096;
+            margin-left: 8px;
+        }
+        .forex-item {
+            display: flex;
+            justify-content: between;
+            align-items: center;
+            padding: 16px;
+            background: #f8fafc;
+            border-radius: 12px;
+            border-left: 4px solid #4299e1;
+        }
+        .forex-rates {
+            display: flex;
+            gap: 16px;
+            margin-left: auto;
+        }
+        .rate {
+            text-align: center;
+        }
+        .rate-label {
+            font-size: 0.8rem;
+            color: #718096;
+            margin-bottom: 4px;
+        }
+        .rate-value {
+            font-weight: 700;
+            color: #2d3748;
+        }
+        .trend {
+            font-size: 0.9rem;
+            font-weight: 600;
+            margin-top: 8px;
+        }
+        .trend.up { color: #38a169; }
+        .trend.down { color: #e53e3e; }
+        .trend.stable { color: #718096; }
+        .last-updated {
+            text-align: center;
+            margin-top: 20px;
+            font-size: 0.85rem;
+            color: #718096;
+            padding-top: 16px;
+            border-top: 1px solid #e2e8f0;
+        }
+        .loading {
+            text-align: center;
+            color: #718096;
+            padding: 40px;
+            font-style: italic;
+        }
+        .connection-status {
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            padding: 8px 16px;
+            border-radius: 20px;
+            font-size: 0.85rem;
+            font-weight: 600;
+            backdrop-filter: blur(10px);
+            border: 1px solid rgba(255,255,255,0.2);
+        }
+        .connected { background: rgba(72, 187, 120, 0.9); color: white; }
+        .disconnected { background: rgba(245, 101, 101, 0.9); color: white; }
+        /* Refresh button styles */
+        .precious-metals-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 20px;
+        }
+        .precious-metals-header h3 {
+            margin: 0;
+            color: #1a202c;
+            font-size: 1.2rem;
+        }
+        .refresh-button {
+            background: rgba(59, 130, 246, 0.1);
+            border: 1px solid rgba(59, 130, 246, 0.3);
+            border-radius: 8px;
+            padding: 8px;
+            cursor: pointer;
+            color: #3b82f6;
+            transition: all 0.2s ease;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .refresh-button:hover {
+            background: rgba(59, 130, 246, 0.2);
+            border-color: rgba(59, 130, 246, 0.5);
+        }
+        .refresh-button:active {
+            transform: scale(0.95);
+        }
+        .refresh-button.loading {
+            animation: spin 1s linear infinite;
+        }
+        .cache-indicator {
+            font-size: 0.75rem;
+            color: #f59e0b;
+            font-weight: 600;
+            padding: 2px 6px;
+            background: rgba(245, 158, 11, 0.1);
+            border: 1px solid rgba(245, 158, 11, 0.3);
+            border-radius: 4px;
+        }
+        .profit-loss {
+            font-size: 0.8rem;
+            font-weight: 600;
+            margin-top: 4px;
+            padding: 2px 6px;
+            border-radius: 4px;
+        }
+        .profit {
+            color: #10b981;
+            background: rgba(16, 185, 129, 0.1);
+        }
+        .loss {
+            color: #ef4444;
+            background: rgba(239, 68, 68, 0.1);
+        }
+        @keyframes spin {
+            from { transform: rotate(0deg); }
+            to { transform: rotate(360deg); }
+        }
+        @media (max-width: 768px) {
+            .dashboard { grid-template-columns: 1fr; }
+            .header h1 { font-size: 2rem; }
+            .widget { padding: 20px; }
+            .header-actions { position: static; justify-content: center; margin-top: 14px; }
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>🇳🇵 ModularDash</h1>
+        <p>Nepal Financial Dashboard</p>
+        <div class="header-actions">
+        <button id="refresh-all" onclick="refreshAll()" class="settings-button" title="Refresh all data">🔄 Refresh all</button>
+        <button onclick="showSettings()" class="settings-button" title="Settings">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="12" r="3"/>
+                <path d="M12 1v6M12 17v6M4.22 4.22l4.24 4.24M15.54 15.54l4.24 4.24M1 12h6M17 12h6M4.22 19.78l4.24-4.24M15.54 8.46l4.24-4.24"/>
+            </svg>
+            Settings
+        </button>
+        </div>
+    </div>
+
+    <div id="connection-status" class="connection-status disconnected">Connecting...</div>
+
+    <div id="dashboard" class="dashboard" hx-ext="ws" ws-connect="/ws">
+        <!-- 1. Daily Brief (collapsible; state remembered) -->
+        <div class="widget full-width" id="brief-widget">
+            <h2>
+                <span class="title-content" id="brief-toggle" style="cursor:pointer" title="Collapse / expand">📋 Daily Brief <span id="brief-chevron" style="opacity:.5; font-size:.8em;">▾</span></span>
+                <button id="brief-gen" onclick="generateBrief()" class="settings-button" style="color:#374151; border-color:#e5e7eb; background:#f3f4f6;">✨ Generate</button>
+            </h2>
+            <div id="brief-body">
+                <div id="brief-note" style="color:#6b7280; font-size:13px; margin:2px 0 10px;">A cross-domain synthesis of today's news, government notices, parliament bills, markets, forex &amp; gold — and what it means for you.</div>
+                <div id="brief-result" style="line-height:1.6; color:#1f2937;"></div>
+            </div>
+        </div>
+
+        <!-- 2. Parliament LIVE banner (shows only when a session is streaming) -->
+        <div hx-get="/api/nepse/parliament-live" hx-trigger="load, every 120s" style="grid-column:1/-1"></div>
+
+        <!-- 3. NEPSE Market Pulse → detail page -->
+        <div class="widget full-width" id="nepse-widget">
+            <h2><a class="title-content" href="/nepse" title="Open full NEPSE analysis">📈 NEPSE Market Pulse <span style="opacity:.4">›</span></a></h2>
+            <div hx-get="/api/plugins/nepse/widget" hx-trigger="load, refresh, every 3600s">
+                <div class="loading">Loading NEPSE market intelligence...</div>
+            </div>
+        </div>
+
+        <!-- 4. Portfolio Performance → detail page -->
+        <div class="widget full-width" id="nepse-metrics-widget">
+            <h2><a class="title-content" href="/nepse" title="Open full NEPSE analysis">📊 Portfolio Performance <span style="opacity:.4">›</span></a></h2>
+            <div hx-get="/api/nepse/metrics" hx-trigger="load, refresh, every 300s">
+                <div class="loading">Loading portfolio performance…</div>
+            </div>
+        </div>
+
+        <!-- 5. News → detail page -->
+        <div class="widget full-width" id="news-widget">
+            <h2><a class="title-content" href="/news" title="Open all news">📰 News at a Glance <span style="opacity:.4">›</span></a></h2>
+            <div hx-get="/api/plugins/news/widget" hx-trigger="load, refresh, every 1800s">
+                <div class="loading">Loading news...</div>
+            </div>
+        </div>
+
+        <!-- 6. Government Notices → detail page -->
+        <div class="widget full-width" id="gov-notices-widget">
+            <h2><a class="title-content" href="/gov-notices" title="Open all government notices">📢 Government Notices <span style="opacity:.4">›</span></a></h2>
+            <div hx-get="/api/plugins/gov-notices/widget" hx-trigger="load, refresh, every 3600s">
+                <div class="loading">Loading government notices...</div>
+            </div>
+        </div>
+
+        <!-- 7-8. Macro: precious metals + forex (secondary) -->
+        <div class="widget" id="gold-silver-widget">
+            <h2><span class="title-content">🥇 Precious Metals</span></h2>
+            <div hx-get="/api/plugins/gold-silver/widget" hx-trigger="load, refresh, every 86400s">
+                <div class="loading">Loading gold and silver prices...</div>
+            </div>
+        </div>
+        <div class="widget" id="forex-widget">
+            <h2><span class="title-content">💱 USD Exchange Rate</span></h2>
+            <div hx-get="/api/plugins/forex/widget" hx-trigger="load, refresh, every 86400s">
+                <div class="loading">Loading USD to NPR rates...</div>
+            </div>
+        </div>
+
+        <!-- 9. Currency Analysis → detail page -->
+        <div class="widget full-width" id="currency-analysis-widget">
+            <h2><a class="title-content" href="/currency-analysis" title="Open currency analysis">📊 Currency Analysis <span style="opacity:.4">›</span></a></h2>
+            <div hx-get="/api/plugins/currency-analysis/widget" hx-trigger="load, refresh, every 3600s">
+                <div class="loading">Loading currency analysis...</div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        /*MD_JS*/
+        // WebSocket connection status
+        // htmx's ws extension fires htmx:wsOpen (not htmx:wsConnect) when the
+        // socket opens, so listen for that or the pill stays on "Connecting...".
+        document.body.addEventListener('htmx:wsOpen', function(e) {
+            document.getElementById('connection-status').textContent = '🟢 Connected';
+            document.getElementById('connection-status').className = 'connection-status connected';
+        });
+
+        document.body.addEventListener('htmx:wsClose', function(e) {
+            document.getElementById('connection-status').textContent = '🔴 Disconnected';
+            document.getElementById('connection-status').className = 'connection-status disconnected';
+        });
+
+        document.body.addEventListener('htmx:wsError', function(e) {
+            document.getElementById('connection-status').textContent = '⚠️ Error';
+            document.getElementById('connection-status').className = 'connection-status disconnected';
+        });
+
+        // Live price-alert toasts (TargetReached events over the WebSocket).
+        function showAlertToast(text) {
+            let wrap = document.getElementById('nepse-toasts');
+            if (!wrap) {
+                wrap = document.createElement('div');
+                wrap.id = 'nepse-toasts';
+                wrap.style.cssText = 'position:fixed;top:16px;right:16px;z-index:9999;display:flex;flex-direction:column;gap:8px;';
+                document.body.appendChild(wrap);
+            }
+            const t = document.createElement('div');
+            t.style.cssText = 'background:#fef3c7;color:#92400e;border:1px solid #fcd34d;border-radius:8px;padding:10px 14px;font-weight:600;box-shadow:0 2px 8px rgba(0,0,0,.15);max-width:340px;';
+            t.textContent = text;
+            t.onclick = () => t.remove();
+            wrap.appendChild(t);
+            setTimeout(() => t.remove(), 30000);
+        }
+        document.body.addEventListener('htmx:wsAfterMessage', function(e) {
+            try {
+                const m = JSON.parse(e.detail.message);
+                if (m.type === 'event' && m.data && m.data.TargetReached) {
+                    const t = m.data.TargetReached;
+                    showAlertToast('🔔 ' + t.asset + ' ' + t.condition + ' ' + t.target_price + ' reached (now ' + t.current_price + ')');
+                }
+            } catch (_) { /* non-JSON / other messages */ }
+        });
+
+        // Government notices: when a notice is opened, persist its read state
+        // server-side (so it stays dimmed across browsers/profiles) and dim it
+        // right away. The widget itself renders already-read items dimmed.
+        document.body.addEventListener('click', function(e) {
+            const a = e.target.closest('#gov-notices-widget .gn-item');
+            if (!a || a.classList.contains('gn-read')) return;
+            fetch('/api/gov-notices/read', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ url: a.getAttribute('href') })
+            }).catch(() => {});
+            a.classList.add('gn-read');
+        });
+
+        // News: mark the story read when its title OR any "also on" outlet link
+        // is opened; keyed by the story's primary url (data-url on the item).
+        document.body.addEventListener('click', function(e) {
+            const link = e.target.closest('#news-widget .nw-item a');
+            if (!link) return;
+            const item = link.closest('.nw-item');
+            if (!item || item.classList.contains('nw-read')) return;
+            fetch('/api/news/read', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ url: item.dataset.url })
+            }).catch(() => {});
+            item.classList.add('nw-read');
+        });
+
+        // Navigate to settings page
+        function showSettings() {
+            window.location.href = '/settings';
+        }
+
+        // Calculate and display profit/loss for precious metals
+        async function updateProfitLoss() {
+            try {
+                // Get user preferences for purchase prices
+                const prefsResponse = await fetch('/api/user-preferences');
+                const prefsData = await prefsResponse.json();
+                const prefs = prefsData.user_preferences || {};
+
+                // Get current prices
+                const pricesResponse = await fetch('/api/price-data');
+                const pricesData = await pricesResponse.json();
+                const prices = pricesData.price_data || {};
+
+                // Update gold profit/loss
+                if (prefs.widget_layout?.gold_purchase_price && prices.gold) {
+                    const purchasePrice = parseFloat(prefs.widget_layout.gold_purchase_price);
+                    const currentPrice = parseFloat(prices.gold.price);
+                    const profitLoss = ((currentPrice - purchasePrice) / purchasePrice * 100).toFixed(2);
+
+                    const goldElement = document.getElementById('gold-profit-loss');
+                    if (goldElement && purchasePrice > 0) {
+                        const isProfit = profitLoss > 0;
+                        goldElement.className = `profit-loss ${isProfit ? 'profit' : 'loss'}`;
+                        goldElement.textContent = `${isProfit ? '+' : ''}${profitLoss}%`;
+                        goldElement.title = `Purchase: ₨${purchasePrice.toLocaleString()}, Current: ₨${currentPrice.toLocaleString()}`;
+                    }
+                }
+
+                // Update silver profit/loss
+                if (prefs.widget_layout?.silver_purchase_price && prices.silver) {
+                    const purchasePrice = parseFloat(prefs.widget_layout.silver_purchase_price);
+                    const currentPrice = parseFloat(prices.silver.price);
+                    const profitLoss = ((currentPrice - purchasePrice) / purchasePrice * 100).toFixed(2);
+
+                    const silverElement = document.getElementById('silver-profit-loss');
+                    if (silverElement && purchasePrice > 0) {
+                        const isProfit = profitLoss > 0;
+                        silverElement.className = `profit-loss ${isProfit ? 'profit' : 'loss'}`;
+                        silverElement.textContent = `${isProfit ? '+' : ''}${profitLoss}%`;
+                        silverElement.title = `Purchase: ₨${purchasePrice.toLocaleString()}, Current: ₨${currentPrice.toLocaleString()}`;
+                    }
+                }
+            } catch (error) {
+                console.error('Error calculating profit/loss:', error);
+            }
+        }
+
+        // Update profit/loss when page loads and every 24 hours
+        document.addEventListener('DOMContentLoaded', updateProfitLoss);
+        setInterval(updateProfitLoss, 86400000); // 24 hours in milliseconds
+
+        // Update profit/loss when widgets refresh
+        document.body.addEventListener('htmx:afterSwap', function(e) {
+            if (e.target.closest('#gold-silver-widget')) {
+                setTimeout(updateProfitLoss, 100); // Small delay to ensure DOM is updated
+            }
+        });
+
+        // Refresh function for manual price updates
+        async function nepseNewsSummary(refresh) {
+            const out = document.getElementById('nw-ai');
+            if (!out) return;
+            out.style.display = 'block';
+            out.textContent = refresh ? 'Regenerating summary…' : 'Summarizing today’s news…';
+            try {
+                const r = await fetch('/api/nepse/news-summary?mode=news&refresh=' + (refresh ? 1 : 0));
+                const d = await r.json();
+                if (d.summary) {
+                    out.innerHTML = mdToHtml(d.summary) + '<div style="opacity:.6;font-size:11px;margin-top:6px">' + (d.cached ? '(cached ' + (d.date || '') + ')' : (d.model ? '(' + d.model + ')' : '')) + '</div>';
+                } else {
+                    out.innerHTML = '<span style="color:#991b1b;">' + (d.error || 'No summary') + '</span>';
+                }
+            } catch (e) { out.innerHTML = '<span style="color:#991b1b;">Summary error.</span>'; }
+        }
+
+        async function refreshAll() {
+            const rb = document.getElementById('refresh-all');
+            if (rb) { rb.disabled = true; rb.textContent = '⏳ Refreshing…'; }
+            try { await fetch('/api/refresh-all', { method: 'POST' }); } catch (e) {}
+            let n = 12;
+            const t = setInterval(() => {
+                if (rb) rb.textContent = '⏳ Refreshing… ' + (--n) + 's';
+                if (n <= 0) { clearInterval(t); location.reload(); }
+            }, 1000);
+        }
+
+        // Daily Brief on the homepage: peek for a cached brief on load; generate + poll on click.
+        function showBrief(text, model) {
+            const out = document.getElementById('brief-result');
+            const foot = '<div style="margin-top:10px;padding-top:8px;border-top:1px solid #eef0f3;color:#9ca3af;font-size:11px">⚠ AI synthesis of today’s feeds — verify specifics before relying on them.' + (model ? ' · ' + model : '') + '</div>';
+            out.innerHTML = mdToHtml(text) + foot;
+            const b = document.getElementById('brief-gen'); if (b) b.textContent = '↻ Regenerate';
+        }
+        async function peekBrief() {
+            try {
+                const r = await fetch('/api/nepse/brief');
+                const d = await r.json();
+                if (d.brief) showBrief(d.brief, d.model);
+            } catch (e) {}
+        }
+        async function generateBrief() {
+            const out = document.getElementById('brief-result');
+            const b = document.getElementById('brief-gen');
+            if (b) b.disabled = true;
+            out.textContent = 'Generating today’s brief… synthesizing news, notices, bills, market, forex & gold (this can take a minute).';
+            try { await fetch('/api/nepse/brief?refresh=1'); } catch (e) {}
+            let tries = 0;
+            const t = setInterval(async () => {
+                tries++;
+                try {
+                    const r = await fetch('/api/nepse/brief');
+                    const d = await r.json();
+                    if (d.brief) { clearInterval(t); showBrief(d.brief, d.model); if (b) b.disabled = false; return; }
+                } catch (e) {}
+                if (tries >= 90) { clearInterval(t); out.innerHTML = '<span style="color:#991b1b;">Timed out — try again.</span>'; if (b) b.disabled = false; }
+                else { out.textContent = 'Generating today’s brief… ' + (tries * 4) + 's'; }
+            }, 4000);
+        }
+        peekBrief();
+
+        // Collapsible Daily Brief — remembers the last state in localStorage.
+        (function () {
+            const t = document.getElementById('brief-toggle');
+            const body = document.getElementById('brief-body');
+            const chev = document.getElementById('brief-chevron');
+            if (!t || !body) return;
+            function apply(collapsed) {
+                body.style.display = collapsed ? 'none' : '';
+                if (chev) chev.textContent = collapsed ? '▸' : '▾';
+            }
+            apply(localStorage.getItem('briefCollapsed') === '1');
+            t.addEventListener('click', () => {
+                const nowCollapsed = body.style.display !== 'none';
+                localStorage.setItem('briefCollapsed', nowCollapsed ? '1' : '0');
+                apply(nowCollapsed);
+            });
+        })();
+
+        async function refreshPrices(pluginName) {
+            const refreshButton = document.querySelector('.refresh-button');
+            if (refreshButton) {
+                refreshButton.classList.add('loading');
+            }
+
+            try {
+                const response = await fetch(`/api/plugins/${pluginName}/refresh`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' }
+                });
+
+                if (response.ok) {
+                    // Trigger HTMX to reload the widget content
+                    const widget = document.querySelector(`#${pluginName}-widget [hx-get]`);
+                    if (widget && window.htmx) {
+                        htmx.trigger(widget, 'refresh');
+                    }
+                } else {
+                    console.error('Failed to refresh prices:', response.status);
+                }
+            } catch (error) {
+                console.error('Error refreshing prices:', error);
+            } finally {
+                if (refreshButton) {
+                    refreshButton.classList.remove('loading');
+                }
+            }
+        }
+
+        // Currency Analysis functions
+        function showAddIncomeModal() {
+            const modal = document.createElement('div');
+            modal.innerHTML = `
+                <div id="income-modal" style="
+                    position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+                    background: rgba(0,0,0,0.5); display: flex; align-items: center;
+                    justify-content: center; z-index: 1000;
+                ">
+                    <div style="
+                        background: white; padding: 24px; border-radius: 12px;
+                        max-width: 400px; width: 90%;
+                    ">
+                        <h3 style="margin-bottom: 16px;">Add USD Income</h3>
+                        <form id="income-form">
+                            <div style="margin-bottom: 12px;">
+                                <label style="display: block; margin-bottom: 4px; font-weight: 500;">Amount (USD)</label>
+                                <input type="number" id="amount-usd" step="0.01" required
+                                       style="width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 4px;">
+                            </div>
+                            <div style="margin-bottom: 12px;">
+                                <label style="display: block; margin-bottom: 4px; font-weight: 500;">Description</label>
+                                <input type="text" id="description" required
+                                       style="width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 4px;">
+                            </div>
+                            <div style="margin-bottom: 16px;">
+                                <label style="display: block; margin-bottom: 4px; font-weight: 500;">Received Date</label>
+                                <input type="date" id="received-date" required
+                                       style="width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 4px;">
+                            </div>
+                            <div style="display: flex; gap: 8px;">
+                                <button type="submit" style="
+                                    flex: 1; padding: 8px; background: #3b82f6; color: white;
+                                    border: none; border-radius: 4px; cursor: pointer;
+                                ">Add Income</button>
+                                <button type="button" onclick="closeIncomeModal()" style="
+                                    flex: 1; padding: 8px; background: #f3f4f6; color: #374151;
+                                    border: none; border-radius: 4px; cursor: pointer;
+                                ">Cancel</button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            `;
+            document.body.appendChild(modal);
+
+            // Set default date to today
+            document.getElementById('received-date').value = new Date().toISOString().split('T')[0];
+
+            // Handle form submission
+            document.getElementById('income-form').addEventListener('submit', async (e) => {
+                e.preventDefault();
+                const formData = {
+                    amount_usd: document.getElementById('amount-usd').value,
+                    description: document.getElementById('description').value,
+                    received_date: document.getElementById('received-date').value,
+                    user_id: 1
+                };
+
+                try {
+                    const response = await fetch('/api/plugins/currency-analysis/income', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(formData)
+                    });
+
+                    if (response.ok) {
+                        closeIncomeModal();
+                        // Refresh the widget
+                        const widget = document.querySelector('#currency-analysis-widget [hx-get]');
+                        if (widget && window.htmx) {
+                            htmx.trigger(widget, 'load');
+                        }
+                    } else {
+                        alert('Failed to add income entry');
+                    }
+                } catch (error) {
+                    console.error('Error adding income:', error);
+                    alert('Error adding income entry');
+                }
+            });
+        }
+
+        function closeIncomeModal() {
+            const modal = document.getElementById('income-modal');
+            if (modal) {
+                modal.remove();
+            }
+        }
+
+        function showConversionModal(entryId) {
+            const modal = document.createElement('div');
+            modal.innerHTML = `
+                <div id="conversion-modal" style="
+                    position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+                    background: rgba(0,0,0,0.5); display: flex; align-items: center;
+                    justify-content: center; z-index: 1000;
+                ">
+                    <div style="
+                        background: white; padding: 24px; border-radius: 12px;
+                        max-width: 400px; width: 90%;
+                    ">
+                        <h3 style="margin-bottom: 16px;">Record USD to NPR Conversion</h3>
+                        <form id="conversion-form">
+                            <input type="hidden" id="entry-id" value="${entryId}">
+                            <div style="margin-bottom: 12px;">
+                                <label style="display: block; margin-bottom: 4px; font-weight: 500;">NPR Amount Received</label>
+                                <input type="number" id="converted-amount" step="0.01" required
+                                       style="width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 4px;"
+                                       placeholder="e.g. 150000.00">
+                            </div>
+                            <div style="margin-bottom: 12px;">
+                                <label style="display: block; margin-bottom: 4px; font-weight: 500;">Exchange Rate</label>
+                                <input type="number" id="conversion-rate" step="0.0001" required
+                                       style="width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 4px;"
+                                       placeholder="e.g. 151.50">
+                            </div>
+                            <div style="margin-bottom: 16px;">
+                                <label style="display: block; margin-bottom: 4px; font-weight: 500;">Conversion Date</label>
+                                <input type="date" id="conversion-date" required
+                                       style="width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 4px;">
+                            </div>
+                            <div style="display: flex; gap: 8px;">
+                                <button type="submit" style="
+                                    flex: 1; padding: 8px; background: #f59e0b; color: white;
+                                    border: none; border-radius: 4px; cursor: pointer;
+                                ">Record Conversion</button>
+                                <button type="button" onclick="closeConversionModal()" style="
+                                    flex: 1; padding: 8px; background: #f3f4f6; color: #374151;
+                                    border: none; border-radius: 4px; cursor: pointer;
+                                ">Cancel</button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            `;
+            document.body.appendChild(modal);
+
+            // Set default date to today
+            document.getElementById('conversion-date').value = new Date().toISOString().split('T')[0];
+
+            // Handle form submission
+            document.getElementById('conversion-form').addEventListener('submit', async (e) => {
+                e.preventDefault();
+                const formData = {
+                    entry_id: parseInt(document.getElementById('entry-id').value),
+                    converted_amount_npr: document.getElementById('converted-amount').value,
+                    conversion_rate: document.getElementById('conversion-rate').value,
+                    conversion_date: document.getElementById('conversion-date').value,
+                    user_id: 1
+                };
+
+                try {
+                    const response = await fetch('/api/plugins/currency-analysis/convert', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(formData)
+                    });
+
+                    if (response.ok) {
+                        closeConversionModal();
+                        // Refresh the widget
+                        const widget = document.querySelector('#currency-analysis-widget [hx-get]');
+                        if (widget && window.htmx) {
+                            htmx.trigger(widget, 'load');
+                        }
+                    } else {
+                        alert('Failed to record conversion');
+                    }
+                } catch (error) {
+                    console.error('Error recording conversion:', error);
+                    alert('Error recording conversion');
+                }
+            });
+        }
+
+        function closeConversionModal() {
+            const modal = document.getElementById('conversion-modal');
+            if (modal) {
+                modal.remove();
+            }
+        }
+
+        function showConvertModal() {
+            const modal = document.createElement('div');
+            modal.innerHTML = `
+                <div id="convert-modal" style="
+                    position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+                    background: rgba(0,0,0,0.5); display: flex; align-items: center;
+                    justify-content: center; z-index: 1000;
+                ">
+                    <div style="
+                        background: white; padding: 24px; border-radius: 12px;
+                        max-width: 400px; width: 90%;
+                    ">
+                        <h3 style="margin-bottom: 16px;">Convert USD to NPR</h3>
+                        <form id="convert-form">
+                            <div style="margin-bottom: 12px;">
+                                <label style="display: block; margin-bottom: 4px; font-weight: 500;">USD Amount</label>
+                                <input type="number" id="convert-amount-usd" step="0.01" required
+                                       style="width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 4px;"
+                                       placeholder="e.g. 1000.00">
+                            </div>
+                            <div style="margin-bottom: 12px;">
+                                <label style="display: block; margin-bottom: 4px; font-weight: 500;">NPR Amount Received</label>
+                                <input type="number" id="convert-amount-npr" step="0.01" required
+                                       style="width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 4px;"
+                                       placeholder="e.g. 135000.00">
+                            </div>
+                            <div style="margin-bottom: 12px;">
+                                <label style="display: block; margin-bottom: 4px; font-weight: 500;">Exchange Rate</label>
+                                <input type="number" id="convert-rate" step="0.0001" required
+                                       style="width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 4px;"
+                                       placeholder="e.g. 135.00">
+                            </div>
+                            <div style="margin-bottom: 12px;">
+                                <label style="display: block; margin-bottom: 4px; font-weight: 500;">Description</label>
+                                <input type="text" id="convert-description" required
+                                       style="width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 4px;"
+                                       value="USD to NPR Conversion">
+                            </div>
+                            <div style="margin-bottom: 16px;">
+                                <label style="display: block; margin-bottom: 4px; font-weight: 500;">Conversion Date</label>
+                                <input type="date" id="convert-date" required
+                                       style="width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: 4px;">
+                            </div>
+                            <div style="display: flex; gap: 8px;">
+                                <button type="submit" style="
+                                    flex: 1; padding: 8px; background: #f59e0b; color: white;
+                                    border: none; border-radius: 4px; cursor: pointer;
+                                ">Convert</button>
+                                <button type="button" onclick="closeConvertModal()" style="
+                                    flex: 1; padding: 8px; background: #f3f4f6; color: #374151;
+                                    border: none; border-radius: 4px; cursor: pointer;
+                                ">Cancel</button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            `;
+            document.body.appendChild(modal);
+
+            // Set default date to today
+            document.getElementById('convert-date').value = new Date().toISOString().split('T')[0];
+
+            // Handle form submission
+            document.getElementById('convert-form').addEventListener('submit', async (e) => {
+                e.preventDefault();
+                const formData = {
+                    amount_usd: document.getElementById('convert-amount-usd').value,
+                    amount_npr: document.getElementById('convert-amount-npr').value,
+                    conversion_rate: document.getElementById('convert-rate').value,
+                    description: document.getElementById('convert-description').value,
+                    conversion_date: document.getElementById('convert-date').value,
+                    user_id: 1
+                };
+
+                try {
+                    const response = await fetch('/api/plugins/currency-analysis/convert', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(formData)
+                    });
+
+                    if (response.ok) {
+                        closeConvertModal();
+                        // Refresh the widget
+                        const widget = document.querySelector('#currency-analysis-widget [hx-get]');
+                        if (widget && window.htmx) {
+                            htmx.trigger(widget, 'load');
+                        }
+                    } else {
+                        alert('Failed to record conversion');
+                    }
+                } catch (error) {
+                    console.error('Error recording conversion:', error);
+                    alert('Error recording conversion');
+                }
+            });
+        }
+
+        function closeConvertModal() {
+            const modal = document.getElementById('convert-modal');
+            if (modal) {
+                modal.remove();
+            }
+        }
+
+        function showDetailedAnalysis() {
+            window.location.href = '/currency-analysis';
+        }
+
+        async function deleteEntry(entryId) {
+            if (!confirm('Are you sure you want to delete this entry?')) {
+                return;
+            }
+
+            try {
+                const response = await fetch(`/api/plugins/currency-analysis/delete/${entryId}`, {
+                    method: 'DELETE',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ user_id: 1 })
+                });
+
+                if (response.ok) {
+                    // Refresh the widget
+                    const widget = document.querySelector('#currency-analysis-widget [hx-get]');
+                    if (widget && window.htmx) {
+                        htmx.trigger(widget, 'refresh');
+                    }
+                } else {
+                    const error = await response.json();
+                    alert(`Failed to delete entry: ${error.error || 'Unknown error'}`);
+                }
+            } catch (error) {
+                console.error('Error deleting entry:', error);
+                alert('Error deleting entry');
+            }
+        }
+
+        async function editEntry(entryId) {
+            // Get entry data first (we'll extract from the DOM for now)
+            const entrySelector = '[onclick="editEntry(' + entryId + ')"]';
+            const entryElement = document.querySelector(entrySelector).closest('.entry-item');
+            const amount = entryElement.querySelector('.entry-amount').textContent.replace(/[$₨]/g, '');
+            const date = entryElement.querySelector('.entry-date').textContent;
+            const description = entryElement.querySelector('.entry-description').textContent;
+            const isConversion = entryElement.querySelector('.entry-amount').classList.contains('conversion-amount');
+
+            const modal = document.createElement('div');
+            modal.innerHTML = '<div id="edit-modal" style="' +
+                'position: fixed; top: 0; left: 0; width: 100%; height: 100%;' +
+                'background: rgba(0,0,0,0.5); display: flex; align-items: center;' +
+                'justify-content: center; z-index: 1000;">' +
+                '<div style="background: white; padding: 24px; border-radius: 12px; max-width: 400px; width: 90%;">' +
+                '<h3 style="margin-top: 0;">Edit Entry</h3>' +
+                '<form id="edit-form">' +
+                '<div style="margin-bottom: 16px;">' +
+                '<label style="display: block; margin-bottom: 4px;">Type:</label>' +
+                '<select id="edit-type" style="width: 100%; padding: 8px; border: 1px solid #d1d5db; border-radius: 6px;">' +
+                '<option value="income"' + (!isConversion ? ' selected' : '') + '>Income</option>' +
+                '<option value="conversion"' + (isConversion ? ' selected' : '') + '>Conversion</option>' +
+                '</select></div>' +
+                '<div style="margin-bottom: 16px;">' +
+                '<label style="display: block; margin-bottom: 4px;">Amount USD:</label>' +
+                '<input type="number" id="edit-amount-usd" step="0.01" ' +
+                'style="width: 100%; padding: 8px; border: 1px solid #d1d5db; border-radius: 6px;" ' +
+                'value="' + amount + '" required></div>' +
+                '<div style="margin-bottom: 16px;' + (!isConversion ? 'display:none;' : '') + '" id="npr-fields">' +
+                '<label style="display: block; margin-bottom: 4px;">Amount NPR:</label>' +
+                '<input type="number" id="edit-amount-npr" step="0.01" ' +
+                'style="width: 100%; padding: 8px; border: 1px solid #d1d5db; border-radius: 6px;">' +
+                '<label style="display: block; margin-bottom: 4px; margin-top: 8px;">Conversion Rate:</label>' +
+                '<input type="number" id="edit-conversion-rate" step="0.0001" ' +
+                'style="width: 100%; padding: 8px; border: 1px solid #d1d5db; border-radius: 6px;">' +
+                '</div>' +
+                '<div style="margin-bottom: 16px;">' +
+                '<label style="display: block; margin-bottom: 4px;">Description:</label>' +
+                '<input type="text" id="edit-description" ' +
+                'style="width: 100%; padding: 8px; border: 1px solid #d1d5db; border-radius: 6px;" ' +
+                'value="' + description + '" required></div>' +
+                '<div style="margin-bottom: 16px;">' +
+                '<label style="display: block; margin-bottom: 4px;">Date:</label>' +
+                '<input type="date" id="edit-date" ' +
+                'style="width: 100%; padding: 8px; border: 1px solid #d1d5db; border-radius: 6px;" ' +
+                'value="' + date + '" required></div>' +
+                '<div style="display: flex; gap: 8px;">' +
+                '<button type="submit" style="flex: 1; background: #3b82f6; color: white; border: none; padding: 10px 16px; border-radius: 6px; cursor: pointer;">Update</button>' +
+                '<button type="button" onclick="closeEditModal()" style="flex: 1; background: #6b7280; color: white; border: none; padding: 10px 16px; border-radius: 6px; cursor: pointer;">Cancel</button>' +
+                '</div></form></div></div>';
+
+            document.body.appendChild(modal);
+
+            // Toggle NPR fields based on type
+            document.getElementById('edit-type').addEventListener('change', function(e) {
+                const nprFields = document.getElementById('npr-fields');
+                if (e.target.value === 'conversion') {
+                    nprFields.style.display = 'block';
+                } else {
+                    nprFields.style.display = 'none';
+                }
+            });
+
+            // Handle form submission
+            document.getElementById('edit-form').addEventListener('submit', async function(e) {
+                e.preventDefault();
+
+                const formData = {
+                    entry_type: document.getElementById('edit-type').value,
+                    amount_usd: document.getElementById('edit-amount-usd').value,
+                    description: document.getElementById('edit-description').value,
+                    entry_date: document.getElementById('edit-date').value,
+                    user_id: 1
+                };
+
+                // Add NPR fields if conversion
+                if (formData.entry_type === 'conversion') {
+                    formData.amount_npr = document.getElementById('edit-amount-npr').value;
+                    formData.conversion_rate = document.getElementById('edit-conversion-rate').value;
+                }
+
+                try {
+                    const response = await fetch('/api/plugins/currency-analysis/update/' + entryId, {
+                        method: 'PUT',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(formData)
+                    });
+
+                    if (response.ok) {
+                        closeEditModal();
+                        // Refresh the widget
+                        const widget = document.querySelector('#currency-analysis-widget [hx-get]');
+                        if (widget && window.htmx) {
+                            htmx.trigger(widget, 'load');
+                        }
+                    } else {
+                        const error = await response.json();
+                        alert('Failed to update entry: ' + (error.error || 'Unknown error'));
+                    }
+                } catch (error) {
+                    console.error('Error updating entry:', error);
+                    alert('Error updating entry');
+                }
+            });
+        }
+
+        function closeEditModal() {
+            const modal = document.getElementById('edit-modal');
+            if (modal) {
+                modal.remove();
+            }
+        }
+
+        function refreshCurrencyAnalysis() {
+            const refreshButton = document.querySelector('#currency-analysis-widget .refresh-button');
+            if (refreshButton) {
+                refreshButton.classList.add('loading');
+            }
+
+            const widget = document.querySelector('#currency-analysis-widget [hx-get]');
+            if (widget && window.htmx) {
+                htmx.trigger(widget, 'refresh');
+            }
+
+            setTimeout(() => {
+                if (refreshButton) {
+                    refreshButton.classList.remove('loading');
+                }
+            }, 2000);
+        }
+    </script>
+</body>
+</html>
+    "#;
+
+    Html(dashboard_html.replace("/*MD_JS*/", MD_JS))
+}
+
+/// Settings page handler
+pub async fn settings_handler(State(state): State<AppState>) -> impl IntoResponse {
+    // Get current user preferences
+    let user_prefs = state.plugin_manager.get_data_store().get_user_preferences(1).await;
+
+    let (gold_purchase_price, silver_purchase_price) = if let Some(prefs) = user_prefs {
+        let gold = prefs.widget_layout.get("gold_purchase_price").and_then(|v| v.as_str()).unwrap_or("0").to_string();
+        let silver = prefs.widget_layout.get("silver_purchase_price").and_then(|v| v.as_str()).unwrap_or("0").to_string();
+        (gold, silver)
+    } else {
+        ("0".to_string(), "0".to_string())
+    };
+
+    // Read and render template
+    let template_content = include_str!("../../templates/settings.html");
+    let rendered = template_content
+        .replace("{{gold_purchase_price}}", &gold_purchase_price)
+        .replace("{{silver_purchase_price}}", &silver_purchase_price);
+
+    Html(rendered)
+}
+
+/// Get currency analysis data
+pub async fn currency_analysis_handler(State(state): State<AppState>) -> Response {
+    match sqlx::query!(
+        "SELECT id, entry_type, amount_usd, amount_npr, conversion_rate, available_rate, description, entry_date, created_at
+         FROM currency_flow_entries
+         WHERE user_id = $1
+         ORDER BY entry_date DESC, created_at DESC",
+        1i32
+    )
+    .fetch_all(&state.database_pool)
+    .await {
+        Ok(entries) => {
+            let mut flow_entries = Vec::new();
+            let mut running_usd_balance = 0.0;
+
+            for entry in entries.iter().rev() {  // Reverse to calculate balances chronologically
+                let amount_usd = entry.amount_usd.to_string().parse::<f64>().unwrap_or(0.0);
+                running_usd_balance += amount_usd;
+
+                let current_forex_rate = match state.plugin_manager.get_data_store()
+                    .get_forex_rate("USD", "NPR")
+                    .await {
+                        Some(rate) => rate.sell_rate.to_f64().unwrap_or(135.0),
+                        None => 135.0
+                    };
+
+                let npr_current_value = if running_usd_balance > 0.0 {
+                    running_usd_balance * current_forex_rate
+                } else {
+                    0.0
+                };
+
+                let conversion_rate = entry.conversion_rate
+                    .as_ref()
+                    .map(|r: &sqlx::types::BigDecimal| r.to_string().parse::<f64>().unwrap_or(0.0))
+                    .unwrap_or(current_forex_rate);
+
+                let available_rate = entry.available_rate
+                    .as_ref()
+                    .map(|r: &sqlx::types::BigDecimal| r.to_string().parse::<f64>().unwrap_or(0.0))
+                    .unwrap_or(current_forex_rate);
+
+                // Calculate NPR amount, handling Option type
+                let npr_amount = entry.amount_npr
+                    .as_ref()
+                    .map(|bd| bd.to_string().parse::<f64>().unwrap_or(0.0))
+                    .unwrap_or(0.0);
+
+                // Calculate cashflow: -1 * NPR value as of that day
+                let cashflow = if entry.entry_type == "income" {
+                    // For income: negative of USD amount * forex rate at that time
+                    -amount_usd * available_rate
+                } else {
+                    // For conversions: positive NPR amount received
+                    npr_amount
+                };
+
+                flow_entries.push(json!({
+                    "id": entry.id,
+                    "entry_type": entry.entry_type,
+                    "amount_usd": amount_usd,
+                    "amount_npr": npr_amount,
+                    "conversion_rate": conversion_rate,
+                    "available_rate": available_rate,
+                    "description": entry.description,
+                    "entry_date": entry.entry_date.format("%Y-%m-%d").to_string(),
+                    "npr_current_value": npr_current_value,
+                    "npr_as_of_that_day": amount_usd * available_rate, // NPR value as of that day
+                    "cashflow": cashflow, // -1 * NPR as of that day for income, positive for conversions
+                    "running_usd_balance": running_usd_balance,
+                    "created_at": entry.created_at
+                        .map(|dt| dt.timestamp())
+                        .unwrap_or(0)
+                }));
+            }
+
+            flow_entries.reverse();  // Show newest first in response
+
+            let total_usd_balance = entries.iter()
+                .map(|e| e.amount_usd.to_string().parse::<f64>().unwrap_or(0.0))
+                .sum::<f64>();
+
+            Json(json!({
+                "success": true,
+                "entries": flow_entries,
+                "summary": {
+                    "total_usd_balance": total_usd_balance,
+                    "total_entries": entries.len(),
+                    "current_forex_rate": match state.plugin_manager.get_data_store()
+                        .get_forex_rate("USD", "NPR")
+                        .await {
+                            Some(rate) => rate.sell_rate.to_f64().unwrap_or(135.0),
+                            None => 135.0
+                        }
+                }
+            })).into_response()
+        },
+        Err(e) => {
+            error!("Failed to fetch currency flow entries: {}", e);
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
+                "error": "Failed to fetch currency analysis data",
+                "details": e.to_string()
+            }))).into_response()
+        }
+    }
+}
+
+/// Detailed currency-analysis page. Renders a full breakdown of every USD
+/// income / NPR conversion entry, its rate context, and running balances.
+/// Data is loaded client-side from `/api/plugins/currency-analysis`.
+pub async fn currency_analysis_page_handler(State(_state): State<AppState>) -> impl IntoResponse {
+    Html(r##"
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Currency Analysis — Detailed</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: #f3f4f6; color: #1f2937; padding: 24px; line-height: 1.5;
+        }
+        .container { max-width: 1100px; margin: 0 auto; }
+        .page-header {
+            display: flex; align-items: center; justify-content: space-between;
+            margin-bottom: 24px; flex-wrap: wrap; gap: 12px;
+        }
+        .page-header h1 { font-size: 24px; font-weight: 700; }
+        .back-link {
+            text-decoration: none; color: #374151; background: white;
+            padding: 8px 16px; border-radius: 8px; font-weight: 500;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.1); transition: background 0.15s;
+        }
+        .back-link:hover { background: #e5e7eb; }
+        .summary-grid {
+            display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 16px; margin-bottom: 24px;
+        }
+        .summary-card {
+            background: white; border-radius: 12px; padding: 20px;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+        }
+        .summary-card .label {
+            font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em;
+            color: #6b7280; font-weight: 600; margin-bottom: 8px;
+        }
+        .summary-card .value { font-size: 24px; font-weight: 700; color: #111827; }
+        .table-card {
+            background: white; border-radius: 12px; padding: 4px;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.1); overflow-x: auto;
+        }
+        table { width: 100%; border-collapse: collapse; font-size: 14px; }
+        th, td { padding: 12px 14px; text-align: right; white-space: nowrap; }
+        th {
+            font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em;
+            color: #6b7280; border-bottom: 2px solid #e5e7eb; font-weight: 600;
+        }
+        th:first-child, td:first-child, th.left, td.left { text-align: left; }
+        tbody tr { border-bottom: 1px solid #f3f4f6; }
+        tbody tr:hover { background: #f9fafb; }
+        .badge {
+            display: inline-block; padding: 2px 10px; border-radius: 999px;
+            font-size: 12px; font-weight: 600;
+        }
+        .badge.income { background: #dcfce7; color: #166534; }
+        .badge.conversion { background: #fef3c7; color: #92400e; }
+        .pos { color: #16a34a; }
+        .neg { color: #dc2626; }
+        .muted { color: #9ca3af; }
+        .state { text-align: center; padding: 48px; color: #6b7280; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="page-header">
+            <h1>📊 Currency Analysis — Detailed</h1>
+            <a class="back-link" href="/">← Back to Dashboard</a>
+        </div>
+
+        <div id="summary" class="summary-grid"></div>
+
+        <div class="table-card">
+            <div id="content">
+                <div class="state">Loading detailed analysis…</div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const fmt = (n, d = 2) => (Number(n) || 0).toLocaleString('en-US', {
+            minimumFractionDigits: d, maximumFractionDigits: d
+        });
+
+        function card(label, value) {
+            return '<div class="summary-card"><div class="label">' + label +
+                   '</div><div class="value">' + value + '</div></div>';
+        }
+
+        function signed(n, prefix) {
+            const cls = n >= 0 ? 'pos' : 'neg';
+            return '<span class="' + cls + '">' + (prefix || '') + fmt(n) + '</span>';
+        }
+
+        async function load() {
+            try {
+                const res = await fetch('/api/plugins/currency-analysis');
+                const data = await res.json();
+
+                if (!data.success) {
+                    document.getElementById('content').innerHTML =
+                        '<div class="state">Failed to load analysis data.</div>';
+                    return;
+                }
+
+                const entries = data.entries || [];
+                const s = data.summary || {};
+                const rate = s.current_forex_rate || 0;
+                const nprValue = (s.total_usd_balance || 0) * rate;
+                const netCashflow = entries.reduce((a, e) => a + (Number(e.cashflow) || 0), 0);
+
+                document.getElementById('summary').innerHTML =
+                    card('Total USD Balance', '$' + fmt(s.total_usd_balance)) +
+                    card('Current USD/NPR', '₨' + fmt(rate)) +
+                    card('Current NPR Value', '₨' + fmt(nprValue)) +
+                    card('Net Cashflow (NPR)', signed(netCashflow, '₨')) +
+                    card('Total Entries', s.total_entries || 0);
+
+                if (!entries.length) {
+                    document.getElementById('content').innerHTML =
+                        '<div class="state">No entries yet. Add USD income or record a conversion from the dashboard.</div>';
+                    return;
+                }
+
+                let rows = '';
+                for (const e of entries) {
+                    const isIncome = e.entry_type === 'income';
+                    rows +=
+                        '<tr>' +
+                        '<td class="left">' + e.entry_date + '</td>' +
+                        '<td class="left"><span class="badge ' + (isIncome ? 'income' : 'conversion') + '">' +
+                            (isIncome ? 'USD Income' : 'NPR Conversion') + '</span></td>' +
+                        '<td class="left">' + (e.description || '<span class="muted">—</span>') + '</td>' +
+                        '<td>$' + fmt(e.amount_usd) + '</td>' +
+                        '<td>' + (e.amount_npr ? '₨' + fmt(e.amount_npr) : '<span class="muted">—</span>') + '</td>' +
+                        '<td>' + fmt(e.available_rate) + '</td>' +
+                        '<td>' + (isIncome ? '<span class="muted">—</span>' : fmt(e.conversion_rate)) + '</td>' +
+                        '<td>₨' + fmt(e.npr_as_of_that_day) + '</td>' +
+                        '<td>' + signed(e.cashflow, '₨') + '</td>' +
+                        '<td>$' + fmt(e.running_usd_balance) + '</td>' +
+                        '</tr>';
+                }
+
+                document.getElementById('content').innerHTML =
+                    '<table><thead><tr>' +
+                    '<th class="left">Date</th>' +
+                    '<th class="left">Type</th>' +
+                    '<th class="left">Description</th>' +
+                    '<th>USD</th>' +
+                    '<th>NPR</th>' +
+                    '<th>Rate (day)</th>' +
+                    '<th>Conv. Rate</th>' +
+                    '<th>NPR (as of day)</th>' +
+                    '<th>Cashflow</th>' +
+                    '<th>Running USD</th>' +
+                    '</tr></thead><tbody>' + rows + '</tbody></table>';
+            } catch (err) {
+                console.error(err);
+                document.getElementById('content').innerHTML =
+                    '<div class="state">Error loading analysis: ' + err.message + '</div>';
+            }
+        }
+
+        load();
+    </script>
+</body>
+</html>
+"##)
+}
+
+// ---- Government notices -----------------------------------------------------
+
+/// Read the user's last-seen timestamp for notices (default: epoch → all NEW).
+async fn gov_last_seen(pool: &sqlx::PgPool) -> chrono::DateTime<chrono::Utc> {
+    let row = sqlx::query!(
+        "SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2",
+        1i32,
+        "gov_notices_last_seen"
+    )
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+
+    row.and_then(|r| r.value)
+        .and_then(|v| v.as_str().map(str::to_string))
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
+        .map(|d| d.with_timezone(&chrono::Utc))
+        .unwrap_or_else(|| chrono::DateTime::from_timestamp(0, 0).unwrap())
+}
+
+#[derive(Deserialize)]
+pub struct NoticeQuery {
+    ministry: Option<String>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+}
+
+/// JSON list of notices (optionally filtered by ministry), plus the ministry
+/// registry for the sidebar and a per-notice `is_new` flag.
+pub async fn gov_notices_list_handler(
+    State(state): State<AppState>,
+    Query(q): Query<NoticeQuery>,
+) -> Response {
+    let since = gov_last_seen(&state.database_pool).await;
+    // Paginated like the news page: a page is `limit` at `offset`.
+    let limit = q.limit.unwrap_or(100).clamp(1, 500);
+    let offset = q.offset.unwrap_or(0).max(0);
+    let ministry = q.ministry.filter(|m| !m.is_empty() && m != "all");
+
+    let notices: Result<Vec<serde_json::Value>, sqlx::Error> = if let Some(m) = &ministry {
+        sqlx::query!(
+            r#"SELECT ministry_key, ministry_name, title, url, ad_date, bs_date,
+                      (first_seen_at > $1) AS "is_new!", (read_at IS NOT NULL) AS "is_read!"
+               FROM government_notices WHERE ministry_key = $2
+               ORDER BY ad_date DESC NULLS LAST, id DESC LIMIT $3 OFFSET $4"#,
+            since, m, limit, offset
+        )
+        .fetch_all(&state.database_pool)
+        .await
+        .map(|rows| rows.into_iter().map(|r| json!({
+            "ministry_key": r.ministry_key,
+            "ministry_name": r.ministry_name,
+            "title": r.title,
+            "url": r.url,
+            "ad_date": r.ad_date.map(|d| d.format("%Y-%m-%d").to_string()),
+            "day": r.ad_date.map(|d| d.format("%Y-%m-%d").to_string()),
+            "date": r.ad_date.map(|d| d.format("%b %d, %Y").to_string()),
+            "bs_date": r.bs_date,
+            "is_new": r.is_new,
+            "is_read": r.is_read,
+        })).collect())
+    } else {
+        sqlx::query!(
+            r#"SELECT ministry_key, ministry_name, title, url, ad_date, bs_date,
+                      (first_seen_at > $1) AS "is_new!", (read_at IS NOT NULL) AS "is_read!"
+               FROM government_notices
+               ORDER BY ad_date DESC NULLS LAST, id DESC LIMIT $2 OFFSET $3"#,
+            since, limit, offset
+        )
+        .fetch_all(&state.database_pool)
+        .await
+        .map(|rows| rows.into_iter().map(|r| json!({
+            "ministry_key": r.ministry_key,
+            "ministry_name": r.ministry_name,
+            "title": r.title,
+            "url": r.url,
+            "ad_date": r.ad_date.map(|d| d.format("%Y-%m-%d").to_string()),
+            "day": r.ad_date.map(|d| d.format("%Y-%m-%d").to_string()),
+            "date": r.ad_date.map(|d| d.format("%b %d, %Y").to_string()),
+            "bs_date": r.bs_date,
+            "is_new": r.is_new,
+            "is_read": r.is_read,
+        })).collect())
+    };
+
+    // True per-ministry counts (all-time) so the sidebar lists every ministry.
+    let count_rows = sqlx::query("SELECT ministry_key, COUNT(*) AS n FROM government_notices GROUP BY ministry_key")
+        .fetch_all(&state.database_pool)
+        .await
+        .unwrap_or_default();
+    let counts: std::collections::HashMap<String, i64> = {
+        use sqlx::Row;
+        count_rows.iter().map(|r| (r.get::<String, _>("ministry_key"), r.get::<i64, _>("n"))).collect()
+    };
+    let ministries: Vec<serde_json::Value> = gov_notices_plugin::SOURCES
+        .iter()
+        .map(|s| json!({ "key": s.key, "name": s.name_en, "count": counts.get(s.key).copied().unwrap_or(0) }))
+        .collect();
+
+    match notices {
+        Ok(notices) => {
+            let has_more = notices.len() as i64 >= limit;
+            Json(json!({
+                "success": true,
+                "ministries": ministries,
+                "notices": notices,
+                "offset": offset, "limit": limit, "has_more": has_more,
+            })).into_response()
+        }
+        Err(e) => {
+            error!("Failed to fetch government notices: {}", e);
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
+                "error": "Failed to fetch government notices",
+                "details": e.to_string()
+            }))).into_response()
+        }
+    }
+}
+
+/// Mark all currently-visible notices as seen (advances the NEW baseline).
+pub async fn gov_notices_seen_handler(State(state): State<AppState>) -> Response {
+    let now = chrono::Utc::now().to_rfc3339();
+    let res = sqlx::query!(
+        "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = NOW()",
+        1i32,
+        "gov_notices_last_seen",
+        json!(now)
+    )
+    .execute(&state.database_pool)
+    .await;
+
+    match res {
+        Ok(_) => Json(json!({ "success": true })).into_response(),
+        Err(e) => {
+            error!("Failed to update gov_notices_last_seen: {}", e);
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response()
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct MarkReadBody {
+    url: String,
+}
+
+/// Mark a single notice as opened/read (persists server-side so the read
+/// state follows the user across browsers and profiles).
+pub async fn gov_notices_read_handler(
+    State(state): State<AppState>,
+    Json(body): Json<MarkReadBody>,
+) -> Response {
+    let res = sqlx::query!(
+        "UPDATE government_notices SET read_at = NOW() WHERE url = $1 AND read_at IS NULL",
+        body.url
+    )
+    .execute(&state.database_pool)
+    .await;
+
+    match res {
+        Ok(_) => Json(json!({ "success": true })).into_response(),
+        Err(e) => {
+            error!("Failed to mark notice read: {}", e);
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response()
+        }
+    }
+}
+
+/// Full "all notices" page: sidebar filter by ministry + dated list.
+pub async fn gov_notices_page_handler(State(_state): State<AppState>) -> impl IntoResponse {
+    Html(r##"
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Government Notices</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f3f4f6; color: #1f2937; }
+        .topbar { display: flex; align-items: center; justify-content: space-between; padding: 16px 24px; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,0.1); position: sticky; top: 0; z-index: 10; }
+        .topbar h1 { font-size: 20px; font-weight: 700; }
+        .back-link { text-decoration: none; color: #374151; background: #f3f4f6; padding: 8px 14px; border-radius: 8px; font-weight: 500; font-size: 14px; }
+        .layout { display: grid; grid-template-columns: 260px 1fr; gap: 20px; max-width: 1200px; margin: 20px auto; padding: 0 20px; }
+        .sidebar { background: #fff; border-radius: 12px; padding: 12px; align-self: start; position: sticky; top: 84px; max-height: calc(100vh - 104px); overflow-y: auto; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+        .sidebar h3 { font-size: 12px; text-transform: uppercase; color: #6b7280; letter-spacing: .05em; padding: 8px; }
+        .filter { display: block; width: 100%; text-align: left; border: none; background: none; padding: 8px 10px; border-radius: 8px; cursor: pointer; font-size: 13px; color: #374151; }
+        .filter:hover { background: #f3f4f6; }
+        .filter.active { background: #2563eb; color: #fff; font-weight: 600; }
+        .main { background: #fff; border-radius: 12px; padding: 6px 6px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); min-height: 300px; }
+        .notice { display: flex; gap: 12px; padding: 14px 16px; border-bottom: 1px solid #f3f4f6; text-decoration: none; color: inherit; }
+        .notice:hover { background: #f9fafb; }
+        .notice.read { background: #eceff3; }
+        .notice.read .title { color: #8a94a6; }
+        .notice .body { flex: 1; }
+        .notice .title { font-size: 15px; line-height: 1.4; margin-bottom: 6px; }
+        .notice .meta { display: flex; gap: 12px; font-size: 12px; color: #6b7280; flex-wrap: wrap; }
+        .ministry { font-weight: 600; color: #2563eb; }
+        .new { background: #dc2626; color: #fff; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 4px; margin-right: 8px; vertical-align: middle; }
+        .state { text-align: center; padding: 48px; color: #6b7280; }
+        .daygroup { margin-bottom: 6px; }
+        .daygroup > summary { cursor: pointer; font-weight: 700; color: #374151; padding: 10px 12px; border-bottom: 2px solid #e5e7eb; list-style: none; position: sticky; top: 56px; background: #fff; z-index: 5; box-shadow: 0 2px 4px rgba(0,0,0,0.05); }
+        .daygroup > summary::-webkit-details-marker { display: none; }
+        .daygroup > summary::before { content: '▸ '; color: #9ca3af; }
+        .daygroup[open] > summary::before { content: '▾ '; }
+        .daycount { color: #9ca3af; font-weight: 500; font-size: 12px; }
+        .loadmore { display: block; width: 100%; margin: 12px 0; padding: 12px; background: #dbeafe; color: #1e40af; border: none; border-radius: 8px; font-weight: 700; font-size: 14px; cursor: pointer; }
+        .loadmore:hover { background: #bfdbfe; }
+        .loadmore:disabled { opacity: .6; cursor: default; }
+        .refresh-all { background: #2563eb; color: #fff; border: none; border-radius: 8px; padding: 8px 14px; cursor: pointer; font-weight: 600; font-size: 13px; }
+        .refresh-all:disabled { opacity: .6; cursor: default; }
+        @media (max-width: 760px) { .layout { grid-template-columns: 1fr; } .sidebar { position: static; max-height: none; } }
+    </style>
+</head>
+<body>
+    <div class="topbar">
+        <h1>📢 Government Notices</h1>
+        <div style="display:flex; gap:12px; align-items:center;">
+            <button id="refresh-all" class="refresh-all" title="Refresh all data">🔄 Refresh all</button>
+            <a class="back-link" href="/">← Dashboard</a>
+        </div>
+    </div>
+    <div class="layout">
+        <aside class="sidebar" id="sidebar"><h3>Ministries</h3></aside>
+        <main class="main" id="main"><div class="state">Loading notices…</div></main>
+    </div>
+    <script>
+        let ALL = [], MINISTRIES = [], active = 'all', offset = 0, hasMore = false;
+        const PAGE = 100;
+
+        const esc = (s) => (s || '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+        function markRead(url) {
+            fetch('/api/gov-notices/read', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ url })
+            }).catch(() => {});
+        }
+
+        function renderSidebar() {
+            const total = MINISTRIES.reduce((a, m) => a + (m.count || 0), 0);
+            let html = '<h3>Ministries</h3>';
+            html += '<button class="filter ' + (active==='all'?'active':'') + '" data-k="all">All (' + total + ')</button>';
+            MINISTRIES.forEach(m => {
+                if (!(m.count > 0)) return;
+                html += '<button class="filter ' + (active===m.key?'active':'') + '" data-k="' + m.key + '">' + esc(m.name) + ' (' + m.count + ')</button>';
+            });
+            const sb = document.getElementById('sidebar');
+            sb.innerHTML = html;
+            sb.querySelectorAll('.filter').forEach(b => b.onclick = () => selectSource(b.dataset.k));
+        }
+
+        function fmtDay(d) {
+            if (!d || d === 'undated') return 'Undated';
+            const dt = new Date(d + 'T00:00:00');
+            if (isNaN(dt)) return d;
+            const t0 = new Date(); t0.setHours(0,0,0,0);
+            const diff = Math.round((t0 - dt) / 86400000);
+            if (diff === 0) return 'Today';
+            if (diff === 1) return 'Yesterday';
+            return dt.toLocaleDateString(undefined, { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' });
+        }
+
+        function noticeHtml(n) {
+            const badge = n.is_new ? '<span class="new">NEW</span>' : '';
+            const cls = n.is_read ? 'notice read' : 'notice';
+            const bs = n.bs_date ? ' <span>(वि.सं. ' + esc(n.bs_date) + ')</span>' : '';
+            return '<a class="' + cls + '" href="' + esc(n.url) + '" data-url="' + esc(n.url) + '" target="_blank" rel="noopener">' +
+                '<div class="body">' +
+                '<div class="title">' + badge + esc(n.title) + '</div>' +
+                '<div class="meta"><span class="ministry">' + esc(n.ministry_name) + '</span><span>' + esc(n.date || '') + '</span>' + bs + '</div>' +
+                '</div></a>';
+        }
+
+        function renderList() {
+            if (!ALL.length) { document.getElementById('main').innerHTML = '<div class="state">No notices.</div>'; return; }
+            const groups = [], idx = {};
+            for (const n of ALL) {
+                const d = n.day || 'undated';
+                if (idx[d] === undefined) { idx[d] = groups.length; groups.push({ day: d, items: [] }); }
+                groups[idx[d]].items.push(n);
+            }
+            let html = '';
+            groups.forEach((g, gi) => {
+                const open = gi < 2 ? ' open' : '';
+                html += '<details class="daygroup"' + open + '><summary>' + esc(fmtDay(g.day)) +
+                    ' <span class="daycount">' + g.items.length + '</span></summary>' +
+                    g.items.map(noticeHtml).join('') + '</details>';
+            });
+            if (hasMore) html += '<button id="loadmore" class="loadmore">Load more ▾</button>';
+            document.getElementById('main').innerHTML = html;
+            const lm = document.getElementById('loadmore');
+            if (lm) lm.onclick = () => { lm.textContent = 'Loading…'; lm.disabled = true; fetchPage(false); };
+        }
+
+        async function fetchPage(reset) {
+            if (reset) { offset = 0; ALL = []; }
+            const base = active === 'all' ? '' : ('&ministry=' + encodeURIComponent(active));
+            try {
+                const res = await fetch('/api/gov-notices?limit=' + PAGE + '&offset=' + offset + base);
+                const d = await res.json();
+                if (d.ministries) MINISTRIES = d.ministries;
+                const items = d.notices || [];
+                ALL = ALL.concat(items);
+                offset += items.length;
+                hasMore = !!d.has_more;
+                renderSidebar();
+                renderList();
+            } catch (e) {
+                document.getElementById('main').innerHTML = '<div class="state">Error loading.</div>';
+            }
+        }
+
+        async function selectSource(key) {
+            active = key;
+            renderSidebar();
+            document.getElementById('main').innerHTML = '<div class="state">Loading…</div>';
+            await fetchPage(true);
+        }
+
+        // Mark a notice read (dim it) the moment it's opened.
+        document.getElementById('main').addEventListener('click', function(e) {
+            const a = e.target.closest('.notice');
+            if (!a || !a.dataset.url || a.classList.contains('read')) return;
+            markRead(a.dataset.url);
+            a.classList.add('read');
+        });
+
+        (function () {
+            const rb = document.getElementById('refresh-all');
+            if (rb) rb.addEventListener('click', async () => {
+                rb.disabled = true; rb.textContent = '⏳ Refreshing…';
+                try { await fetch('/api/refresh-all', { method: 'POST' }); } catch (e) {}
+                let n = 12;
+                const t = setInterval(() => { rb.textContent = '⏳ Refreshing… ' + (--n) + 's'; if (n <= 0) { clearInterval(t); location.reload(); } }, 1000);
+            });
+        })();
+
+        async function load() {
+            await selectSource('all');
+            fetch('/api/gov-notices/seen', { method: 'POST' }).catch(() => {});
+        }
+        load();
+    </script>
+</body>
+</html>
+"##)
+}
+
+// ---- News -------------------------------------------------------------------
+
+async fn news_last_seen(pool: &sqlx::PgPool) -> chrono::DateTime<chrono::Utc> {
+    let row = sqlx::query!(
+        "SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2",
+        1i32,
+        "news_last_seen"
+    )
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    row.and_then(|r| r.value)
+        .and_then(|v| v.as_str().map(str::to_string))
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
+        .map(|d| d.with_timezone(&chrono::Utc))
+        .unwrap_or_else(|| chrono::DateTime::from_timestamp(0, 0).unwrap())
+}
+
+#[derive(Deserialize)]
+pub struct NewsQuery {
+    source: Option<String>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+}
+
+/// JSON list of deduplicated news stories (primaries), each with its
+/// also-on outlets, is_new, and is_read flags, plus the feed list for the sidebar.
+pub async fn news_list_handler(
+    State(state): State<AppState>,
+    Query(q): Query<NewsQuery>,
+) -> Response {
+    let since = news_last_seen(&state.database_pool).await;
+    // Paginated: a page is `limit` items at `offset`; the UI can keep loading more.
+    let limit = q.limit.unwrap_or(100).clamp(1, 500);
+    let offset = q.offset.unwrap_or(0).max(0);
+    let source = q.source.filter(|s| !s.is_empty() && s != "all");
+
+    // Bill codes that already have a cached AI analysis, so the UI can show
+    // "View analysis (cached)" instead of re-prompting. `bill_analysis_<code>` keys.
+    let analyzed_codes: std::collections::HashSet<String> = {
+        use sqlx::Row;
+        sqlx::query("SELECT key FROM user_preferences WHERE user_id = 1 AND key LIKE 'bill_analysis_%'")
+            .fetch_all(&state.database_pool)
+            .await
+            .unwrap_or_default()
+            .iter()
+            .map(|r| r.get::<String, _>("key").trim_start_matches("bill_analysis_").to_string())
+            .collect()
+    };
+    let bill_code = |url: &str| -> String {
+        url.rsplit('/').next().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric()).collect()
+    };
+
+    let items: Result<Vec<serde_json::Value>, sqlx::Error> = if let Some(s) = &source {
+        sqlx::query!(
+            r#"SELECT source_key, source_name, title, url, published_at, first_seen_at, excerpt, also_sources, comments_url,
+                      (first_seen_at > $1) AS "is_new!", (read_at IS NOT NULL) AS "is_read!"
+               FROM news_items WHERE is_primary = TRUE AND source_key = $2
+               ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT $3 OFFSET $4"#,
+            since, s, limit, offset
+        )
+        .fetch_all(&state.database_pool)
+        .await
+        .map(|rows| rows.into_iter().map(|r| json!({
+            "source_key": r.source_key,
+            "source_name": r.source_name,
+            "title": r.title,
+            "url": r.url,
+            "date": r.published_at.map(|d| d.format("%b %d, %H:%M").to_string()),
+            "day": r.published_at.unwrap_or(r.first_seen_at).format("%Y-%m-%d").to_string(),
+            "excerpt": r.excerpt,
+            "also": r.also_sources,
+            "comments": r.comments_url,
+            "analyzed": r.source_key == "bills" && analyzed_codes.contains(&bill_code(&r.url)),
+            "is_new": r.is_new,
+            "is_read": r.is_read,
+        })).collect())
+    } else {
+        sqlx::query!(
+            r#"SELECT source_key, source_name, title, url, published_at, first_seen_at, excerpt, also_sources, comments_url,
+                      (first_seen_at > $1) AS "is_new!", (read_at IS NOT NULL) AS "is_read!"
+               FROM news_items WHERE is_primary = TRUE
+               ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT $2 OFFSET $3"#,
+            since, limit, offset
+        )
+        .fetch_all(&state.database_pool)
+        .await
+        .map(|rows| rows.into_iter().map(|r| json!({
+            "source_key": r.source_key,
+            "source_name": r.source_name,
+            "title": r.title,
+            "url": r.url,
+            "date": r.published_at.map(|d| d.format("%b %d, %H:%M").to_string()),
+            "day": r.published_at.unwrap_or(r.first_seen_at).format("%Y-%m-%d").to_string(),
+            "excerpt": r.excerpt,
+            "also": r.also_sources,
+            "comments": r.comments_url,
+            "analyzed": r.source_key == "bills" && analyzed_codes.contains(&bill_code(&r.url)),
+            "is_new": r.is_new,
+            "is_read": r.is_read,
+        })).collect())
+    };
+
+    // True per-source counts (all-time, primaries) so the sidebar lists every source
+    // even when its items fall outside the current page — runtime query, no sqlx cache.
+    let count_rows = sqlx::query("SELECT source_key, COUNT(*) AS n FROM news_items WHERE is_primary = TRUE GROUP BY source_key")
+        .fetch_all(&state.database_pool)
+        .await
+        .unwrap_or_default();
+    let counts: std::collections::HashMap<String, i64> = {
+        use sqlx::Row;
+        count_rows.iter().map(|r| (r.get::<String, _>("source_key"), r.get::<i64, _>("n"))).collect()
+    };
+    let sources: Vec<serde_json::Value> = news_plugin::FEEDS
+        .iter()
+        .map(|f| json!({ "key": f.key, "name": f.name, "count": counts.get(f.key).copied().unwrap_or(0) }))
+        .collect();
+
+    match items {
+        Ok(items) => {
+            let has_more = items.len() as i64 >= limit;
+            Json(json!({ "success": true, "sources": sources, "items": items,
+                         "offset": offset, "limit": limit, "has_more": has_more })).into_response()
+        }
+        Err(e) => {
+            error!("Failed to fetch news: {}", e);
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
+                "error": "Failed to fetch news", "details": e.to_string()
+            }))).into_response()
+        }
+    }
+}
+
+/// Mark a news story opened/read (persists server-side).
+pub async fn news_read_handler(
+    State(state): State<AppState>,
+    Json(body): Json<MarkReadBody>,
+) -> Response {
+    let res = sqlx::query!(
+        "UPDATE news_items SET read_at = NOW() WHERE url = $1 AND read_at IS NULL",
+        body.url
+    )
+    .execute(&state.database_pool)
+    .await;
+    match res {
+        Ok(_) => Json(json!({ "success": true })).into_response(),
+        Err(e) => {
+            error!("Failed to mark news read: {}", e);
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response()
+        }
+    }
+}
+
+/// Advance the NEW baseline for news.
+pub async fn news_seen_handler(State(state): State<AppState>) -> Response {
+    let now = chrono::Utc::now().to_rfc3339();
+    let res = sqlx::query!(
+        "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = NOW()",
+        1i32,
+        "news_last_seen",
+        json!(now)
+    )
+    .execute(&state.database_pool)
+    .await;
+    match res {
+        Ok(_) => Json(json!({ "success": true })).into_response(),
+        Err(e) => {
+            error!("Failed to update news_last_seen: {}", e);
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response()
+        }
+    }
+}
+
+/// Full "news at a glance" page: sidebar filter by source + deduped story list.
+pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoResponse {
+    Html(r##"
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>News at a Glance</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f3f4f6; color: #1f2937; }
+        .topbar { display: flex; align-items: center; justify-content: space-between; padding: 16px 24px; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,0.1); position: sticky; top: 0; z-index: 10; }
+        .topbar h1 { font-size: 20px; font-weight: 700; }
+        .back-link { text-decoration: none; color: #374151; background: #f3f4f6; padding: 8px 14px; border-radius: 8px; font-weight: 500; font-size: 14px; }
+        .layout { display: grid; grid-template-columns: 240px 1fr; gap: 20px; max-width: 1200px; margin: 20px auto; padding: 0 20px; }
+        .sidebar { background: #fff; border-radius: 12px; padding: 12px; align-self: start; position: sticky; top: 84px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+        .sidebar h3 { font-size: 12px; text-transform: uppercase; color: #6b7280; letter-spacing: .05em; padding: 8px; }
+        .filter { display: block; width: 100%; text-align: left; border: none; background: none; padding: 8px 10px; border-radius: 8px; cursor: pointer; font-size: 13px; color: #374151; }
+        .filter:hover { background: #f3f4f6; }
+        .filter.active { background: #7c3aed; color: #fff; font-weight: 600; }
+        .main { background: #fff; border-radius: 12px; padding: 6px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); min-height: 300px; }
+        .story { display: block; padding: 14px 16px; border-bottom: 1px solid #f3f4f6; color: inherit; }
+        .story:hover { background: #f9fafb; }
+        .story.read { background: #eceff3; }
+        .story.read .title a { color: #8a94a6; }
+        .story .title { font-size: 15px; line-height: 1.4; margin-bottom: 5px; font-weight: 600; }
+        .story .title a { color: #1f2937; text-decoration: none; }
+        .story .title a:hover { text-decoration: underline; }
+        .story .excerpt { font-size: 13px; color: #4b5563; margin-bottom: 6px; line-height: 1.45; }
+        .story .meta { display: flex; gap: 12px; font-size: 12px; color: #6b7280; flex-wrap: wrap; align-items: center; }
+        .source { font-weight: 600; color: #7c3aed; }
+        .also { font-style: italic; }
+        .alsolink { color: #7c3aed; text-decoration: none; font-style: normal; font-weight: 500; }
+        .alsolink:hover { text-decoration: underline; }
+        .comments { color: #ea580c; text-decoration: none; font-weight: 600; }
+        .comments:hover { text-decoration: underline; }
+        .date { margin-left: auto; }
+        .daygroup { margin-bottom: 10px; }
+        .daygroup > summary { cursor: pointer; font-weight: 700; color: #374151; padding: 10px 8px; border-bottom: 2px solid #e5e7eb; list-style: none; position: sticky; top: 56px; background: #fff; z-index: 5; box-shadow: 0 2px 4px rgba(0,0,0,0.05); }
+        .daygroup > summary::-webkit-details-marker { display: none; }
+        .daygroup > summary::before { content: '▸ '; color: #9ca3af; }
+        .daygroup[open] > summary::before { content: '▾ '; }
+        .daycount { color: #9ca3af; font-weight: 500; font-size: 12px; }
+        .loadmore { display: block; width: 100%; margin: 12px 0; padding: 12px; background: #ede9fe; color: #6d28d9; border: none; border-radius: 8px; font-weight: 700; font-size: 14px; cursor: pointer; }
+        .loadmore:hover { background: #ddd6fe; }
+        .loadmore:disabled { opacity: .6; cursor: default; }
+        .bill-analyze-wrap { margin-top: 8px; }
+        .bill-analyze { background: #eef2ff; color: #3730a3; border: 1px solid #c7d2fe; border-radius: 6px; padding: 5px 10px; font-size: 12px; font-weight: 600; cursor: pointer; }
+        .bill-analyze:hover { background: #e0e7ff; }
+        .bill-analyze:disabled { opacity: .7; cursor: default; }
+        .bill-analysis { display: none; margin-top: 8px; padding: 10px 12px; background: #f8fafc; border: 1px solid #e5e7eb; border-radius: 8px; line-height: 1.5; font-size: 13.5px; }
+        .new { background: #dc2626; color: #fff; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 4px; margin-right: 8px; vertical-align: middle; }
+        .state { text-align: center; padding: 48px; color: #6b7280; }
+        @media (max-width: 760px) { .layout { grid-template-columns: 1fr; } .sidebar { position: static; } }
+    </style>
+</head>
+<body>
+    <div class="topbar">
+        <h1>📰 News at a Glance</h1>
+        <div style="display:flex; gap:12px; align-items:center;">
+            <button id="refresh-all" title="Refresh all data" style="background:#7c3aed; color:#fff; border:none; border-radius:8px; padding:8px 14px; cursor:pointer; font-weight:600; font-size:13px;">🔄 Refresh all</button>
+            <a class="back-link" href="/">← Dashboard</a>
+        </div>
+    </div>
+    <div style="padding:10px 20px; background:#fff; border-bottom:1px solid #e5e7eb; display:flex; gap:8px; align-items:center;">
+        <input id="news-ask-q" placeholder="Ask about the news… e.g. What are today's main themes?" style="flex:1; padding:9px 11px; border:1px solid #d1d5db; border-radius:8px; font-size:14px;">
+        <button id="news-ask-btn" style="padding:9px 18px; background:#7c3aed; color:#fff; border:none; border-radius:8px; cursor:pointer; font-weight:600;">Ask</button>
+    </div>
+    <div id="news-ask-ans" style="display:none; margin:10px 20px; padding:10px 12px; background:#faf5ff; border:1px solid #e9d5ff; border-radius:8px; white-space:pre-wrap; line-height:1.5; color:#1f2937;"></div>
+    <div id="parliament-live" style="margin:10px 20px"></div>
+    <div class="layout">
+        <aside class="sidebar" id="sidebar"><h3>Sources</h3></aside>
+        <main class="main" id="main"><div class="state">Loading news…</div></main>
+    </div>
+    <script>
+        /*MD_JS*/
+        let ALL = [], SOURCES = [], active = 'all', offset = 0, hasMore = false;
+        const PAGE = 100;
+        async function askNews() {
+            const q = document.getElementById('news-ask-q').value.trim();
+            const out = document.getElementById('news-ask-ans');
+            if (!q) return;
+            out.style.display = 'block';
+            out.textContent = 'Thinking…';
+            try {
+                const r = await fetch('/api/news/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: q }) });
+                const d = await r.json();
+                out.innerHTML = mdToHtml(d.answer || 'No answer.');
+            } catch (e) { out.textContent = 'Failed to reach the assistant.'; }
+        }
+        document.getElementById('news-ask-btn').addEventListener('click', askNews);
+        document.getElementById('news-ask-q').addEventListener('keydown', e => { if (e.key === 'Enter') askNews(); });
+        async function loadParliamentLive() {
+            try {
+                const r = await fetch('/api/nepse/parliament-live');
+                document.getElementById('parliament-live').innerHTML = await r.text();
+            } catch (e) { /* ignore */ }
+        }
+        loadParliamentLive();
+        setInterval(loadParliamentLive, 120000);
+        const esc = (s) => (s || '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+        function markRead(url) {
+            fetch('/api/news/read', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) }).catch(() => {});
+        }
+
+        function renderSidebar() {
+            // Counts come from the server (all-time per source), so every source shows
+            // even when its items are outside the current page.
+            const total = SOURCES.reduce((a, s) => a + (s.count || 0), 0);
+            let html = '<h3>Sources</h3>';
+            html += '<button class="filter ' + (active==='all'?'active':'') + '" data-k="all">All (' + total + ')</button>';
+            SOURCES.forEach(s => {
+                if (!(s.count > 0)) return;
+                html += '<button class="filter ' + (active===s.key?'active':'') + '" data-k="' + s.key + '">' + esc(s.name) + ' (' + s.count + ')</button>';
+            });
+            const sb = document.getElementById('sidebar');
+            sb.innerHTML = html;
+            sb.querySelectorAll('.filter').forEach(b => b.onclick = () => selectSource(b.dataset.k));
+        }
+
+        function fmtDay(d) {
+            if (!d || d === 'undated') return 'Undated';
+            const dt = new Date(d + 'T00:00:00');
+            if (isNaN(dt)) return d;
+            const t0 = new Date(); t0.setHours(0,0,0,0);
+            const diff = Math.round((t0 - dt) / 86400000);
+            if (diff === 0) return 'Today';
+            if (diff === 1) return 'Yesterday';
+            return dt.toLocaleDateString(undefined, { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' });
+        }
+
+        function storyHtml(n) {
+            const badge = n.is_new ? '<span class="new">NEW</span>' : '';
+            const cls = n.is_read ? 'story read' : 'story';
+            const alsoLinks = (n.also && n.also.length)
+                ? '<span class="also">also on ' + n.also.map(a => '<a class="alsolink" href="' + esc(a.url) + '" target="_blank" rel="noopener">' + esc(a.name) + '</a>').join(', ') + '</span>'
+                : '';
+            const excerpt = n.excerpt ? '<div class="excerpt">' + esc(n.excerpt) + '</div>' : '';
+            const comments = (n.comments && n.comments !== n.url)
+                ? '<a class="comments" href="' + esc(n.comments) + '" target="_blank" rel="noopener">💬 comments</a>'
+                : '';
+            const bill = (n.source_key === 'bills')
+                ? '<div class="bill-analyze-wrap"><button class="bill-analyze" data-url="' + esc(n.url) + '" data-cached="' + (n.analyzed ? '1' : '') + '">' + (n.analyzed ? '📄 View analysis (cached)' : '🔍 Analyze bill (AI)') + '</button><div class="bill-analysis"></div></div>'
+                : '';
+            return '<div class="' + cls + '" data-url="' + esc(n.url) + '">' +
+                '<div class="title"><a href="' + esc(n.url) + '" target="_blank" rel="noopener">' + badge + esc(n.title) + '</a></div>' + excerpt +
+                '<div class="meta"><span class="source">' + esc(n.source_name) + '</span>' + comments + alsoLinks + '<span class="date">' + esc(n.date || '') + '</span></div>' + bill +
+                '</div>';
+        }
+
+        function renderList() {
+            if (!ALL.length) { document.getElementById('main').innerHTML = '<div class="state">No news.</div>'; return; }
+            // Group by day (server returns items already sorted newest-first).
+            const groups = [], idx = {};
+            for (const n of ALL) {
+                const d = n.day || 'undated';
+                if (idx[d] === undefined) { idx[d] = groups.length; groups.push({ day: d, items: [] }); }
+                groups[idx[d]].items.push(n);
+            }
+            let html = '';
+            groups.forEach((g, gi) => {
+                const open = gi < 2 ? ' open' : ''; // expand the two most recent days
+                html += '<details class="daygroup"' + open + '><summary>' + esc(fmtDay(g.day)) +
+                    ' <span class="daycount">' + g.items.length + '</span></summary>' +
+                    g.items.map(storyHtml).join('') + '</details>';
+            });
+            if (hasMore) html += '<button id="loadmore" class="loadmore">Load more ▾</button>';
+            document.getElementById('main').innerHTML = html;
+            const lm = document.getElementById('loadmore');
+            if (lm) lm.onclick = () => { lm.textContent = 'Loading…'; lm.disabled = true; fetchPage(false); };
+        }
+
+        async function fetchPage(reset) {
+            if (reset) { offset = 0; ALL = []; }
+            const base = active === 'all' ? '' : ('&source=' + encodeURIComponent(active));
+            try {
+                const res = await fetch('/api/news?limit=' + PAGE + '&offset=' + offset + base);
+                const d = await res.json();
+                if (d.sources) SOURCES = d.sources;
+                const items = d.items || [];
+                ALL = ALL.concat(items);
+                offset += items.length;
+                hasMore = !!d.has_more;
+                renderSidebar();
+                renderList();
+            } catch (e) {
+                document.getElementById('main').innerHTML = '<div class="state">Error loading.</div>';
+            }
+        }
+
+        async function selectSource(key) {
+            active = key;
+            renderSidebar();
+            document.getElementById('main').innerHTML = '<div class="state">Loading…</div>';
+            await fetchPage(true);
+        }
+
+        document.getElementById('main').addEventListener('click', function(e) {
+            const link = e.target.closest('a');
+            if (!link) return;
+            const story = link.closest('.story');
+            if (!story || !story.dataset.url || story.classList.contains('read')) return;
+            markRead(story.dataset.url);
+            story.classList.add('read');
+        });
+
+        // On-demand AI analysis of a parliament bill (fetches + reads its PDF).
+        document.getElementById('main').addEventListener('click', async function(e) {
+            const ab = e.target.closest('.bill-analyze');
+            if (!ab) return;
+            e.preventDefault();
+            const res = ab.parentElement.querySelector('.bill-analysis');
+            const orig = ab.textContent;
+            const cached = ab.dataset.cached === '1';
+            ab.disabled = true; ab.textContent = cached ? '📄 Loading…' : '🔍 Analyzing… (reading the PDF)';
+            res.style.display = 'block';
+            res.textContent = cached ? 'Loading cached analysis…' : 'Fetching and analyzing the bill PDF…';
+            try {
+                const r = await fetch('/api/nepse/bill-analyze?url=' + encodeURIComponent(ab.dataset.url));
+                const d = await r.json();
+                if (d.analysis) {
+                    res.innerHTML = mdToHtml(d.analysis) +
+                        '<div style="opacity:.55;font-size:11px;margin-top:6px">' + (d.model || '') + (d.cached ? ' · cached' : '') + '</div>';
+                    ab.textContent = '✓ Analyzed';
+                } else {
+                    res.innerHTML = '<span style="color:#991b1b;">' + (d.error || 'Analysis failed.') + '</span>';
+                    ab.disabled = false; ab.textContent = orig;
+                }
+            } catch (err) {
+                res.innerHTML = '<span style="color:#991b1b;">Analysis failed.</span>';
+                ab.disabled = false; ab.textContent = orig;
+            }
+        });
+
+        (function () {
+            const rb = document.getElementById('refresh-all');
+            if (rb) rb.addEventListener('click', async () => {
+                rb.disabled = true; rb.textContent = '⏳ Refreshing…';
+                try { await fetch('/api/refresh-all', { method: 'POST' }); } catch (e) {}
+                let n = 12;
+                const t = setInterval(() => { rb.textContent = '⏳ Refreshing… ' + (--n) + 's'; if (n <= 0) { clearInterval(t); location.reload(); } }, 1000);
+            });
+        })();
+        async function load() {
+            await selectSource('all');
+            fetch('/api/news/seen', { method: 'POST' }).catch(() => {});
+        }
+        load();
+    </script>
+</body>
+</html>
+"##.replace("/*MD_JS*/", MD_JS))
+}
+
+/// Fetch historical rate from NRB API and cache in database
+async fn fetch_and_cache_historical_rate(state: &AppState, date: chrono::NaiveDate) -> Option<f64> {
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    struct NrbApiResponse {
+        pub status: serde_json::Value,
+        pub data: NrbDataWrapper,
+    }
+
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    struct NrbDataWrapper {
+        pub payload: Vec<NrbDayData>,
+    }
+
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    struct NrbDayData {
+        pub date: String,
+        pub rates: Vec<NrbForexRate>,
+    }
+
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    struct NrbForexRate {
+        pub currency: NrbCurrency,
+        pub buy: String,
+        pub sell: String,
+    }
+
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    struct NrbCurrency {
+        pub iso3: String,
+        pub name: String,
+        pub unit: i32,
+    }
+
+    let client = reqwest::Client::new();
+    let from_date = date.format("%Y-%m-%d").to_string();
+    let to_date = date.format("%Y-%m-%d").to_string();
+
+    tracing::info!("Fetching historical rate for {} from NRB API", date);
+
+    let response = match client
+        .get("https://www.nrb.org.np/api/forex/v1/rates")
+        .query(&[
+            ("from", from_date.as_str()),
+            ("to", to_date.as_str()),
+            ("per_page", "50"),
+            ("page", "1")
+        ])
+        .timeout(std::time::Duration::from_secs(30))
+        .send()
+        .await
+    {
+        Ok(resp) => resp,
+        Err(e) => {
+            tracing::error!("Failed to fetch from NRB API: {}", e);
+            return None;
+        }
+    };
+
+    if !response.status().is_success() {
+        tracing::error!("HTTP error fetching NRB forex data: {}", response.status());
+        return None;
+    }
+
+    let text = match response.text().await {
+        Ok(text) => text,
+        Err(e) => {
+            tracing::error!("Failed to read response text: {}", e);
+            return None;
+        }
+    };
+
+    // Try to parse as weekly data structure
+    let api_response: NrbApiResponse = match serde_json::from_str(&text) {
+        Ok(resp) => resp,
+        Err(e) => {
+            tracing::error!("Failed to parse NRB API response: {}", e);
+            return None;
+        }
+    };
+
+    // Look for USD rate in the response
+    for day_data in api_response.data.payload {
+        if day_data.date == from_date {
+            for rate in day_data.rates {
+                if rate.currency.iso3 == "USD" {
+                    let buy_rate = match rate.buy.parse::<f64>() {
+                        Ok(rate) => rate,
+                        Err(_) => continue,
+                    };
+
+                    // Cache the rate in database
+                    let rate_json = serde_json::json!({
+                        "currency": "USD",
+                        "buy_rate": rate.buy
+                    });
+
+                    let timestamp = chrono::NaiveDateTime::new(date, chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap_or_default());
+                    let timestamp_utc: chrono::DateTime<chrono::Utc> = chrono::DateTime::from_naive_utc_and_offset(timestamp, chrono::Utc);
+
+                    // Check if record already exists
+                    let existing = sqlx::query_scalar::<_, i32>(
+                        "SELECT COUNT(*) FROM historical_data
+                         WHERE source = $1 AND data_type = $2 AND timestamp::date = $3"
+                    )
+                    .bind("Nepal Rastra Bank")
+                    .bind("USD")
+                    .bind(date)
+                    .fetch_one(&state.database_pool)
+                    .await
+                    .unwrap_or(0);
+
+                    if existing == 0 {
+                        if let Err(e) = sqlx::query(
+                            "INSERT INTO historical_data (source, data_type, value, timestamp)
+                             VALUES ($1, $2, $3, $4)"
+                        )
+                        .bind("Nepal Rastra Bank")
+                        .bind("USD")
+                        .bind(&rate_json)
+                        .bind(timestamp_utc)
+                        .execute(&state.database_pool)
+                        .await {
+                            tracing::error!("Failed to cache historical rate: {}", e);
+                        } else {
+                            tracing::info!("Cached historical rate for {}: {}", date, buy_rate);
+                        }
+                    } else {
+                        tracing::info!("Historical rate for {} already exists in database", date);
+                    }
+
+                    return Some(buy_rate);
+                }
+            }
+        }
+    }
+
+    tracing::warn!("No USD rate found for date {} in NRB API response", date);
+    None
+}
+
+/// Add USD income entry
+pub async fn add_income_handler(
+    State(state): State<AppState>,
+    Json(income_data): Json<serde_json::Value>,
+) -> Response {
+    let amount_usd = income_data.get("amount_usd")
+        .and_then(|v| v.as_str())
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or_default();
+
+    let description = income_data.get("description")
+        .and_then(|v| v.as_str())
+        .unwrap_or("USD Income")
+        .to_string();
+
+    let user_id = income_data.get("user_id")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(1) as i32;
+
+    let received_date = income_data.get("received_date")
+        .and_then(|v| v.as_str())
+        .and_then(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+        .unwrap_or_else(|| chrono::Utc::now().date_naive());
+
+    // Get historical rate for the entry date (database first, then API)
+    let available_rate = match sqlx::query_scalar::<_, serde_json::Value>(
+        "SELECT value FROM historical_data
+         WHERE source = 'Nepal Rastra Bank'
+         AND data_type = 'USD'
+         AND timestamp::date = $1
+         LIMIT 1"
+    )
+    .bind(received_date)
+    .fetch_optional(&state.database_pool)
+    .await {
+        Ok(Some(rate_data)) => {
+            // Found in database, extract buy_rate
+            rate_data.as_object()
+                .and_then(|obj| obj.get("buy_rate"))
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.parse::<f64>().ok())
+        },
+        _ => {
+            // Not found in database, try API
+            fetch_and_cache_historical_rate(&state, received_date).await
+        }
+    };
+
+    match sqlx::query(
+        "INSERT INTO currency_flow_entries
+         (user_id, entry_type, amount_usd, amount_npr, available_rate, description, entry_date, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"
+    )
+    .bind(user_id)
+    .bind("income")  // entry_type
+    .bind(sqlx::types::BigDecimal::try_from(amount_usd).unwrap_or_default())  // positive amount for income
+    .bind(sqlx::types::BigDecimal::try_from(0.0).unwrap()) // 0 NPR amount for income
+    .bind(available_rate.map(|r| sqlx::types::BigDecimal::try_from(r).unwrap_or_default()))
+    .bind(&description)
+    .bind(received_date)
+    .bind(chrono::Utc::now())
+    .bind(chrono::Utc::now())
+    .execute(&state.database_pool)
+    .await {
+        Ok(_) => Json(json!({
+            "success": true,
+            "message": "USD income entry added successfully"
+        })).into_response(),
+        Err(e) => {
+            error!("Failed to add income entry: {}", e);
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
+                "error": "Failed to add income entry",
+                "details": e.to_string()
+            }))).into_response()
+        }
+    }
+}
+
+/// Record USD to NPR conversion
+pub async fn record_conversion_handler(
+    State(state): State<AppState>,
+    Json(conversion_data): Json<serde_json::Value>,
+) -> Response {
+    let amount_usd = conversion_data.get("amount_usd")
+        .and_then(|v| v.as_str())
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or_default();
+
+    let amount_npr = conversion_data.get("amount_npr")
+        .and_then(|v| v.as_str())
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or_default();
+
+    let conversion_rate = conversion_data.get("conversion_rate")
+        .and_then(|v| v.as_str())
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or_default();
+
+    let description = conversion_data.get("description")
+        .and_then(|v| v.as_str())
+        .unwrap_or("USD to NPR Conversion")
+        .to_string();
+
+    let user_id = conversion_data.get("user_id")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(1) as i32;
+
+    let conversion_date = conversion_data.get("conversion_date")
+        .and_then(|v| v.as_str())
+        .and_then(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+        .unwrap_or_else(|| chrono::Utc::now().date_naive());
+
+    // Get current forex rate for available_rate field
+    let available_rate = match state.plugin_manager.get_data_store()
+        .get_forex_rate("USD", "NPR")
+        .await {
+            Some(rate) => rate.sell_rate.to_f64().unwrap_or(conversion_rate),
+            None => conversion_rate
+        };
+
+    match sqlx::query(
+        "INSERT INTO currency_flow_entries
+         (user_id, entry_type, amount_usd, amount_npr, conversion_rate, available_rate, description, entry_date, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)"
+    )
+    .bind(user_id)
+    .bind("conversion")  // entry_type
+    .bind(sqlx::types::BigDecimal::try_from(-amount_usd).unwrap_or_default())  // negative amount for conversion
+    .bind(sqlx::types::BigDecimal::try_from(amount_npr).unwrap_or_default())  // positive NPR amount
+    .bind(sqlx::types::BigDecimal::try_from(conversion_rate).unwrap_or_default())
+    .bind(sqlx::types::BigDecimal::try_from(available_rate).unwrap_or_default())
+    .bind(&description)
+    .bind(conversion_date)
+    .bind(chrono::Utc::now())
+    .bind(chrono::Utc::now())
+    .execute(&state.database_pool)
+    .await {
+        Ok(_) => Json(json!({
+            "success": true,
+            "message": "Conversion recorded successfully"
+        })).into_response(),
+        Err(e) => {
+            error!("Failed to record conversion: {}", e);
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
+                "error": "Failed to record conversion",
+                "details": e.to_string()
+            }))).into_response()
+        }
+    }
+}
+
+/// Delete a currency flow entry
+pub async fn delete_entry_handler(
+    State(state): State<AppState>,
+    Path((entry_id,)): Path<(i32,)>,
+    Json(delete_data): Json<serde_json::Value>,
+) -> Response {
+    let user_id = delete_data.get("user_id")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(1) as i32;
+
+    match sqlx::query!(
+        "DELETE FROM currency_flow_entries WHERE id = $1 AND user_id = $2",
+        entry_id,
+        user_id
+    )
+    .execute(&state.database_pool)
+    .await {
+        Ok(result) => {
+            if result.rows_affected() == 0 {
+                (StatusCode::NOT_FOUND, Json(json!({
+                    "error": "Entry not found or permission denied"
+                }))).into_response()
+            } else {
+                Json(json!({
+                    "success": true,
+                    "message": "Entry deleted successfully"
+                })).into_response()
+            }
+        },
+        Err(e) => {
+            error!("Failed to delete entry: {}", e);
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
+                "error": "Failed to delete entry",
+                "details": e.to_string()
+            }))).into_response()
+        }
+    }
+}
+
+/// Update a currency flow entry
+pub async fn update_entry_handler(
+    State(state): State<AppState>,
+    Path((entry_id,)): Path<(i32,)>,
+    Json(update_data): Json<serde_json::Value>,
+) -> Response {
+    let amount_usd = update_data.get("amount_usd")
+        .and_then(|v| v.as_str())
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or_default();
+
+    let description = update_data.get("description")
+        .and_then(|v| v.as_str())
+        .unwrap_or("USD Income")
+        .to_string();
+
+    let user_id = update_data.get("user_id")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(1) as i32;
+
+    let entry_date = update_data.get("entry_date")
+        .and_then(|v| v.as_str())
+        .and_then(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+        .unwrap_or_else(|| chrono::Utc::now().date_naive());
+
+    let entry_type = update_data.get("entry_type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("income");
+
+    // Handle conversion specific fields
+    let (amount_npr, conversion_rate) = if entry_type == "conversion" {
+        let npr = update_data.get("amount_npr")
+            .and_then(|v| v.as_str())
+            .and_then(|s| s.parse::<f64>().ok())
+            .unwrap_or_default();
+        let rate = update_data.get("conversion_rate")
+            .and_then(|v| v.as_str())
+            .and_then(|s| s.parse::<f64>().ok());
+        (npr, rate)
+    } else {
+        (0.0, None)
+    };
+
+    match sqlx::query(
+        "UPDATE currency_flow_entries
+         SET entry_type = $1, amount_usd = $2, amount_npr = $3, conversion_rate = $4,
+             description = $5, entry_date = $6, updated_at = $7
+         WHERE id = $8 AND user_id = $9"
+    )
+    .bind(entry_type)
+    .bind(sqlx::types::BigDecimal::try_from(amount_usd).unwrap_or_default())
+    .bind(sqlx::types::BigDecimal::try_from(amount_npr).unwrap_or_default())
+    .bind(conversion_rate.map(|r| sqlx::types::BigDecimal::try_from(r).unwrap_or_default()))
+    .bind(&description)
+    .bind(entry_date)
+    .bind(chrono::Utc::now())
+    .bind(entry_id)
+    .bind(user_id)
+    .execute(&state.database_pool)
+    .await {
+        Ok(result) => {
+            if result.rows_affected() == 0 {
+                (StatusCode::NOT_FOUND, Json(json!({
+                    "error": "Entry not found or permission denied"
+                }))).into_response()
+            } else {
+                Json(json!({
+                    "success": true,
+                    "message": "Entry updated successfully"
+                })).into_response()
+            }
+        },
+        Err(e) => {
+            error!("Failed to update entry: {}", e);
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
+                "error": "Failed to update entry",
+                "details": e.to_string()
+            }))).into_response()
+        }
+    }
+}
+
+/// Health check endpoint
+pub async fn health_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let db_health = match database::health_check(&state.database_pool).await {
+        Ok(health) => health,
+        Err(e) => {
+            error!("Health check failed: {}", e);
+            return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({
+                "status": "unhealthy",
+                "error": e.to_string()
+            })));
+        }
+    };
+
+    let plugin_health = state.plugin_manager.get_health_summary().await;
+
+    (StatusCode::OK, Json(json!({
+        "status": "healthy",
+        "timestamp": chrono::Utc::now(),
+        "database": db_health,
+        "plugins": plugin_health
+    })))
+}
+
+/// List all available plugins
+pub async fn list_plugins_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let plugins = state.plugin_manager.list_plugins().await;
+
+    Json(json!({
+        "plugins": plugins,
+        "count": plugins.len(),
+        "timestamp": chrono::Utc::now()
+    }))
+}
+
+/// Get widget content for a specific plugin
+pub async fn plugin_widget_handler(
+    State(state): State<AppState>,
+    Path(plugin_name): Path<String>,
+) -> impl IntoResponse {
+    match state.plugin_manager.render_plugin_widget(&plugin_name, 1).await {
+        Ok(widget) => Html(widget.content),
+        Err(e) => {
+            warn!("Failed to render widget for plugin '{}': {}", plugin_name, e);
+            Html(format!(
+                r#"<div class="error">
+                    <strong>Plugin Error:</strong> {}
+                    <br><small>Plugin: {}</small>
+                </div>"#,
+                e, plugin_name
+            ))
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+pub struct WatchlistBody {
+    pub tickers: String,
+}
+
+fn parse_watchlist_tickers(raw: &str) -> Vec<String> {
+    let mut seen = std::collections::BTreeSet::new();
+    raw.split(',')
+        .map(|s| s.trim().to_uppercase())
+        .filter(|s| !s.is_empty())
+        .filter(|s| seen.insert(s.clone()))
+        .collect()
+}
+
+async fn read_nepse_watchlist(pool: &sqlx::PgPool) -> Vec<String> {
+    use sqlx::Row;
+    if let Ok(Some(row)) =
+        sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2")
+            .bind(1i32)
+            .bind("nepse_watchlist")
+            .fetch_optional(pool)
+            .await
+    {
+        let value: serde_json::Value = row.get("value");
+        if let Some(arr) = value.as_array() {
+            return arr
+                .iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect();
+        }
+    }
+    std::env::var("NEPSE_WATCHLIST")
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_uppercase())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// GET the current NEPSE watchlist (Settings page).
+pub async fn get_nepse_watchlist_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let tickers = read_nepse_watchlist(&state.database_pool).await;
+    Json(json!({ "tickers": tickers }))
+}
+
+/// POST to save the NEPSE watchlist (Settings page).
+pub async fn set_nepse_watchlist_handler(
+    State(state): State<AppState>,
+    Json(body): Json<WatchlistBody>,
+) -> impl IntoResponse {
+    let tickers = parse_watchlist_tickers(&body.tickers);
+    let value = serde_json::json!(tickers);
+    match sqlx::query(
+        "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = NOW()",
+    )
+    .bind(1i32)
+    .bind("nepse_watchlist")
+    .bind(value)
+    .execute(&state.database_pool)
+    .await
+    {
+        Ok(_) => Json(json!({ "ok": true, "tickers": tickers })).into_response(),
+        Err(e) => (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+// ── NEPSE portfolio (managed from Settings, consumed by `mih ... --file`) ──────
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+pub struct PortfolioHolding {
+    pub symbol: String,
+    pub quantity: f64,
+    pub purchase_price: f64,
+}
+
+#[derive(serde::Deserialize)]
+pub struct CsvBody {
+    pub csv: String,
+}
+
+/// A recorded transaction. `kind` ∈ buy | sell | bonus. Bonus shares have price 0
+/// (they lower the average cost). Stored as an ordered ledger; holdings are derived.
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+pub struct Transaction {
+    pub kind: String,
+    pub symbol: String,
+    pub quantity: f64,
+    #[serde(default)]
+    pub price: f64,
+    #[serde(default)]
+    pub date: String,
+}
+
+/// Derive current holdings (net quantity + weighted-average cost) from the ledger.
+fn derive_holdings(txns: &[Transaction]) -> Vec<PortfolioHolding> {
+    use std::collections::BTreeMap;
+    let mut acc: BTreeMap<String, (f64, f64)> = BTreeMap::new(); // symbol -> (qty, total_cost)
+    for t in txns {
+        let sym = t.symbol.trim().to_uppercase();
+        if sym.is_empty() || t.quantity <= 0.0 {
+            continue;
+        }
+        let e = acc.entry(sym).or_insert((0.0, 0.0));
+        match t.kind.to_lowercase().as_str() {
+            "buy" => {
+                e.0 += t.quantity;
+                e.1 += t.quantity * t.price;
+            }
+            "bonus" => {
+                e.0 += t.quantity; // free shares: cost unchanged, avg cost drops
+            }
+            "sell" => {
+                let avg = if e.0 > 0.0 { e.1 / e.0 } else { 0.0 };
+                let q = t.quantity.min(e.0);
+                e.0 -= q;
+                e.1 -= q * avg;
+                if e.0 < 1e-9 {
+                    e.0 = 0.0;
+                    e.1 = 0.0;
+                }
+            }
+            _ => {}
+        }
+    }
+    acc.into_iter()
+        .filter(|(_, (q, _))| *q > 0.0)
+        .map(|(symbol, (q, cost))| PortfolioHolding {
+            symbol,
+            quantity: q,
+            purchase_price: if q > 0.0 { cost / q } else { 0.0 },
+        })
+        .collect()
+}
+
+async fn read_transactions(pool: &sqlx::PgPool) -> Vec<Transaction> {
+    use sqlx::Row;
+    if let Ok(Some(row)) =
+        sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2")
+            .bind(1i32)
+            .bind("nepse_transactions")
+            .fetch_optional(pool)
+            .await
+    {
+        let value: serde_json::Value = row.get("value");
+        if let Ok(t) = serde_json::from_value::<Vec<Transaction>>(value) {
+            return t;
+        }
+    }
+    Vec::new()
+}
+
+async fn save_transactions(pool: &sqlx::PgPool, txns: &[Transaction]) -> Result<(), sqlx::Error> {
+    let value = serde_json::to_value(txns).unwrap_or_else(|_| json!([]));
+    sqlx::query(
+        "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = NOW()",
+    )
+    .bind(1i32)
+    .bind("nepse_transactions")
+    .bind(value)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Investable-cash balance (a plain number stored under `nepse_cash`). Sells credit
+/// it, buys debit it, and it seeds MIH's thesis `--budget` for position sizing.
+async fn read_cash(pool: &sqlx::PgPool) -> f64 {
+    use sqlx::Row;
+    if let Ok(Some(row)) =
+        sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2")
+            .bind(1i32)
+            .bind("nepse_cash")
+            .fetch_optional(pool)
+            .await
+    {
+        let v: serde_json::Value = row.get("value");
+        if let Some(n) = v.as_f64() {
+            return n;
+        }
+        if let Some(n) = v.get("cash").and_then(|x| x.as_f64()) {
+            return n;
+        }
+    }
+    0.0
+}
+
+async fn save_cash(pool: &sqlx::PgPool, cash: f64) -> Result<(), sqlx::Error> {
+    let cash = cash.max(0.0);
+    sqlx::query(
+        "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = NOW()",
+    )
+    .bind(1i32)
+    .bind("nepse_cash")
+    .bind(json!(cash))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Cash effect of a single transaction: a sell credits proceeds, a buy debits cost,
+/// a bonus is free. Used to keep `nepse_cash` in step with the ledger.
+fn txn_cash_delta(t: &Transaction) -> f64 {
+    match t.kind.to_lowercase().as_str() {
+        "sell" => t.quantity * t.price,
+        "buy" => -(t.quantity * t.price),
+        _ => 0.0,
+    }
+}
+
+async fn apply_cash_delta(pool: &sqlx::PgPool, delta: f64) {
+    if delta != 0.0 {
+        let cur = read_cash(pool).await;
+        let _ = save_cash(pool, cur + delta).await;
+    }
+}
+
+/// Format a number with thousands separators and no decimals (e.g. 189900 → "189,900").
+fn group_thousands(n: f64) -> String {
+    let neg = n < 0.0;
+    let whole = n.abs().round() as u64;
+    let digits = whole.to_string();
+    let mut out = String::new();
+    let bytes = digits.as_bytes();
+    for (i, b) in bytes.iter().enumerate() {
+        if i > 0 && (bytes.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(*b as char);
+    }
+    if neg {
+        format!("-{out}")
+    } else {
+        out
+    }
+}
+
+fn norm_header(h: &str) -> String {
+    h.trim().to_lowercase().replace(' ', "_").replace('-', "_")
+}
+
+fn parse_num(s: &str) -> Option<f64> {
+    s.replace(',', "").replace('%', "").trim().parse::<f64>().ok()
+}
+
+/// Parse a portfolio CSV with the same flexible headers MIH accepts
+/// (symbol/scrip…, quantity/balance_quantity…, purchase_price/cost…). Extra
+/// columns (daily_gain, last_traded_price, market_value, …) are ignored.
+fn parse_portfolio_csv(text: &str) -> Vec<PortfolioHolding> {
+    const SYM: [&str; 4] = ["symbol", "scrip", "stock", "ticker"];
+    const QTY: [&str; 7] = [
+        "quantity", "balance_quantity", "current_balance", "balance", "units", "shares", "qty",
+    ];
+    const COST: [&str; 6] = ["purchase_price", "cost", "cost_price", "avg_cost", "wacc", "buy_price"];
+
+    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
+    let header = match lines.next() {
+        Some(h) => h,
+        None => return vec![],
+    };
+    let cols: Vec<String> = header.split(',').map(norm_header).collect();
+    let find = |keys: &[&str]| cols.iter().position(|c| keys.contains(&c.as_str()));
+    let (si, qi, ci) = match (find(&SYM), find(&QTY), find(&COST)) {
+        (Some(a), Some(b), Some(c)) => (a, b, c),
+        _ => return vec![],
+    };
+    let mut out = Vec::new();
+    for line in lines {
+        let f: Vec<&str> = line.split(',').collect();
+        if f.len() <= si.max(qi).max(ci) {
+            continue;
+        }
+        let symbol = f[si].trim().to_uppercase();
+        let (Some(q), Some(c)) = (parse_num(f[qi]), parse_num(f[ci])) else {
+            continue;
+        };
+        if symbol.is_empty() || q <= 0.0 {
+            continue;
+        }
+        out.push(PortfolioHolding { symbol, quantity: q, purchase_price: c });
+    }
+    out
+}
+
+/// Parse the richer transaction-history CSV:
+///   `symbol,transaction_type,date,quantity,price,type,include_dp_charge`
+/// where `transaction_type` ∈ buy|sell and `type` ∈ ipo|secondary|bonus|right.
+/// Collapses onto the ledger's kind: sell→sell, a buy tagged `bonus`→bonus (free
+/// shares, price 0), everything else→buy at the stated price. `include_dp_charge`
+/// is parsed for completeness but not applied to weighted-average cost (the ~25 NPR
+/// depository fee is immaterial to WACC). Column order is inferred from the header.
+fn parse_transactions_csv(text: &str) -> Vec<Transaction> {
+    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
+    let header = match lines.next() {
+        Some(h) => h,
+        None => return vec![],
+    };
+    let cols: Vec<String> = header.split(',').map(norm_header).collect();
+    let idx = |name: &str| cols.iter().position(|c| c == name);
+    let ti = idx("transaction_type").or_else(|| idx("txn_type"));
+    let (si, ti, qi, pi) = match (idx("symbol"), ti, idx("quantity").or_else(|| idx("qty")), idx("price")) {
+        (Some(a), Some(b), Some(c), Some(d)) => (a, b, c, d),
+        _ => return vec![],
+    };
+    let di = idx("date");
+    let yi = idx("type"); // ipo|secondary|bonus|right
+    let mut out = Vec::new();
+    for line in lines {
+        let f: Vec<&str> = line.split(',').collect();
+        if f.len() <= si.max(ti).max(qi).max(pi) {
+            continue;
+        }
+        let symbol = f[si].trim().to_uppercase();
+        let ttype = f[ti].trim().to_lowercase();
+        let subtype = yi.and_then(|i| f.get(i)).map(|s| s.trim().to_lowercase()).unwrap_or_default();
+        let (Some(q), Some(p)) = (parse_num(f[qi]), parse_num(f[pi])) else {
+            continue;
+        };
+        if symbol.is_empty() || q <= 0.0 {
+            continue;
+        }
+        let date = di.and_then(|i| f.get(i)).map(|s| s.trim().to_string()).unwrap_or_default();
+        let kind = if ttype == "sell" {
+            "sell"
+        } else if subtype == "bonus" {
+            "bonus"
+        } else {
+            "buy"
+        };
+        let price = if kind == "bonus" { 0.0 } else { p };
+        out.push(Transaction { kind: kind.to_string(), symbol, quantity: q, price, date });
+    }
+    out
+}
+
+async fn read_portfolio(pool: &sqlx::PgPool) -> Vec<PortfolioHolding> {
+    // Transactions are the source of truth; holdings are derived from them.
+    let txns = read_transactions(pool).await;
+    if !txns.is_empty() {
+        return derive_holdings(&txns);
+    }
+    // Legacy fallback: a directly-stored holdings snapshot.
+    use sqlx::Row;
+    if let Ok(Some(row)) =
+        sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2")
+            .bind(1i32)
+            .bind("nepse_portfolio")
+            .fetch_optional(pool)
+            .await
+    {
+        let value: serde_json::Value = row.get("value");
+        if let Ok(h) = serde_json::from_value::<Vec<PortfolioHolding>>(value) {
+            return h;
+        }
+    }
+    Vec::new()
+}
+
+/// Write the stored portfolio to a temp CSV (MIH's minimal schema) for `mih --file`.
+fn write_temp_portfolio_csv(holdings: &[PortfolioHolding]) -> Option<String> {
+    let mut csv = String::from("symbol,quantity,purchase_price\n");
+    for h in holdings {
+        csv.push_str(&format!("{},{},{}\n", h.symbol, h.quantity, h.purchase_price));
+    }
+    let path = std::env::temp_dir().join("nepse-portfolio.csv");
+    std::fs::write(&path, csv).ok()?;
+    Some(path.to_string_lossy().to_string())
+}
+
+pub async fn get_portfolio_handler(State(state): State<AppState>) -> impl IntoResponse {
+    Json(json!({ "holdings": read_portfolio(&state.database_pool).await }))
+}
+
+pub async fn set_portfolio_csv_handler(
+    State(state): State<AppState>,
+    Json(body): Json<CsvBody>,
+) -> impl IntoResponse {
+    let holdings = parse_portfolio_csv(&body.csv);
+    if holdings.is_empty() {
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "error": "No valid rows parsed (need symbol, quantity, purchase_price columns)."})),
+        )
+            .into_response();
+    }
+    // A CSV import replaces the ledger with one BUY per holding.
+    let txns: Vec<Transaction> = holdings
+        .iter()
+        .map(|h| Transaction {
+            kind: "buy".to_string(),
+            symbol: h.symbol.clone(),
+            quantity: h.quantity,
+            price: h.purchase_price,
+            date: String::new(),
+        })
+        .collect();
+    invalidate_portfolio_cache(&state.database_pool).await;
+    match save_transactions(&state.database_pool, &txns).await {
+        Ok(_) => Json(json!({"ok": true, "count": holdings.len(), "holdings": holdings, "transactions": txns})).into_response(),
+        Err(e) => (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"ok": false, "error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+/// Replace the entire ledger from a rich transaction-history CSV (buy/sell/bonus/
+/// right/ipo). Holdings are re-derived; cash is left untouched (a bulk import is a
+/// records reconciliation, not live trades).
+pub async fn set_transactions_csv_handler(
+    State(state): State<AppState>,
+    Json(body): Json<CsvBody>,
+) -> impl IntoResponse {
+    let txns = parse_transactions_csv(&body.csv);
+    if txns.is_empty() {
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "error": "No valid transactions parsed (need symbol, transaction_type, quantity, price columns)."})),
+        )
+            .into_response();
+    }
+    invalidate_portfolio_cache(&state.database_pool).await;
+    match save_transactions(&state.database_pool, &txns).await {
+        Ok(_) => {
+            let holdings = derive_holdings(&txns);
+            Json(json!({"ok": true, "count": txns.len(), "positions": holdings.len(), "holdings": holdings})).into_response()
+        }
+        Err(e) => (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"ok": false, "error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn get_transactions_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let txns = read_transactions(&state.database_pool).await;
+    let holdings = derive_holdings(&txns);
+    Json(json!({ "transactions": txns, "holdings": holdings }))
+}
+
+pub async fn add_transaction_handler(
+    State(state): State<AppState>,
+    Json(t): Json<Transaction>,
+) -> impl IntoResponse {
+    let kind = t.kind.to_lowercase();
+    let sym = t.symbol.trim().to_uppercase();
+    if !matches!(kind.as_str(), "buy" | "sell" | "bonus") || sym.is_empty() || t.quantity <= 0.0 {
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "error": "kind (buy/sell/bonus), symbol and a positive quantity are required"})),
+        )
+            .into_response();
+    }
+    let price = if kind == "bonus" { 0.0 } else { t.price };
+    let mut txns = read_transactions(&state.database_pool).await;
+    let new_txn = Transaction { kind, symbol: sym, quantity: t.quantity, price, date: t.date };
+    let delta = txn_cash_delta(&new_txn);
+    txns.push(new_txn);
+    invalidate_portfolio_cache(&state.database_pool).await;
+    match save_transactions(&state.database_pool, &txns).await {
+        Ok(_) => {
+            apply_cash_delta(&state.database_pool, delta).await;
+            let cash = read_cash(&state.database_pool).await;
+            Json(json!({"ok": true, "transactions": txns, "holdings": derive_holdings(&txns), "cash": cash})).into_response()
+        }
+        Err(e) => (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"ok": false, "error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn delete_transaction_handler(
+    State(state): State<AppState>,
+    Path(index): Path<usize>,
+) -> impl IntoResponse {
+    let mut txns = read_transactions(&state.database_pool).await;
+    // Deleting a transaction reverses whatever cash effect it had.
+    let mut delta = 0.0;
+    if index < txns.len() {
+        delta = -txn_cash_delta(&txns[index]);
+        txns.remove(index);
+    }
+    invalidate_portfolio_cache(&state.database_pool).await;
+    match save_transactions(&state.database_pool, &txns).await {
+        Ok(_) => {
+            apply_cash_delta(&state.database_pool, delta).await;
+            let cash = read_cash(&state.database_pool).await;
+            Json(json!({"ok": true, "transactions": txns, "holdings": derive_holdings(&txns), "cash": cash})).into_response()
+        }
+        Err(e) => (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"ok": false, "error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(serde::Deserialize)]
+pub struct CashBody {
+    #[serde(default)]
+    pub op: String, // set | add | withdraw
+    #[serde(default)]
+    pub amount: f64,
+}
+
+pub async fn get_cash_handler(State(state): State<AppState>) -> impl IntoResponse {
+    Json(json!({ "cash": read_cash(&state.database_pool).await }))
+}
+
+pub async fn set_cash_handler(
+    State(state): State<AppState>,
+    Json(b): Json<CashBody>,
+) -> impl IntoResponse {
+    let cur = read_cash(&state.database_pool).await;
+    let next = match b.op.to_lowercase().as_str() {
+        "add" => cur + b.amount,
+        "withdraw" => cur - b.amount,
+        _ => b.amount, // "set" (default)
+    };
+    match save_cash(&state.database_pool, next).await {
+        Ok(_) => Json(json!({ "ok": true, "cash": read_cash(&state.database_pool).await })).into_response(),
+        Err(e) => (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"ok": false, "error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+fn esc_html(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// Sentiment section for `/nepse`: recent news themes from the news plugin's table,
+/// framed as ideas-to-investigate, not evidence to buy (course checklist 44–49).
+// ── Parliament (House of Representatives Nepal) live-stream banner ─────────────
+const PARLIAMENT_HANDLE: &str = "houseofrepresentativesnepa7440";
+
+/// Slice `hay` between the first `start` marker and the next `end` after it.
+fn str_between(hay: &str, start: &str, end: &str) -> Option<String> {
+    let i = hay.find(start)? + start.len();
+    let rest = &hay[i..];
+    let j = rest.find(end)?;
+    Some(rest[..j].to_string())
+}
+
+/// Scrape the channel's `/live` page to see if a stream is on air right now. Returns
+/// `(video_id, title)` when live. Conservative: needs both an active-stream marker
+/// (hlsManifestUrl / isLiveNow) AND a canonical watch id, so an idle channel reads offline.
+async fn check_parliament_live() -> Option<(String, String)> {
+    let url = format!("https://www.youtube.com/@{PARLIAMENT_HANDLE}/live");
+    let client = reqwest::Client::builder()
+        .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36")
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .ok()?;
+    let html = client.get(&url).send().await.ok()?.text().await.ok()?;
+    let live_now = html.contains("hlsManifestUrl") || html.contains("\"isLiveNow\":true");
+    if !live_now {
+        return None;
+    }
+    // Canonical watch URL carries the live video id when a stream is on.
+    let vid = str_between(&html, "https://www.youtube.com/watch?v=", "\"")
+        .or_else(|| str_between(&html, "\"videoId\":\"", "\""))
+        .map(|s| s.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect::<String>())
+        .filter(|s| s.len() == 11)?;
+    let title = str_between(&html, "<meta property=\"og:title\" content=\"", "\"")
+        .unwrap_or_else(|| "House of Representatives Nepal".to_string());
+    Some((vid, title))
+}
+
+async fn read_parliament_live(pool: &sqlx::PgPool) -> Option<(String, String)> {
+    use sqlx::Row;
+    let row = sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2")
+        .bind(1i32)
+        .bind("parliament_live")
+        .fetch_optional(pool)
+        .await
+        .ok()??;
+    let v: serde_json::Value = row.get("value");
+    if v.get("live").and_then(|x| x.as_bool()) != Some(true) {
+        return None;
+    }
+    Some((
+        v.get("video_id")?.as_str()?.to_string(),
+        v.get("title").and_then(|x| x.as_str()).unwrap_or("House of Representatives Nepal").to_string(),
+    ))
+}
+
+/// Poll YouTube and store the current live status (called from the background task).
+pub async fn refresh_parliament_live(pool: &sqlx::PgPool) {
+    let (live, vid, title) = match check_parliament_live().await {
+        Some((v, t)) => (true, v, t),
+        None => (false, String::new(), String::new()),
+    };
+    let val = json!({ "live": live, "video_id": vid, "title": title });
+    let _ = sqlx::query(
+        "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = NOW()",
+    )
+    .bind(1i32)
+    .bind("parliament_live")
+    .bind(val)
+    .execute(pool)
+    .await;
+}
+
+fn parliament_live_block(video_id: &str, title: &str) -> String {
+    format!(
+        r#"<div style="border:2px solid #dc2626;border-radius:10px;overflow:hidden;margin-bottom:12px;background:#fff">
+          <div style="background:#dc2626;color:#fff;padding:8px 12px;font-weight:700;display:flex;align-items:center;gap:8px">
+            <span style="animation:blink 1s infinite">🔴</span> LIVE: Parliament — {title}
+          </div>
+          <div style="position:relative;padding-top:56.25%">
+            <iframe style="position:absolute;top:0;left:0;width:100%;height:100%;border:0"
+              src="https://www.youtube.com/embed/{vid}?rel=0" title="Parliament live"
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+              allowfullscreen></iframe>
+          </div>
+          <style>@keyframes blink{{50%{{opacity:.3}}}}</style>
+        </div>"#,
+        vid = esc_html(video_id),
+        title = esc_html(title),
+    )
+}
+
+/// HTML for the live banner (empty when not live). Used by the hx-get endpoint and inline.
+async fn parliament_live_html(pool: &sqlx::PgPool) -> String {
+    match read_parliament_live(pool).await {
+        Some((vid, title)) => parliament_live_block(&vid, &title),
+        None => String::new(),
+    }
+}
+
+/// hx-get endpoint for the live banner (dashboard + /news poll this).
+pub async fn parliament_live_handler(State(state): State<AppState>) -> impl IntoResponse {
+    Html(parliament_live_html(&state.database_pool).await)
+}
+
+async fn read_news_section(pool: &sqlx::PgPool) -> String {
+    use sqlx::Row;
+    let rows = sqlx::query(
+        "SELECT source_name, title, url FROM news_items WHERE is_primary = TRUE
+         ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT 8",
+    )
+    .fetch_all(pool)
+    .await;
+    let items = match rows {
+        Ok(r) if !r.is_empty() => r,
+        _ => return String::new(),
+    };
+    let mut lis = String::new();
+    for row in &items {
+        let source: String = row.get("source_name");
+        let title: String = row.get("title");
+        let url: String = row.get("url");
+        lis.push_str(&format!(
+            r#"<li><a href="{}" target="_blank" rel="noopener">{}</a> <span class="np-src">{}</span></li>"#,
+            esc_html(&url),
+            esc_html(&title),
+            esc_html(&source),
+        ));
+    }
+    let live = parliament_live_html(pool).await;
+    format!(
+        r#"{live}<section class="np-block"><h2>📰 Market news &amp; chatter <span class="np-ts">(sentiment)</span></h2>
+        <p class="np-note">Themes attracting discussion. Treat these as <b>ideas to investigate, not evidence to buy</b> — social/news sentiment must be confirmed by actual market behavior, and rumors verified independently.</p>
+        <div class="np-summary-bar">
+            <button type="button" id="ns-btn" class="np-aibtn">✨ AI summary &amp; sentiment</button>
+            <button type="button" id="ns-refresh" class="np-aibtn np-aibtn-ghost" title="Regenerate">↻ refresh</button>
+        </div>
+        <div id="ns-result" class="np-summary"></div>
+        <ul class="np-news">{lis}</ul>
+        <p class="np-note"><a href="/news">Full news →</a></p></section>"#,
+        live = live,
+        lis = lis,
+    )
+}
+
+fn summary_model() -> String {
+    std::env::var("OLLAMA_SUMMARY_MODEL").unwrap_or_else(|_| "minimax-m3:cloud".to_string())
+}
+
+fn ollama_url() -> String {
+    std::env::var("OLLAMA_URL").unwrap_or_else(|_| "http://host.docker.internal:11434".to_string())
+}
+
+/// Minimal, self-contained Markdown→HTML for LLM answers (bold/italic/code/links/
+/// bullets/headers). Injected into pages via the `/*MD_JS*/` marker (raw-string pages)
+/// or the `{md_js}` placeholder (format! pages). Input HTML is escaped first.
+const MD_JS: &str = r#"
+function mdToHtml(s){
+  const esc = t => String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  const inline = t => esc(t)
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,'<a href="$2" target="_blank" rel="noopener">$1</a>')
+    .replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>')
+    .replace(/`([^`]+)`/g,'<code>$1</code>')
+    .replace(/(^|[^*_])[*_]([^*_\n]+)[*_](?![*_])/g,'$1<em>$2</em>');
+  const lines = String(s==null?'':s).split(/\r?\n/);
+  let html='', inList=false;
+  const closeList=()=>{ if(inList){html+='</ul>';inList=false;} };
+  for(const raw of lines){
+    const line = raw.trim();
+    if(line.startsWith('```')){ continue; } // ignore code-fence markers the model may add
+    const m = line.match(/^([•\-\*]|\d+\.)\s+(.*)$/);
+    if(m){ if(!inList){html+='<ul style="margin:4px 0;padding-left:20px">';inList=true;} html+='<li>'+inline(m[2])+'</li>'; continue; }
+    closeList();
+    if(!line){ continue; }
+    const h = line.match(/^#{1,6}\s+(.*)$/);
+    if(h){ html+='<div style="font-weight:700;margin:8px 0 2px">'+inline(h[1])+'</div>'; continue; }
+    html+='<div style="margin:3px 0">'+inline(line)+'</div>';
+  }
+  closeList();
+  return html;
+}
+"#;
+
+/// The LLM model to use: a user-selected one (Settings, stored as `nepse_ollama_model`)
+/// takes precedence over the `OLLAMA_SUMMARY_MODEL` env default.
+async fn resolved_model(pool: &sqlx::PgPool) -> String {
+    use sqlx::Row;
+    if let Ok(Some(row)) =
+        sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2")
+            .bind(1i32)
+            .bind("nepse_ollama_model")
+            .fetch_optional(pool)
+            .await
+    {
+        let v: serde_json::Value = row.get("value");
+        if let Some(m) = v.as_str().filter(|s| !s.is_empty()) {
+            return m.to_string();
+        }
+    }
+    summary_model()
+}
+
+/// List installed ollama models (`/api/tags`).
+pub async fn get_ollama_models_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let selected = resolved_model(&state.database_pool).await;
+    let client = reqwest::Client::new();
+    let models: Vec<String> = match client
+        .get(format!("{}/api/tags", ollama_url().trim_end_matches('/')))
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+    {
+        Ok(resp) => resp
+            .json::<serde_json::Value>()
+            .await
+            .ok()
+            .and_then(|v| v.get("models").and_then(|m| m.as_array()).cloned())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|m| m.get("name").and_then(|n| n.as_str()).map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+    Json(json!({ "models": models, "selected": selected }))
+}
+
+#[derive(serde::Deserialize)]
+pub struct ModelBody {
+    pub model: String,
+}
+
+pub async fn set_ollama_model_handler(
+    State(state): State<AppState>,
+    Json(b): Json<ModelBody>,
+) -> impl IntoResponse {
+    let model = b.model.trim().to_string();
+    let _ = sqlx::query(
+        "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = NOW()",
+    )
+    .bind(1i32)
+    .bind("nepse_ollama_model")
+    .bind(json!(model))
+    .execute(&state.database_pool)
+    .await;
+    Json(json!({ "ok": true, "model": model }))
+}
+
+async fn read_cached_summary(pool: &sqlx::PgPool, key: &str) -> Option<(String, String, String)> {
+    use sqlx::Row;
+    let row = sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2")
+        .bind(1i32)
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+        .ok()??;
+    let v: serde_json::Value = row.get("value");
+    Some((
+        v.get("date")?.as_str()?.to_string(),
+        v.get("text")?.as_str()?.to_string(),
+        v.get("model").and_then(|m| m.as_str()).unwrap_or("").to_string(),
+    ))
+}
+
+async fn save_cached_summary(pool: &sqlx::PgPool, key: &str, date: &str, text: &str, model: &str) {
+    let value = json!({ "date": date, "text": text, "model": model });
+    let _ = sqlx::query(
+        "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = NOW()",
+    )
+    .bind(1i32)
+    .bind(key)
+    .bind(value)
+    .execute(pool)
+    .await;
+}
+
+async fn ollama_generate(url: &str, model: &str, prompt: &str) -> Result<String, String> {
+    ollama_generate_to(url, model, prompt, 240).await
+}
+
+async fn ollama_generate_to(url: &str, model: &str, prompt: &str, timeout_secs: u64) -> Result<String, String> {
+    let client = reqwest::Client::new();
+    let body = json!({ "model": model, "prompt": prompt, "stream": false });
+    let resp = client
+        .post(format!("{}/api/generate", url.trim_end_matches('/')))
+        .json(&body)
+        .timeout(std::time::Duration::from_secs(timeout_secs))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        let code = resp.status();
+        // 410 = the model was retired/renamed on Ollama Cloud (not an auth issue).
+        if code == reqwest::StatusCode::GONE {
+            return Err(format!(
+                "model '{model}' is unavailable (410 — retired/renamed). Pick a current model in Settings → AI Model (e.g. a newer :cloud tag like minimax-m3:cloud)."
+            ));
+        }
+        return Err(format!("ollama returned {code}"));
+    }
+    let v: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+    v.get("response")
+        .and_then(|r| r.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "empty response from ollama".to_string())
+}
+
+/// On-demand, day-cached LLM summary + sentiment of today's news. `refresh=1`
+/// regenerates; otherwise a same-day cached result is returned without calling the model.
+/// Generate (or return day-cached) the news summary for a mode. Returns (text, cached, model).
+async fn news_summary(pool: &sqlx::PgPool, mode: &str, refresh: bool) -> Result<(String, bool, String), String> {
+    let cache_key = format!("nepse_news_summary_{mode}");
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    if !refresh {
+        if let Some((date, text, model)) = read_cached_summary(pool, &cache_key).await {
+            if date == today {
+                return Ok((text, true, model));
+            }
+        }
+    }
+    use sqlx::Row;
+    let rows = sqlx::query(
+        "SELECT source_name, title, COALESCE(excerpt, '') AS excerpt FROM news_items
+         WHERE is_primary = TRUE ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT 25",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    if rows.is_empty() {
+        return Ok(("No news available to summarize.".to_string(), false, String::new()));
+    }
+    let mut list = String::new();
+    for r in &rows {
+        let source: String = r.get("source_name");
+        let title: String = r.get("title");
+        let excerpt: String = r.get("excerpt");
+        list.push_str(&format!("• [{}] {}{}\n", source, title, if excerpt.is_empty() { String::new() } else { format!(" — {}", excerpt) }));
+    }
+    let prompt = if mode == "market" {
+        format!(
+            "You are a NEPSE (Nepal stock market) analyst. Summarize today's market-relevant news and assess overall sentiment.\n\n\
+             News:\n{list}\n\
+             Respond concisely in exactly this format:\n\
+             Summary: <3-5 sentences on the day's key themes>\n\
+             Sentiment: <Bullish | Bearish | Neutral | Mixed> — <one line why>\n\n\
+             These are discussion themes to investigate, not investment advice.",
+            list = list
+        )
+    } else {
+        format!(
+            "Summarize today's Nepal news for a general reader. In 4-5 sentences, give a plain news digest of \
+             the main stories and themes of the day.\n\n\
+             News:\n{list}\n\
+             Write ONLY the news summary — do NOT include any stock-market analysis, investment advice, \
+             price commentary, or bullish/bearish sentiment.",
+            list = list
+        )
+    };
+    let url = ollama_url();
+    let model = resolved_model(pool).await;
+    let text = ollama_generate(&url, &model, &prompt).await?;
+    save_cached_summary(pool, &cache_key, &today, &text, &model).await;
+    Ok((text, false, model))
+}
+
+/// On-demand, day-cached LLM summary + sentiment of today's news.
+pub async fn news_summary_handler(
+    State(state): State<AppState>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> impl IntoResponse {
+    let refresh = params.get("refresh").map(|v| v == "1" || v == "true").unwrap_or(false);
+    let mode = match params.get("mode").map(String::as_str) {
+        Some("market") => "market",
+        _ => "news",
+    };
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    match news_summary(&state.database_pool, mode, refresh).await {
+        Ok((text, cached, model)) => {
+            Json(json!({ "summary": text, "cached": cached, "date": today, "model": model })).into_response()
+        }
+        Err(e) => (
+            axum::http::StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": format!("LLM unavailable ({e}). Is ollama running with model '{}'?", summary_model()) })),
+        )
+            .into_response(),
+    }
+}
+
+// ── recommended actions (trim / rebalance), cached ────────────────────────────
+async fn read_cached_actions(pool: &sqlx::PgPool, kind: &str) -> Option<(String, Vec<String>)> {
+    use sqlx::Row;
+    let row = sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2")
+        .bind(1i32)
+        .bind(format!("nepse_actions_{kind}"))
+        .fetch_optional(pool)
+        .await
+        .ok()??;
+    let v: serde_json::Value = row.get("value");
+    let date = v.get("date")?.as_str()?.to_string();
+    let actions = v
+        .get("actions")?
+        .as_array()?
+        .iter()
+        .filter_map(|x| x.as_str().map(String::from))
+        .collect();
+    Some((date, actions))
+}
+
+async fn save_cached_actions(pool: &sqlx::PgPool, kind: &str, date: &str, actions: &[String]) {
+    let value = json!({ "date": date, "actions": actions });
+    let _ = sqlx::query(
+        "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = NOW()",
+    )
+    .bind(1i32)
+    .bind(format!("nepse_actions_{kind}"))
+    .bind(value)
+    .execute(pool)
+    .await;
+}
+
+/// Recommended actions from the latest trim/rebalance run (cached; `refresh=1` re-runs).
+pub async fn nepse_actions_handler(
+    State(state): State<AppState>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> impl IntoResponse {
+    let kind = match params.get("kind").map(String::as_str) {
+        Some("rebalance") => "rebalance",
+        _ => "trim",
+    };
+    let refresh = params.get("refresh").map(|v| v == "1" || v == "true").unwrap_or(false);
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    if !refresh {
+        if let Some((date, actions)) = read_cached_actions(&state.database_pool, kind).await {
+            return Json(json!({ "actions": actions, "cached": true, "date": date }));
+        }
+    }
+    let holdings = read_portfolio(&state.database_pool).await;
+    if holdings.is_empty() {
+        return Json(json!({ "actions": ["No portfolio configured — record transactions in Settings → NEPSE Portfolio."], "cached": false }));
+    }
+    let path = write_temp_portfolio_csv(&holdings);
+    let actions = nepse_plugin::recommended_actions(kind, path.as_deref()).await;
+    save_cached_actions(&state.database_pool, kind, &today, &actions).await;
+    Json(json!({ "actions": actions, "cached": false, "date": today }))
+}
+
+fn render_actions_list(cached: &Option<(String, Vec<String>)>, kind: &str) -> String {
+    let (date_note, items) = match cached {
+        Some((d, a)) if !a.is_empty() => (
+            format!(r#" <span class="np-ts">(last run {})</span>"#, esc_html(d)),
+            a.iter().map(|s| format!("<li>{}</li>", esc_html(s))).collect::<String>(),
+        ),
+        _ => (
+            String::new(),
+            r#"<li class="loading">Not run yet — click Refresh.</li>"#.to_string(),
+        ),
+    };
+    let label = if kind == "trim" { "Trim" } else { "Rebalance" };
+    format!(
+        r#"<div class="np-actblock"><h4>{label}{date_note} <button class="np-act-refresh" data-kind="{kind}">↻ refresh</button></h4><ul class="np-actions" id="act-{kind}">{items}</ul></div>"#
+    )
+}
+
+async fn render_actions_section(pool: &sqlx::PgPool) -> String {
+    let trim = read_cached_actions(pool, "trim").await;
+    let reb = read_cached_actions(pool, "rebalance").await;
+    format!(
+        r#"<section class="np-block"><h2>✅ Recommended actions</h2>{trim}{reb}</section>"#,
+        trim = render_actions_list(&trim, "trim"),
+        reb = render_actions_list(&reb, "rebalance"),
+    )
+}
+
+/// Per-stock signals for the portfolio (evidence / stance / opportunity / action),
+/// one `mih prepare stock` per holding — slow, so cached per symbol for the day.
+pub async fn nepse_portfolio_signals_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let holdings = read_portfolio(&state.database_pool).await;
+    if holdings.is_empty() {
+        return Html(r#"<div class="error">No portfolio configured.</div>"#.to_string());
+    }
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let mut rows = String::new();
+    for h in &holdings {
+        let key = format!("stocksig:{}", h.symbol);
+        // per-symbol day cache
+        let cached = read_cached_actions(&state.database_pool, &key).await;
+        let sig = if cached.as_ref().map(|(d, _)| d == &today).unwrap_or(false) {
+            cached.unwrap().1
+        } else if let Some((ev, st, op, ac)) = nepse_plugin::stock_signal(&h.symbol).await {
+            let v = vec![ev, st, op, ac];
+            save_cached_actions(&state.database_pool, &key, &today, &v).await;
+            v
+        } else {
+            vec!["—".into(), "—".into(), "—".into(), "n/a".into()]
+        };
+        rows.push_str(&format!(
+            r#"<tr><td class="np-sym">{sym}</td><td>{ev}</td><td>{st}</td><td>{op}</td><td>{ac}</td></tr>"#,
+            sym = esc_html(&h.symbol),
+            ev = esc_html(sig.first().map(String::as_str).unwrap_or("—")),
+            st = esc_html(sig.get(1).map(String::as_str).unwrap_or("—")),
+            op = esc_html(sig.get(2).map(String::as_str).unwrap_or("—")),
+            ac = esc_html(sig.get(3).map(String::as_str).unwrap_or("—")),
+        ));
+    }
+    Html(format!(
+        r#"<div class="np-tablewrap"><table class="np-holdings"><thead><tr><th>Symbol</th><th>Market evidence</th><th>Stance</th><th>Opportunity</th><th>Action</th></tr></thead><tbody>{rows}</tbody></table></div>"#
+    ))
+}
+
+// ── price alerts ───────────────────────────────────────────────────────────────
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+pub struct Alert {
+    pub id: String,
+    pub symbol: String,
+    pub condition: String, // "above" | "below"
+    pub target: f64,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub created: String,
+}
+
+#[derive(serde::Deserialize)]
+pub struct NewAlert {
+    pub symbol: String,
+    pub condition: String,
+    pub target: f64,
+    #[serde(default)]
+    pub label: String,
+}
+
+async fn read_alerts(pool: &sqlx::PgPool) -> Vec<Alert> {
+    use sqlx::Row;
+    if let Ok(Some(row)) =
+        sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2")
+            .bind(1i32)
+            .bind("nepse_alerts")
+            .fetch_optional(pool)
+            .await
+    {
+        let v: serde_json::Value = row.get("value");
+        if let Ok(a) = serde_json::from_value::<Vec<Alert>>(v) {
+            return a;
+        }
+    }
+    Vec::new()
+}
+
+async fn save_alerts(pool: &sqlx::PgPool, alerts: &[Alert]) {
+    let value = serde_json::to_value(alerts).unwrap_or_else(|_| json!([]));
+    let _ = sqlx::query(
+        "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = NOW()",
+    )
+    .bind(1i32)
+    .bind("nepse_alerts")
+    .bind(value)
+    .execute(pool)
+    .await;
+}
+
+/// Current LTP + today's % change per holding, cached ~5 min in historical_data
+/// (source MIH_PRICES) as `{sym: {"ltp":x,"pct":y}}`. One `mih prepare portfolio`
+/// run feeds prices, daily P/L and alerts.
+async fn current_quotes(pool: &sqlx::PgPool) -> std::collections::HashMap<String, (f64, f64)> {
+    use sqlx::Row;
+    let cutoff = chrono::Utc::now() - chrono::Duration::seconds(300);
+    if let Ok(Some(row)) = sqlx::query(
+        "SELECT value FROM historical_data WHERE source = 'MIH_PRICES' AND timestamp > $1
+         ORDER BY timestamp DESC LIMIT 1",
+    )
+    .bind(cutoff)
+    .fetch_optional(pool)
+    .await
+    {
+        let v: serde_json::Value = row.get("value");
+        if let Some(obj) = v.as_object() {
+            return obj
+                .iter()
+                .filter_map(|(k, val)| {
+                    // New shape {ltp,pct}; fall back to legacy flat f64 (pct 0).
+                    if let Some(o) = val.as_object() {
+                        Some((k.clone(), (o.get("ltp")?.as_f64()?, o.get("pct").and_then(|x| x.as_f64()).unwrap_or(0.0))))
+                    } else {
+                        val.as_f64().map(|f| (k.clone(), (f, 0.0)))
+                    }
+                })
+                .collect();
+        }
+    }
+    let holdings = read_portfolio(pool).await;
+    if holdings.is_empty() {
+        return std::collections::HashMap::new();
+    }
+    let csv = write_temp_portfolio_csv(&holdings);
+    let quotes = nepse_plugin::holding_quotes(csv.as_deref()).await;
+    let snapshot: serde_json::Value = json!(quotes
+        .iter()
+        .map(|(s, ltp, pct)| (s.clone(), json!({ "ltp": ltp, "pct": pct })))
+        .collect::<serde_json::Map<String, serde_json::Value>>());
+    let _ = sqlx::query("INSERT INTO historical_data (source, data_type, timestamp, value) VALUES ('MIH_PRICES', 'prices', NOW(), $1)")
+        .bind(snapshot)
+        .execute(pool)
+        .await;
+    quotes.into_iter().map(|(s, ltp, pct)| (s, (ltp, pct))).collect()
+}
+
+/// Current LTP per holding (see `current_quotes`).
+async fn current_prices(pool: &sqlx::PgPool) -> std::collections::HashMap<String, f64> {
+    current_quotes(pool).await.into_iter().map(|(s, (ltp, _))| (s, ltp)).collect()
+}
+
+/// Compute portfolio value / invested / P&L from holdings + cached live prices and
+/// store it (nepse_portfolio_summary) so the Market Pulse widget can show it.
+/// Realized P/L over the whole ledger: replay buys/bonus/sells keeping a running
+/// weighted-average cost, and on each sell bank `qty × (sell_price − avg_cost)`.
+fn realized_gain(txns: &[Transaction]) -> f64 {
+    use std::collections::BTreeMap;
+    let mut acc: BTreeMap<String, (f64, f64)> = BTreeMap::new(); // sym -> (qty, total_cost)
+    let mut realized = 0.0;
+    for t in txns {
+        let sym = t.symbol.trim().to_uppercase();
+        if sym.is_empty() || t.quantity <= 0.0 {
+            continue;
+        }
+        let e = acc.entry(sym).or_insert((0.0, 0.0));
+        match t.kind.to_lowercase().as_str() {
+            "buy" => { e.0 += t.quantity; e.1 += t.quantity * t.price; }
+            "bonus" => { e.0 += t.quantity; }
+            "sell" => {
+                let avg = if e.0 > 0.0 { e.1 / e.0 } else { 0.0 };
+                let q = t.quantity.min(e.0);
+                realized += q * (t.price - avg);
+                e.0 -= q;
+                e.1 -= q * avg;
+                if e.0 < 1e-9 { e.0 = 0.0; e.1 = 0.0; }
+            }
+            _ => {}
+        }
+    }
+    realized
+}
+
+/// Annualized money-weighted return (XIRR) from dated ledger cashflows plus the
+/// current market value as a final inflow. Bisection on NPV; `None` if it can't be
+/// bracketed (e.g. missing dates or all-outflow history).
+fn xirr(txns: &[Transaction], market_value: f64, today: chrono::NaiveDate) -> Option<f64> {
+    // (date, amount): buys are outflows (−), sells inflows (+), bonus 0. Rows without
+    // a parseable date are skipped rather than aborting the whole computation.
+    let mut flows: Vec<(chrono::NaiveDate, f64)> = Vec::new();
+    for t in txns {
+        let amt = t.quantity * t.price;
+        if amt == 0.0 { continue; }
+        let Some(d) = t.date.get(0..10).and_then(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()) else { continue };
+        let signed = match t.kind.to_lowercase().as_str() {
+            "buy" => -amt,
+            "sell" => amt,
+            _ => 0.0,
+        };
+        if signed != 0.0 {
+            flows.push((d, signed));
+        }
+    }
+    if flows.is_empty() || market_value <= 0.0 {
+        return None;
+    }
+    flows.push((today, market_value));
+    let t0 = flows.iter().map(|(d, _)| *d).min()?;
+    let npv = |rate: f64| -> f64 {
+        flows.iter().map(|(d, a)| {
+            let yrs = d.signed_duration_since(t0).num_days() as f64 / 365.0;
+            a / (1.0 + rate).powf(yrs)
+        }).sum()
+    };
+    // Need a sign change to bracket a root.
+    let (mut lo, mut hi) = (-0.9999_f64, 10.0_f64);
+    let (mut flo, fhi) = (npv(lo), npv(hi));
+    if flo * fhi > 0.0 {
+        return None;
+    }
+    for _ in 0..100 {
+        let mid = (lo + hi) / 2.0;
+        let fmid = npv(mid);
+        if fmid.abs() < 1.0 { return Some(mid); }
+        if flo * fmid < 0.0 { hi = mid; } else { lo = mid; flo = fmid; }
+    }
+    Some((lo + hi) / 2.0)
+}
+
+/// Read the stored portfolio summary and render the metrics cards for /nepse
+/// (Portfolio value · Invested/XIRR · Investment return · Daily gain).
+async fn render_portfolio_metrics(pool: &sqlx::PgPool) -> String {
+    use sqlx::Row;
+    let row = sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2")
+        .bind(1i32)
+        .bind("nepse_portfolio_summary")
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten();
+    let Some(row) = row else { return String::new() };
+    let v: serde_json::Value = row.get("value");
+    let f = |k: &str| v.get(k).and_then(|x| x.as_f64());
+    let (Some(value), Some(cost)) = (f("value"), f("cost")) else { return String::new() };
+    let pl = f("pl").unwrap_or(value - cost);
+    let pl_pct = f("pl_pct").unwrap_or(0.0);
+    let daily = f("daily_gain").unwrap_or(0.0);
+    let daily_pct = f("daily_pct").unwrap_or(0.0);
+    let realized = f("realized").unwrap_or(0.0);
+    let xirr = f("xirr");
+    let cash = read_cash(pool).await;
+
+    // signed amount with color
+    let money = |n: f64| -> String {
+        let sign = if n < 0.0 { "-" } else { "" };
+        format!("{sign}NPR {}", group_thousands(n.abs()))
+    };
+    let col = |n: f64| if n >= 0.0 { "#16a34a" } else { "#dc2626" };
+    let total = value + cash;
+    let xirr_html = match xirr {
+        Some(r) => format!(r#"<div class="npm-sub"><span style="color:{c}">{p:+.2}%</span> / year (XIRR)</div>"#, c = col(r), p = r * 100.0),
+        None => r#"<div class="npm-sub">XIRR: —</div>"#.to_string(),
+    };
+
+    format!(
+        r#"<section class="np-block"><h2 style="font-size:16px;margin:0 0 10px">📊 Portfolio performance</h2>
+        <style>
+          .npm-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:12px; }}
+          .npm-card {{ color:#fff; border-radius:10px; padding:14px 16px; }}
+          .npm-label {{ font-size:14px; font-weight:600; opacity:.95; margin-bottom:6px; }}
+          .npm-big {{ font-size:22px; font-weight:800; line-height:1.2; }}
+          .npm-mid {{ font-size:16px; font-weight:800; }}
+          .npm-sub {{ font-size:12px; opacity:.92; margin-top:4px; }}
+          .npm-mini {{ font-size:11px; opacity:.9; }}
+          .npm-tworow {{ display:flex; gap:16px; margin-top:4px; }}
+        </style>
+        <div class="npm-grid">
+          <div class="npm-card" style="background:#16a34a">
+            <div class="npm-label">Portfolio Value (NPR)</div>
+            <div class="npm-big">{value}</div>
+            <div class="npm-sub">invested NPR {cost} · cash NPR {cash}</div>
+            <div class="npm-sub">total NPR {total}</div>
+          </div>
+          <div class="npm-card" style="background:#2563eb">
+            <div class="npm-label">Current Investment</div>
+            <div class="npm-big">NPR {cost}</div>
+            {xirr_html}
+          </div>
+          <div class="npm-card" style="background:{ret_bg}">
+            <div class="npm-label">Investment Return</div>
+            <div class="npm-tworow">
+              <div><div class="npm-mini">Unrealized</div><div class="npm-mid">{pl_pct:+.2}%</div><div class="npm-mini">{pl_amt}</div></div>
+              <div><div class="npm-mini">Realized</div><div class="npm-mid">&nbsp;</div><div class="npm-mini">{realized_amt}</div></div>
+            </div>
+          </div>
+          <div class="npm-card" style="background:{daily_bg}">
+            <div class="npm-label">Daily Gain</div>
+            <div class="npm-big">{daily_pct:+.3}%</div>
+            <div class="npm-sub">{daily_amt}</div>
+          </div>
+        </div></section>"#,
+        value = group_thousands(value),
+        cost = group_thousands(cost),
+        cash = group_thousands(cash),
+        total = group_thousands(total),
+        xirr_html = xirr_html,
+        ret_bg = if pl >= 0.0 { "#16a34a" } else { "#6b7280" },
+        pl_pct = pl_pct,
+        pl_amt = money(pl),
+        realized_amt = money(realized),
+        daily_bg = col(daily),
+        daily_pct = daily_pct,
+        daily_amt = money(daily),
+    )
+}
+
+/// Portfolio performance metrics fragment (for the dashboard widget). Recomputes the
+/// summary first so numbers are fresh (quotes are 5-min cached underneath).
+pub async fn nepse_metrics_handler(State(state): State<AppState>) -> impl IntoResponse {
+    compute_portfolio_summary(&state.database_pool).await;
+    let html = render_portfolio_metrics(&state.database_pool).await;
+    if html.is_empty() {
+        Html(r#"<div class="loading">No portfolio yet — record transactions in Settings → NEPSE Portfolio.</div>"#.to_string())
+    } else {
+        Html(html)
+    }
+}
+
+/// One button to refresh everything: clears stale NEPSE caches, re-fetches each
+/// plugin's upstream (NEPSE EOD, news scrape, gold/forex/gov-notices), recomputes the
+/// portfolio, and re-checks the parliament live status. Used by the common 🔄 button
+/// on the /nepse and /news pages.
+pub async fn refresh_all_handler(State(state): State<AppState>) -> impl IntoResponse {
+    // The full refresh takes ~1 min (the news re-scrape + embedding dominates), so run
+    // it in the background and return at once — the page reloads after a short delay to
+    // pick up the fast, page-critical data first (EOD, portfolio, parliament).
+    let pool = state.database_pool.clone();
+    let pm = state.plugin_manager.clone();
+    tokio::spawn(async move {
+        invalidate_portfolio_cache(&pool).await;
+        let _ = sqlx::query("DELETE FROM historical_data WHERE source = 'MIH_PRICES'")
+            .execute(&pool)
+            .await;
+        // Fast, high-visibility refreshes first; the slow news scrape goes last.
+        for p in ["nepse", "gold-silver", "forex", "gov-notices"] {
+            if pm.is_plugin_loaded(p).await {
+                let _ = pm.refresh_plugin(p).await;
+            }
+        }
+        compute_portfolio_summary(&pool).await;
+        refresh_parliament_live(&pool).await;
+        if pm.is_plugin_loaded("news").await {
+            let _ = pm.refresh_plugin("news").await;
+        }
+    });
+    Json(json!({ "ok": true, "started": true }))
+}
+
+pub async fn compute_portfolio_summary(pool: &sqlx::PgPool) {
+    let holdings = read_portfolio(pool).await;
+    if holdings.is_empty() {
+        return;
+    }
+    let quotes = current_quotes(pool).await;
+    let mut value = 0.0;
+    let mut cost = 0.0;
+    let mut daily_gain = 0.0;
+    for h in &holdings {
+        cost += h.quantity * h.purchase_price;
+        let (price, pct) = quotes.get(&h.symbol).copied().unwrap_or((h.purchase_price, 0.0));
+        let hv = h.quantity * price;
+        value += hv;
+        // today's gain = value − previous close value = hv·(pct/100)/(1+pct/100)
+        if pct != 0.0 {
+            daily_gain += hv * (pct / 100.0) / (1.0 + pct / 100.0);
+        }
+    }
+    let pl = value - cost;
+    let pl_pct = if cost > 0.0 { pl / cost * 100.0 } else { 0.0 };
+    let prev_value = value - daily_gain;
+    let daily_pct = if prev_value > 0.0 { daily_gain / prev_value * 100.0 } else { 0.0 };
+    let txns = read_transactions(pool).await;
+    let realized = realized_gain(&txns);
+    let today = chrono::Utc::now().date_naive();
+    let xirr_val = xirr(&txns, value, today);
+    let val = json!({
+        "value": value, "cost": cost, "pl": pl, "pl_pct": pl_pct,
+        "daily_gain": daily_gain, "daily_pct": daily_pct,
+        "realized": realized, "xirr": xirr_val,
+        "count": holdings.len(),
+    });
+    let _ = sqlx::query(
+        "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = NOW()",
+    )
+    .bind(1i32)
+    .bind("nepse_portfolio_summary")
+    .bind(val)
+    .execute(pool)
+    .await;
+}
+
+fn alert_triggered(a: &Alert, price: f64) -> bool {
+    match a.condition.as_str() {
+        "below" => price <= a.target,
+        _ => price >= a.target,
+    }
+}
+
+pub async fn get_alerts_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let alerts = read_alerts(&state.database_pool).await;
+    let prices = if alerts.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        current_prices(&state.database_pool).await
+    };
+    let mut triggered = 0;
+    let out: Vec<serde_json::Value> = alerts
+        .iter()
+        .map(|a| {
+            let price = prices.get(&a.symbol).copied();
+            let hit = price.map(|p| alert_triggered(a, p)).unwrap_or(false);
+            if hit {
+                triggered += 1;
+            }
+            json!({ "id": a.id, "symbol": a.symbol, "condition": a.condition, "target": a.target,
+                    "label": a.label, "price": price, "triggered": hit })
+        })
+        .collect();
+    Json(json!({ "alerts": out, "triggered": triggered }))
+}
+
+pub async fn add_alert_handler(
+    State(state): State<AppState>,
+    Json(n): Json<NewAlert>,
+) -> impl IntoResponse {
+    let sym = n.symbol.trim().to_uppercase();
+    if sym.is_empty() || n.target <= 0.0 {
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "symbol and a positive target are required" })),
+        )
+            .into_response();
+    }
+    let condition = if n.condition == "below" { "below" } else { "above" };
+    let mut alerts = read_alerts(&state.database_pool).await;
+    alerts.push(Alert {
+        id: uuid::Uuid::new_v4().to_string(),
+        symbol: sym,
+        condition: condition.to_string(),
+        target: n.target,
+        label: n.label,
+        created: chrono::Utc::now().to_rfc3339(),
+    });
+    save_alerts(&state.database_pool, &alerts).await;
+    Json(json!({ "ok": true })).into_response()
+}
+
+pub async fn delete_alert_handler(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    let mut alerts = read_alerts(&state.database_pool).await;
+    alerts.retain(|a| a.id != id);
+    save_alerts(&state.database_pool, &alerts).await;
+    Json(json!({ "ok": true }))
+}
+
+/// Alerts whose condition is currently met (with the current price) — for the
+/// background watcher that fires WebSocket toasts.
+pub async fn triggered_alerts(pool: &sqlx::PgPool) -> Vec<(Alert, f64)> {
+    let alerts = read_alerts(pool).await;
+    if alerts.is_empty() {
+        return Vec::new();
+    }
+    let prices = current_prices(pool).await;
+    alerts
+        .into_iter()
+        .filter_map(|a| {
+            let p = prices.get(&a.symbol).copied()?;
+            if alert_triggered(&a, p) {
+                Some((a, p))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+// ── Ask MIH (LLM Q&A over the live MIH context, following the skill's discipline) ──
+#[derive(serde::Deserialize)]
+pub struct AskBody {
+    pub question: String,
+}
+
+/// Pull the numeric NEPSE index out of a stored EOD report (it appears as
+/// "NEPSE Index: 2,679.72 …" in the exec summary / key findings).
+fn extract_index_value(v: &serde_json::Value) -> Option<f64> {
+    let mut texts: Vec<&str> = Vec::new();
+    if let Some(s) = v.get("executive_summary").and_then(|x| x.as_str()) {
+        texts.push(s);
+    }
+    if let Some(arr) = v.get("key_findings").and_then(|x| x.as_array()) {
+        texts.extend(arr.iter().filter_map(|k| k.as_str()));
+    }
+    for t in texts {
+        if let Some(i) = t.find("NEPSE Index:") {
+            let rest = &t[i + "NEPSE Index:".len()..];
+            let num: String = rest
+                .chars()
+                .skip_while(|c| !c.is_ascii_digit())
+                .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == ',')
+                .filter(|c| *c != ',')
+                .collect();
+            if let Ok(f) = num.parse::<f64>() {
+                return Some(f);
+            }
+        }
+    }
+    None
+}
+
+/// Time series of the NEPSE index from our stored EOD snapshots — one point per day
+/// (the latest snapshot that day), for the history chart on /nepse.
+pub async fn nepse_index_history_handler(State(state): State<AppState>) -> impl IntoResponse {
+    use sqlx::Row;
+    let rows = sqlx::query(
+        "SELECT timestamp, value FROM historical_data WHERE source = 'MIH' AND data_type = 'eod'
+         ORDER BY timestamp ASC",
+    )
+    .fetch_all(&state.database_pool)
+    .await
+    .unwrap_or_default();
+    // day -> index (later rows overwrite → latest snapshot of the day wins).
+    let mut by_day: std::collections::BTreeMap<String, f64> = std::collections::BTreeMap::new();
+    for r in &rows {
+        let ts: chrono::DateTime<chrono::Utc> = r.get("timestamp");
+        let v: serde_json::Value = r.get("value");
+        if let Some(idx) = extract_index_value(&v) {
+            by_day.insert(ts.format("%Y-%m-%d").to_string(), idx);
+        }
+    }
+    let points: Vec<serde_json::Value> = by_day
+        .into_iter()
+        .map(|(date, index)| json!({ "date": date, "index": index }))
+        .collect();
+    Json(json!({ "points": points }))
+}
+
+async fn latest_eod_value(pool: &sqlx::PgPool) -> Option<serde_json::Value> {
+    use sqlx::Row;
+    let row = sqlx::query(
+        "SELECT value FROM historical_data WHERE source = 'MIH' AND data_type = 'eod'
+         ORDER BY timestamp DESC LIMIT 1",
+    )
+    .fetch_optional(pool)
+    .await
+    .ok()??;
+    Some(row.get::<serde_json::Value, _>("value"))
+}
+
+/// Assemble the cross-domain context for the Daily Brief: market + portfolio + forex
+/// + gold + government notices + parliament bills + news headlines. The LLM's job is
+/// to connect the unstructured streams (news/notices/bills) to the user's holdings.
+async fn assemble_brief_context(state: &AppState) -> String {
+    use sqlx::Row;
+    let pool = &state.database_pool;
+    let ds = state.plugin_manager.get_data_store();
+    let mut ctx = String::new();
+
+    if let Ok((summary, _, _)) = news_summary(pool, "market", false).await {
+        if !summary.trim().is_empty() && summary != "No news available to summarize." {
+            ctx.push_str("## Market news summary & sentiment\n");
+            ctx.push_str(summary.trim());
+            ctx.push('\n');
+        }
+    }
+
+    if let Some(v) = latest_eod_value(pool).await {
+        ctx.push_str("\n## NEPSE market (latest EOD)\n");
+        if let Some(s) = v.get("executive_summary").and_then(|x| x.as_str()) {
+            ctx.push_str(s);
+            ctx.push('\n');
+        }
+        if let Some(cqs) = v.get("core_questions").and_then(|x| x.as_array()) {
+            for cq in cqs.iter().take(4) {
+                let q = cq.get("question").and_then(|x| x.as_str()).unwrap_or("");
+                let a = cq.get("answer").and_then(|x| x.as_str()).unwrap_or("");
+                ctx.push_str(&format!("- {q} {a}\n"));
+            }
+        }
+    }
+
+    // Portfolio: headline numbers + holdings (so the LLM can tie news/policy to them).
+    if let Ok(Some(row)) = sqlx::query("SELECT value FROM user_preferences WHERE user_id = 1 AND key = 'nepse_portfolio_summary'")
+        .fetch_optional(pool).await
+    {
+        let v: serde_json::Value = row.get("value");
+        let f = |k: &str| v.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0);
+        ctx.push_str(&format!(
+            "\n## My portfolio\nValue NPR {:.0} · invested NPR {:.0} · P/L {:+.1}% · today {:+.2}% · realized NPR {:.0}\n",
+            f("value"), f("cost"), f("pl_pct"), f("daily_pct"), f("realized"),
+        ));
+    }
+    let holdings = read_portfolio(pool).await;
+    if !holdings.is_empty() {
+        let prices = current_prices(pool).await;
+        ctx.push_str("Holdings: ");
+        let list: Vec<String> = holdings.iter().map(|h| {
+            match prices.get(&h.symbol).copied() {
+                Some(p) => format!("{} ({:+.0}%)", h.symbol, (p - h.purchase_price) / h.purchase_price * 100.0),
+                None => h.symbol.clone(),
+            }
+        }).collect();
+        ctx.push_str(&list.join(", "));
+        ctx.push('\n');
+    }
+
+    // Forex + precious metals (macro backdrop). The forex plugin stores under a
+    // `USD_NPR`-style key, so scan all rates for the USD→NPR entry rather than relying
+    // on get_forex_rate's differing key format.
+    let fx_rates = ds.get_all_forex_rates().await;
+    if let Some(fx) = fx_rates.values().find(|r| r.from_currency == "USD" && r.to_currency == "NPR") {
+        ctx.push_str(&format!("\n## Forex\nUSD/NPR: buy {}, sell {}\n", fx.buy_rate, fx.sell_rate));
+    }
+    let metals = ds.get_all_price_data().await;
+    if !metals.is_empty() {
+        ctx.push_str("\n## Precious metals\n");
+        for p in metals.values() {
+            ctx.push_str(&format!("- {}: {} {} {}\n", p.asset, p.currency, p.price, p.unit));
+        }
+    }
+
+    // Government notices (policy/regulatory signal).
+    if let Ok(rows) = sqlx::query(
+        "SELECT ministry_name, title FROM government_notices ORDER BY ad_date DESC NULLS LAST, id DESC LIMIT 12",
+    ).fetch_all(pool).await {
+        if !rows.is_empty() {
+            ctx.push_str("\n## Recent government notices\n");
+            for r in &rows {
+                let m: String = r.get("ministry_name");
+                let t: String = r.get("title");
+                ctx.push_str(&format!("- [{m}] {t}\n"));
+            }
+        }
+    }
+
+    // Parliament bills open for registration/feedback.
+    if let Ok(rows) = sqlx::query(
+        "SELECT title FROM news_items WHERE source_key = 'bills' AND is_primary = TRUE
+         ORDER BY published_at DESC NULLS LAST LIMIT 10",
+    ).fetch_all(pool).await {
+        if !rows.is_empty() {
+            ctx.push_str("\n## Parliament bills (registered)\n");
+            for r in &rows {
+                let t: String = r.get("title");
+                ctx.push_str(&format!("- {t}\n"));
+            }
+        }
+    }
+
+    // General news — include the excerpt so the model has real grounding (titles alone
+    // led it to invent specifics). Each line is attributable to its outlet.
+    if let Ok(rows) = sqlx::query(
+        "SELECT source_name, title, COALESCE(excerpt, '') AS excerpt FROM news_items
+         WHERE is_primary = TRUE AND source_key NOT IN ('bills')
+         ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT 18",
+    ).fetch_all(pool).await {
+        if !rows.is_empty() {
+            ctx.push_str("\n## Recent news (outlet — headline — excerpt)\n");
+            for r in &rows {
+                let s: String = r.get("source_name");
+                let t: String = r.get("title");
+                let e: String = r.get("excerpt");
+                let e = e.chars().take(220).collect::<String>();
+                if e.is_empty() {
+                    ctx.push_str(&format!("- [{s}] {t}\n"));
+                } else {
+                    ctx.push_str(&format!("- [{s}] {t} — {e}\n"));
+                }
+            }
+        }
+    }
+
+    ctx
+}
+
+/// Daily Brief: an LLM synthesis across all data streams, tying news/notices/bills to
+/// the user's holdings. Day-cached; only (re)generated when `refresh=1`, so an ordinary
+/// page load just shows the cached brief (or nothing) without a slow LLM call.
+pub async fn nepse_brief_handler(
+    State(state): State<AppState>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> impl IntoResponse {
+    let refresh = params.get("refresh").map(|v| v == "1" || v == "true").unwrap_or(false);
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let key = "nepse_daily_brief";
+
+    // Peek: return the same-day cached brief, or null (the UI then offers "generate").
+    if !refresh {
+        if let Some((date, text, model)) = read_cached_summary(&state.database_pool, key).await {
+            if date == today {
+                return Json(json!({ "brief": text, "cached": true, "date": date, "model": model })).into_response();
+            }
+        }
+        return Json(json!({ "brief": null })).into_response();
+    }
+
+    // Generate in the background (the 27B synthesis can take minutes) so we don't hold
+    // the request open. Clear any prior brief first so the client's poll waits for the
+    // freshly-generated one. The client polls the peek endpoint until it appears.
+    let _ = sqlx::query("DELETE FROM user_preferences WHERE user_id = 1 AND key = $1")
+        .bind(key)
+        .execute(&state.database_pool)
+        .await;
+    let st = state.clone();
+    tokio::spawn(async move {
+        generate_and_cache_brief(&st).await;
+    });
+    Json(json!({ "started": true })).into_response()
+}
+
+/// Assemble the cross-domain context, run the LLM, and cache today's Daily Brief.
+/// Shared by the on-demand handler and the scheduled 8 PM job.
+pub async fn generate_and_cache_brief(state: &AppState) {
+    let ctx = assemble_brief_context(state).await;
+    let prompt = format!(
+        "You are MIH, a Nepal daily-intelligence assistant. Write a concise, well-rounded \
+         DAILY BRIEF covering the day OVERALL — not just the stock market. Synthesize the \
+         news, government notices, parliament bills, markets, forex and gold in the context, \
+         and connect them to the reader (who is also a NEPSE investor). Use ONLY the context. \
+         Use Markdown with these sections:\n\
+         **🗞 Today at a glance** — the day's biggest developments across politics, economy and \
+         society (3–5 bullets, general-interest — this is the lead, not markets).\n\
+         **📈 Markets & your portfolio** — NEPSE index/breadth/sentiment, then how today's \
+         news/bills/notices bear on the user's specific holdings or sectors (cite names); if \
+         nothing is clearly relevant, say so plainly.\n\
+         **🏛 Policy & regulation** — notable bills/notices, for the country and for the user's sectors.\n\
+         **🌍 Macro** — forex (USD/NPR), gold/silver, remittance signals.\n\
+         **👀 Watch next** — 3 things to watch.\n\n\
+         GROUNDING RULES (important):\n\
+         - Use ONLY facts explicitly present in the context. Do NOT add names, places, \
+         nationalities, casualty details, dates, or claim that statements/press releases were \
+         issued unless they appear verbatim. If a headline is vague, keep it vague.\n\
+         - In '🗞 Today at a glance', end each bullet with the outlet in brackets, e.g. [Ratopati], \
+         so every claim is traceable.\n\
+         - Prefer paraphrasing the given headline/excerpt over inferring backstory.\n\
+         - Cite specific numbers/names only when they are in the context. Do NOT give blind \
+         buy/sell calls or price targets you can't support; the final decision is the user's.\n\n\
+         CONTEXT\n{ctx}\n\nDAILY BRIEF:",
+        ctx = ctx
+    );
+    let url = ollama_url();
+    let model = resolved_model(&state.database_pool).await;
+    match ollama_generate_to(&url, &model, &prompt, 600).await {
+        Ok(text) => {
+            let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+            save_cached_summary(&state.database_pool, "nepse_daily_brief", &today, &text, &model).await;
+            info!("daily brief generated ({} chars)", text.len());
+        }
+        Err(e) => warn!("daily brief generation failed: {e}"),
+    }
+}
+
+/// First PDF attachment link on a parliament bill page (the bill's own uploads path).
+fn find_bill_pdf(page: &str) -> Option<String> {
+    let pick = |require_attach: bool| -> Option<String> {
+        let mut search = page;
+        while let Some(i) = search.find("href=\"") {
+            let rest = &search[i + 6..];
+            let end = rest.find('"')?;
+            let href = &rest[..end];
+            let low = href.to_lowercase();
+            if low.ends_with(".pdf")
+                && href.contains("hr.parliament.gov.np")
+                && (!require_attach || href.contains("attachments"))
+            {
+                return Some(href.to_string());
+            }
+            search = &rest[end..];
+        }
+        None
+    };
+    pick(true).or_else(|| pick(false))
+}
+
+/// On-demand AI analysis of a parliament bill: fetch its PDF, extract text (poppler
+/// `pdftotext`), and summarize what it changes + which NEPSE sectors/holdings it affects.
+/// Cached per bill so the LLM runs at most once (unless `refresh=1`) — on-demand to save tokens.
+pub async fn bill_analyze_handler(
+    State(state): State<AppState>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> impl IntoResponse {
+    let url = params.get("url").map(|s| s.trim().to_string()).unwrap_or_default();
+    if !url.starts_with("https://hr.parliament.gov.np/") {
+        return Json(json!({ "error": "Invalid bill URL." })).into_response();
+    }
+    let refresh = params.get("refresh").map(|v| v == "1" || v == "true").unwrap_or(false);
+    let code: String = url.rsplit('/').next().unwrap_or("bill")
+        .chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    let key = format!("bill_analysis_{code}");
+    if !refresh {
+        if let Some((_d, text, model)) = read_cached_summary(&state.database_pool, &key).await {
+            return Json(json!({ "analysis": text, "cached": true, "model": model })).into_response();
+        }
+    }
+    let client = match reqwest::Client::builder()
+        .danger_accept_invalid_certs(true) // gov TLS chain is incomplete
+        .user_agent("Mozilla/5.0")
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => return Json(json!({ "error": e.to_string() })).into_response(),
+    };
+    let page = match client.get(&url).send().await {
+        Ok(r) => r.text().await.unwrap_or_default(),
+        Err(e) => return Json(json!({ "error": format!("Couldn't load bill page: {e}") })).into_response(),
+    };
+    let Some(pdf_url) = find_bill_pdf(&page) else {
+        return Json(json!({ "error": "No PDF attachment found on the bill page." })).into_response();
+    };
+    let bytes = match client.get(&pdf_url).send().await {
+        Ok(r) => r.bytes().await.unwrap_or_default(),
+        Err(e) => return Json(json!({ "error": format!("Couldn't download the bill PDF: {e}") })).into_response(),
+    };
+    let path = std::env::temp_dir().join(format!("bill-{code}.pdf"));
+    if std::fs::write(&path, &bytes).is_err() {
+        return Json(json!({ "error": "Couldn't write the PDF temporarily." })).into_response();
+    }
+    // Extract with pdftotext (first 20 pages) off the async executor.
+    let p2 = path.clone();
+    let out = tokio::task::spawn_blocking(move || {
+        std::process::Command::new("pdftotext").arg("-q").arg("-l").arg("20").arg(&p2).arg("-").output()
+    })
+    .await;
+    let _ = std::fs::remove_file(&path);
+    let text = match out {
+        Ok(Ok(o)) if o.status.success() => String::from_utf8_lossy(&o.stdout).to_string(),
+        Ok(Ok(_)) => return Json(json!({ "error": "pdftotext couldn't read this PDF." })).into_response(),
+        Ok(Err(e)) => return Json(json!({ "error": format!("pdftotext unavailable: {e}") })).into_response(),
+        Err(e) => return Json(json!({ "error": format!("extraction task failed: {e}") })).into_response(),
+    };
+    let text: String = text.chars().take(12000).collect();
+    if text.trim().chars().count() < 40 {
+        return Json(json!({ "error": "The PDF had no extractable text (it may be a scan)." })).into_response();
+    }
+    let holdings = read_portfolio(&state.database_pool).await;
+    let syms: Vec<String> = holdings.iter().map(|h| h.symbol.clone()).collect();
+    let prompt = format!(
+        "You are MIH, a Nepal legislative + investment analyst. Analyze this parliament bill using \
+         ONLY the extracted text below (it may have minor encoding glitches from PDF extraction — \
+         read sensibly, but do NOT invent facts). Reply in Markdown:\n\
+         **What it is** — the bill and which existing law it amends (1–2 lines).\n\
+         **Key changes** — 3–6 bullets of the substantive changes.\n\
+         **उद्देश्य / Objectives** — the stated rationale.\n\
+         **NEPSE impact** — which sectors and listed companies are affected and how; if none clearly, say so.\n\
+         **Relevance to my holdings** — from this list, name any affected and why: {syms}.\n\
+         **Dates / next steps** — any dates in the text.\n\
+         Be concise and specific. This is information, not investment advice.\n\n\
+         BILL TEXT\n{text}\n\nANALYSIS:",
+        syms = syms.join(", "),
+        text = text
+    );
+    let ourl = ollama_url();
+    let model = resolved_model(&state.database_pool).await;
+    match ollama_generate_to(&ourl, &model, &prompt, 300).await {
+        Ok(analysis) => {
+            let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+            save_cached_summary(&state.database_pool, &key, &today, &analysis, &model).await;
+            Json(json!({ "analysis": analysis, "cached": false, "model": model })).into_response()
+        }
+        Err(e) => (
+            axum::http::StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": format!("LLM unavailable ({e}).") })),
+        )
+            .into_response(),
+    }
+}
+
+/// Assemble a compact live-context bundle (market, portfolio, watchlist, news) —
+/// the same "pull targeted MIH context" the agent skill does, but server-side.
+/// Uppercase tokens in the question that look like tickers (minus common words).
+fn detect_tickers(question: &str) -> Vec<String> {
+    const STOP: [&str; 14] = [
+        "NEPSE", "EOD", "EOW", "RSI", "LTP", "PL", "AI", "NPR", "MIH", "IPO", "SMA", "USD", "CEO", "GDP",
+    ];
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let flush = |cur: &mut String, out: &mut Vec<String>, seen: &mut std::collections::BTreeSet<String>| {
+        if cur.len() >= 2 && cur.len() <= 8 && !STOP.contains(&cur.as_str()) && seen.insert(cur.clone()) {
+            out.push(cur.clone());
+        }
+        cur.clear();
+    };
+    for ch in question.chars() {
+        if ch.is_ascii_uppercase() || (ch.is_ascii_digit() && !cur.is_empty()) {
+            cur.push(ch);
+        } else {
+            flush(&mut cur, &mut out, &mut seen);
+        }
+    }
+    flush(&mut cur, &mut out, &mut seen);
+    out
+}
+
+async fn assemble_ask_context(pool: &sqlx::PgPool, question: &str) -> String {
+    let mut ctx = String::new();
+
+    // Market news AI summary + sentiment (day-cached; generated once/day).
+    if let Ok((summary, _cached, _model)) = news_summary(pool, "market", false).await {
+        if !summary.trim().is_empty() && summary != "No news available to summarize." {
+            ctx.push_str("## Market news summary & sentiment\n");
+            ctx.push_str(summary.trim());
+            ctx.push('\n');
+        }
+    }
+
+    if let Some(v) = latest_eod_value(pool).await {
+        ctx.push_str("## Market (latest EOD)\n");
+        if let Some(s) = v.get("executive_summary").and_then(|x| x.as_str()) {
+            ctx.push_str(s);
+            ctx.push('\n');
+        }
+        if let Some(cqs) = v.get("core_questions").and_then(|x| x.as_array()) {
+            for cq in cqs {
+                let q = cq.get("question").and_then(|x| x.as_str()).unwrap_or("");
+                let a = cq.get("answer").and_then(|x| x.as_str()).unwrap_or("");
+                ctx.push_str(&format!("- {q} {a}\n"));
+            }
+        }
+        if let Some(conf) = v.get("confidence") {
+            ctx.push_str(&format!(
+                "- Confidence: market {}, opportunity {}, risk {}, deployment {}\n",
+                conf.get("market_confidence").and_then(|x| x.as_str()).unwrap_or("?"),
+                conf.get("opportunity_confidence").and_then(|x| x.as_str()).unwrap_or("?"),
+                conf.get("risk_level").and_then(|x| x.as_str()).unwrap_or("?"),
+                conf.get("capital_deployment").and_then(|x| x.as_str()).unwrap_or("?"),
+            ));
+        }
+    }
+
+    let holdings = read_portfolio(pool).await;
+    if !holdings.is_empty() {
+        let prices = current_prices(pool).await;
+        ctx.push_str("\n## My portfolio holdings\n");
+        for h in &holdings {
+            match prices.get(&h.symbol).copied() {
+                Some(p) => {
+                    let pl = (p - h.purchase_price) / h.purchase_price * 100.0;
+                    ctx.push_str(&format!(
+                        "- {}: qty {:.0}, avg cost {:.2}, LTP {:.2}, P/L {:+.1}%\n",
+                        h.symbol, h.quantity, h.purchase_price, p, pl
+                    ));
+                }
+                None => ctx.push_str(&format!(
+                    "- {}: qty {:.0}, avg cost {:.2}, no live price\n",
+                    h.symbol, h.quantity, h.purchase_price
+                )),
+            }
+        }
+    }
+
+    let wl = read_nepse_watchlist(pool).await;
+    if !wl.is_empty() {
+        ctx.push_str(&format!("\n## Watchlist: {}\n", wl.join(", ")));
+    }
+
+    use sqlx::Row;
+    if let Ok(rows) = sqlx::query(
+        "SELECT source_name, title, COALESCE(excerpt, '') AS excerpt FROM news_items WHERE is_primary = TRUE
+         ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT 12",
+    )
+    .fetch_all(pool)
+    .await
+    {
+        if !rows.is_empty() {
+            ctx.push_str("\n## Recent news (outlet — headline — excerpt)\n");
+            for r in &rows {
+                let s: String = r.get("source_name");
+                let t: String = r.get("title");
+                let e: String = r.get("excerpt");
+                let e = e.chars().take(200).collect::<String>();
+                if e.is_empty() {
+                    ctx.push_str(&format!("- [{s}] {t}\n"));
+                } else {
+                    ctx.push_str(&format!("- [{s}] {t} — {e}\n"));
+                }
+            }
+        }
+    }
+
+    // Agent-style deep-dive: for tickers named in the question, pull stock analysis.
+    let tickers = detect_tickers(question);
+    if !tickers.is_empty() {
+        let mut known: std::collections::BTreeSet<String> =
+            read_portfolio(pool).await.into_iter().map(|h| h.symbol).collect();
+        for w in read_nepse_watchlist(pool).await {
+            known.insert(w);
+        }
+        let mut ordered: Vec<String> = tickers.iter().filter(|t| known.contains(*t)).cloned().collect();
+        for t in &tickers {
+            if !known.contains(t) {
+                ordered.push(t.clone());
+            }
+        }
+        ordered.truncate(3); // bound latency (each is a rate-limited mih run)
+        if !ordered.is_empty() {
+            ctx.push_str("\n## Stock deep-dives (from `mih prepare stock`)\n");
+            for sym in ordered {
+                ctx.push_str(&nepse_plugin::stock_context(&sym).await);
+            }
+        }
+    }
+    ctx
+}
+
+/// Ask MIH a question — answered by the LLM using the assembled live context.
+pub async fn nepse_ask_handler(
+    State(state): State<AppState>,
+    Json(body): Json<AskBody>,
+) -> impl IntoResponse {
+    let q = body.question.trim();
+    if q.is_empty() {
+        return Json(json!({ "answer": "Ask a question about the market or your portfolio." }))
+            .into_response();
+    }
+    let ctx = assemble_ask_context(&state.database_pool, q).await;
+    let prompt = format!(
+        "You are MIH, a NEPSE (Nepal stock market) intelligence assistant. Answer the user's question \
+         using ONLY the live context below. Be concise and specific, cite the relevant numbers and signals \
+         from the context, and tie any suggestion to the evidence, confidence, and risks shown. Do NOT give \
+         blind buy/sell calls or price targets you can't support from the context; say what needs further \
+         analysis; the final decision is the user's.\n\n\
+         CONTEXT\n{ctx}\n\nQUESTION: {q}\n\nANSWER:",
+        ctx = ctx,
+        q = q
+    );
+    let url = ollama_url();
+    let model = resolved_model(&state.database_pool).await;
+    match ollama_generate(&url, &model, &prompt).await {
+        Ok(text) => Json(json!({ "answer": text, "model": model })).into_response(),
+        Err(e) => (
+            axum::http::StatusCode::BAD_GATEWAY,
+            Json(json!({ "answer": format!("LLM unavailable ({e}). Is ollama running with model '{model}'?") })),
+        )
+            .into_response(),
+    }
+}
+
+/// Ask a question about the current news feed — answered by the LLM over recent headlines.
+pub async fn news_ask_handler(
+    State(state): State<AppState>,
+    Json(body): Json<AskBody>,
+) -> impl IntoResponse {
+    use sqlx::Row;
+    let q = body.question.trim();
+    if q.is_empty() {
+        return Json(json!({ "answer": "Ask a question about the news." })).into_response();
+    }
+    let rows = sqlx::query(
+        "SELECT source_name, title, COALESCE(excerpt, '') AS excerpt FROM news_items
+         WHERE is_primary = TRUE ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT 40",
+    )
+    .fetch_all(&state.database_pool)
+    .await
+    .unwrap_or_default();
+    let ctx: String = rows
+        .iter()
+        .map(|r| {
+            let s: String = r.get("source_name");
+            let t: String = r.get("title");
+            let e: String = r.get("excerpt");
+            if e.is_empty() { format!("- [{s}] {t}") } else { format!("- [{s}] {t} — {e}") }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let prompt = format!(
+        "You are a news assistant. Answer the user's question using ONLY the headlines below. \
+         Be concise and cite the outlet(s). If the answer isn't in the headlines, say so.\n\n\
+         HEADLINES\n{ctx}\n\nQUESTION: {q}\n\nANSWER:",
+        ctx = ctx,
+        q = q
+    );
+    let url = ollama_url();
+    let model = resolved_model(&state.database_pool).await;
+    match ollama_generate(&url, &model, &prompt).await {
+        Ok(text) => Json(json!({ "answer": text, "model": model })).into_response(),
+        Err(e) => (
+            axum::http::StatusCode::BAD_GATEWAY,
+            Json(json!({ "answer": format!("LLM unavailable ({e}). Is ollama running with model '{model}'?") })),
+        )
+            .into_response(),
+    }
+}
+
+/// Full NEPSE analysis page (`/nepse`): full EOD + watchlist reports + on-demand lookup.
+pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoResponse {
+    compute_portfolio_summary(&state.database_pool).await;
+    let watchlist = read_nepse_watchlist(&state.database_pool).await;
+    let body = nepse_plugin::details_body(&state.database_pool, &watchlist).await;
+    let news = read_news_section(&state.database_pool).await;
+    // Permanent portfolio block (cached; refreshed on ledger change or via lookup refresh).
+    let portfolio = {
+        let holdings = read_portfolio(&state.database_pool).await;
+        if holdings.is_empty() {
+            String::new()
+        } else {
+            // Prefer the deep-cached portfolio (with hold/add/cut signals) if the
+            // user has run it; otherwise the fast non-deep view.
+            let frag = match cache_get_latest(&state.database_pool, "portfolio::deep").await {
+                Some(h) => h,
+                None => lookup_cached(&state.database_pool, "portfolio", "", false, false, false).await,
+            };
+            format!(
+                r#"<section class="np-block"><h2>💼 Portfolio</h2>
+                <div class="np-summary-bar"><button type="button" id="ps-btn" class="np-aibtn">📊 Per-stock signals</button></div>
+                <div id="ps-result"></div>{}</section>"#,
+                frag
+            )
+        }
+    };
+    // Recommended actions (last trim + rebalance).
+    let actions = render_actions_section(&state.database_pool).await;
+    // Portfolio performance metrics (value / return / daily / XIRR).
+    let metrics = render_portfolio_metrics(&state.database_pool).await;
+    // Investable-cash card: sells top it up automatically; also editable here.
+    let cash = read_cash(&state.database_pool).await;
+    let cash_card = format!(
+        r#"<section class="np-block" id="cash-block"><h2>💵 Investable cash</h2>
+        <p class="np-note">Grows automatically when you record a <b>sell</b> and shrinks on a <b>buy</b> (Settings → NEPSE Portfolio ledger). Seeds thesis position-sizing.</p>
+        <div class="np-cash-row">
+          <div class="np-cash-val">NPR <b id="cash-amt">{cash}</b></div>
+          <input type="number" id="cash-input" placeholder="amount" step="any" min="0">
+          <button type="button" data-op="add" class="np-cashbtn">+ Add</button>
+          <button type="button" data-op="withdraw" class="np-cashbtn np-aibtn-ghost">− Withdraw</button>
+          <button type="button" data-op="set" class="np-cashbtn np-aibtn-ghost">Set</button>
+        </div></section>"#,
+        cash = group_thousands(cash),
+    );
+    // Record a buy/sell/bonus straight from the details page. A sell credits cash,
+    // a buy debits it (see add_transaction_handler); holdings re-derive on reload.
+    let txn_form = r#"<section class="np-block" id="txn-block"><h2>➕ Record transaction</h2>
+        <p class="np-note">A <b>sell</b> tops up your cash, a <b>buy</b> draws it down, and holdings update on save. Full history import lives in Settings → NEPSE Portfolio.</p>
+        <form id="txn-form" class="np-txn-form">
+          <select id="txn-kind">
+            <option value="buy">Buy</option>
+            <option value="sell">Sell</option>
+            <option value="bonus">Bonus</option>
+          </select>
+          <input type="text" id="txn-sym" placeholder="SYMBOL" style="text-transform:uppercase">
+          <input type="number" id="txn-qty" placeholder="qty" step="any" min="0">
+          <input type="number" id="txn-price" placeholder="price" step="any" min="0">
+          <button type="submit">Record</button>
+        </form>
+        <div id="txn-msg" class="np-note"></div></section>"#;
+    let page = format!(
+        r##"<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NEPSE — Full Analysis</title>
+<style>
+  body {{ font-family: -apple-system, Segoe UI, Roboto, sans-serif; margin:0; background:#f3f4f6; color:#1f2937; }}
+  .np-top {{ background:#111827; color:#fff; padding:14px 20px; display:flex; align-items:center; gap:14px; }}
+  .np-top h1 {{ font-size:18px; margin:0; }}
+  .np-top a {{ color:#c4b5fd; text-decoration:none; font-size:14px; }}
+  .np-refresh-all {{ margin-left:auto; background:#7c3aed; color:#fff; border:none; border-radius:8px; padding:8px 14px; cursor:pointer; font-weight:600; font-size:13px; }}
+  .np-refresh-all:disabled {{ opacity:.6; cursor:default; }}
+  .np-container {{ max-width:900px; margin:20px auto; padding:0 16px; }}
+  .np-lookup {{ background:#fff; border-radius:10px; padding:14px 16px; margin-bottom:18px; box-shadow:0 1px 3px rgba(0,0,0,.08); }}
+  .np-lookup select, .np-lookup input[type="text"] {{ padding:9px 11px; border:1px solid #d1d5db; border-radius:8px; font-size:14px; background:#fff; }}
+  .np-lookup-row {{ display:flex; gap:10px; align-items:center; flex-wrap:wrap; }}
+  .np-lookup input[type="text"] {{ flex:1 1 240px; min-width:200px; }}
+  .np-lookup select {{ cursor:pointer; }}
+  .np-lookup button {{ padding:9px 18px; background:#7c3aed; color:#fff; border:none; border-radius:8px; cursor:pointer; font-weight:600; font-size:14px; }}
+  .np-lookup button:hover {{ background:#6d28d9; }}
+  .np-lookup-opts {{ display:flex; gap:18px; align-items:center; flex-wrap:wrap; margin-top:10px; }}
+  .np-check {{ display:inline-flex; align-items:center; gap:7px; font-size:13px; color:#374151; cursor:pointer; white-space:nowrap; }}
+  .np-check input {{ width:16px; height:16px; cursor:pointer; accent-color:#7c3aed; margin:0; }}
+  .np-hint {{ color:#9ca3af; font-size:12px; }}
+  .np-block {{ background:#fff; border-radius:10px; padding:16px 18px; margin-bottom:16px; box-shadow:0 1px 3px rgba(0,0,0,.08); font-size:13px; }}
+  .np-block h2 {{ font-size:16px; margin:0 0 10px; }}
+  .np-ts {{ color:#9ca3af; font-weight:400; font-size:12px; }}
+  .np-index {{ font-size:17px; font-weight:700; color:#111827; background:#f9fafb; padding:8px 12px; border-radius:6px; margin-bottom:10px; }}
+  .np-badges {{ display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px; }}
+  .np-badge {{ flex:1 1 auto; min-width:110px; border-radius:8px; padding:8px 10px; color:#fff; }}
+  .np-badge .np-blabel {{ font-size:10px; text-transform:uppercase; letter-spacing:.04em; opacity:.9; }}
+  .np-badge .np-bval {{ font-size:15px; font-weight:700; }}
+  .np-sec {{ margin-top:12px; }}
+  .np-sec h4 {{ margin:0 0 4px; font-size:12px; text-transform:uppercase; letter-spacing:.03em; color:#6b7280; }}
+  .np-sec ul {{ margin:0; padding-left:18px; }} .np-sec li {{ margin:2px 0; line-height:1.35; }}
+  .np-fcq {{ padding:8px 0; border-bottom:1px solid #eef0f3; }}
+  .np-cq-q {{ font-weight:700; color:#111827; margin-bottom:2px; }}
+  .np-cq-a {{ line-height:1.4; }}
+  .np-cq-sup {{ margin:4px 0 0; padding-left:18px; color:#6b7280; font-size:12px; }}
+  .np-next {{ background:#f9fafb; border-radius:8px; padding:10px 12px; }}
+  .np-next-sub {{ font-weight:700; color:#374151; margin-top:8px; font-size:12px; text-transform:uppercase; letter-spacing:.03em; }}
+  .np-next ul {{ margin:2px 0 0; padding-left:18px; }}
+  .np-ev {{ margin:8px 0; }}
+  .np-ev ul {{ margin:4px 0 0; padding-left:18px; color:#6b7280; font-size:12px; }}
+  .np-details {{ margin-top:12px; }}
+  .np-details summary {{ cursor:pointer; font-weight:600; color:#7c3aed; }}
+  .np-qa {{ display:flex; gap:8px; padding:5px 0; border-bottom:1px solid #f0f0f0; }}
+  .np-dot {{ flex:0 0 auto; width:9px; height:9px; border-radius:50%; margin-top:5px; }}
+  .np-good {{ background:#16a34a; }} .np-info {{ background:#9ca3af; }} .np-warnc {{ background:#dc2626; }}
+  .np-qtext {{ line-height:1.35; }} .np-rat {{ display:block; color:#6b7280; font-size:12px; }}
+  .np-qa {{ display:flex; gap:8px; padding:5px 0; border-bottom:1px solid #f0f0f0; }}
+  .np-dot {{ flex:0 0 auto; width:9px; height:9px; border-radius:50%; margin-top:5px; }}
+  .np-good {{ background:#16a34a; }} .np-info {{ background:#9ca3af; }} .np-warnc {{ background:#dc2626; }}
+  .np-qtext {{ line-height:1.35; }} .np-rat {{ display:block; color:#6b7280; font-size:12px; }}
+  .np-warn {{ background:#fef3c7; color:#92400e; padding:6px 8px; border-radius:6px; margin-bottom:8px; font-size:12px; }}
+  .np-foot {{ margin-top:10px; font-size:11px; color:#9ca3af; }}
+  .error {{ background:#fee2e2; color:#991b1b; padding:8px 10px; border-radius:6px; }}
+  .loading {{ color:#9ca3af; }}
+  .np-note {{ color:#6b7280; font-size:12px; margin:6px 0; }}
+  .np-news {{ margin:6px 0; padding-left:18px; }}
+  .np-news li {{ margin:4px 0; line-height:1.35; }}
+  .np-news a {{ color:#1f2937; text-decoration:none; }}
+  .np-news a:hover {{ text-decoration:underline; }}
+  .np-src {{ color:#7c3aed; font-size:11px; font-weight:600; }}
+  .np-summary-bar {{ display:flex; gap:8px; margin:8px 0; }}
+  .np-aibtn {{ background:#7c3aed; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:600; font-size:13px; }}
+  .np-aibtn-ghost {{ background:#ede9fe; color:#6d28d9; }}
+  .np-summary {{ display:none; white-space:pre-wrap; background:#faf5ff; border:1px solid #e9d5ff; border-radius:8px; padding:10px 12px; margin:8px 0; line-height:1.5; max-height:280px; overflow-y:auto; }}
+  .np-ask-form {{ display:flex; gap:8px; margin-top:8px; }}
+  .np-ask-form input {{ flex:1; padding:9px 11px; border:1px solid #d1d5db; border-radius:8px; font-size:14px; }}
+  .np-ask-form button {{ padding:9px 18px; background:#7c3aed; color:#fff; border:none; border-radius:8px; cursor:pointer; font-weight:600; }}
+  .np-prog {{ height:8px; background:#e5e7eb; border-radius:6px; overflow:hidden; margin:6px 0; }}
+  .np-prog-bar {{ height:100%; background:#7c3aed; transition:width .8s ease; }}
+  .np-tablewrap {{ overflow-x:auto; }}
+  .np-holdings {{ width:100%; border-collapse:collapse; font-size:12px; white-space:nowrap; }}
+  .np-holdings th {{ text-align:left; color:#6b7280; border-bottom:1px solid #e5e7eb; padding:5px 8px; font-weight:600; }}
+  .np-holdings td {{ padding:5px 8px; border-bottom:1px solid #f3f4f6; }}
+  .np-holdings .np-sym {{ font-weight:700; }}
+  .np-holdings .np-num {{ text-align:right; font-variant-numeric:tabular-nums; }}
+  .np-exec {{ margin:6px 0 10px; line-height:1.45; }}
+  .np-note-sm {{ color:#9ca3af; font-size:11px; }}
+  .np-actblock {{ margin:10px 0; }}
+  .np-actblock h4 {{ font-size:13px; margin:0 0 6px; display:flex; align-items:center; gap:10px; }}
+  .np-actions {{ margin:0; padding-left:18px; }}
+  .np-actions li {{ margin:4px 0; line-height:1.4; }}
+  .np-act-refresh {{ background:#ede9fe; color:#6d28d9; border:none; border-radius:6px; padding:3px 9px; font-size:11px; font-weight:600; cursor:pointer; }}
+  .np-alert-add {{ background:#fef3c7; color:#92400e; border:none; border-radius:5px; padding:1px 8px; font-size:11px; font-weight:600; cursor:pointer; margin-left:6px; }}
+  .np-alert-add:disabled {{ background:#dcfce7; color:#166534; cursor:default; }}
+  .np-alert-banner {{ background:#fef3c7; color:#92400e; font-weight:700; padding:8px 10px; border-radius:6px; margin-bottom:8px; }}
+  .np-alert-row {{ display:flex; gap:12px; align-items:center; padding:6px 4px; border-bottom:1px solid #f0f0f0; font-size:13px; flex-wrap:wrap; }}
+  .np-alert-row.np-alert-on {{ background:#fffbeb; }}
+  .np-hit {{ color:#b45309; font-weight:700; }}
+  .np-watch {{ color:#6b7280; }}
+  .np-alert-label {{ color:#9ca3af; font-size:11px; flex:1; }}
+  .np-alert-del {{ color:#dc2626; background:none; border:none; cursor:pointer; }}
+  .np-cash-row {{ display:flex; gap:10px; align-items:center; flex-wrap:wrap; }}
+  .np-cash-val {{ font-size:17px; font-weight:600; margin-right:6px; }}
+  .np-cash-row input {{ width:140px; padding:8px 10px; border:1px solid #d1d5db; border-radius:8px; font-size:14px; }}
+  .np-cashbtn {{ padding:8px 14px; background:#7c3aed; color:#fff; border:none; border-radius:8px; cursor:pointer; font-weight:600; font-size:13px; }}
+  .npm-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:12px; }}
+  .npm-card {{ color:#fff; border-radius:10px; padding:14px 16px; }}
+  .npm-label {{ font-size:14px; font-weight:600; opacity:.95; margin-bottom:6px; }}
+  .npm-big {{ font-size:22px; font-weight:800; line-height:1.2; }}
+  .npm-mid {{ font-size:16px; font-weight:800; }}
+  .npm-sub {{ font-size:12px; opacity:.92; margin-top:4px; }}
+  .npm-mini {{ font-size:11px; opacity:.9; }}
+  .npm-tworow {{ display:flex; gap:16px; margin-top:4px; }}
+  .np-txn-form {{ display:flex; gap:8px; align-items:center; flex-wrap:wrap; }}
+  .np-txn-form select, .np-txn-form input {{ padding:8px 10px; border:1px solid #d1d5db; border-radius:8px; font-size:14px; }}
+  .np-txn-form input {{ width:120px; }}
+  .np-txn-form button {{ padding:8px 16px; background:#7c3aed; color:#fff; border:none; border-radius:8px; cursor:pointer; font-weight:600; }}
+</style></head>
+<body>
+  <div class="np-top"><h1>📈 NEPSE — Full Analysis</h1><a href="/">← Dashboard</a><button id="refresh-all" class="np-refresh-all" title="Refresh all data">🔄 Refresh all</button></div>
+  <div class="np-container">
+    <div class="np-lookup">
+      <form id="lk-form">
+        <div class="np-lookup-row">
+          <select id="lk-kind">
+            <option value="stock">Stock</option>
+            <option value="sector">Sector</option>
+            <option value="thesis">Thesis</option>
+            <option value="eow">Weekly (EOW)</option>
+            <option value="portfolio">Portfolio</option>
+            <option value="trim">Trim</option>
+            <option value="rebalance">Rebalance</option>
+          </select>
+          <input id="lk-arg" type="text" placeholder="ticker or sector (blank for portfolio / trim / rebalance)">
+          <button type="submit">Look up</button>
+        </div>
+        <div class="np-lookup-opts">
+          <label class="np-check"><input type="checkbox" id="lk-deep"> Deep signals <span class="np-hint">(portfolio, slower)</span></label>
+          <label class="np-check"><input type="checkbox" id="lk-noloss"> No loss-taking <span class="np-hint">(trim/rebalance — hold underwater names)</span></label>
+          <label class="np-check"><input type="checkbox" id="lk-refresh"> Refresh <span class="np-hint">(ignore cache)</span></label>
+        </div>
+      </form>
+      <div id="lk-result" style="margin-top:12px;"></div>
+    </div>
+    <section class="np-block" id="brief-block"><h2>📋 Daily Brief</h2>
+      <p class="np-note">A cross-domain synthesis — connects today's <b>news, government notices &amp; parliament bills</b> to <b>your holdings</b> and the market (NEPSE, forex, gold).</p>
+      <div class="np-summary-bar">
+        <button type="button" id="brief-btn" class="np-aibtn">✨ Generate today's brief</button>
+        <button type="button" id="brief-refresh" class="np-aibtn np-aibtn-ghost" title="Regenerate">↻ refresh</button>
+      </div>
+      <div id="brief-result" class="np-summary"></div>
+    </section>
+    <section class="np-block"><h2>💬 Ask MIH</h2>
+      <p class="np-note">Ask about the market or your portfolio — answered by the LLM using MIH's live context.</p>
+      <form id="ask-form" class="np-ask-form">
+        <input type="text" id="ask-q" placeholder="e.g. Which of my holdings look weakest and why? Is the market favorable to add?">
+        <button type="submit">Ask</button>
+      </form>
+      <div id="ask-answer" class="np-summary"></div>
+    </section>
+    <section class="np-block" id="alerts-block" style="display:none;"><h2>🔔 Alerts</h2><div id="alerts-list"></div></section>
+    {metrics}
+    <section class="np-block" id="index-chart-block"><h2>📉 NEPSE Index — history</h2>
+      <div id="index-chart"><p class="np-note">Loading chart…</p></div></section>
+    {cash_card}
+    {txn_form}
+    {portfolio}
+    {actions}
+    {news}
+    {body}
+  </div>
+  <script>
+    {MD_JS}
+    // NEPSE index history chart (inline SVG, from our stored EOD snapshots).
+    (async function () {{
+      const el = document.getElementById('index-chart');
+      if (!el) return;
+      try {{
+        const r = await fetch('/api/nepse/index-history');
+        const pts = (await r.json()).points || [];
+        if (pts.length < 2) {{ el.innerHTML = '<p class="np-note">Not enough history yet — the chart fills in as daily EOD snapshots accumulate.</p>'; return; }}
+        const W = 720, H = 220, padL = 46, padR = 12, padT = 12, padB = 26;
+        const vals = pts.map(p => p.index);
+        const min = Math.min(...vals), max = Math.max(...vals), rng = (max - min) || 1;
+        const x = i => padL + i * (W - padL - padR) / (pts.length - 1);
+        const y = v => padT + (1 - (v - min) / rng) * (H - padT - padB);
+        let line = '';
+        pts.forEach((p, i) => {{ line += (i === 0 ? 'M' : 'L') + x(i).toFixed(1) + ' ' + y(p.index).toFixed(1) + ' '; }});
+        const first = pts[0], last = pts[pts.length - 1];
+        const col = last.index >= first.index ? '#16a34a' : '#dc2626';
+        const area = line + 'L' + x(pts.length - 1).toFixed(1) + ' ' + (H - padB) + ' L' + x(0).toFixed(1) + ' ' + (H - padB) + ' Z';
+        el.innerHTML =
+          '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" style="max-width:100%">' +
+          '<line x1="' + padL + '" y1="' + (H - padB) + '" x2="' + (W - padR) + '" y2="' + (H - padB) + '" stroke="#e5e7eb"/>' +
+          '<path d="' + area + '" fill="' + col + '" opacity="0.08"/>' +
+          '<path d="' + line + '" fill="none" stroke="' + col + '" stroke-width="2"/>' +
+          '<circle cx="' + x(pts.length - 1).toFixed(1) + '" cy="' + y(last.index).toFixed(1) + '" r="3" fill="' + col + '"/>' +
+          '<text x="4" y="' + (y(max) + 4) + '" font-size="10" fill="#9ca3af">' + max.toFixed(0) + '</text>' +
+          '<text x="4" y="' + (y(min) + 4) + '" font-size="10" fill="#9ca3af">' + min.toFixed(0) + '</text>' +
+          '<text x="' + padL + '" y="' + (H - 8) + '" font-size="10" fill="#9ca3af">' + first.date + '</text>' +
+          '<text x="' + (W - padR) + '" y="' + (H - 8) + '" font-size="10" fill="#9ca3af" text-anchor="end">' + last.date + '</text>' +
+          '</svg>' +
+          '<div class="np-note">Latest <b>' + last.index.toLocaleString() + '</b> (' + last.date + ') · ' + pts.length + ' sessions · range ' + min.toFixed(0) + '–' + max.toFixed(0) + '</div>';
+      }} catch (e) {{ el.innerHTML = '<p class="np-note">Chart unavailable.</p>'; }}
+    }})();
+    (function () {{
+      const rb = document.getElementById('refresh-all');
+      if (rb) rb.addEventListener('click', async () => {{
+        rb.disabled = true; rb.textContent = '⏳ Refreshing…';
+        try {{ await fetch('/api/refresh-all', {{ method: 'POST' }}); }} catch (e) {{}}
+        let n = 12;
+        const t = setInterval(() => {{ rb.textContent = '⏳ Refreshing… ' + (--n) + 's'; if (n <= 0) {{ clearInterval(t); location.reload(); }} }}, 1000);
+      }});
+    }})();
+
+    // Daily Brief: peek for a cached brief on load; generate/regenerate on click.
+    (function () {{
+      const out = document.getElementById('brief-result');
+      const btn = document.getElementById('brief-btn');
+      const rf = document.getElementById('brief-refresh');
+      if (!out || !btn) return;
+      function show(text, model) {{
+        out.style.display = 'block';
+        const foot = '<div style="margin-top:10px;padding-top:8px;border-top:1px solid #eef0f3;color:#9ca3af;font-size:11px">⚠ AI synthesis of today’s feeds — verify specifics before relying on them.' + (model ? ' · ' + model : '') + '</div>';
+        out.innerHTML = mdToHtml(text) + foot;
+      }}
+      async function peek() {{
+        try {{
+          const r = await fetch('/api/nepse/brief');
+          const d = await r.json();
+          if (d.brief) {{ show(d.brief, d.model); btn.textContent = '↻ Regenerate'; return true; }}
+        }} catch (e) {{}}
+        return false;
+      }}
+      async function gen() {{
+        out.style.display = 'block';
+        out.textContent = 'Generating today’s brief… synthesizing news, notices, bills, market, forex & gold (this can take a minute).';
+        btn.disabled = true; rf.disabled = true;
+        try {{ await fetch('/api/nepse/brief?refresh=1'); }} catch (e) {{}}
+        let tries = 0;
+        const t = setInterval(async () => {{
+          tries++;
+          try {{
+            const r = await fetch('/api/nepse/brief');
+            const d = await r.json();
+            if (d.brief) {{ clearInterval(t); show(d.brief, d.model); btn.textContent = '↻ Regenerate'; btn.disabled = false; rf.disabled = false; return; }}
+          }} catch (e) {{}}
+          if (tries >= 90) {{ clearInterval(t); out.innerHTML = '<span style="color:#991b1b;">Timed out generating — try again.</span>'; btn.disabled = false; rf.disabled = false; }}
+          else {{ out.textContent = 'Generating today’s brief… ' + (tries * 4) + 's'; }}
+        }}, 4000);
+      }}
+      btn.addEventListener('click', gen);
+      rf.addEventListener('click', gen);
+      peek(); // show a cached brief if one exists
+    }})();
+
+    let lkPoll = null;
+    document.getElementById('lk-form').addEventListener('submit', async function (e) {{
+      e.preventDefault();
+      if (lkPoll) {{ clearInterval(lkPoll); lkPoll = null; }}
+      const kind = document.getElementById('lk-kind').value;
+      const arg = document.getElementById('lk-arg').value;
+      const deep = document.getElementById('lk-deep').checked ? 1 : 0;
+      const noloss = document.getElementById('lk-noloss').checked ? 1 : 0;
+      const refresh = document.getElementById('lk-refresh').checked ? 1 : 0;
+      const out = document.getElementById('lk-result');
+      out.innerHTML = '<p class="loading">Starting…</p>';
+      let start;
+      try {{
+        const r = await fetch(`/api/nepse/lookup/start?kind=${{kind}}&arg=${{encodeURIComponent(arg)}}&deep=${{deep}}&noloss=${{noloss}}&refresh=${{refresh}}`);
+        start = await r.json();
+      }} catch (err) {{ out.innerHTML = '<div class="error">Failed to start.</div>'; return; }}
+      if (start.done) {{ out.innerHTML = start.html || '<div class="error">No result.</div>'; return; }}
+      const jobId = start.job_id;
+      const holdings = start.holdings || 1;
+      const estimate = start.slow ? Math.max(8, holdings * 2.2) : 4; // seconds
+      const t0 = Date.now();
+      const render = () => {{
+        const elapsed = (Date.now() - t0) / 1000;
+        const pct = Math.min(96, (elapsed / estimate) * 100);
+        out.innerHTML = `<div class="np-prog"><div class="np-prog-bar" style="width:${{pct.toFixed(0)}}%"></div></div>`
+          + `<p class="loading">Running mih… ${{elapsed.toFixed(0)}}s`
+          + (start.slow ? ` · analyzing ${{holdings}} holdings (per-holding, rate-limited)` : '')
+          + `</p>`;
+      }};
+      render();
+      lkPoll = setInterval(async () => {{
+        render();
+        try {{
+          const r = await fetch('/api/nepse/lookup/status?job=' + jobId);
+          const d = await r.json();
+          if (d.done) {{ clearInterval(lkPoll); lkPoll = null; out.innerHTML = d.html || '<div class="error">No result.</div>'; }}
+        }} catch (err) {{ /* keep polling */ }}
+      }}, 1000);
+    }});
+
+    document.getElementById('txn-form').addEventListener('submit', async function (e) {{
+      e.preventDefault();
+      const kind = document.getElementById('txn-kind').value;
+      const symbol = document.getElementById('txn-sym').value.trim().toUpperCase();
+      const quantity = parseFloat(document.getElementById('txn-qty').value || '0');
+      const price = kind === 'bonus' ? 0 : parseFloat(document.getElementById('txn-price').value || '0');
+      const msg = document.getElementById('txn-msg');
+      if (!symbol || !(quantity > 0)) {{ msg.textContent = 'Enter a symbol and quantity.'; return; }}
+      msg.textContent = 'Saving…';
+      try {{
+        const r = await fetch('/api/nepse/transactions', {{
+          method: 'POST', headers: {{ 'Content-Type': 'application/json' }},
+          body: JSON.stringify({{ kind: kind, symbol: symbol, quantity: quantity, price: price }}),
+        }});
+        const d = await r.json();
+        if (d.ok) {{
+          msg.textContent = `Recorded ${{kind}} ${{quantity}} ${{symbol}}. Cash: NPR ${{Math.round(d.cash).toLocaleString('en-US')}}. Reloading…`;
+          setTimeout(() => window.location.reload(), 900);
+        }} else {{ msg.textContent = d.error || 'Failed.'; }}
+      }} catch (err) {{ msg.textContent = 'Failed to save.'; }}
+    }});
+
+    document.getElementById('txn-price').disabled = false;
+    document.getElementById('txn-kind').addEventListener('change', function () {{
+      const p = document.getElementById('txn-price');
+      p.disabled = this.value === 'bonus';
+      if (this.value === 'bonus') p.value = '';
+    }});
+
+    document.querySelectorAll('.np-cashbtn').forEach(function (btn) {{
+      btn.addEventListener('click', async function () {{
+        const inp = document.getElementById('cash-input');
+        const amount = parseFloat(inp.value || '0');
+        const op = btn.dataset.op;
+        if (op !== 'set' && !(amount > 0)) {{ inp.focus(); return; }}
+        try {{
+          const r = await fetch('/api/nepse/cash', {{
+            method: 'POST', headers: {{ 'Content-Type': 'application/json' }},
+            body: JSON.stringify({{ op: op, amount: amount }}),
+          }});
+          const d = await r.json();
+          if (d.ok) {{
+            document.getElementById('cash-amt').textContent =
+              Math.round(d.cash).toLocaleString('en-US');
+            inp.value = '';
+          }}
+        }} catch (err) {{ /* ignore */ }}
+      }});
+    }});
+
+    async function loadNewsSummary(refresh) {{
+      const out = document.getElementById('ns-result');
+      if (!out) return;
+      out.style.display = 'block';
+      out.textContent = refresh ? 'Regenerating summary…' : 'Loading summary…';
+      try {{
+        const r = await fetch('/api/nepse/news-summary?mode=market&refresh=' + (refresh ? 1 : 0));
+        const d = await r.json();
+        if (d.summary) {{
+          out.innerHTML = mdToHtml(d.summary) + '<div style="opacity:.6;font-size:11px;margin-top:6px">' + (d.cached ? '(cached ' + (d.date || '') + ')' : (d.model ? '(' + d.model + ')' : '')) + '</div>';
+        }} else {{
+          out.innerHTML = '<span style="color:#991b1b;">' + (d.error || 'No summary') + '</span>';
+        }}
+      }} catch (err) {{ out.innerHTML = '<span style="color:#991b1b;">Summary error.</span>'; }}
+    }}
+    (function () {{
+      const b = document.getElementById('ns-btn'), rf = document.getElementById('ns-refresh');
+      if (b) b.addEventListener('click', () => loadNewsSummary(false));
+      if (rf) rf.addEventListener('click', () => loadNewsSummary(true));
+    }})();
+
+    // Recommended actions: refresh a trim/rebalance list (runs mih, per-holding — slow).
+    document.querySelectorAll('.np-act-refresh').forEach(btn => {{
+      btn.addEventListener('click', async () => {{
+        const kind = btn.dataset.kind;
+        const ul = document.getElementById('act-' + kind);
+        if (ul) ul.innerHTML = '<li class="loading">Running mih ' + kind + '… (per-holding, ~1 min)</li>';
+        try {{
+          const r = await fetch('/api/nepse/actions?kind=' + kind + '&refresh=1');
+          const d = await r.json();
+          const items = (d.actions || []);
+          if (ul) ul.innerHTML = items.length ? items.map(a => '<li>' + a.replace(/</g,'&lt;') + '</li>').join('') : '<li>No actions.</li>';
+          decorateActions();
+        }} catch (e) {{ if (ul) ul.innerHTML = '<li class="error">Failed.</li>'; }}
+      }});
+    }});
+
+    // Per-stock signals (one mih prepare stock per holding — slow).
+    (function () {{
+      const b = document.getElementById('ps-btn');
+      if (!b) return;
+      b.addEventListener('click', async () => {{
+        const out = document.getElementById('ps-result');
+        out.innerHTML = '<p class="loading">Analyzing each holding (mih prepare stock, per-holding — this can take ~1 min)…</p>';
+        try {{
+          const r = await fetch('/api/nepse/portfolio-signals');
+          out.innerHTML = await r.text();
+        }} catch (e) {{ out.innerHTML = '<div class="error">Per-stock analysis failed.</div>'; }}
+      }});
+    }})();
+
+    // Price alerts.
+    async function loadAlerts() {{
+      try {{
+        const r = await fetch('/api/nepse/alerts');
+        const d = await r.json();
+        const block = document.getElementById('alerts-block');
+        const list = document.getElementById('alerts-list');
+        if (!block || !list) return;
+        const alerts = d.alerts || [];
+        if (!alerts.length) {{ block.style.display = 'none'; return; }}
+        block.style.display = 'block';
+        const banner = d.triggered > 0 ? '<div class="np-alert-banner">🔔 ' + d.triggered + ' alert(s) reached!</div>' : '';
+        list.innerHTML = banner + alerts.map(a => {{
+          const price = (a.price != null) ? Number(a.price).toFixed(2) : '—';
+          const status = a.triggered ? '<span class="np-hit">🔔 REACHED</span>' : '<span class="np-watch">watching</span>';
+          return '<div class="np-alert-row ' + (a.triggered ? 'np-alert-on' : '') + '">'
+            + '<span class="np-sym">' + a.symbol + '</span>'
+            + '<span>' + a.condition + ' ' + a.target + '</span>'
+            + '<span>now ' + price + '</span>' + status
+            + '<span class="np-alert-label">' + (a.label || '').replace(/</g, '&lt;') + '</span>'
+            + '<button class="np-alert-del" data-id="' + a.id + '">✕</button></div>';
+        }}).join('');
+        list.querySelectorAll('.np-alert-del').forEach(b => b.addEventListener('click', async () => {{
+          await fetch('/api/nepse/alerts/' + b.dataset.id, {{ method: 'DELETE' }});
+          loadAlerts();
+        }}));
+      }} catch (e) {{ /* ignore */ }}
+    }}
+    function actionTarget(text) {{
+      const m = text.match(/(BOOK|SELL|CUT|DROP)\s+([A-Z][A-Z0-9]{{1,9}})/);
+      if (!m) return null;
+      const tm = text.match(/(?:~|near |toward )\s*([0-9][0-9,]*\.?[0-9]*)/);
+      if (!tm) return null;
+      const target = parseFloat(tm[1].replace(/,/g, ''));
+      if (!(target > 0)) return null;
+      return {{ symbol: m[2], target: target, condition: 'above', label: text.trim() }};
+    }}
+    function decorateActions() {{
+      document.querySelectorAll('.np-actions li').forEach(li => {{
+        if (li.querySelector('.np-alert-add')) return;
+        const info = actionTarget(li.textContent);
+        if (!info) return;
+        const b = document.createElement('button');
+        b.className = 'np-alert-add';
+        b.textContent = '+ alert';
+        b.addEventListener('click', async () => {{
+          try {{
+            await fetch('/api/nepse/alerts', {{ method: 'POST', headers: {{ 'Content-Type': 'application/json' }}, body: JSON.stringify(info) }});
+            b.textContent = '✓ alerting'; b.disabled = true;
+            loadAlerts();
+          }} catch (e) {{ alert('Failed to add alert'); }}
+        }});
+        li.appendChild(document.createTextNode(' '));
+        li.appendChild(b);
+      }});
+    }}
+    decorateActions();
+    loadAlerts();
+
+    // Ask MIH (LLM Q&A over live context).
+    document.getElementById('ask-form').addEventListener('submit', async function (e) {{
+      e.preventDefault();
+      const q = document.getElementById('ask-q').value.trim();
+      const out = document.getElementById('ask-answer');
+      if (!q) return;
+      out.style.display = 'block';
+      out.textContent = 'Thinking… (asking the model with MIH context)';
+      try {{
+        const r = await fetch('/api/nepse/ask', {{
+          method: 'POST', headers: {{ 'Content-Type': 'application/json' }},
+          body: JSON.stringify({{ question: q }})
+        }});
+        const d = await r.json();
+        out.innerHTML = mdToHtml(d.answer || 'No answer.') + (d.model ? '<div style="opacity:.6;font-size:11px;margin-top:6px">(' + d.model + ')</div>' : '');
+      }} catch (err) {{ out.innerHTML = '<span style="color:#991b1b;">Ask failed.</span>'; }}
+    }});
+  </script>
+</body></html>"##,
+        body = body,
+        portfolio = portfolio,
+        actions = actions,
+        news = news
+    );
+    Html(page)
+}
+
+// ── lookup cache (heavy mih runs are cached and refreshed on demand) ───────────
+const LOOKUP_TTL_SECS: i64 = 1800; // 30 min
+
+async fn cache_get(pool: &sqlx::PgPool, key: &str) -> Option<String> {
+    use sqlx::Row;
+    let cutoff = chrono::Utc::now() - chrono::Duration::seconds(LOOKUP_TTL_SECS);
+    let row = sqlx::query(
+        "SELECT value FROM historical_data WHERE source = $1 AND data_type = $2 AND timestamp > $3
+         ORDER BY timestamp DESC LIMIT 1",
+    )
+    .bind("MIH_LOOKUP")
+    .bind(key)
+    .bind(cutoff)
+    .fetch_optional(pool)
+    .await
+    .ok()??;
+    let v: serde_json::Value = row.get("value");
+    v.get("html").and_then(|h| h.as_str()).map(|s| s.to_string())
+}
+
+/// Latest cached fragment for a key, ignoring TTL (for "use last deep run").
+async fn cache_get_latest(pool: &sqlx::PgPool, key: &str) -> Option<String> {
+    use sqlx::Row;
+    let row = sqlx::query(
+        "SELECT value FROM historical_data WHERE source = $1 AND data_type = $2
+         ORDER BY timestamp DESC LIMIT 1",
+    )
+    .bind("MIH_LOOKUP")
+    .bind(key)
+    .fetch_optional(pool)
+    .await
+    .ok()??;
+    let v: serde_json::Value = row.get("value");
+    v.get("html").and_then(|h| h.as_str()).map(|s| s.to_string())
+}
+
+async fn cache_put(pool: &sqlx::PgPool, key: &str, html: &str) {
+    let _ = sqlx::query(
+        "INSERT INTO historical_data (source, data_type, timestamp, value) VALUES ($1, $2, NOW(), $3)",
+    )
+    .bind("MIH_LOOKUP")
+    .bind(key)
+    .bind(json!({ "html": html }))
+    .execute(pool)
+    .await;
+}
+
+/// Drop cached lookups that depend on the portfolio (call when the ledger changes).
+async fn invalidate_portfolio_cache(pool: &sqlx::PgPool) {
+    let _ = sqlx::query(
+        "DELETE FROM historical_data WHERE source = 'MIH_LOOKUP'
+         AND (data_type LIKE 'portfolio:%' OR data_type LIKE 'trim:%' OR data_type LIKE 'rebalance:%')",
+    )
+    .execute(pool)
+    .await;
+}
+
+/// Produce a lookup fragment, using the cache unless `refresh`. Errors aren't cached.
+async fn lookup_cached(
+    pool: &sqlx::PgPool,
+    kind: &str,
+    arg: &str,
+    deep: bool,
+    no_loss: bool,
+    refresh: bool,
+) -> String {
+    // Thesis position-sizing is seeded with the live investable-cash balance, so the
+    // budget is part of the cache key (a different balance ⇒ different sizing line).
+    let budget = if kind == "thesis" {
+        Some(read_cash(pool).await).filter(|c| *c > 0.0)
+    } else {
+        None
+    };
+    // no-loss only affects trim/rebalance; fold into the key so both variants cache.
+    let nl = no_loss && matches!(kind, "trim" | "rebalance");
+    let mut key = match budget {
+        Some(b) => format!("{kind}:{arg}:{}:b{:.0}", if deep { "deep" } else { "std" }, b),
+        None => format!("{kind}:{arg}:{}", if deep { "deep" } else { "std" }),
+    };
+    if nl {
+        key.push_str(":noloss");
+    }
+    if !refresh {
+        if let Some(html) = cache_get(pool, &key).await {
+            return html;
+        }
+    }
+    let html = if matches!(kind, "portfolio" | "trim" | "rebalance") {
+        let holdings = read_portfolio(pool).await;
+        if holdings.is_empty() {
+            return r#"<div class="error">No portfolio configured. Record transactions in Settings → NEPSE Portfolio.</div>"#.to_string();
+        }
+        let path = write_temp_portfolio_csv(&holdings);
+        nepse_plugin::lookup_fragment(kind, "", path.as_deref(), deep, None, nl).await
+    } else {
+        nepse_plugin::lookup_fragment(kind, arg, None, deep, budget, false).await
+    };
+    if !html.contains(r#"class="error""#) {
+        cache_put(pool, &key, &html).await;
+    }
+    html
+}
+
+/// On-demand MIH lookup fragment for the details page (cached; `refresh=1` bypasses).
+pub async fn nepse_lookup_handler(
+    State(state): State<AppState>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> impl IntoResponse {
+    let kind = params.get("kind").map(String::as_str).unwrap_or("");
+    let arg = params.get("arg").map(String::as_str).unwrap_or("");
+    let deep = params.get("deep").map(|v| v == "1" || v == "true").unwrap_or(false);
+    let no_loss = params.get("noloss").map(|v| v == "1" || v == "true").unwrap_or(false);
+    let refresh = params.get("refresh").map(|v| v == "1" || v == "true").unwrap_or(false);
+    Html(lookup_cached(&state.database_pool, kind, arg, deep, no_loss, refresh).await)
+}
+
+// ── background lookup jobs (non-blocking UI with progress) ─────────────────────
+struct LookupJob {
+    done: bool,
+    html: Option<String>,
+}
+
+fn lookup_jobs() -> &'static std::sync::Mutex<std::collections::HashMap<String, LookupJob>> {
+    static J: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, LookupJob>>> =
+        std::sync::OnceLock::new();
+    J.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Start a lookup in the background. Returns immediately with `{done:true,html}` on
+/// a cache hit, otherwise `{done:false, job_id, slow, holdings}` for the UI to poll.
+pub async fn nepse_lookup_start_handler(
+    State(state): State<AppState>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> impl IntoResponse {
+    let kind = params.get("kind").map(String::as_str).unwrap_or("").to_string();
+    let arg = params.get("arg").map(String::as_str).unwrap_or("").to_string();
+    let deep = params.get("deep").map(|v| v == "1" || v == "true").unwrap_or(false);
+    let no_loss = params.get("noloss").map(|v| v == "1" || v == "true").unwrap_or(false);
+    let refresh = params.get("refresh").map(|v| v == "1" || v == "true").unwrap_or(false);
+
+    // Mirror lookup_cached's key so the fast-path cache check matches its stored entry.
+    let mut key = format!("{kind}:{arg}:{}", if deep { "deep" } else { "std" });
+    if kind == "thesis" {
+        if let Some(b) = Some(read_cash(&state.database_pool).await).filter(|c| *c > 0.0) {
+            key = format!("{kind}:{arg}:{}:b{:.0}", if deep { "deep" } else { "std" }, b);
+        }
+    }
+    if no_loss && matches!(kind.as_str(), "trim" | "rebalance") {
+        key.push_str(":noloss");
+    }
+    if !refresh {
+        if let Some(html) = cache_get(&state.database_pool, &key).await {
+            return Json(json!({ "done": true, "html": html }));
+        }
+    }
+
+    let (slow, holdings) = if matches!(kind.as_str(), "portfolio" | "trim" | "rebalance") {
+        let n = read_portfolio(&state.database_pool).await.len();
+        (kind == "trim" || kind == "rebalance" || deep, n)
+    } else {
+        (false, 1usize)
+    };
+
+    let job_id = uuid::Uuid::new_v4().to_string();
+    lookup_jobs()
+        .lock()
+        .unwrap()
+        .insert(job_id.clone(), LookupJob { done: false, html: None });
+
+    let pool = state.database_pool.clone();
+    let jid = job_id.clone();
+    tokio::spawn(async move {
+        let html = lookup_cached(&pool, &kind, &arg, deep, no_loss, true).await;
+        if let Ok(mut m) = lookup_jobs().lock() {
+            if let Some(j) = m.get_mut(&jid) {
+                j.done = true;
+                j.html = Some(html);
+            }
+        }
+    });
+
+    Json(json!({ "done": false, "job_id": job_id, "slow": slow, "holdings": holdings }))
+}
+
+/// Poll a background lookup. Returns `{done:false}` while running, `{done:true,html}` when finished.
+pub async fn nepse_lookup_status_handler(
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> impl IntoResponse {
+    let id = params.get("job").cloned().unwrap_or_default();
+    let mut m = lookup_jobs().lock().unwrap();
+    match m.get(&id) {
+        Some(j) if j.done => {
+            let html = j.html.clone();
+            m.remove(&id);
+            Json(json!({ "done": true, "html": html }))
+        }
+        Some(_) => Json(json!({ "done": false })),
+        None => Json(json!({ "done": true, "html": "<div class=\"error\">Job expired — try again.</div>" })),
+    }
+}
+
+/// Get data from a specific plugin
+pub async fn plugin_data_handler(
+    State(_state): State<AppState>,
+    Path(plugin_name): Path<String>,
+) -> Response {
+    // For now, return placeholder data
+    // In a real implementation, this would call plugin-specific data endpoints
+    match plugin_name.as_str() {
+        "gold-silver" => {
+            Json(json!({
+                "plugin": "gold-silver",
+                "data": {
+                    "gold_price_per_tola": "150000.00",
+                    "silver_price_per_tola": "2200.00",
+                    "currency": "NPR",
+                    "last_updated": chrono::Utc::now()
+                }
+            })).into_response()
+        }
+        "forex" => {
+            Json(json!({
+                "plugin": "forex",
+                "data": {
+                    "USD_NPR": {
+                        "buy": "132.50",
+                        "sell": "133.10"
+                    },
+                    "last_updated": chrono::Utc::now()
+                }
+            })).into_response()
+        }
+        _ => {
+            (StatusCode::NOT_FOUND, Json(json!({
+                "error": "Plugin not found",
+                "plugin": plugin_name
+            }))).into_response()
+        }
+    }
+}
+
+/// Get plugin configuration
+pub async fn get_plugin_config_handler(
+    State(state): State<AppState>,
+    Path(plugin_name): Path<String>,
+) -> Response {
+    match state.plugin_manager.get_plugin_config(&plugin_name).await {
+        Some(config) => Json(json!({
+            "plugin": plugin_name,
+            "config": config
+        })).into_response(),
+        None => (StatusCode::NOT_FOUND, Json(json!({
+            "error": "Plugin not found or not configured",
+            "plugin": plugin_name
+        }))).into_response()
+    }
+}
+
+/// Update plugin configuration
+pub async fn update_plugin_config_handler(
+    State(state): State<AppState>,
+    Path(plugin_name): Path<String>,
+    Json(config): Json<modular_dash_plugins::PluginConfig>,
+) -> Response {
+    match state.plugin_manager.update_plugin_config(&plugin_name, config).await {
+        Ok(_) => Json(json!({
+            "success": true,
+            "message": "Plugin configuration updated",
+            "plugin": plugin_name
+        })).into_response(),
+        Err(e) => {
+            error!("Failed to update plugin config for '{}': {}", plugin_name, e);
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
+                "error": e.to_string(),
+                "plugin": plugin_name
+            }))).into_response()
+        }
+    }
+}
+
+/// Manually refresh plugin data
+pub async fn plugin_refresh_handler(
+    State(state): State<AppState>,
+    Path(plugin_name): Path<String>,
+) -> Response {
+    if !state.plugin_manager.is_plugin_loaded(&plugin_name).await {
+        return (StatusCode::NOT_FOUND, Json(json!({
+            "error": "Plugin not found",
+            "plugin": plugin_name
+        }))).into_response();
+    }
+
+    // Re-fetch fresh data from the plugin's upstream source before the widget is
+    // reloaded, so the refresh button reflects live prices/rates rather than
+    // whatever was already cached.
+    match state.plugin_manager.refresh_plugin(&plugin_name).await {
+        Ok(_) => Json(json!({
+            "success": true,
+            "message": "Plugin refreshed successfully",
+            "plugin": plugin_name,
+            "timestamp": chrono::Utc::now()
+        })).into_response(),
+        Err(e) => {
+            error!("Failed to refresh plugin '{}': {}", plugin_name, e);
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
+                "error": e.to_string(),
+                "plugin": plugin_name
+            }))).into_response()
+        }
+    }
+}
+
+/// Get all forex rates
+pub async fn forex_rates_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let rates = state.plugin_manager.get_data_store().get_all_forex_rates().await;
+
+    Json(json!({
+        "forex_rates": rates,
+        "count": rates.len(),
+        "timestamp": chrono::Utc::now()
+    }))
+}
+
+/// Get all price data
+pub async fn price_data_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let prices = state.plugin_manager.get_data_store().get_all_price_data().await;
+
+    Json(json!({
+        "price_data": prices,
+        "count": prices.len(),
+        "timestamp": chrono::Utc::now()
+    }))
+}
+
+/// Get user preferences
+pub async fn user_preferences_handler(State(state): State<AppState>) -> impl IntoResponse {
+    match state.plugin_manager.get_data_store().get_user_preferences(1).await {
+        Some(prefs) => Json(json!({
+            "user_preferences": prefs
+        })),
+        None => Json(json!({
+            "user_preferences": null,
+            "message": "Using default preferences"
+        }))
+    }
+}
+
+/// Update user preferences
+pub async fn update_user_preferences_handler(
+    State(state): State<AppState>,
+    Json(preferences): Json<modular_dash_plugins::UserPreferences>,
+) -> Response {
+    match state.plugin_manager.get_data_store().set_user_preferences(1, preferences).await {
+        Ok(_) => Json(json!({
+            "success": true,
+            "message": "User preferences updated"
+        })).into_response(),
+        Err(e) => {
+            error!("Failed to update user preferences: {}", e);
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
+                "error": e.to_string()
+            }))).into_response()
+        }
+    }
+}
+
+/// Static file handler
+pub async fn static_file_handler(
+    State(_state): State<AppState>,
+    Path(file_path): Path<String>,
+) -> impl IntoResponse {
+    // Basic static file serving - in production, use a proper static file server
+    match file_path.as_str() {
+        "app.css" => {
+            let css = include_str!("../../static/app.css");
+            (
+                [("content-type", "text/css")],
+                css
+            ).into_response()
+        }
+        "app.js" => {
+            let js = include_str!("../../static/app.js");
+            (
+                [("content-type", "application/javascript")],
+                js
+            ).into_response()
+        }
+        _ => {
+            (StatusCode::NOT_FOUND, "File not found").into_response()
+        }
+    }
+}
+
+/// Update purchase prices handler
+pub async fn update_purchase_prices_handler(
+    State(state): State<AppState>,
+    Json(updates): Json<HashMap<String, String>>,
+) -> Response {
+    // Get current user preferences or create default
+    let mut user_prefs = state.plugin_manager.get_data_store().get_user_preferences(1).await
+        .unwrap_or_else(|| modular_dash_plugins::UserPreferences::default());
+
+    // Update the widget_layout with purchase prices
+    let mut layout = if user_prefs.widget_layout.is_null() {
+        serde_json::Map::new()
+    } else {
+        user_prefs.widget_layout.as_object().unwrap_or(&serde_json::Map::new()).clone()
+    };
+
+    // Update purchase prices in the layout
+    for (key, value) in updates {
+        if key == "gold_purchase_price" || key == "silver_purchase_price" {
+            layout.insert(key, serde_json::Value::String(value));
+        }
+    }
+
+    user_prefs.widget_layout = serde_json::Value::Object(layout);
+    user_prefs.updated_at = chrono::Utc::now();
+
+    match state.plugin_manager.get_data_store().set_user_preferences(1, user_prefs).await {
+        Ok(_) => Json(json!({
+            "success": true,
+            "message": "Purchase prices updated successfully"
+        })).into_response(),
+        Err(e) => {
+            error!("Failed to update purchase prices: {}", e);
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
+                "error": e.to_string()
+            }))).into_response()
+        }
+    }
+}

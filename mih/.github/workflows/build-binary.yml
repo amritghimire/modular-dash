@@ -1,0 +1,81 @@
+name: Build binary
+
+# Builds the standalone `mih` binary. PyInstaller cannot cross-compile, so there is one
+# runner per target. The linux-x64 leg builds inside python:3.12-slim-bookworm so its glibc
+# matches a debian:bookworm-slim runtime (the ModularDash embedding target). Every run uploads
+# a workflow artifact; a published GitHub Release also gets the archives attached.
+#
+# Inactive until this repo is pushed to a GitHub remote. The same steps run locally via
+# scripts/build-binary.sh.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  release:
+    types:
+      - published
+
+permissions:
+  contents: write # upload assets to the published GitHub Release
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    runs-on: ${{ matrix.runs-on }}
+    container: ${{ matrix.container }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            runs-on: ubuntu-latest
+            container: python:3.12-slim-bookworm
+          - target: darwin-arm64
+            runs-on: macos-14
+          - target: darwin-x64
+            runs-on: macos-13
+    steps:
+      - uses: actions/checkout@v4
+
+      # The bookworm container is minimal: git is needed to install the nepse git dependency,
+      # binutils is needed by PyInstaller, tar/gzip for archiving.
+      - name: Install container system deps
+        if: ${{ matrix.container }}
+        run: apt-get update && apt-get install -y --no-install-recommends git binutils tar gzip
+
+      - name: Set up Python (host runners)
+        if: ${{ !matrix.container }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install project (live + build extras)
+        run: pip install -e '.[live,build]'
+
+      - name: Test
+        run: python -m pytest -q
+        env:
+          MIH_PROVIDER_MODE: demo
+
+      - name: Build, smoke-test, and package the binary
+        run: bash scripts/build-binary.sh
+        env:
+          MIH_PLATFORM: ${{ matrix.target }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mih-${{ matrix.target }}
+          path: |
+            dist/mih-${{ matrix.target }}.tar.gz
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Attach archive to the published GitHub Release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG_NAME" dist/mih-${{ matrix.target }}.tar.gz --clobber

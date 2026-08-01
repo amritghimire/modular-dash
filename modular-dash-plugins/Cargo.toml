@@ -1,0 +1,27 @@
+[package]
+name = "modular-dash-plugins"
+version = "0.1.0"
+edition = "2021"
+description = "Plugin system and architecture for ModularDash"
+
+[lib]
+name = "modular_dash_plugins"
+path = "src/lib.rs"
+
+[dependencies]
+# Workspace dependencies
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+chrono = { workspace = true }
+rust_decimal = { workspace = true }
+thiserror = { workspace = true }
+reqwest = { workspace = true }
+scraper = { workspace = true }
+sqlx = { workspace = true }
+uuid = { workspace = true }
+
+# For async trait support
+async-trait = { workspace = true }
+tracing = { workspace = true }

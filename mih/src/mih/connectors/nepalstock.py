@@ -1,0 +1,257 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any
+
+from .base import FetchResult
+
+_LTP_KEYS = ("lastTradedPrice", "ltp", "closePrice", "closingPrice", "lastPrice", "close")
+_QTY_KEYS = ("totalTradeQuantity", "shareTraded", "shareVolume", "volume")
+
+
+def _as_float(value: Any) -> float | None:
+    if value in (None, ""):
+        return None
+    try:
+        return float(str(value).replace(",", ""))
+    except (TypeError, ValueError):
+        return None
+
+
+class NepalstockProvider:
+    name = "nepalstock"
+
+    def __init__(self) -> None:
+        # Nepalstock TLS certs are frequently misconfigured; the unofficial
+        # client relaxes verification, matching the reference terminal.
+        from nepse import Nepse  # type: ignore
+
+        self._client = Nepse()
+        self._client.setTLSVerification(False)
+
+    def _market_open(self) -> bool | None:
+        try:
+            status = self._client.getMarketStatus()
+        except Exception:
+            return None
+        if isinstance(status, dict) and status.get("isOpen") is not None:
+            return str(status.get("isOpen")).strip().upper() in {"OPEN", "TRUE", "1", "YES"}
+        return None
+
+    def _normalize_row(self, row: dict[str, Any]) -> dict[str, Any] | None:
+        symbol = str(row.get("symbol") or "").strip().upper()
+        if not symbol:
+            return None
+        ltp = None
+        for key in _LTP_KEYS:
+            ltp = _as_float(row.get(key))
+            if ltp is not None and ltp > 0:
+                break
+        if ltp is None or ltp <= 0:
+            return None
+        previous_close = _as_float(row.get("previousClose"))
+        pct_change = _as_float(row.get("percentageChange"))
+        if pct_change is None and previous_close and previous_close > 0:
+            pct_change = ((ltp - previous_close) / previous_close) * 100.0
+        quantity = None
+        for key in _QTY_KEYS:
+            quantity = _as_float(row.get(key))
+            if quantity is not None:
+                break
+        return {
+            "symbol": symbol,
+            "security_name": str(row.get("securityName") or row.get("companyName") or "").strip(),
+            "sector": "unknown",
+            "last_traded_price": ltp,
+            "previous_close": previous_close,
+            "percentage_change": pct_change,
+            "total_trade_quantity": quantity or 0.0,
+        }
+
+    def fetch_market_quotes(self) -> FetchResult:
+        fetched_at = datetime.now(timezone.utc).isoformat()
+        warnings: list[str] = []
+        rows: list[Any] = []
+        market_open = self._market_open()
+        try:
+            live = self._client.getLiveMarket()
+            if isinstance(live, list):
+                rows = live
+        except Exception as exc:
+            warnings.append(f"live market endpoint failed ({exc}), trying price/volume")
+        if not rows:
+            price_volume = self._client.getPriceVolume()
+            if not isinstance(price_volume, list):
+                raise ValueError("Nepalstock price/volume response was not a list")
+            rows = price_volume
+            if not warnings:
+                # An empty live feed while the market is closed is normal (the
+                # intraday feed only publishes during trading hours) — say so
+                # calmly instead of flagging it as degraded. A genuinely empty
+                # feed *during* trading hours is the real degraded case.
+                if market_open is False:
+                    warnings.append("market closed — showing last session's close (not live intraday)")
+                else:
+                    warnings.append("live market endpoint empty, used price/volume fallback")
+
+        normalized = [
+            quote
+            for row in rows
+            if isinstance(row, dict)
+            for quote in (self._normalize_row(row),)
+            if quote is not None
+        ]
+        if not normalized:
+            warnings.append("no usable quotes returned from Nepalstock")
+        return FetchResult(
+            data=normalized,
+            provider=self.name,
+            dataset="market_quotes",
+            fetched_at=fetched_at,
+            is_partial=not normalized,
+            market_open=market_open,
+            warnings=warnings,
+        )
+
+    def fetch_sector_indices(self) -> FetchResult:
+        fetched_at = datetime.now(timezone.utc).isoformat()
+        warnings: list[str] = []
+        rows: list[Any] = []
+        try:
+            sub = self._client.getNepseSubIndices()
+            if isinstance(sub, list):
+                rows = sub
+        except Exception as exc:
+            warnings.append(f"sub-index endpoint failed ({exc})")
+        indices = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            name = str(row.get("index") or "").strip()
+            if not name:
+                continue
+            indices.append(
+                {
+                    "name": name,
+                    "per_change": _as_float(row.get("perChange")),
+                    "change": _as_float(row.get("change")),
+                    "current_value": _as_float(row.get("currentValue")),
+                }
+            )
+        if not indices:
+            warnings.append("no sector sub-indices returned from Nepalstock")
+        return FetchResult(
+            data=indices,
+            provider=self.name,
+            dataset="sector_indices",
+            fetched_at=fetched_at,
+            is_partial=not indices,
+            warnings=warnings,
+        )
+
+    def fetch_market_index(self) -> FetchResult:
+        fetched_at = datetime.now(timezone.utc).isoformat()
+        warnings: list[str] = []
+        data: dict[str, Any] = {}
+        try:
+            rows = self._client.getNepseIndex()
+            # getNepseIndex returns a list of index objects (NEPSE, Sensitive,
+            # Float, ...). Pick the headline "NEPSE Index".
+            candidates = rows if isinstance(rows, list) else list(rows.values()) if isinstance(rows, dict) else []
+            chosen = None
+            for row in candidates:
+                if not isinstance(row, dict):
+                    continue
+                name = str(row.get("index") or row.get("name") or "").strip()
+                if name.upper() == "NEPSE INDEX":
+                    chosen = (name, row)
+                    break
+                if chosen is None and "NEPSE" in name.upper():
+                    chosen = (name, row)
+            if chosen is not None:
+                name, row = chosen
+                data = {
+                    "name": name,
+                    "current_value": _as_float(row.get("currentValue") or row.get("current_value")),
+                    "change": _as_float(row.get("change")),
+                    "per_change": _as_float(row.get("perChange") or row.get("per_change")),
+                }
+        except Exception as exc:
+            warnings.append(f"nepse index endpoint failed ({exc})")
+        if not data:
+            warnings.append("no NEPSE index returned from Nepalstock")
+        return FetchResult(
+            data=data,
+            provider=self.name,
+            dataset="market_index",
+            fetched_at=fetched_at,
+            is_partial=not data,
+            warnings=warnings,
+        )
+
+    def fetch_index_history(self) -> FetchResult:
+        fetched_at = datetime.now(timezone.utc).isoformat()
+        warnings: list[str] = []
+        series: list[dict[str, Any]] = []
+        try:
+            rows = self._client.getDailyNepseIndexGraph()
+            if isinstance(rows, list):
+                for item in rows:
+                    if isinstance(item, (list, tuple)) and len(item) >= 2:
+                        close = _as_float(item[1])
+                        if close is not None:
+                            series.append({"date": str(item[0]), "close": close})
+                    elif isinstance(item, dict):
+                        close = _as_float(item.get("close") or item.get("value") or item.get("index"))
+                        if close is not None:
+                            series.append({"date": str(item.get("date") or item.get("time") or ""), "close": close})
+        except Exception as exc:
+            warnings.append(f"index history endpoint failed ({exc})")
+        # Keep the most recent ~22 sessions for multi-horizon context.
+        series = series[-22:]
+        if not series:
+            warnings.append("no NEPSE index history returned from Nepalstock")
+        return FetchResult(
+            data=series,
+            provider=self.name,
+            dataset="index_history",
+            fetched_at=fetched_at,
+            is_partial=not series,
+            warnings=warnings,
+        )
+
+    def fetch_sector_constituents(self) -> FetchResult:
+        fetched_at = datetime.now(timezone.utc).isoformat()
+        warnings: list[str] = []
+        mapping: dict[str, list[str]] = {}
+        try:
+            scrips = self._client.getSectorScrips()
+            if isinstance(scrips, dict):
+                mapping = {
+                    str(sector): [str(sym).strip().upper() for sym in symbols if str(sym).strip()]
+                    for sector, symbols in scrips.items()
+                }
+        except Exception as exc:
+            warnings.append(f"sector scrips endpoint failed ({exc})")
+        if not mapping:
+            warnings.append("no sector constituents returned from Nepalstock")
+        return FetchResult(
+            data=mapping,
+            provider=self.name,
+            dataset="sector_constituents",
+            fetched_at=fetched_at,
+            is_partial=not mapping,
+            warnings=warnings,
+        )
+
+    def fetch_stock_history(self, symbol: str, days: int = 365) -> FetchResult:
+        raise NotImplementedError("NepalstockProvider does not provide stock history in phase 1")
+
+    def fetch_company_profile(self, symbol: str) -> FetchResult:
+        return FetchResult(
+            data={"company_name": symbol.upper(), "overview": {}},
+            provider=self.name,
+            dataset="company_profile",
+            fetched_at=datetime.now(timezone.utc).isoformat(),
+            warnings=["company profile not available from Nepalstock phase-1 connector"],
+        )

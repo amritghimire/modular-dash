@@ -1,0 +1,32 @@
+command: prepare_eod
+required_inputs:
+  - market_snapshot
+questions:
+  - id: market_health
+    prompt: Was the market healthy today?
+    evaluator: market_health
+    affects:
+      - market_confidence
+      - capital_deployment
+      - risk_level
+  - id: market_regime
+    prompt: Is the market bullish, bearish, or sideways?
+    evaluator: market_regime
+    affects:
+      - market_confidence
+  - id: participation
+    prompt: Was market participation broad?
+    evaluator: participation
+    affects:
+      - market_confidence
+  - id: volume_support
+    prompt: Was volume supportive?
+    evaluator: volume_support
+    affects:
+      - market_confidence
+      - opportunity_confidence
+  - id: deployment_posture
+    prompt: Does today's market environment support further opportunity research?
+    evaluator: deployment_posture
+    affects:
+      - capital_deployment

@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Settings - ModularDash</title>
+    <script src="https://unpkg.com/htmx.org@1.9.10"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            padding: 20px;
+            color: #333;
+        }
+        .header {
+            text-align: center;
+            margin-bottom: 40px;
+            color: white;
+            text-shadow: 0 2px 4px rgba(0,0,0,0.3);
+        }
+        .header h1 {
+            font-size: 2rem;
+            margin-bottom: 8px;
+            font-weight: 700;
+        }
+        .settings-container {
+            max-width: 800px;
+            margin: 0 auto;
+            background: rgba(255, 255, 255, 0.95);
+            border-radius: 16px;
+            padding: 30px;
+            backdrop-filter: blur(10px);
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.1);
+        }
+        .section {
+            margin-bottom: 30px;
+            padding-bottom: 20px;
+            border-bottom: 1px solid #e2e8f0;
+        }
+        .section:last-child {
+            border-bottom: none;
+        }
+        .section h3 {
+            color: #1a202c;
+            margin-bottom: 15px;
+            font-size: 1.2rem;
+        }
+        .form-group {
+            margin-bottom: 15px;
+        }
+        .form-group label {
+            display: block;
+            margin-bottom: 5px;
+            color: #4a5568;
+            font-weight: 500;
+        }
+        .form-group input {
+            width: 100%;
+            max-width: 300px;
+            padding: 10px;
+            border: 1px solid #d1d5db;
+            border-radius: 8px;
+            font-size: 1rem;
+        }
+        .form-group input:focus {
+            outline: none;
+            border-color: #3b82f6;
+            box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.1);
+        }
+        .button-group {
+            display: flex;
+            gap: 10px;
+            margin-top: 20px;
+        }
+        .btn {
+            padding: 10px 20px;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 1rem;
+            transition: all 0.2s ease;
+        }
+        .btn-primary {
+            background: #3b82f6;
+            color: white;
+        }
+        .btn-primary:hover {
+            background: #2563eb;
+        }
+        .btn-secondary {
+            background: #6b7280;
+            color: white;
+        }
+        .btn-secondary:hover {
+            background: #4b5563;
+        }
+        .success-message {
+            background: #10b981;
+            color: white;
+            padding: 10px 15px;
+            border-radius: 8px;
+            margin-bottom: 20px;
+            display: none;
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>⚙️ Settings</h1>
+        <p>Configure your dashboard preferences</p>
+    </div>
+
+    <div class="settings-container">
+        <div id="success-message" class="success-message">
+            Settings saved successfully!
+        </div>
+
+        <form id="settings-form">
+            <div class="section">
+                <h3>🥇 Precious Metals</h3>
+                <p style="color: #6b7280; margin-bottom: 15px;">Set your purchase prices to track profit/loss on the dashboard.</p>
+
+                <div class="form-group">
+                    <label for="gold_purchase_price">Gold Purchase Price (per tola)</label>
+                    <input type="number" id="gold_purchase_price" name="gold_purchase_price"
+                           value="{{gold_purchase_price}}" placeholder="Enter your gold purchase price" step="0.01">
+                </div>
+
+                <div class="form-group">
+                    <label for="silver_purchase_price">Silver Purchase Price (per tola)</label>
+                    <input type="number" id="silver_purchase_price" name="silver_purchase_price"
+                           value="{{silver_purchase_price}}" placeholder="Enter your silver purchase price" step="0.01">
+                </div>
+            </div>
+
+            <div class="button-group">
+                <button type="submit" class="btn btn-primary">Save Settings</button>
+                <button type="button" onclick="window.location.href='/'" class="btn btn-secondary">
+                    Back to Dashboard
+                </button>
+            </div>
+        </form>
+
+        <div class="section" style="margin-top: 20px;">
+            <h3>📈 NEPSE Watchlist</h3>
+            <p style="color: #6b7280; margin-bottom: 15px;">
+                Comma-separated tickers to track in the NEPSE Market Pulse widget (e.g. NABIL, SHIVM, CHDC).
+                Changes apply on the next refresh.
+            </p>
+            <div class="form-group">
+                <label for="nepse_watchlist">Watchlist tickers</label>
+                <input type="text" id="nepse_watchlist" name="nepse_watchlist"
+                       placeholder="NABIL, SHIVM, CHDC">
+            </div>
+            <div class="button-group">
+                <button type="button" id="save-watchlist" class="btn btn-primary">Save Watchlist</button>
+            </div>
+            <div id="watchlist-success" class="success-message">Watchlist saved.</div>
+        </div>
+
+        <div class="section" style="margin-top: 20px;">
+            <h3>💼 NEPSE Portfolio</h3>
+            <p style="color: #6b7280; margin-bottom: 15px;">
+                Record transactions (buy / sell / bonus); holdings and average cost are derived
+                automatically and used by the NEPSE portfolio / trim / rebalance analysis.
+            </p>
+
+            <h4 style="margin:10px 0 6px;">Import CSV (replaces the ledger with buys)</h4>
+            <p style="color:#6b7280; font-size:12px; margin-bottom:6px;">
+                Columns like <code>symbol, balance_quantity, purchase_price</code> (extra columns ignored).
+            </p>
+            <textarea id="pf-csv" rows="5" style="width:100%; box-sizing:border-box; font-family:monospace; font-size:12px;"
+                      placeholder="symbol,balance_quantity,purchase_price&#10;NABIL,100,500"></textarea>
+            <div class="button-group">
+                <button type="button" id="pf-replace" class="btn btn-primary">Import CSV (replace all)</button>
+            </div>
+
+            <h4 style="margin:16px 0 6px;">Import transaction history (replace all)</h4>
+            <p style="color:#6b7280; font-size:12px; margin-bottom:6px;">
+                Full ledger with buys, sells &amp; corporate actions. Columns:
+                <code>symbol,transaction_type,date,quantity,price,type,include_dp_charge</code>
+                (<code>transaction_type</code>=buy/sell, <code>type</code>=ipo/secondary/bonus/right).
+                Holdings and average cost are re-derived across the whole history.
+            </p>
+            <textarea id="tx-csv" rows="6" style="width:100%; box-sizing:border-box; font-family:monospace; font-size:12px;"
+                      placeholder="symbol,transaction_type,date,quantity,price,type,include_dp_charge&#10;EBL,buy,2025-07-27 19:21:56,500,748,secondary,Y&#10;MBL,sell,2026-07-27 13:56:55,400,263.9,secondary,Y"></textarea>
+            <div class="button-group">
+                <button type="button" id="tx-replace" class="btn btn-primary">Import transactions (replace all)</button>
+            </div>
+
+            <h4 style="margin:16px 0 6px;">Record a transaction</h4>
+            <div class="form-group" style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                <select id="tx-kind" style="padding:8px; border:1px solid #d1d5db; border-radius:6px;">
+                    <option value="buy">Buy</option>
+                    <option value="sell">Sell</option>
+                    <option value="bonus">Bonus</option>
+                </select>
+                <input type="text" id="tx-symbol" placeholder="Symbol" style="flex:1; min-width:110px;">
+                <input type="number" id="tx-qty" placeholder="Quantity" step="any" style="width:110px;">
+                <input type="number" id="tx-price" placeholder="Price" step="any" style="width:110px;">
+                <input type="date" id="tx-date" style="padding:8px; border:1px solid #d1d5db; border-radius:6px;">
+                <button type="button" id="tx-add" class="btn btn-secondary">Record</button>
+            </div>
+
+            <h4 style="margin:16px 0 6px;">Transactions (<span id="tx-count">0</span>)</h4>
+            <table style="width:100%; border-collapse:collapse; font-size:12px;">
+                <thead><tr style="text-align:left; color:#6b7280; border-bottom:1px solid #e5e7eb;">
+                    <th style="padding:4px 6px;">Date</th><th style="padding:4px 6px;">Type</th>
+                    <th style="padding:4px 6px;">Symbol</th><th style="padding:4px 6px; text-align:right;">Qty</th>
+                    <th style="padding:4px 6px; text-align:right;">Price</th><th></th>
+                </tr></thead>
+                <tbody id="tx-body"></tbody>
+            </table>
+
+            <h4 style="margin:16px 0 6px;">Derived holdings (<span id="hold-count">0</span>)</h4>
+            <table style="width:100%; border-collapse:collapse; font-size:12px;">
+                <thead><tr style="text-align:left; color:#6b7280; border-bottom:1px solid #e5e7eb;">
+                    <th style="padding:4px 6px;">Symbol</th><th style="padding:4px 6px; text-align:right;">Qty</th>
+                    <th style="padding:4px 6px; text-align:right;">Avg cost</th>
+                </tr></thead>
+                <tbody id="hold-body"></tbody>
+            </table>
+            <div id="pf-success" class="success-message">Portfolio updated.</div>
+        </div>
+
+        <div class="section" style="margin-top: 20px;">
+            <h3>🤖 AI Model (Ollama)</h3>
+            <p style="color: #6b7280; margin-bottom: 15px;">
+                Model used for the news summary, sentiment, and all "Ask" boxes. Lists models
+                installed on your Ollama server.
+            </p>
+            <div class="form-group" style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                <select id="ai-model" style="padding:8px; border:1px solid #d1d5db; border-radius:6px; min-width:240px;">
+                    <option value="">Loading models…</option>
+                </select>
+                <button type="button" id="ai-model-save" class="btn btn-primary">Save</button>
+                <button type="button" id="ai-model-reload" class="btn btn-secondary">↻ Reload list</button>
+            </div>
+            <div class="form-group" style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:6px;">
+                <input type="text" id="ai-model-custom" placeholder="or type a model name, e.g. minimax-m3:cloud" style="flex:1; min-width:260px; padding:8px; border:1px solid #d1d5db; border-radius:6px;">
+                <button type="button" id="ai-model-custom-save" class="btn btn-primary">Use this</button>
+            </div>
+            <p style="color:#6b7280; font-size:12px; margin-top:4px;">
+                Cloud models (<code>*:cloud</code>) run on Ollama's servers and are fast, but may not appear in the
+                dropdown — type the exact name here. A <b>410</b> error means that tag was retired; use a current one.
+            </p>
+            <div id="ai-model-msg" style="color:#6b7280; font-size:12px; margin-top:6px;"></div>
+        </div>
+
+        <div class="section" style="margin-top: 20px;">
+            <h3>🔔 Price Alerts</h3>
+            <p style="color: #6b7280; margin-bottom: 15px;">
+                Alert when a stock crosses a price. Reached alerts appear on the NEPSE page and as a
+                live toast on the dashboard. (Prices come from your holdings; non-held tickers show “—” until held.)
+            </p>
+            <div class="form-group" style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                <input type="text" id="al-symbol" placeholder="Symbol" style="flex:1; min-width:110px;">
+                <select id="al-cond" style="padding:8px; border:1px solid #d1d5db; border-radius:6px;">
+                    <option value="above">crosses above</option>
+                    <option value="below">crosses below</option>
+                </select>
+                <input type="number" id="al-target" placeholder="Target price" step="any" style="width:150px;">
+                <button type="button" id="al-add" class="btn btn-secondary">Add alert</button>
+            </div>
+            <table style="width:100%; border-collapse:collapse; font-size:13px; margin-top:10px;">
+                <thead><tr style="text-align:left; color:#6b7280; border-bottom:1px solid #e5e7eb;">
+                    <th style="padding:4px 6px;">Symbol</th><th style="padding:4px 6px;">Condition</th>
+                    <th style="padding:4px 6px; text-align:right;">Target</th><th style="padding:4px 6px; text-align:right;">Now</th>
+                    <th style="padding:4px 6px;">Status</th><th></th>
+                </tr></thead>
+                <tbody id="al-body"></tbody>
+            </table>
+            <div id="al-success" class="success-message">Alerts updated.</div>
+        </div>
+    </div>
+
+    <script>
+        function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+        document.getElementById('settings-form').addEventListener('submit', async function(e) {
+            e.preventDefault();
+
+            const formData = new FormData(e.target);
+            const settings = {};
+
+            for (let [key, value] of formData.entries()) {
+                settings[key] = value;
+            }
+
+            try {
+                const response = await fetch('/api/purchase-prices', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(settings)
+                });
+
+                if (response.ok) {
+                    document.getElementById('success-message').style.display = 'block';
+                    setTimeout(() => {
+                        document.getElementById('success-message').style.display = 'none';
+                    }, 3000);
+                } else {
+                    alert('Failed to save settings');
+                }
+            } catch (error) {
+                console.error('Error saving settings:', error);
+                alert('Error saving settings');
+            }
+        });
+
+        // NEPSE watchlist: load current, then save on click.
+        (async function loadWatchlist() {
+            try {
+                const r = await fetch('/api/nepse/watchlist');
+                if (r.ok) {
+                    const d = await r.json();
+                    document.getElementById('nepse_watchlist').value = (d.tickers || []).join(', ');
+                }
+            } catch (e) { /* leave blank */ }
+        })();
+
+        document.getElementById('save-watchlist').addEventListener('click', async function () {
+            const tickers = document.getElementById('nepse_watchlist').value;
+            try {
+                const response = await fetch('/api/nepse/watchlist', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ tickers })
+                });
+                if (response.ok) {
+                    const d = await response.json();
+                    document.getElementById('nepse_watchlist').value = (d.tickers || []).join(', ');
+                    const msg = document.getElementById('watchlist-success');
+                    msg.style.display = 'block';
+                    setTimeout(() => { msg.style.display = 'none'; }, 3000);
+                } else {
+                    alert('Failed to save watchlist');
+                }
+            } catch (error) {
+                console.error('Error saving watchlist:', error);
+                alert('Error saving watchlist');
+            }
+        });
+
+        // NEPSE portfolio: transaction ledger (buy/sell/bonus) → derived holdings.
+        function pfToast() {
+            const m = document.getElementById('pf-success');
+            m.style.display = 'block';
+            setTimeout(() => { m.style.display = 'none'; }, 3000);
+        }
+        function renderTx(data) {
+            const txns = data.transactions || [], holds = data.holdings || [];
+            document.getElementById('tx-count').textContent = txns.length;
+            document.getElementById('hold-count').textContent = holds.length;
+            document.getElementById('tx-body').innerHTML = txns.map((t, i) =>
+                `<tr style="border-bottom:1px solid #f0f0f0;">
+                    <td style="padding:4px 6px;">${t.date || '—'}</td>
+                    <td style="padding:4px 6px; text-transform:capitalize;">${t.kind}</td>
+                    <td style="padding:4px 6px; font-weight:600;">${t.symbol}</td>
+                    <td style="padding:4px 6px; text-align:right;">${t.quantity}</td>
+                    <td style="padding:4px 6px; text-align:right;">${t.price || '—'}</td>
+                    <td style="padding:4px 6px; text-align:right;">
+                        <button class="tx-del" data-i="${i}" style="color:#dc2626; background:none; border:none; cursor:pointer;">✕</button>
+                    </td>
+                </tr>`).join('');
+            document.getElementById('hold-body').innerHTML = holds.map(h =>
+                `<tr style="border-bottom:1px solid #f0f0f0;">
+                    <td style="padding:4px 6px; font-weight:600;">${h.symbol}</td>
+                    <td style="padding:4px 6px; text-align:right;">${h.quantity}</td>
+                    <td style="padding:4px 6px; text-align:right;">${(h.purchase_price).toFixed(2)}</td>
+                </tr>`).join('');
+            document.querySelectorAll('.tx-del').forEach(b =>
+                b.addEventListener('click', () => delTx(b.dataset.i)));
+        }
+        async function loadTx() {
+            try { const r = await fetch('/api/nepse/transactions'); if (r.ok) renderTx(await r.json()); }
+            catch (e) { /* ignore */ }
+        }
+        document.getElementById('pf-replace').addEventListener('click', async () => {
+            const csv = document.getElementById('pf-csv').value;
+            try {
+                const r = await fetch('/api/nepse/portfolio/csv', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ csv })
+                });
+                const d = await r.json();
+                if (r.ok) { document.getElementById('pf-csv').value = ''; loadTx(); pfToast(); }
+                else { alert(d.error || 'Failed to parse CSV'); }
+            } catch (e) { alert('Error importing CSV'); }
+        });
+        document.getElementById('tx-replace').addEventListener('click', async () => {
+            const csv = document.getElementById('tx-csv').value;
+            const btn = document.getElementById('tx-replace');
+            btn.disabled = true; btn.textContent = 'Importing…';
+            try {
+                const r = await fetch('/api/nepse/transactions/csv', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ csv })
+                });
+                const d = await r.json();
+                if (r.ok) {
+                    document.getElementById('tx-csv').value = '';
+                    loadTx();
+                    pfToast();
+                    alert(`Imported ${d.count} transactions → ${d.positions} current holdings.`);
+                } else { alert(d.error || 'Failed to parse transactions CSV'); }
+            } catch (e) { alert('Error importing transactions'); }
+            finally { btn.disabled = false; btn.textContent = 'Import transactions (replace all)'; }
+        });
+        document.getElementById('tx-add').addEventListener('click', async () => {
+            const kind = document.getElementById('tx-kind').value;
+            const symbol = document.getElementById('tx-symbol').value.trim();
+            const quantity = parseFloat(document.getElementById('tx-qty').value);
+            const price = parseFloat(document.getElementById('tx-price').value) || 0;
+            const date = document.getElementById('tx-date').value;
+            if (!symbol || !(quantity > 0)) { alert('Symbol and a positive quantity are required'); return; }
+            try {
+                const r = await fetch('/api/nepse/transactions', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ kind, symbol, quantity, price, date })
+                });
+                const d = await r.json();
+                if (r.ok) {
+                    renderTx(d);
+                    document.getElementById('tx-symbol').value = '';
+                    document.getElementById('tx-qty').value = '';
+                    document.getElementById('tx-price').value = '';
+                    pfToast();
+                } else { alert(d.error || 'Failed'); }
+            } catch (e) { alert('Error recording transaction'); }
+        });
+        async function delTx(i) {
+            try {
+                const r = await fetch('/api/nepse/transactions/' + i, { method: 'DELETE' });
+                if (r.ok) { renderTx(await r.json()); pfToast(); }
+            } catch (e) { /* ignore */ }
+        }
+        loadTx();
+
+        // AI model (Ollama) selector
+        async function loadAiModels() {
+            const sel = document.getElementById('ai-model');
+            const msg = document.getElementById('ai-model-msg');
+            try {
+                const r = await fetch('/api/nepse/ollama/models');
+                const d = await r.json();
+                const models = d.models || [];
+                if (!models.length) {
+                    sel.innerHTML = '<option value="">No models found (is Ollama running?)</option>';
+                    if (d.selected) sel.innerHTML = '<option value="' + esc(d.selected) + '">' + esc(d.selected) + ' (current)</option>';
+                    return;
+                }
+                // Include the currently-selected model even if it isn't in /api/tags
+                // (cloud models often aren't listed until pulled).
+                const list = models.slice();
+                if (d.selected && !list.includes(d.selected)) list.unshift(d.selected);
+                sel.innerHTML = list.map(m => {
+                    const cloud = m.endsWith(':cloud') ? ' — cloud' : '';
+                    return '<option value="' + esc(m) + '"' + (m === d.selected ? ' selected' : '') + '>' + esc(m) + cloud + '</option>';
+                }).join('');
+                msg.textContent = 'Current: ' + (d.selected || '(default)');
+            } catch (e) { sel.innerHTML = '<option value="">Failed to load models</option>'; }
+        }
+        async function saveModel(model) {
+            const msg = document.getElementById('ai-model-msg');
+            if (!model) { msg.textContent = 'Pick or type a model first.'; return; }
+            try {
+                const r = await fetch('/api/nepse/ollama/model', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model })
+                });
+                const d = await r.json();
+                msg.textContent = d.ok ? ('Saved: ' + d.model) : 'Failed to save.';
+                if (d.ok) { document.getElementById('ai-model-custom').value = ''; loadAiModels(); }
+            } catch (e) { msg.textContent = 'Error saving model.'; }
+        }
+        document.getElementById('ai-model-save').addEventListener('click', () => saveModel(document.getElementById('ai-model').value));
+        document.getElementById('ai-model-custom-save').addEventListener('click', () => saveModel(document.getElementById('ai-model-custom').value.trim()));
+        document.getElementById('ai-model-reload').addEventListener('click', loadAiModels);
+        loadAiModels();
+
+        // Price alerts.
+        function alToast() {
+            const m = document.getElementById('al-success');
+            m.style.display = 'block';
+            setTimeout(() => { m.style.display = 'none'; }, 3000);
+        }
+        function renderAlerts(alerts) {
+            const b = document.getElementById('al-body');
+            b.innerHTML = (alerts || []).map(a => {
+                const price = (a.price != null) ? Number(a.price).toFixed(2) : '—';
+                const status = a.triggered
+                    ? '<span style="color:#b45309;font-weight:700;">🔔 REACHED</span>'
+                    : '<span style="color:#6b7280;">watching</span>';
+                return `<tr style="border-bottom:1px solid #f0f0f0;">
+                    <td style="padding:4px 6px;font-weight:600;">${a.symbol}</td>
+                    <td style="padding:4px 6px;">${a.condition}</td>
+                    <td style="padding:4px 6px;text-align:right;">${a.target}</td>
+                    <td style="padding:4px 6px;text-align:right;">${price}</td>
+                    <td style="padding:4px 6px;">${status}</td>
+                    <td style="padding:4px 6px;text-align:right;"><button class="al-del" data-id="${a.id}" style="color:#dc2626;background:none;border:none;cursor:pointer;">✕</button></td>
+                </tr>`;
+            }).join('');
+            b.querySelectorAll('.al-del').forEach(x => x.addEventListener('click', async () => {
+                await fetch('/api/nepse/alerts/' + x.dataset.id, { method: 'DELETE' });
+                loadAlertsCfg(); alToast();
+            }));
+        }
+        async function loadAlertsCfg() {
+            try { const r = await fetch('/api/nepse/alerts'); if (r.ok) { const d = await r.json(); renderAlerts(d.alerts); } }
+            catch (e) { /* ignore */ }
+        }
+        document.getElementById('al-add').addEventListener('click', async () => {
+            const symbol = document.getElementById('al-symbol').value.trim();
+            const condition = document.getElementById('al-cond').value;
+            const target = parseFloat(document.getElementById('al-target').value);
+            if (!symbol || !(target > 0)) { alert('Symbol and a positive target price are required'); return; }
+            try {
+                const r = await fetch('/api/nepse/alerts', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ symbol, condition, target, label: 'manual' })
+                });
+                if (r.ok) {
+                    document.getElementById('al-symbol').value = '';
+                    document.getElementById('al-target').value = '';
+                    loadAlertsCfg(); alToast();
+                } else { alert('Failed to add alert'); }
+            } catch (e) { alert('Error adding alert'); }
+        });
+        loadAlertsCfg();
+    </script>
+</body>
+</html>

@@ -1,0 +1,231 @@
+{
+  "command": "prepare_eod",
+  "subject": null,
+  "generated_at": "2026-07-26T11:32:59.887732+00:00",
+  "executive_summary": "NEPSE Index: 2,650.42 (+0.85%, +22.31). Market conditions are constructive with broad participation and supportive volume.",
+  "key_findings": [
+    "NEPSE Index: 2,650.42 (+0.85%, +22.31)",
+    "Breadth state: broad advance.",
+    "Advancers: 66.67% | Decliners: 33.33%.",
+    "Leading sectors: Hydropower Index, Commercial Banks, Manufacturing And Processing.",
+    "Lagging sectors: Life Insurance."
+  ],
+  "opportunities": [
+    "Today's outperformers (relative strength today \u2014 not yet established as persistent RS): CHDC (+2.78%), NABIL (+1.71%)."
+  ],
+  "risks": [
+    "Monitor weak breadth or reversals among laggards: SHIVM (-2.07%)."
+  ],
+  "stocks_requiring_further_analysis": [
+    "CHDC (+2.78%)",
+    "NABIL (+1.71%)"
+  ],
+  "things_to_monitor": [
+    "Whether breadth improves or deteriorates next session.",
+    "Whether leading sectors continue to attract participation."
+  ],
+  "recommended_next_actions": [
+    "Run `mih prepare stock <ticker>` on the strongest movers before acting.",
+    "Stay selective if breadth remains mixed."
+  ],
+  "confidence": {
+    "market_confidence": "High",
+    "opportunity_confidence": "High",
+    "risk_level": "Low",
+    "capital_deployment": "Aggressive"
+  },
+  "question_results": [
+    {
+      "id": "market_health",
+      "prompt": "Was the market healthy today?",
+      "answer": "yes",
+      "rationale": "Breadth is constructive with more advancers than decliners.",
+      "severity": "good",
+      "affects": [
+        "market_confidence",
+        "capital_deployment",
+        "risk_level"
+      ]
+    },
+    {
+      "id": "market_regime",
+      "prompt": "Is the market bullish, bearish, or sideways?",
+      "answer": "bullish",
+      "rationale": "Participation favors the upside.",
+      "severity": "good",
+      "affects": [
+        "market_confidence"
+      ]
+    },
+    {
+      "id": "participation",
+      "prompt": "Was market participation broad?",
+      "answer": "broad",
+      "rationale": "Advancer participation is healthy.",
+      "severity": "good",
+      "affects": [
+        "market_confidence"
+      ]
+    },
+    {
+      "id": "volume_support",
+      "prompt": "Was volume supportive?",
+      "answer": "yes",
+      "rationale": "Aggregate trade quantity is supportive.",
+      "severity": "good",
+      "affects": [
+        "market_confidence",
+        "opportunity_confidence"
+      ]
+    },
+    {
+      "id": "deployment_posture",
+      "prompt": "Does today's market environment support further opportunity research?",
+      "answer": "yes",
+      "rationale": "Constructive breadth and supportive activity justify deeper investigation of candidates.",
+      "severity": "good",
+      "affects": [
+        "capital_deployment"
+      ]
+    },
+    {
+      "id": "breadth_thrust",
+      "prompt": "Is a breadth thrust confirming durable follow-through?",
+      "answer": "constructive",
+      "rationale": "Broad advance with supportive activity strengthens today's positive reading; durable follow-through still needs confirmation in subsequent sessions.",
+      "severity": "good",
+      "affects": [
+        "opportunity_confidence",
+        "things_to_monitor"
+      ]
+    },
+    {
+      "id": "sector_strength",
+      "prompt": "Which sector was strongest?",
+      "answer": "hydropower index",
+      "rationale": "Hydropower Index led with +2.10% on the sub-index.",
+      "severity": "good",
+      "affects": [
+        "opportunity_confidence"
+      ]
+    },
+    {
+      "id": "sector_weakness",
+      "prompt": "Which sector was weakest?",
+      "answer": "life insurance",
+      "rationale": "Life Insurance lagged at -1.05% on the sub-index.",
+      "severity": "info",
+      "affects": [
+        "risk_level"
+      ]
+    },
+    {
+      "id": "sector_rotation",
+      "prompt": "Is sector rotation occurring?",
+      "answer": "dispersion present",
+      "rationale": "Sector dispersion is meaningful (3.15% spread top-to-bottom). Dispersion is not rotation \u2014 establishing rotation needs leadership change tracked across multiple sessions.",
+      "severity": "info",
+      "affects": [
+        "things_to_monitor"
+      ]
+    }
+  ],
+  "data_warnings": [],
+  "core_questions": [
+    {
+      "id": "what_happened",
+      "question": "What happened today?",
+      "answer": "NEPSE rose +0.85%; breadth was broad advance (67% advancing, roughly 2.0 advancers per decliner). Activity was supportive.",
+      "supporting": [
+        "NEPSE Index: 2,650.42 (+0.85%, +22.31)",
+        "Context \u2014 today +0.85%; 5-session +0.60%; 20-session +2.41%.",
+        "Advancers 66.67% vs decliners 33.33%.",
+        "Volume signal: supportive.",
+        "Top gainers: CHDC (+2.78%), NABIL (+1.71%).",
+        "Top losers: SHIVM (-2.07%)."
+      ]
+    },
+    {
+      "id": "was_it_healthy",
+      "question": "Was the market healthy?",
+      "answer": "Constructive. Price up, breadth positive, activity supportive (evidence 3/3). This is an interpretation of one session \u2014 follow-through needs confirmation next session.",
+      "supporting": [
+        "Was the market healthy today? \u2192 yes: Breadth is constructive with more advancers than decliners.",
+        "Was market participation broad? \u2192 broad: Advancer participation is healthy.",
+        "Was volume supportive? \u2192 yes: Aggregate trade quantity is supportive.",
+        "Is a breadth thrust confirming durable follow-through? \u2192 constructive: Broad advance with supportive activity strengthens today's positive reading; durable follow-through still needs confirmation in subsequent sessions."
+      ]
+    },
+    {
+      "id": "strength_weakness",
+      "question": "Where was the strength and weakness?",
+      "answer": "Leadership today: Hydropower Index led; Life Insurance lagged. Sector dispersion exists, but additional sessions are needed to establish whether meaningful rotation is occurring.",
+      "supporting": [
+        "Which sector was strongest? \u2192 hydropower index: Hydropower Index led with +2.10% on the sub-index.",
+        "Which sector was weakest? \u2192 life insurance: Life Insurance lagged at -1.05% on the sub-index.",
+        "Leadership = strongest today; rotation = leadership shifting over time (requires multiple sessions)."
+      ]
+    },
+    {
+      "id": "activity",
+      "question": "Where was the activity concentrated?",
+      "answer": "Highest-activity names: CHDC (2,050,000), NABIL (1,450,000), SHIVM (980,000). Unable to determine whether this volume was unusual without a historical-volume (e.g. 20-session average) comparison.",
+      "supporting": [
+        "By trade quantity: CHDC (2,050,000), NABIL (1,450,000), SHIVM (980,000).",
+        "High volume alone is not a buy signal \u2014 and 'highest volume' is not the same as 'unusual volume'.",
+        "Activity shows where trading occurred, not where capital is accumulating \u2014 money flow / accumulation needs floorsheet data (a later lesson)."
+      ]
+    },
+    {
+      "id": "stocks_stood_out",
+      "question": "Which stocks stood out, and why?",
+      "answer": "Ranked by confluence \u2014 CHDC leads (4/4: price up, high activity, in leading sector, outperformed NEPSE).",
+      "supporting": [
+        "CHDC (+2.78%) \u2014 4/4: price up, high activity, in leading sector, outperformed NEPSE.",
+        "NABIL (+1.71%) \u2014 3/4: price up, high activity, outperformed NEPSE [sector support (positive, not the leading sector)].",
+        "SHIVM (-2.07%) \u2014 1/4: high activity [weak sector].",
+        "Top gainer \u2260 buy candidate \u2014 confluence across dimensions matters more than the leaderboard."
+      ]
+    },
+    {
+      "id": "deserves_research",
+      "question": "What deserves deeper investigation?",
+      "answer": "High priority: CHDC; medium: NABIL \u2014 prioritize by confluence and build a watchlist, don't jump to trades.",
+      "supporting": [
+        "Interesting stock \u2192 research candidate \u2192 not necessarily an investment candidate."
+      ]
+    },
+    {
+      "id": "what_changed",
+      "question": "What changed?",
+      "answer": "Previous-session comparison unavailable; unable to determine what materially changed.",
+      "supporting": []
+    },
+    {
+      "id": "market_stance",
+      "question": "What does this mean for my market stance?",
+      "answer": "Market stance: Favorable. The environment supports researching opportunities, but individual positions still require stock-level analysis (technicals, valuation, fundamentals) we haven't assessed yet. This does not by itself justify buying.",
+      "supporting": [
+        "Market evidence: Strong; opportunity set: Promising; investment risk: not assessed (needs technicals, valuation, and fundamentals).",
+        "Stance describes the research environment, not a buy/sell or position-sizing decision."
+      ]
+    },
+    {
+      "id": "watch_next",
+      "question": "What should I monitor next?",
+      "answer": "Watch breadth follow-through and whether today's leaders keep participation; confirm before acting, and don't chase already-extended movers.",
+      "supporting": [
+        "Sectors to watch: leaders for continuation (Hydropower Index, Commercial Banks), laggards for a reversal (Life Insurance).",
+        "Stocks to watch: CHDC (+2.78%), NABIL (+1.71%).",
+        "Confirm if: breadth stays broad advance and leaders follow through on volume.",
+        "Invalidate if: breadth rolls over (advancers fade) or leaders give back gains on rising volume.",
+        "Don't chase a stock solely because it was among today's strongest performers \u2014 today's % move alone doesn't establish whether a name is extended; investigate the setup first.",
+        "Whether breadth improves or deteriorates next session.",
+        "Whether leading sectors continue to attract participation.",
+        "Run `mih prepare stock <ticker>` on the strongest movers before acting.",
+        "Stay selective if breadth remains mixed."
+      ]
+    }
+  ],
+  "holdings": []
+}

@@ -1,0 +1,219 @@
+from __future__ import annotations
+
+import re
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+import requests
+
+from .base import FetchResult
+
+_CHART_URL = "https://merolagani.com/handlers/TechnicalChartHandler.ashx"
+_REQUIRED_KEYS = {"t", "o", "h", "l", "c", "v"}
+_MAX_ATTEMPTS = 5
+
+
+class _RateLimiter:
+    """Token-bucket limiter shared across the process (0.5 req/sec by default).
+
+    Merolagani rate-limits aggressively; the proven quant-repo client keeps to
+    one request every two seconds. We match that so multi-symbol usage does not
+    trip HTML error pages.
+    """
+
+    def __init__(self, rate: float = 0.5) -> None:
+        self._min_interval = 1.0 / rate
+        self._last_call = 0.0
+        self._lock = threading.Lock()
+
+    def wait(self) -> None:
+        with self._lock:
+            now = time.monotonic()
+            elapsed = now - self._last_call
+            if elapsed < self._min_interval:
+                time.sleep(self._min_interval - elapsed)
+            self._last_call = time.monotonic()
+
+
+_rate_limiter = _RateLimiter(rate=0.5)
+
+
+def _normalize_epoch_seconds(value: int) -> int:
+    """Accept epoch seconds or milliseconds and send seconds to Merolagani."""
+    ts = int(value)
+    return ts // 1000 if ts > 10_000_000_000 else ts
+
+
+def _num_after(text: str, label: str, span: int = 48) -> float | None:
+    i = text.find(label)
+    if i < 0:
+        return None
+    m = re.search(r"[-+]?[\d,]+(?:\.\d+)?", text[i + len(label): i + len(label) + span])
+    return float(m.group().replace(",", "")) if m else None
+
+
+def _two_after(text: str, label: str, span: int = 60) -> tuple[float | None, float | None]:
+    i = text.find(label)
+    if i < 0:
+        return (None, None)
+    nums = re.findall(r"[\d,]+(?:\.\d+)?", text[i + len(label): i + len(label) + span])
+    if len(nums) >= 2:
+        return (float(nums[0].replace(",", "")), float(nums[1].replace(",", "")))
+    return (None, None)
+
+
+def _parse_fundamentals(html: str) -> dict[str, Any]:
+    """Extract the key fundamental indicators from a Merolagani company page."""
+    from bs4 import BeautifulSoup
+
+    text = re.sub(r"\s+", " ", BeautifulSoup(html, "html.parser").get_text(" "))
+    hi, lo = _two_after(text, "52 Weeks High - Low")
+    fields = {
+        "eps": _num_after(text, "EPS"),
+        "pe": _num_after(text, "P/E Ratio"),
+        "book_value": _num_after(text, "Book Value"),
+        "pbv": _num_after(text, "PBV"),
+        "market_cap": _num_after(text, "Market Capitalization"),
+        "dividend_pct": _num_after(text, "% Dividend"),
+        "bonus_pct": _num_after(text, "Bonus"),
+        "week52_high": hi,
+        "week52_low": lo,
+    }
+    return {k: v for k, v in fields.items() if v is not None}
+
+
+class MerolaganiProvider:
+    name = "merolagani"
+
+    def __init__(self, timeout_secs: int = 15) -> None:
+        self.timeout_secs = timeout_secs
+
+    def fetch_market_quotes(self) -> FetchResult:
+        return FetchResult(
+            data=[],
+            provider=self.name,
+            dataset="market_quotes",
+            fetched_at=datetime.now(timezone.utc).isoformat(),
+            warnings=["Merolagani is not used for full market quotes in phase 1"],
+        )
+
+    def _get_chart(self, symbol: str, start_ts: int, end_ts: int) -> tuple[Any, list[str]]:
+        """Fetch the raw chart payload with retry/backoff and content guards.
+
+        Returns ``(payload_or_None, warnings)``. A ``None`` payload means "no
+        usable data" (HTML error page, non-JSON body, or explicit no_data) and
+        should degrade confidence rather than raise.
+        """
+        params = {
+            "type": "get_advanced_chart",
+            "symbol": symbol.upper(),
+            "resolution": "1D",
+            "rangeStartDate": _normalize_epoch_seconds(start_ts),
+            "rangeEndDate": _normalize_epoch_seconds(end_ts),
+            "isAdjust": "1",
+            "currencyCode": "NPR",
+        }
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            "Referer": f"https://merolagani.com/CompanyDetail.aspx?symbol={symbol.upper()}",
+            "X-Requested-With": "XMLHttpRequest",
+        }
+
+        last_error: Exception | None = None
+        for attempt in range(1, _MAX_ATTEMPTS + 1):
+            _rate_limiter.wait()
+            try:
+                response = requests.get(
+                    _CHART_URL, params=params, headers=headers, timeout=self.timeout_secs
+                )
+                response.raise_for_status()
+                content_type = str(response.headers.get("content-type") or "").lower()
+                if "html" in content_type:
+                    return None, ["Merolagani returned an HTML error page instead of OHLCV data"]
+                try:
+                    payload = response.json()
+                except ValueError:
+                    return None, ["Merolagani returned a non-JSON OHLCV response"]
+                if isinstance(payload, dict) and str(payload.get("s") or "").lower() == "no_data":
+                    return None, ["Merolagani returned no history for the requested range"]
+                if not isinstance(payload, dict) or not _REQUIRED_KEYS.issubset(payload.keys()):
+                    raise ValueError(f"Invalid OHLCV schema for symbol={symbol.upper()}")
+                return payload, []
+            except (requests.RequestException, ValueError) as exc:
+                last_error = exc
+                if attempt < _MAX_ATTEMPTS:
+                    time.sleep(min(2 ** attempt, 60))
+
+        return None, [f"Merolagani history fetch failed after {_MAX_ATTEMPTS} attempts: {last_error}"]
+
+    def fetch_stock_history(self, symbol: str, days: int = 365) -> FetchResult:
+        now = datetime.now(timezone.utc)
+        end_ts = int(now.timestamp())
+        start_ts = int((now - timedelta(days=days)).timestamp())
+        payload, warnings = self._get_chart(symbol, start_ts, end_ts)
+        fetched_at = datetime.now(timezone.utc).isoformat()
+        if payload is None:
+            return FetchResult(
+                data=[],
+                provider=self.name,
+                dataset="stock_history",
+                fetched_at=fetched_at,
+                is_partial=True,
+                warnings=warnings,
+            )
+        candles: list[dict[str, Any]] = []
+        for ts, opn, high, low, close, vol in zip(
+            payload.get("t", []),
+            payload.get("o", []),
+            payload.get("h", []),
+            payload.get("l", []),
+            payload.get("c", []),
+            payload.get("v", []),
+            strict=False,
+        ):
+            candles.append(
+                {
+                    "date": datetime.fromtimestamp(int(ts), tz=timezone.utc).date().isoformat(),
+                    "open": float(opn),
+                    "high": float(high),
+                    "low": float(low),
+                    "close": float(close),
+                    "volume": float(vol),
+                }
+            )
+        return FetchResult(
+            data=candles,
+            provider=self.name,
+            dataset="stock_history",
+            fetched_at=fetched_at,
+        )
+
+    def fetch_company_profile(self, symbol: str) -> FetchResult:
+        url = f"https://merolagani.com/CompanyDetail.aspx?symbol={symbol.upper()}"
+        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+        warnings: list[str] = []
+        fundamentals: dict[str, Any] = {}
+        try:
+            _rate_limiter.wait()
+            response = requests.get(url, headers=headers, timeout=self.timeout_secs)
+            response.raise_for_status()
+            fundamentals = _parse_fundamentals(response.text)
+            if not fundamentals:
+                warnings.append("no fundamentals parsed from Merolagani company page")
+        except requests.RequestException as exc:
+            warnings.append(f"company fundamentals fetch failed ({exc})")
+
+        return FetchResult(
+            data={
+                "company_name": symbol.upper(),
+                "fundamentals": fundamentals,
+                "source_url": url,
+            },
+            provider=self.name,
+            dataset="company_profile",
+            fetched_at=datetime.now(timezone.utc).isoformat(),
+            is_partial=not fundamentals,
+            warnings=warnings,
+        )

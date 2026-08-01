@@ -1,0 +1,15 @@
+# Sample lesson: enrich prepare_eod with a breadth-thrust question without
+# changing the command syntax or touching procedural report code.
+#
+# Lessons are append-only. To retire one, add a superseding lesson rather than
+# editing history. See README "Lesson enrichment" for the full format.
+lesson_id: lesson_breadth_thrust_v1
+applies_to:
+  - prepare_eod
+adds_questions:
+  - id: breadth_thrust
+    prompt: Is a breadth thrust confirming durable follow-through?
+    evaluator: breadth_thrust
+    affects:
+      - opportunity_confidence
+      - things_to_monitor

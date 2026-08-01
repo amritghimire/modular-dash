@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE government_notices SET read_at = NOW() WHERE url = $1 AND read_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "eac44090112cb44431c13666481c2d3c469896aaf949843af8bb9c322f985da9"
+}

@@ -1,0 +1,120 @@
+# Multi-stage build for ModularDash
+FROM rustlang/rust:nightly-slim as builder
+
+# Install system dependencies
+RUN apt-get update && apt-get install -y \
+    pkg-config \
+    libssl-dev \
+    libpq-dev \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Set working directory
+WORKDIR /app
+
+# Use the committed .sqlx query cache instead of a live DB for sqlx's
+# compile-time query verification (no database is available during build).
+ENV SQLX_OFFLINE=true
+
+# Copy manifests
+COPY Cargo.toml Cargo.lock ./
+COPY modular-dash-core/Cargo.toml ./modular-dash-core/
+COPY modular-dash-plugins/Cargo.toml ./modular-dash-plugins/
+COPY plugins/gold-silver-plugin/Cargo.toml ./plugins/gold-silver-plugin/
+COPY plugins/forex-plugin/Cargo.toml ./plugins/forex-plugin/
+COPY plugins/currency-analysis-plugin/Cargo.toml ./plugins/currency-analysis-plugin/
+COPY plugins/gov-notices-plugin/Cargo.toml ./plugins/gov-notices-plugin/
+COPY plugins/news-plugin/Cargo.toml ./plugins/news-plugin/
+COPY plugins/nepse-plugin/Cargo.toml ./plugins/nepse-plugin/
+
+# Create dummy source files to cache dependencies
+RUN mkdir -p modular-dash-core/src \
+    modular-dash-plugins/src \
+    plugins/gold-silver-plugin/src \
+    plugins/forex-plugin/src \
+    plugins/currency-analysis-plugin/src \
+    plugins/gov-notices-plugin/src \
+    plugins/news-plugin/src \
+    plugins/nepse-plugin/src
+RUN echo 'fn main() {}' > modular-dash-core/src/main.rs
+RUN echo '' > modular-dash-plugins/src/lib.rs
+RUN echo '' > plugins/gold-silver-plugin/src/lib.rs
+RUN echo '' > plugins/forex-plugin/src/lib.rs
+RUN echo '' > plugins/currency-analysis-plugin/src/lib.rs
+RUN echo '' > plugins/gov-notices-plugin/src/lib.rs
+RUN echo '' > plugins/news-plugin/src/lib.rs
+RUN echo '' > plugins/nepse-plugin/src/lib.rs
+
+# Build dependencies
+RUN cargo build --release --package modular-dash-core --bin modular-dash
+
+# Copy source code
+COPY . .
+
+# Bump source mtimes so cargo rebuilds over the cached dummy-source artifacts.
+# Without this, COPY'd files can be older than the stub build's outputs and
+# cargo skips recompilation, shipping the dummy `fn main(){}` binary.
+RUN find . -path ./target -prune -o -name '*.rs' -print -exec touch {} + \
+    && cargo build --release --package modular-dash-core --bin modular-dash
+
+# MIH builder stage: compile the standalone `mih` binary from the in-repo MIH
+# source (mih/). Built on bookworm so its glibc matches the runtime image.
+FROM python:3.12-slim-bookworm as mih-builder
+RUN apt-get update && apt-get install -y --no-install-recommends git binutils \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /mih
+COPY mih/ ./
+RUN pip install --no-cache-dir -e '.[live,build]' && bash scripts/build-binary.sh
+# -> /mih/dist/mih (self-contained; no Python runtime needed)
+
+# Runtime stage
+FROM debian:bookworm-slim as runtime
+
+# Install runtime dependencies
+RUN apt-get update && apt-get install -y \
+    ca-certificates \
+    libpq5 \
+    libssl3 \
+    curl \
+    poppler-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+# nrb.org.np serves an incomplete TLS chain (leaf only, missing the
+# "GeoTrust TLS RSA CA G1" intermediate). OpenSSL can't build the chain and the
+# forex fetch fails with "unable to get local issuer certificate". Install the
+# intermediate into the trust store so the chain resolves to the DigiCert root.
+COPY docker/certs/GeoTrustTLSRSACAG1.pem /usr/local/share/ca-certificates/GeoTrustTLSRSACAG1.crt
+RUN update-ca-certificates
+
+# Create app user
+RUN useradd --create-home --shell /bin/bash app
+
+# Set working directory
+WORKDIR /app
+
+# Copy binary from builder stage
+COPY --from=builder /app/target/release/modular-dash /usr/local/bin/modular-dash
+
+# Copy the standalone MIH binary; the nepse plugin invokes it as `mih`.
+COPY --from=mih-builder /mih/dist/mih /usr/local/bin/mih
+
+# Copy static files and templates
+COPY static/ ./static/
+COPY templates/ ./templates/
+COPY migrations/ ./migrations/
+
+# Change ownership to app user
+RUN chown -R app:app /app
+
+# Switch to app user
+USER app
+
+# Expose port
+EXPOSE 8080
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+    CMD curl -f http://localhost:8080/health || exit 1
+
+# Run the application
+CMD ["modular-dash"]

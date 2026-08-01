@@ -1,0 +1,25 @@
+[package]
+name = "forex-plugin"
+version = "0.1.0"
+edition = "2021"
+description = "Nepal Rastra Bank forex rate plugin for ModularDash"
+
+[dependencies]
+# Use workspace dependencies
+modular-dash-plugins = { path = "../../modular-dash-plugins" }
+
+# Core dependencies
+anyhow.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+reqwest.workspace = true
+rust_decimal.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+# Forex-specific dependencies
+regex.workspace = true
+sqlx = { workspace = true }
+chrono-tz = "0.8"

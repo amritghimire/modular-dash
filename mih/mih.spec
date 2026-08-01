@@ -1,0 +1,57 @@
+# PyInstaller spec for the standalone `mih` binary.
+#
+# Bundles the packaged runtime data (harnesses/lessons/scoring YAML + the agent
+# SKILL.md) at the SAME relative layout the source tree uses, so config._project_root()
+# resolves `project_root / "src/mih/data"` and `project_root / "skills/mih/SKILL.md"`
+# unchanged inside a frozen build. Also pulls in the lazily-imported live `nepse`
+# provider (submodules + its package data) via collect_all.
+#
+# Build: pyinstaller mih.spec   ->   dist/mih
+from PyInstaller.utils.hooks import collect_all
+
+datas = [
+    ("src/mih/data", "src/mih/data"),
+    ("skills/mih/SKILL.md", "skills/mih"),
+]
+binaries = []
+hiddenimports = ["nepse"]
+
+# nepse is imported lazily inside NepalstockProvider and ships package data used
+# for request signing; collect_all grabs its modules, data, and dynamic libs.
+try:
+    nepse_datas, nepse_binaries, nepse_hidden = collect_all("nepse")
+    datas += nepse_datas
+    binaries += nepse_binaries
+    hiddenimports += nepse_hidden
+except Exception as exc:  # nepse not installed -> core-only binary, live degrades gracefully
+    print(f"[mih.spec] nepse not bundled ({exc}); live market breadth will degrade at runtime")
+
+a = Analysis(
+    ["src/mih/cli.py"],
+    pathex=["src"],
+    binaries=binaries,
+    datas=datas,
+    hiddenimports=hiddenimports,
+    hookspath=[],
+    runtime_hooks=[],
+    excludes=[],
+    noarchive=False,
+)
+
+pyz = PYZ(a.pure)
+
+# onefile: a.binaries + a.datas live inside EXE and there is no COLLECT step.
+exe = EXE(
+    pyz,
+    a.scripts,
+    a.binaries,
+    a.datas,
+    [],
+    name="mih",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    runtime_tmpdir=None,
+    console=True,
+)

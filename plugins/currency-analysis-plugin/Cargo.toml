@@ -1,0 +1,24 @@
+[package]
+name = "currency-analysis-plugin"
+version = "0.1.0"
+edition = "2021"
+description = "USD Income tracking and NPR conversion analysis for ModularDash"
+
+[dependencies]
+# Use workspace dependencies
+modular-dash-plugins = { path = "../../modular-dash-plugins" }
+
+# Core dependencies
+anyhow.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+reqwest.workspace = true
+rust_decimal.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+# Currency analysis specific dependencies
+sqlx = { workspace = true }
+chrono-tz = "0.8"

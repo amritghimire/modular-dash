@@ -1,0 +1,30 @@
+command: prepare_portfolio
+required_inputs:
+  - portfolio_snapshot
+questions:
+  - id: portfolio_concentration
+    prompt: Am I overexposed to any sector?
+    evaluator: portfolio_concentration
+    affects:
+      - risk_level
+      - capital_deployment
+  - id: portfolio_drawdown
+    prompt: How is the book positioned on unrealized P/L?
+    evaluator: portfolio_drawdown
+    affects:
+      - risk_level
+  - id: portfolio_breadth
+    prompt: Are my holdings mostly green today?
+    evaluator: portfolio_breadth
+    affects:
+      - market_confidence
+  - id: portfolio_position_size
+    prompt: Is any single holding an oversized position?
+    evaluator: portfolio_position_size
+    affects:
+      - risk_level
+  - id: portfolio_diversification
+    prompt: How diversified is the book across names and sectors?
+    evaluator: portfolio_diversification
+    affects:
+      - opportunity_confidence

@@ -1,0 +1,90 @@
+# Docker Compose for ModularDash Development
+
+# Development environment with hot reloading and debug features
+services:
+  # PostgreSQL Database (same as production)
+  postgres:
+    image: postgres:15-alpine
+    container_name: modular-dash-db-dev
+    environment:
+      POSTGRES_DB: modular_dash_dev
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: dev_password
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - postgres_dev_data:/var/lib/postgresql/data/pgdata
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    ports:
+      - "5433:5432"  # Different port to avoid conflicts
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d modular_dash_dev"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - modular-dash-dev-network
+
+  # Redis for Caching
+  redis:
+    image: redis:7-alpine
+    container_name: modular-dash-cache-dev
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_dev_data:/data
+    ports:
+      - "6380:6379"  # Different port to avoid conflicts
+    networks:
+      - modular-dash-dev-network
+
+  # Development Application (for local development)
+  # Note: Run the app locally with: cargo run --package modular-dash-core --bin modular-dash
+  # This service is just for reference
+  app-dev:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    container_name: modular-dash-app-dev
+    environment:
+      DATABASE_URL: postgresql://postgres:dev_password@postgres:5432/modular_dash_dev
+      HOST: 0.0.0.0
+      PORT: 8080
+      LOG_LEVEL: debug
+      RUST_LOG: debug
+      GOLD_SILVER_ENABLED: "true"
+      FOREX_ENABLED: "true"
+      GOLD_SILVER_UPDATE_INTERVAL: "60"   # 1 minute for development
+      FOREX_UPDATE_INTERVAL: "120"        # 2 minutes for development
+      # NEPSE plugin (mih binary is baked into the dev image)
+      NEPSE_ENABLED: "true"
+      NEPSE_UPDATE_INTERVAL: "600"        # 10 minutes for development
+      MIH_PROVIDER_MODE: "live"           # real NEPSE data (needed for real portfolios); use "demo" for offline
+      # Local Ollama on the host, used for news dedup embeddings.
+      OLLAMA_URL: "http://host.docker.internal:11434"
+      OLLAMA_EMBED_MODEL: "bge-m3"   # multilingual, merges cross-language dupes
+      OLLAMA_SUMMARY_MODEL: "minimax-m3:cloud"   # fast Ollama Cloud model for summaries/brief/ask
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "8087:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - .:/app
+      - cargo_cache:/usr/local/cargo/registry
+    networks:
+      - modular-dash-dev-network
+    profiles:
+      - dev-app  # Only start with --profile dev-app
+
+volumes:
+  postgres_dev_data:
+    driver: local
+  redis_dev_data:
+    driver: local
+  cargo_cache:
+    driver: local
+
+networks:
+  modular-dash-dev-network:
+    driver: bridge

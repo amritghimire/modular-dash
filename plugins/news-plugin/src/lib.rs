@@ -1,0 +1,678 @@
+//! News plugin for ModularDash.
+//!
+//! Aggregates a set of RSS/Atom feeds into a "day at a glance" news view.
+//! Duplicate stories reported by multiple outlets are merged using
+//! `nomic-embed-text` embeddings from a local Ollama server (best-effort — if
+//! Ollama is unreachable, items simply aren't merged). Read/NEW state mirrors
+//! the government-notices module.
+
+use std::time::Duration;
+
+use anyhow::Result;
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use feed_rs::parser;
+use futures::future::join_all;
+use sqlx::PgPool;
+use tracing::{debug, info, warn};
+
+use modular_dash_plugins::*;
+
+mod ollama;
+mod sources;
+
+pub use sources::{feed_by_key, Feed, FEEDS};
+
+const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
+    AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
+const SCRAPE_INTERVAL: Duration = Duration::from_secs(20 * 60);
+/// Window (in days) we keep embedding + clustering fresh over.
+const WINDOW: &str = "3 days";
+/// Cap on embedding calls per scrape so a first run can't hammer Ollama forever.
+const EMBED_CAP: i64 = 500;
+
+struct Item {
+    source_key: &'static str,
+    source_name: &'static str,
+    title: String,
+    url: String,
+    excerpt: Option<String>,
+    published_at: Option<DateTime<Utc>>,
+    /// Discussion/comments link separate from the article (Hacker News puts this
+    /// in <comments>; other feeds usually have none).
+    comments_url: Option<String>,
+}
+
+/// Pull a Hacker News discussion URL out of a chunk of HTML/text — HN carries it
+/// in the RSS `<comments>` element and inside the description CDATA. Returns the
+/// canonical `https://news.ycombinator.com/item?id=<id>` form.
+fn hn_comments_url(s: &str) -> Option<String> {
+    const KEY: &str = "news.ycombinator.com/item?id=";
+    let i = s.find(KEY)?;
+    let id: String = s[i + KEY.len()..].chars().take_while(|c| c.is_ascii_digit()).collect();
+    if id.is_empty() {
+        return None;
+    }
+    Some(format!("https://news.ycombinator.com/item?id={id}"))
+}
+
+pub struct NewsPlugin {
+    client: reqwest::Client,
+    ollama: ollama::Ollama,
+    sim_threshold: f32,
+    context: Option<PluginContext>,
+}
+
+fn ollama_base() -> String {
+    std::env::var("OLLAMA_URL").unwrap_or_else(|_| "http://host.docker.internal:11434".to_string())
+}
+
+/// Embedding model used for dedup. bge-m3 is multilingual, so the same story in
+/// Nepali and English merges; override with OLLAMA_EMBED_MODEL.
+fn embed_model() -> String {
+    std::env::var("OLLAMA_EMBED_MODEL").unwrap_or_else(|_| "bge-m3".to_string())
+}
+
+fn sim_threshold() -> f32 {
+    std::env::var("OLLAMA_SIM_THRESHOLD")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(ollama::DEFAULT_SIM_THRESHOLD)
+}
+
+impl NewsPlugin {
+    pub fn new() -> Self {
+        // Some Nepali news sites have flaky TLS chains; accept invalid certs
+        // as we only read public content.
+        let client = reqwest::ClientBuilder::new()
+            .danger_accept_invalid_certs(true)
+            .user_agent(BROWSER_UA)
+            .timeout(Duration::from_secs(20))
+            .build()
+            .expect("failed to build news HTTP client");
+        Self {
+            client,
+            ollama: ollama::Ollama::new(ollama_base(), embed_model()),
+            sim_threshold: sim_threshold(),
+            context: None,
+        }
+    }
+
+    async fn fetch_feed(client: &reqwest::Client, feed: &'static Feed) -> Result<Vec<Item>> {
+        // The parliament bills page is HTML, not a feed — scrape it directly.
+        if feed.key == "bills" {
+            return Self::fetch_bills(client, feed).await;
+        }
+        let bytes = client.get(feed.url).send().await?.bytes().await?;
+        // parse builds and drops the (non-Send) feed model within this sync
+        // block, returning owned Items — safe across later awaits.
+        let parsed = parser::parse(&bytes[..])?;
+        let mut items = Vec::new();
+        for e in parsed.entries {
+            let title = e.title.map(|t| clean(&t.content)).unwrap_or_default();
+            let links: Vec<String> =
+                e.links.into_iter().map(|l| l.href).filter(|h| !h.is_empty()).collect();
+            let summary_raw = e.summary.as_ref().map(|s| s.content.clone()).unwrap_or_default();
+            // Comments/discussion link: HN exposes it via <comments> (surfaced as a
+            // link) or inside the description CDATA. Only HN produces these.
+            let comments_url = links
+                .iter()
+                .find(|h| h.contains("news.ycombinator.com/item"))
+                .cloned()
+                .or_else(|| hn_comments_url(&summary_raw));
+            // Article link: the first link that isn't the comments link. For HN
+            // self-posts (Ask/Show HN) the only link *is* the discussion.
+            let url = links
+                .iter()
+                .find(|h| Some(*h) != comments_url.as_ref())
+                .cloned()
+                .or_else(|| comments_url.clone());
+            let (Some(url), false) = (url, title.is_empty()) else { continue };
+            let excerpt = e.summary.map(|s| {
+                let t = strip_html(&s.content);
+                if t.chars().count() > 300 { t.chars().take(300).collect::<String>() + "…" } else { t }
+            }).filter(|s| !s.is_empty() && s != "Comments"); // HN description is just a "Comments" link
+            items.push(Item {
+                source_key: feed.key,
+                source_name: feed.name,
+                title,
+                url,
+                excerpt,
+                published_at: e.published.or(e.updated),
+                comments_url,
+            });
+        }
+        Ok(items)
+    }
+
+    /// Scrape the HR-parliament bills page (an HTML table, not a feed). Each row with a
+    /// `billfeedback/` link is a registered bill; we pull its title (cell containing
+    /// "विधेयक"), ministry ("मन्त्रालय"), and registration date (BS `YYYY-MM-DD`).
+    async fn fetch_bills(client: &reqwest::Client, feed: &'static Feed) -> Result<Vec<Item>> {
+        let html = client.get(feed.url).send().await?.text().await?;
+        let mut items = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for row in html.split("<tr").skip(1) {
+            let row = row.split("</tr>").next().unwrap_or(row);
+            let Some(fb_link) = extract_href(row, "billfeedback/") else { continue };
+            // The bill's own page uses the same code under /np/bills/<code>.
+            let link = fb_link.replace("/billfeedback/", "/bills/");
+            if !seen.insert(link.clone()) {
+                continue;
+            }
+            let cells: Vec<String> = row
+                .split("<td")
+                .skip(1)
+                .map(|seg| {
+                    let inner = seg.split("</td>").next().unwrap_or(seg);
+                    // Drop the rest of the opening `<td …>` tag (we already ate the `<td`),
+                    // otherwise its attributes leak into the text via strip_html.
+                    let inner = inner.splitn(2, '>').nth(1).unwrap_or(inner);
+                    strip_html(inner)
+                })
+                .filter(|s| !s.is_empty())
+                .collect();
+            let Some(title) = cells.iter().find(|c| c.contains("विधेयक")).cloned() else { continue };
+            let ministry = cells.iter().find(|c| c.contains("मन्त्रालय")).cloned().unwrap_or_default();
+            let date = cells.iter().find(|c| is_bs_date(c)).cloned().unwrap_or_default();
+            let full_title = if ministry.is_empty() { title } else { format!("{title} — {ministry}") };
+            // Show the Bikram-Sambat registration date; skip the transient "X दिन बाँकी" countdown.
+            let excerpt = if date.is_empty() { None } else { Some(format!("दर्ता मिति: {date} (BS)")) };
+            // Convert the BS registration date to AD so the item sorts/groups by its
+            // real date instead of scrape time.
+            let published_at = parse_bs_date(&date)
+                .and_then(|(y, m, d)| bs_to_ad(y, m, d))
+                .and_then(|nd| nd.and_hms_opt(0, 0, 0))
+                .map(|ndt| chrono::DateTime::<Utc>::from_naive_utc_and_offset(ndt, Utc));
+            items.push(Item {
+                source_key: feed.key,
+                source_name: feed.name,
+                title: full_title,
+                url: link,
+                excerpt,
+                published_at,
+                comments_url: None,
+            });
+        }
+        Ok(items)
+    }
+
+    async fn scrape_all(&self, pool: &PgPool) {
+        info!("news: fetching {} feeds", FEEDS.len());
+        let results = join_all(FEEDS.iter().map(|f| Self::fetch_feed(&self.client, f))).await;
+
+        let mut total = 0;
+        for (feed, res) in FEEDS.iter().zip(results) {
+            match res {
+                Ok(items) => {
+                    let n = items.len();
+                    total += n;
+                    for it in items {
+                        if let Err(e) = Self::upsert(pool, &it).await {
+                            warn!("news: upsert failed for {}: {}", it.url, e);
+                        }
+                    }
+                    debug!("news: {} -> {} items", feed.key, n);
+                }
+                Err(e) => warn!("news: feed '{}' failed: {}", feed.key, e),
+            }
+        }
+        info!("news: fetched {} items; embedding + clustering", total);
+        self.embed_missing(pool).await;
+        if let Err(e) = self.recluster(pool).await {
+            warn!("news: reclustering failed: {}", e);
+        }
+    }
+
+    async fn upsert(pool: &PgPool, it: &Item) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO news_items (source_key, source_name, title, url, excerpt, published_at, comments_url)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)
+             ON CONFLICT (url) DO UPDATE SET scraped_at = NOW(),
+                 comments_url = COALESCE(EXCLUDED.comments_url, news_items.comments_url)",
+        )
+        .bind(it.source_key)
+        .bind(it.source_name)
+        .bind(&it.title)
+        .bind(&it.url)
+        .bind(&it.excerpt)
+        .bind(it.published_at)
+        .bind(&it.comments_url)
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Embed titles of recent items that don't yet have an embedding. Video feeds like
+    /// `parliament` are skipped: each session is a distinct event whose near-identical
+    /// title would otherwise collapse them all into one "duplicate" cluster.
+    async fn embed_missing(&self, pool: &PgPool) {
+        let rows = sqlx::query(&format!(
+            "SELECT id, title FROM news_items
+             WHERE embedding IS NULL AND source_key NOT IN ('parliament', 'bills')
+               AND first_seen_at > NOW() - INTERVAL '{WINDOW}'
+             ORDER BY id DESC LIMIT {EMBED_CAP}"
+        ))
+        .fetch_all(pool)
+        .await;
+        let rows = match rows {
+            Ok(r) => r,
+            Err(e) => { warn!("news: embed query failed: {}", e); return; }
+        };
+        use sqlx::Row;
+        let mut done = 0;
+        for row in rows {
+            let id: i32 = row.get("id");
+            let title: String = row.get("title");
+            if let Some(emb) = self.ollama.embed(&title).await {
+                let _ = sqlx::query("UPDATE news_items SET embedding = $2 WHERE id = $1")
+                    .bind(id)
+                    .bind(serde_json::json!(emb))
+                    .execute(pool)
+                    .await;
+                done += 1;
+            } else {
+                // Ollama unreachable — stop trying this run.
+                break;
+            }
+        }
+        if done > 0 {
+            info!("news: embedded {} new titles", done);
+        }
+    }
+
+    /// Recompute clusters over the recent window and store, on each primary, the
+    /// list of other outlets that carried the same story.
+    async fn recluster(&self, pool: &PgPool) -> Result<()> {
+        use sqlx::Row;
+        let rows = sqlx::query(&format!(
+            "SELECT id, source_name, url, embedding FROM news_items
+             WHERE first_seen_at > NOW() - INTERVAL '{WINDOW}'
+             ORDER BY COALESCE(published_at, first_seen_at) ASC, id ASC"
+        ))
+        .fetch_all(pool)
+        .await?;
+
+        // id -> (source name, article url), used to build the "also on" links.
+        let mut info: std::collections::HashMap<i32, (String, String)> = std::collections::HashMap::new();
+        let mut parsed: Vec<(i32, Option<Vec<f32>>)> = Vec::new();
+        for row in &rows {
+            let id: i32 = row.get("id");
+            let name: String = row.get("source_name");
+            let url: String = row.get("url");
+            let emb: Option<serde_json::Value> = row.get("embedding");
+            info.insert(id, (name, url));
+            parsed.push((id, emb.and_then(parse_embedding)));
+        }
+
+        let assignments = ollama::cluster(&parsed, self.sim_threshold);
+
+        // cluster_id -> member ids
+        let mut members: std::collections::HashMap<i32, Vec<i32>> = std::collections::HashMap::new();
+        for (id, cid, _) in &assignments {
+            members.entry(*cid).or_default().push(*id);
+        }
+
+        for (id, cid, is_primary) in &assignments {
+            let also: Option<serde_json::Value> = if *is_primary {
+                // Other outlets carrying the same story, as {name, url} so each
+                // is individually clickable. Deduped by outlet name.
+                let self_name = info.get(id).map(|(n, _)| n.clone()).unwrap_or_default();
+                let mut seen = std::collections::BTreeSet::new();
+                let mut list: Vec<serde_json::Value> = Vec::new();
+                for m in members.get(cid).into_iter().flatten() {
+                    if m == id { continue; }
+                    if let Some((n, u)) = info.get(m) {
+                        if *n != self_name && seen.insert(n.clone()) {
+                            list.push(serde_json::json!({ "name": n, "url": u }));
+                        }
+                    }
+                }
+                list.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+                Some(serde_json::json!(list))
+            } else {
+                None
+            };
+            sqlx::query(
+                "UPDATE news_items SET cluster_id = $2, is_primary = $3, also_sources = $4 WHERE id = $1",
+            )
+            .bind(id)
+            .bind(cid)
+            .bind(is_primary)
+            .bind(also)
+            .execute(pool)
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn last_seen(pool: &PgPool) -> DateTime<Utc> {
+        let row = sqlx::query!(
+            "SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2",
+            1i32,
+            "news_last_seen"
+        )
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten();
+        row.and_then(|r| r.value)
+            .and_then(|v| v.as_str().map(str::to_string))
+            .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
+            .map(|d| d.with_timezone(&Utc))
+            .unwrap_or_else(|| DateTime::from_timestamp(0, 0).unwrap())
+    }
+
+    async fn render_news_widget(&self, pool: &PgPool) -> Result<String> {
+        use sqlx::Row;
+        let since = Self::last_seen(pool).await;
+        let rows = sqlx::query(
+            "SELECT source_name, title, url, published_at, also_sources, comments_url,
+                    (first_seen_at > $1) AS is_new, (read_at IS NOT NULL) AS is_read
+             FROM news_items
+             WHERE is_primary = TRUE
+             ORDER BY COALESCE(published_at, first_seen_at) DESC
+             LIMIT 12",
+        )
+        .bind(since)
+        .fetch_all(pool)
+        .await?;
+
+        if rows.is_empty() {
+            return Ok(r#"<div class="loading">No news yet — fetching feeds…</div>"#.to_string());
+        }
+
+        let mut items = String::new();
+        for r in &rows {
+            let title: String = r.get("title");
+            let url: String = r.get("url");
+            let source: String = r.get("source_name");
+            let published: Option<DateTime<Utc>> = r.get("published_at");
+            let is_new: bool = r.get("is_new");
+            let is_read: bool = r.get("is_read");
+            let also: Option<serde_json::Value> = r.get("also_sources");
+            let comments_url: Option<String> = r.get("comments_url");
+
+            let comments = comments_url
+                .filter(|c| *c != url)
+                .map(|c| format!(
+                    r#"<a class="nw-comments" href="{}" target="_blank" rel="noopener">💬 comments</a>"#,
+                    html_escape(&c)
+                ))
+                .unwrap_or_default();
+            let date = published.map(|d| d.format("%b %d, %H:%M").to_string()).unwrap_or_default();
+            let badge = if is_new { r#"<span class="nw-new">NEW</span>"# } else { "" };
+            let read_class = if is_read { " nw-read" } else { "" };
+            let also_txt = also
+                .as_ref()
+                .and_then(|v| v.as_array())
+                .filter(|a| !a.is_empty())
+                .map(|a| {
+                    let links: Vec<String> = a
+                        .iter()
+                        .filter_map(|x| {
+                            let n = x.get("name")?.as_str()?;
+                            let u = x.get("url")?.as_str()?;
+                            Some(format!(
+                                r#"<a class="nw-alsolink" href="{}" target="_blank" rel="noopener">{}</a>"#,
+                                html_escape(u), html_escape(n)
+                            ))
+                        })
+                        .collect();
+                    format!(r#"<span class="nw-also">also on {}</span>"#, links.join(", "))
+                })
+                .unwrap_or_default();
+
+            items.push_str(&format!(
+                r#"<div class="nw-item{read_class}" data-url="{url}">
+                    <div class="nw-title"><a href="{url}" target="_blank" rel="noopener">{badge}{title}</a></div>
+                    <div class="nw-meta"><span class="nw-source">{source}</span>{comments}{also}<span class="nw-date">{date}</span></div>
+                </div>"#,
+                read_class = read_class,
+                url = html_escape(&url),
+                title = html_escape(&title),
+                source = html_escape(&source),
+                comments = comments,
+                also = also_txt,
+                date = html_escape(&date),
+                badge = badge,
+            ));
+        }
+
+        Ok(format!(
+            r#"<div class="nw-ai-bar">
+                <button type="button" class="nw-aibtn" onclick="nepseNewsSummary(false)">✨ AI summary &amp; sentiment</button>
+                <button type="button" class="nw-aibtn nw-ghost" onclick="nepseNewsSummary(true)" title="Regenerate">↻</button>
+            </div>
+            <div id="nw-ai" class="nw-ai"></div>
+            <div class="nw-list">{items}</div>
+            <a class="nw-viewall" href="/news">View all news →</a>
+            <style>
+            .news-widget .nw-list {{ display:flex; flex-direction:column; }}
+            .nw-ai-bar {{ display:flex; gap:8px; margin-bottom:8px; }}
+            .nw-aibtn {{ background:#7c3aed; color:#fff; border:none; border-radius:6px; padding:6px 11px; cursor:pointer; font-weight:600; font-size:12px; }}
+            .nw-ghost {{ background:#ede9fe; color:#6d28d9; }}
+            .nw-ai {{ display:none; white-space:pre-wrap; background:#faf5ff; border:1px solid #e9d5ff; border-radius:8px; padding:10px 12px; margin-bottom:10px; font-size:13px; line-height:1.5; max-height:280px; overflow-y:auto; }}
+            .nw-item {{ display:block; padding:10px 4px; border-bottom:1px solid #f0f0f0; color:#1f2937; }}
+            .nw-item:hover {{ background:#f9fafb; }}
+            .nw-item.nw-read {{ background:#eceff3; }}
+            .nw-item.nw-read .nw-title a {{ color:#8a94a6; }}
+            .nw-title {{ font-size:14px; line-height:1.35; margin-bottom:4px; }}
+            .nw-title a {{ color:#1f2937; text-decoration:none; }}
+            .nw-title a:hover {{ text-decoration:underline; }}
+            .nw-meta {{ display:flex; gap:8px; font-size:11px; color:#6b7280; flex-wrap:wrap; align-items:center; }}
+            .nw-source {{ font-weight:600; color:#7c3aed; }}
+            .nw-also {{ font-style:italic; }}
+            .nw-alsolink {{ color:#7c3aed; text-decoration:none; font-style:normal; font-weight:500; }}
+            .nw-alsolink:hover {{ text-decoration:underline; }}
+            .nw-comments {{ color:#ea580c; text-decoration:none; font-weight:600; }}
+            .nw-comments:hover {{ text-decoration:underline; }}
+            .nw-date {{ margin-left:auto; }}
+            .nw-new {{ background:#dc2626; color:#fff; font-size:10px; font-weight:700; padding:1px 6px; border-radius:4px; margin-right:6px; vertical-align:middle; }}
+            .nw-viewall {{ display:inline-block; margin-top:10px; font-size:13px; font-weight:600; color:#7c3aed; text-decoration:none; }}
+            </style>"#,
+            items = items,
+        ))
+    }
+}
+
+#[async_trait]
+impl DashboardPlugin for NewsPlugin {
+    fn name(&self) -> &'static str {
+        "news"
+    }
+
+    fn version(&self) -> &'static str {
+        "0.1.0"
+    }
+
+    async fn initialize(&mut self, context: PluginContext) -> Result<(), PluginError> {
+        info!("Initializing News Plugin ({} feeds)", FEEDS.len());
+        self.context = Some(context.clone());
+
+        let client = self.client.clone();
+        let threshold = self.sim_threshold;
+        let pool = context.database_pool.clone();
+        tokio::spawn(async move {
+            let plugin = NewsPlugin {
+                client,
+                ollama: ollama::Ollama::new(ollama_base(), embed_model()),
+                sim_threshold: threshold,
+                context: None,
+            };
+            plugin.scrape_all(&pool).await;
+            let mut ticker = tokio::time::interval(SCRAPE_INTERVAL);
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                plugin.scrape_all(&pool).await;
+            }
+        });
+
+        Ok(())
+    }
+
+    async fn handle_event(&mut self, _event: DashboardEvent) -> Result<Vec<DashboardEvent>, PluginError> {
+        Ok(Vec::new())
+    }
+
+    async fn render_widget(&self, _user_id: u32) -> Result<WidgetHtml, PluginError> {
+        let content = match &self.context {
+            Some(ctx) => self
+                .render_news_widget(&ctx.database_pool)
+                .await
+                .unwrap_or_else(|e| {
+                    warn!("news: widget render failed: {}", e);
+                    r#"<div class="loading">News temporarily unavailable.</div>"#.to_string()
+                }),
+            None => r#"<div class="loading">Loading news…</div>"#.to_string(),
+        };
+        Ok(WidgetHtml {
+            content,
+            css_classes: vec!["news-widget".to_string()],
+            refresh_interval: Some(1800),
+        })
+    }
+
+    async fn refresh(&mut self) -> Result<(), PluginError> {
+        info!("news: manual refresh requested");
+        if let Some(ctx) = &self.context {
+            self.scrape_all(&ctx.database_pool).await;
+        }
+        Ok(())
+    }
+
+    fn get_routes(&self) -> Vec<PluginRoute> {
+        Vec::new()
+    }
+
+    async fn shutdown(&mut self) -> Result<(), PluginError> {
+        info!("Shutting down News Plugin");
+        Ok(())
+    }
+}
+
+impl Default for NewsPlugin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Parse a JSONB embedding array back into a float vector.
+fn parse_embedding(v: serde_json::Value) -> Option<Vec<f32>> {
+    let arr = v.as_array()?;
+    let out: Vec<f32> = arr.iter().filter_map(|x| x.as_f64().map(|f| f as f32)).collect();
+    if out.is_empty() { None } else { Some(out) }
+}
+
+/// Collapse whitespace.
+fn clean(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Very small HTML-to-text: drop tags, decode a few entities, collapse space.
+fn strip_html(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_tag = false;
+    for c in s.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    let out = out
+        .replace("&nbsp;", " ")
+        .replace("&#39;", "'")
+        .replace("&quot;", "\"")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&");
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// Extract the `href="…"` URL that contains `needle` (used to pull a bill's link).
+fn extract_href(row: &str, needle: &str) -> Option<String> {
+    let pos = row.find(needle)?;
+    let hstart = row[..pos].rfind("href=\"")? + 6;
+    let rest = &row[hstart..];
+    let end = rest.find('"')?;
+    let url = rest[..end].trim().to_string();
+    if url.is_empty() { None } else { Some(url) }
+}
+
+fn parse_bs_date(s: &str) -> Option<(i32, u32, u32)> {
+    let p: Vec<&str> = s.trim().split('-').collect();
+    if p.len() != 3 {
+        return None;
+    }
+    Some((p[0].parse().ok()?, p[1].parse().ok()?, p[2].parse().ok()?))
+}
+
+/// Bikram-Sambat month lengths (Baisakh..Chaitra) for the years current bills span.
+fn bs_month_lengths(year: i32) -> Option<[u32; 12]> {
+    Some(match year {
+        2080 => [31, 31, 31, 32, 31, 30, 30, 30, 29, 30, 29, 31],
+        2081 => [31, 31, 32, 32, 31, 30, 30, 29, 30, 29, 30, 30],
+        2082 => [30, 32, 31, 32, 31, 30, 30, 30, 29, 30, 29, 31],
+        2083 => [31, 31, 32, 31, 31, 31, 30, 29, 30, 29, 30, 30],
+        2084 => [31, 31, 32, 31, 31, 30, 30, 30, 29, 30, 30, 30],
+        2085 => [31, 32, 31, 32, 30, 31, 30, 30, 29, 30, 30, 30],
+        _ => return None,
+    })
+}
+
+/// AD date of Baisakh 1 (Nepali New Year) for each supported BS year.
+fn bs_new_year_ad(year: i32) -> Option<chrono::NaiveDate> {
+    let (y, m, d) = match year {
+        2080 => (2023, 4, 14),
+        2081 => (2024, 4, 13),
+        2082 => (2025, 4, 14),
+        2083 => (2026, 4, 14),
+        2084 => (2027, 4, 14),
+        2085 => (2028, 4, 13),
+        _ => return None,
+    };
+    chrono::NaiveDate::from_ymd_opt(y, m, d)
+}
+
+/// Convert a Bikram-Sambat date to the Gregorian (AD) date using per-year New-Year
+/// anchors + month-length tables (accurate for the years bills currently cover).
+fn bs_to_ad(year: i32, month: u32, day: u32) -> Option<chrono::NaiveDate> {
+    if !(1..=12).contains(&month) || day < 1 {
+        return None;
+    }
+    let anchor = bs_new_year_ad(year)?;
+    let lens = bs_month_lengths(year)?;
+    let mut offset: i64 = day as i64 - 1;
+    for mo in 0..(month as usize - 1) {
+        offset += lens[mo] as i64;
+    }
+    Some(anchor + chrono::Duration::days(offset))
+}
+
+/// Loose match for a Bikram-Sambat date cell like `2083-04-14`.
+fn is_bs_date(s: &str) -> bool {
+    let s = s.trim();
+    s.len() == 10
+        && s.as_bytes()[4] == b'-'
+        && s.as_bytes()[7] == b'-'
+        && s.char_indices().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+}
+
+#[cfg(test)]
+mod bs_tests {
+    use super::*;
+    #[test]
+    fn bs_to_ad_anchors() {
+        let d = |y, m, dd| chrono::NaiveDate::from_ymd_opt(y, m, dd).unwrap();
+        assert_eq!(bs_to_ad(2083, 1, 1), Some(d(2026, 4, 14)));
+        assert_eq!(bs_to_ad(2083, 4, 14), Some(d(2026, 7, 30))); // Shrawan 14 → Jul 30
+        assert_eq!(bs_to_ad(2082, 1, 1), Some(d(2025, 4, 14)));
+    }
+}

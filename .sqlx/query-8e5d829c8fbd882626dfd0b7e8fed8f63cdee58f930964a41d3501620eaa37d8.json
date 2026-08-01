@@ -1,0 +1,85 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT source_key, source_name, title, url, published_at, first_seen_at, excerpt, also_sources, comments_url,\n                      (first_seen_at > $1) AS \"is_new!\", (read_at IS NOT NULL) AS \"is_read!\"\n               FROM news_items WHERE is_primary = TRUE AND source_key = $2\n               ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT $3 OFFSET $4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "source_key",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 1,
+        "name": "source_name",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 2,
+        "name": "title",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "url",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "published_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 5,
+        "name": "first_seen_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 6,
+        "name": "excerpt",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "also_sources",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 8,
+        "name": "comments_url",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "is_new!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 10,
+        "name": "is_read!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Text",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      true,
+      true,
+      null,
+      null
+    ]
+  },
+  "hash": "8e5d829c8fbd882626dfd0b7e8fed8f63cdee58f930964a41d3501620eaa37d8"
+}
