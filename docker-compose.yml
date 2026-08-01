@@ -84,9 +84,12 @@ services:
       # Database Pool Configuration
       DATABASE_POOL_SIZE: "10"
 
-      # Local Ollama on the host, used for news dedup embeddings.
+      # Local Ollama on the host (optional — AI features degrade gracefully if absent).
       OLLAMA_URL: "http://host.docker.internal:11434"
-      OLLAMA_EMBED_MODEL: "bge-m3"   # multilingual, merges cross-language dupes
+      OLLAMA_EMBED_MODEL: "bge-m3"           # multilingual embeddings for news dedup
+      # LLM for the daily brief / Ask / summaries. Set to a model YOUR Ollama has
+      # (e.g. qwen3.6:27b-mlx for local); *:cloud models are fast if cloud-enabled.
+      OLLAMA_SUMMARY_MODEL: "minimax-m3:cloud"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
