@@ -1,196 +1,146 @@
-# 🦀 ModularDash - Personal Financial Dashboard
+# 🦀 ModularDash — Nepal Financial & NEPSE Intelligence Dashboard
 
-A Rust-based personal financial dashboard for Nepal with plugin architecture, featuring real-time gold/silver prices from FENEGOSIDA and forex rates from Nepal Rastra Bank.
+A Rust plugin-based dashboard for Nepal that pulls together **the NEPSE stock market, your portfolio, news, government notices, parliament bills, forex and gold** — and layers an LLM on top to synthesize it into a personalized daily brief and answer questions.
+
+Market intelligence is powered by **MIH** (a Python NEPSE analysis engine, compiled to a standalone binary and embedded in the image — see `mih/`).
 
 ## 🚀 Quick Start
 
-### Option 1: Docker Compose (Recommended)
+### Docker Compose (recommended)
 ```bash
-# Clone and enter directory
-cd modular-dash
-
-# Start the full application
-make run
-
-# Or manually:
-docker-compose up -d
+git clone <this-repo> && cd modular-dash
+cp .env.example .env          # dev defaults already work
+docker compose up -d --build  # builds the app + the embedded `mih` binary, starts postgres + redis
 ```
+**Dashboard:** http://localhost:8087
 
-**Access the dashboard at:** http://localhost:8087
+Out of the box you get NEPSE market data, gold/silver, forex, news, and notices with no API keys.
+The **AI features** (Daily Brief, Ask MIH, news summaries, bill analysis) additionally need
+**[Ollama](https://ollama.com)** running on the host — see [AI / LLM setup](#-ai--llm-setup). They
+degrade gracefully if Ollama is absent.
 
-### Option 2: Development Mode
+### Development mode
 ```bash
-# Start database services only
-make dev-local
-
-# Run application locally
+make dev-local        # start postgres/redis only
 cargo run --package modular-dash-core --bin modular-dash
 ```
 
 ## 📊 Features
 
-### ✅ **Implemented:**
-- **🏛️ Nepal Rastra Bank Forex Rates**: Real-time USD, EUR, GBP to NPR conversion
-- **🥇 FENEGOSIDA Gold & Silver Prices**: Live precious metal prices from official source
-- **🎯 Price Target Alerts**: Set alerts for gold, silver, and forex rate thresholds
-- **🔄 Real-time Updates**: WebSocket-powered live data updates
-- **🐳 Docker Ready**: One-command deployment with Docker Compose
-- **📱 Responsive Dashboard**: Clean, mobile-friendly interface
+### 📈 NEPSE market & portfolio
+- **Market Pulse (MIH)** — EOD/EOW reports: index, breadth, sector reads, 9 disciplined "core questions", and a market-evidence / stance / opportunity read, with a data-quality/confidence signal.
+- **Portfolio tracking** — a full **buy/sell/bonus/right transaction ledger** (CSV import or manual), from which holdings + weighted-average cost are derived. Live P/L, **daily gain, realized P/L, and XIRR**, per-holding signals, and an investable-**cash** balance that sells top up automatically.
+- **Trim / Rebalance / Thesis** — on-demand MIH analysis with a **"no loss-taking"** mode (hold underwater names for a breakeven exit instead of cutting).
+- **Price alerts** — thresholds per ticker with live WebSocket toasts.
+- **NEPSE index history chart** — an inline chart built from stored daily snapshots.
 
-### 🚧 **Coming Soon:**
-- **📊 Financial Tracker**: Excel-like interface for personal financial records
-- **💱 Currency Benefit Analysis**: USD income tracking with XIRR calculations
-- **⏰ Background Scheduler**: Automatic data fetching and updates
-- **💾 Advanced Caching**: Redis-based caching for performance
+### 📰 News, policy & parliament
+- **News aggregator** — ~13 RSS/Atom feeds (Nepali + world + tech), de-duplicated across outlets via multilingual embeddings, date-grouped, paginated, filterable by source.
+- **Government notices** — scraped from ~20 ministry sites, with BS + AD dates.
+- **Parliament** — the House of Representatives **YouTube sessions**, a **🔴 LIVE banner** when a session is streaming (embedded player), and **registered bills** with **on-demand AI analysis of the bill PDF** (extracts the text, summarizes changes/objectives, and maps the impact to your holdings).
 
-## 🛠️ Development Commands
+### 🤖 AI / LLM (via Ollama)
+- **Daily Brief** — a cross-domain synthesis of news + notices + bills + market + forex + gold, connected to *your* holdings. Auto-generated every evening (8 PM NPT) and cached; collapsible on the homepage.
+- **Ask MIH** — Q&A grounded in live market/portfolio/news context.
+- **News summary & sentiment**, and a selectable **Ollama model** (Settings), including cloud models.
+
+### 💱 Macro
+- **Nepal Rastra Bank forex** (USD/EUR/GBP → NPR) and **FENEGOSIDA gold & silver** prices, with trends.
+- **Currency Benefit Analysis** — USD income tracking with XIRR-style calculations.
+
+### 🧩 Platform
+- Plugin architecture (event bus, shared data store), **WebSocket** live updates, **background schedulers** (news scrape, NEPSE fetch, alert watcher, parliament-live poll, evening brief), day-caching for LLM/price data, one-command Docker deploy, responsive UI.
+
+## 🤖 AI / LLM setup
+
+LLM features call a local/remote **Ollama** server at `OLLAMA_URL` (default `http://host.docker.internal:11434`).
 
 ```bash
-make help          # Show all available commands
-make run           # Start production environment
-make dev           # Start development environment
-make dev-local     # Start database only, run app locally
-make logs          # View application logs
-make stop          # Stop all services
-make clean         # Clean up containers and volumes
-make test          # Run tests
-make health        # Check application health
+# on the host
+ollama serve
+ollama pull qwen3.6:27b-mlx      # a local model, or use a *:cloud model
+```
+Pick the model in **Settings → AI Model** (or set `OLLAMA_SUMMARY_MODEL`). Cloud models
+(`*:cloud`, e.g. `minimax-m3:cloud`) are fast and work without extra setup if your Ollama is
+cloud-enabled; a **410** on a model means that tag was retired — pick a current one.
+Without Ollama, everything else still works; the AI panels just show a "generate" prompt / notice.
+
+## 🛠️ Development commands
+
+```bash
+make help        # all commands
+make run         # production stack
+make dev-local   # db only, run app locally
+make logs        # app logs
+make stop        # stop services
+make health      # health check
 ```
 
-## 🌐 API Endpoints
+## 🌐 Selected API endpoints
 
-- **Dashboard**: http://localhost:8087
-- **Health Check**: http://localhost:8087/health
-- **Forex Rates**: http://localhost:8087/api/forex-rates
-- **Price Data**: http://localhost:8087/api/price-data
-- **Plugin List**: http://localhost:8087/api/plugins
-- **WebSocket**: ws://localhost:8087/ws
+| Path | What |
+|---|---|
+| `/` , `/nepse` , `/news` , `/gov-notices` | dashboard + detail pages |
+| `/api/nepse/brief` | daily brief (peek / `?refresh=1` to regenerate) |
+| `/api/nepse/ask` , `/api/news/ask` | LLM Q&A |
+| `/api/nepse/bill-analyze?url=…` | on-demand bill PDF analysis (cached) |
+| `/api/nepse/metrics` , `/api/nepse/index-history` | portfolio metrics + index chart |
+| `/api/nepse/lookup?kind=…` | stock/sector/thesis/portfolio/trim/rebalance (`&noloss=1`) |
+| `/api/refresh-all` | refresh every source |
+| `/api/forex-rates` , `/api/news` , `/api/gov-notices` , `/health` | data + health |
 
 ## 🏗️ Architecture
 
 ```
-├── modular-dash-core/          # Main application server (Axum)
-├── modular-dash-plugins/       # Plugin system framework
+├── modular-dash-core/          # Axum server, handlers, routes, HTML pages
+├── modular-dash-plugins/       # plugin framework: event bus, shared data store
 ├── plugins/
-│   ├── gold-silver-plugin/     # FENEGOSIDA price scraper
-│   └── forex-plugin/           # Nepal Rastra Bank API client
-├── migrations/                 # Database schema
-├── templates/                  # HTML templates
-├── static/                     # Static assets
-└── docker-compose.yml         # Container orchestration
+│   ├── nepse-plugin/           # MIH-backed NEPSE market intelligence
+│   ├── news-plugin/            # RSS aggregation + embedding dedup (+ bills scraper)
+│   ├── gov-notices-plugin/     # ministry notice scrapers
+│   ├── gold-silver-plugin/     # FENEGOSIDA scraper
+│   ├── forex-plugin/           # Nepal Rastra Bank API client
+│   └── currency-analysis-plugin/
+├── mih/                        # embedded Python NEPSE engine → built to a `mih` binary in the image
+├── migrations/  templates/  static/  docker/
+└── Dockerfile  Dockerfile.dev  docker-compose.yml
 ```
+
+MIH is built inside the Docker image (`python:3.12-slim-bookworm` → PyInstaller → `/usr/local/bin/mih`);
+the `nepse-plugin` shells out to it (`mih prepare eod --json`, etc.). Edit MIH under `mih/` and
+rebuild the image.
 
 ## 🔧 Configuration
 
-Environment variables are set in Docker Compose. For local development, copy `.env` and modify:
+Copy `.env.example` → `.env`. Key vars:
 
 ```bash
 DATABASE_URL=postgresql://postgres:dev_password@localhost:5433/modular_dash_dev
-GOLD_SILVER_UPDATE_INTERVAL=60   # seconds
-FOREX_UPDATE_INTERVAL=120        # seconds
-LOG_LEVEL=info
+MIH_PROVIDER_MODE=live            # `live` = real NEPSE data, `demo` = offline fixtures
+OLLAMA_URL=http://host.docker.internal:11434
+OLLAMA_SUMMARY_MODEL=minimax-m3:cloud
+NEPSE_ENABLED=true                # requires the `mih` binary on PATH
 ```
-
-## 📈 Plugin System
-
-ModularDash uses a modular plugin architecture:
-
-- **Event Bus**: Inter-plugin communication
-- **Shared Data Store**: Cross-plugin data access
-- **WebSocket Integration**: Real-time updates
-- **Configuration Management**: Per-plugin settings
 
 ## 🗄️ Database
 
-PostgreSQL with automatic migrations:
-- Users and preferences
-- Historical price data
-- Price targets and alerts
-- Plugin configurations
+PostgreSQL with automatic migrations (users/preferences, historical price + EOD snapshots,
+news + notices, alerts, plugin config). sqlx is **offline-verified** at build time via the
+committed `.sqlx/` cache — regenerate it per-crate after changing any `query!`
+(`cargo sqlx prepare` in each crate that uses it, then merge into `.sqlx/`).
 
-## 🐳 Docker Services
+## 🐳 Docker services
+- **app** — the dashboard (bundles the `mih` binary)
+- **postgres** — PostgreSQL 15
+- **redis** — cache service
 
-- **app**: ModularDash application server
-- **postgres**: PostgreSQL 15 database
-- **redis**: Redis cache (ready for advanced features)
-
-## 📱 Dashboard Features
-
-The web dashboard provides:
-- **Live Data**: Real-time forex rates and precious metal prices
-- **Trend Indicators**: Up/down/stable price movements
-- **System Status**: Health monitoring for all components
-- **Price Targets**: Visual alerts when targets are reached
-- **Historical Data**: Price history and trends
-
-## 🔍 Development
-
-### Local Development Setup:
-```bash
-# Start services
-make dev-local
-
-# Install dependencies
-cargo build
-
-# Run with hot reloading
-cargo run --package modular-dash-core --bin modular-dash
-
-# Run tests
-cargo test
-
-# Check application health
-make health
-```
-
-### Adding New Plugins:
-1. Create plugin crate in `plugins/` directory
-2. Implement `DashboardPlugin` trait
-3. Add to workspace in `Cargo.toml`
-4. Register in `main.rs`
-
-## 📊 Monitoring
-
-- **Health Checks**: Built-in health endpoints
-- **Logging**: Structured logging with tracing
-- **Metrics**: Ready for Prometheus integration
-- **WebSocket Status**: Real-time connection monitoring
-
-## 🛡️ Security
-
-- **Input Validation**: All external data is validated
-- **Rate Limiting**: Configurable API call limits
-- **Plugin Sandboxing**: Isolated plugin execution
-- **Secure Configuration**: Environment-based secrets
-
-## 🚀 Production Deployment
-
-```bash
-# Production deployment
-docker-compose up -d
-
-# Scale if needed
-docker-compose up -d --scale app=2
-
-# View logs
-docker-compose logs -f
-
-# Health check
-curl http://localhost:8087/health
-```
-
-## 🤝 Contributing
-
-1. Fork the repository
-2. Create a feature branch
-3. Make your changes
-4. Add tests
-5. Submit a pull request
+## 🔒 Notes
+- This is a personal dashboard: NEPSE data is unofficial, and nothing here is investment advice.
+- LLM output is a synthesis of feeds — verify specifics before relying on them (the AI panels say so).
 
 ## 📄 License
 
-MIT License - see LICENSE file for details
+MIT — see `LICENSE`.
 
 ---
-
-**Built with** 🦀 Rust • ⚡ Axum • 🐳 Docker • 🐘 PostgreSQL
+**Built with** 🦀 Rust • ⚡ Axum • 🐘 PostgreSQL • 🐍 MIH (Python) • 🤖 Ollama • 🐳 Docker
