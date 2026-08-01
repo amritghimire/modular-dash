@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE currency_flow_entries\n                 SET entry_type = $1, amount_usd = $2, amount_npr = $3, conversion_rate = $4,\n                     available_rate = $5, description = $6, entry_date = $7, updated_at = $8\n                 WHERE id = $9 AND user_id = $10",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Varchar",
+        "Numeric",
+        "Numeric",
+        "Numeric",
+        "Numeric",
+        "Text",
+        "Date",
+        "Timestamptz",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "519b26848d699b4366582019f5ed94bed72a7f01cda5d6261c99839f74901d71"
+}

@@ -1,0 +1,58 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT ministry_name, title, url, ad_date, bs_date,\n                      (first_seen_at > $1) AS \"is_new!\", (read_at IS NOT NULL) AS \"is_read!\"\n               FROM government_notices\n               ORDER BY ad_date DESC NULLS LAST, id DESC\n               LIMIT 10",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "ministry_name",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 1,
+        "name": "title",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "url",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "ad_date",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 4,
+        "name": "bs_date",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 5,
+        "name": "is_new!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 6,
+        "name": "is_read!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      null,
+      null
+    ]
+  },
+  "hash": "c590a6a5e8920fc1db52de6eb17251f31ebaa30e6ce2ac712e25d001b64403d6"
+}
