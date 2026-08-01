@@ -1,5 +1,9 @@
 # Multi-stage build for ModularDash
-FROM rustlang/rust:nightly-slim as builder
+# Build on bookworm (glibc 2.36) so the binary matches the debian:bookworm-slim
+# runtime. (rustlang/rust:nightly-slim tracks the latest Debian — now trixie/glibc
+# 2.39 — which produced a "GLIBC_2.39 not found" crash at runtime.) The workspace is
+# edition 2021 with no nightly features, so stable is sufficient.
+FROM rust:slim-bookworm as builder
 
 # Install system dependencies
 RUN apt-get update && apt-get install -y \
