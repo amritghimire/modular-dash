@@ -3486,7 +3486,13 @@ function mdToHtml(s){
 "#;
 
 /// Appended to every LLM prompt: tells the model it may emit HTML directly.
-const LLM_HTML_HINT: &str = "\n\nOUTPUT FORMAT: Your response is rendered as HTML, so you MAY embed raw HTML directly (it is NOT escaped). Use it to make the answer easy to scan when it helps: <table> with <th>/<td> for tabular data (holdings, comparisons), colored text via <span style=\"color:#16a34a\"> for up / <span style=\"color:#dc2626\"> for down, <b> for emphasis, and small inline <svg> bar or sparkline charts when a visual makes a point clearer. Keep any HTML clean, compact, and self-contained (inline styles only). Plain text with markdown is fine when a table or chart isn't needed — don't force it.";
+const LLM_HTML_HINT: &str = "\n\nOUTPUT FORMAT — your answer is an HTML fragment rendered directly on the page (NOT escaped; do not wrap it in <html>/<head>/<body> or code fences). Make it genuinely well-designed and useful, not a wall of text. You have full HTML+CSS+inline-SVG at your disposal:\n\
+- Visual hierarchy: bold section headings, tight paragraphs, and cards or callout boxes to group or spotlight the key takeaway — e.g. <div style=\"border:1px solid #e5e7eb;border-left:4px solid #7c3aed;border-radius:10px;padding:10px 12px;margin:8px 0\">…</div>.\n\
+- Show data the clearest way for the task: a <table> with aligned columns when exact values matter (holdings, comparisons); ordered horizontal bars for rankings/magnitude; inline <svg> line/area sparklines for trends over time. Pick the form that fits — avoid pie charts (use bars or a table for proportions).\n\
+- Colour with meaning: green #16a34a = up, red #dc2626 = down, violet #7c3aed = accent; keep status colours distinct and NEVER rely on colour alone (also add +/-, ▲/▼, or a word).\n\
+- Self-contained & responsive: all CSS inline; no external images/scripts/fonts; wrap anything wide (tables, charts) in <div style=\"overflow-x:auto\"> and keep widths <=100% so the page never scrolls sideways; keep essential numbers visible (no hover-only content).\n\
+- Stay grounded: use ONLY facts from the context, label units/dates/ranges, and mark anything missing or estimated plainly — never fabricate numbers or invent chart data.\n\
+- Match effort to the question: a rich dashboard-style layout when it helps, or just a few well-written sentences when that is the honest answer — don't force structure.";
 
 /// The LLM model to use: a user-selected one (Settings, stored as `nepse_ollama_model`)
 /// takes precedence over the `OLLAMA_SUMMARY_MODEL` env default.
@@ -5441,9 +5447,10 @@ pub async fn generate_and_cache_brief(state: &AppState) {
          DAILY BRIEF covering the day OVERALL — not just the stock market. Synthesize the \
          news, government notices, parliament bills, markets, forex and gold in the context, \
          and connect them to the reader (who is also a NEPSE investor). Use ONLY the context. \
-         Format the answer as clean, compact HTML (a bold heading per section; use \
-         <table>/<th>/<td> and colored <span> where a table or up/down colour helps). \
-         Use these sections:\n\
+         Present the brief as a well-structured HTML fragment (follow OUTPUT FORMAT above — \
+         lead with a compact 'market & portfolio at a glance' card, and use tables or small \
+         inline SVG sparklines where they add clarity). Give each of these sections its own \
+         clear heading:\n\
          **🗞 Today at a glance** — the day's biggest developments across politics, economy and \
          society (3–5 bullets, general-interest — this is the lead, not markets).\n\
          **📈 Markets & your portfolio** — read the NEPSE picture from the MULTI-SESSION trend \
