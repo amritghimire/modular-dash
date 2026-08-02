@@ -5192,6 +5192,73 @@ async fn latest_eod_value(pool: &sqlx::PgPool) -> Option<serde_json::Value> {
     Some(row.get::<serde_json::Value, _>("value"))
 }
 
+/// The market-health verdict from a stored EOD report: (label, evidence 0..3).
+fn extract_health(v: &serde_json::Value) -> Option<(String, u8)> {
+    let cqs = v.get("core_questions")?.as_array()?;
+    let cq = cqs.iter().find(|c| {
+        c.get("id").and_then(|x| x.as_str()) == Some("was_it_healthy")
+    })?;
+    let ans = cq.get("answer")?.as_str()?;
+    let label = ans.split('.').next().unwrap_or("").trim().to_string();
+    let evidence = ans
+        .find("evidence ")
+        .and_then(|i| ans[i + "evidence ".len()..].chars().next())
+        .and_then(|c| c.to_digit(10))
+        .map(|d| d as u8)
+        .unwrap_or(0);
+    Some((label, evidence))
+}
+
+/// A compact multi-session NEPSE read from the last `n` stored daily EOD reports —
+/// index trend, up-days, and the per-session health evidence — so the brief can weigh
+/// a trend rather than a single session. `None` if we don't have ≥2 days of history.
+async fn nepse_session_trend(pool: &sqlx::PgPool, n: usize) -> Option<String> {
+    use sqlx::Row;
+    let rows = sqlx::query(
+        "SELECT timestamp, value FROM historical_data WHERE source = 'MIH' AND data_type = 'eod'
+         ORDER BY timestamp ASC",
+    )
+    .fetch_all(pool)
+    .await
+    .ok()?;
+    // One report per day (latest snapshot of the day wins), matching the index chart.
+    use std::collections::BTreeMap;
+    let mut by_day: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+    for row in rows {
+        let ts: chrono::DateTime<chrono::Utc> = row.get("timestamp");
+        let day = ts.format("%Y-%m-%d").to_string();
+        by_day.insert(day, row.get::<serde_json::Value, _>("value"));
+    }
+    if by_day.len() < 2 {
+        return None;
+    }
+    let window: Vec<serde_json::Value> = by_day.values().rev().take(n).rev().cloned().collect();
+    let indices: Vec<f64> = window.iter().filter_map(extract_index_value).collect();
+    let evidences: Vec<u8> = window.iter().filter_map(|v| extract_health(v).map(|(_, e)| e)).collect();
+    if indices.len() < 2 {
+        return None;
+    }
+    let first = *indices.first().unwrap();
+    let last = *indices.last().unwrap();
+    let pct = if first > 0.0 { (last - first) / first * 100.0 } else { 0.0 };
+    let transitions = indices.len() - 1;
+    let up_days = indices.windows(2).filter(|w| w[1] > w[0]).count();
+    let constructive = evidences.iter().filter(|&&e| e == 3).count();
+    let ev_seq = evidences
+        .iter()
+        .map(|e| e.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!(
+        "\n## NEPSE market trend (last {sessions} sessions)\n\
+         Index {first:.0} → {last:.0} ({pct:+.1}% over the window); up in {up_days} of {transitions} session-to-session moves.\n\
+         Per-session health evidence /3 (oldest→latest): [{ev_seq}]; {constructive} of {ev_n} were Constructive (3/3).\n\
+         This is a MULTI-SESSION read — weigh the trend above any single day's snapshot.\n",
+        sessions = window.len(),
+        ev_n = evidences.len(),
+    ))
+}
+
 /// Assemble the cross-domain context for the Daily Brief: market + portfolio + forex
 /// + gold + government notices + parliament bills + news headlines. The LLM's job is
 /// to connect the unstructured streams (news/notices/bills) to the user's holdings.
@@ -5222,6 +5289,11 @@ async fn assemble_brief_context(state: &AppState) -> String {
                 ctx.push_str(&format!("- {q} {a}\n"));
             }
         }
+    }
+
+    // Multi-session trend so the brief weighs the last ~5 sessions, not just today.
+    if let Some(trend) = nepse_session_trend(pool, 5).await {
+        ctx.push_str(&trend);
     }
 
     // Portfolio: headline numbers + holdings (so the LLM can tie news/policy to them).
@@ -5369,12 +5441,15 @@ pub async fn generate_and_cache_brief(state: &AppState) {
          DAILY BRIEF covering the day OVERALL — not just the stock market. Synthesize the \
          news, government notices, parliament bills, markets, forex and gold in the context, \
          and connect them to the reader (who is also a NEPSE investor). Use ONLY the context. \
-         Use Markdown with these sections:\n\
+         Format the answer as clean, compact HTML (a bold heading per section; use \
+         <table>/<th>/<td> and colored <span> where a table or up/down colour helps). \
+         Use these sections:\n\
          **🗞 Today at a glance** — the day's biggest developments across politics, economy and \
          society (3–5 bullets, general-interest — this is the lead, not markets).\n\
-         **📈 Markets & your portfolio** — NEPSE index/breadth/sentiment, then how today's \
-         news/bills/notices bear on the user's specific holdings or sectors (cite names); if \
-         nothing is clearly relevant, say so plainly.\n\
+         **📈 Markets & your portfolio** — read the NEPSE picture from the MULTI-SESSION trend \
+         in the context (last ~5 sessions: index direction, up-days, per-session health), NOT \
+         just today's single session; then how today's news/bills/notices bear on the user's \
+         specific holdings or sectors (cite names); if nothing is clearly relevant, say so plainly.\n\
          **🏛 Policy & regulation** — notable bills/notices, for the country and for the user's sectors.\n\
          **🌍 Macro** — forex (USD/NPR), gold/silver, remittance signals.\n\
          **👀 Watch next** — 3 things to watch.\n\n\
