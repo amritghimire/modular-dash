@@ -196,6 +196,8 @@ async fn main() -> Result<()> {
         .route("/api/nepse/bill-analyze", get(bill_analyze_handler))
         .route("/api/refresh-all", post(refresh_all_handler))
         .route("/api/nepse/metrics", get(nepse_metrics_handler))
+        .route("/api/nepse/allocation", get(nepse_allocation_handler))
+        .route("/api/nepse/sectors", get(nepse_sectors_handler))
         .route("/api/weather", get(weather_handler))
         .route("/api/weather/location", get(get_weather_location_handler))
         .route("/api/weather/location", post(set_weather_location_handler))

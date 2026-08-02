@@ -2016,6 +2016,11 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
         <button id="news-ask-btn" style="padding:9px 18px; background:#7c3aed; color:#fff; border:none; border-radius:8px; cursor:pointer; font-weight:600;">Ask</button>
     </div>
     <div id="news-ask-ans" style="display:none; margin:10px 20px; padding:10px 12px; background:#faf5ff; border:1px solid #e9d5ff; border-radius:8px; white-space:pre-wrap; line-height:1.5; color:#1f2937;"></div>
+    <div style="margin:10px 20px; display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+        <button id="news-sum-btn" style="padding:8px 14px; background:#7c3aed; color:#fff; border:none; border-radius:8px; cursor:pointer; font-weight:600; font-size:13px;">✨ AI summary &amp; sentiment</button>
+        <button id="news-sum-refresh" style="padding:8px 12px; background:#f3f4f6; color:#374151; border:1px solid #e5e7eb; border-radius:8px; cursor:pointer; font-weight:600; font-size:13px;" title="Regenerate">↻ refresh</button>
+    </div>
+    <div id="news-sum-result" style="display:none; margin:10px 20px; padding:12px 14px; background:#faf5ff; border:1px solid #e9d5ff; border-radius:8px; line-height:1.6; color:#1f2937;"></div>
     <div id="parliament-live" style="margin:10px 20px"></div>
     <div class="layout">
         <aside class="sidebar" id="sidebar"><h3>Sources</h3></aside>
@@ -2043,6 +2048,25 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
         }
         document.getElementById('news-ask-btn').addEventListener('click', askNews);
         document.getElementById('news-ask-q').addEventListener('keydown', e => { if (e.key === 'Enter') askNews(); });
+
+        async function loadNewsSummary(refresh){
+            const out = document.getElementById('news-sum-result');
+            const btn = document.getElementById('news-sum-btn');
+            out.style.display = 'block';
+            out.textContent = "Summarizing today's news & sentiment…";
+            btn.disabled = true;
+            const ctrl = new AbortController();
+            const to = setTimeout(() => ctrl.abort(), 90000);
+            try {
+                const r = await fetch('/api/nepse/news-summary?mode=news&refresh=' + (refresh ? 1 : 0), { signal: ctrl.signal });
+                const d = await r.json();
+                if (d.summary) out.innerHTML = mdToHtml(d.summary) + '<div style="opacity:.6;font-size:11px;margin-top:6px">' + (d.cached ? '(cached ' + (d.date || '') + ')' : (d.model ? '(' + d.model + ')' : '')) + '</div>';
+                else out.innerHTML = '<span style="color:#991b1b;">' + (d.error || 'No summary') + '</span>';
+            } catch (e) { out.innerHTML = '<span style="color:#991b1b;">' + (e.name === 'AbortError' ? 'Timed out — is Ollama running? Try again.' : 'Summary failed.') + '</span>'; }
+            finally { clearTimeout(to); btn.disabled = false; }
+        }
+        document.getElementById('news-sum-btn').addEventListener('click', () => loadNewsSummary(false));
+        document.getElementById('news-sum-refresh').addEventListener('click', () => loadNewsSummary(true));
         async function loadParliamentLive() {
             try {
                 const r = await fetch('/api/nepse/parliament-live');
@@ -3415,6 +3439,20 @@ const HOLDINGS_JS: &str = r#"
     });
   });
 })();
+(function(){
+  var el = document.getElementById('alloc-body');
+  if (!el) return;
+  fetch('/api/nepse/allocation').then(function(r){ return r.text(); })
+    .then(function(h){ el.innerHTML = h; })
+    .catch(function(){ el.innerHTML = '<p class="np-note">Allocation unavailable.</p>'; });
+})();
+(function(){
+  var el = document.getElementById('sector-body');
+  if (!el) return;
+  fetch('/api/nepse/sectors').then(function(r){ return r.text(); })
+    .then(function(h){ el.innerHTML = h; })
+    .catch(function(){ el.innerHTML = '<p class="np-note">Sector data unavailable.</p>'; });
+})();
 "#;
 
 const MD_JS: &str = r#"
@@ -4127,6 +4165,201 @@ pub async fn nepse_metrics_handler(State(state): State<AppState>) -> impl IntoRe
     } else {
         Html(html)
     }
+}
+
+// ── Portfolio allocation chart (holdings by market-value weight) ────────────
+pub async fn nepse_allocation_handler(State(state): State<AppState>) -> impl IntoResponse {
+    Html(render_allocation(&state.database_pool).await)
+}
+
+async fn render_allocation(pool: &sqlx::PgPool) -> String {
+    let txns = read_transactions(pool).await;
+    let holdings = derive_holdings(&txns);
+    if holdings.is_empty() {
+        return r#"<div class="np-note">No holdings yet — record transactions in Settings → NEPSE Portfolio.</div>"#.to_string();
+    }
+    let prices = current_prices(pool).await;
+    let mut rows: Vec<(String, f64)> = holdings
+        .iter()
+        .filter_map(|h| {
+            if h.quantity <= 0.0 {
+                return None;
+            }
+            let ltp = prices
+                .get(&h.symbol)
+                .copied()
+                .filter(|p| *p > 0.0)
+                .unwrap_or(h.purchase_price);
+            let mv = h.quantity * ltp;
+            if mv <= 0.0 {
+                return None;
+            }
+            Some((h.symbol.clone(), mv))
+        })
+        .collect();
+    let total: f64 = rows.iter().map(|(_, mv)| mv).sum();
+    if total <= 0.0 {
+        return r#"<div class="np-note">Allocation unavailable (no live prices).</div>"#.to_string();
+    }
+    rows.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let count = rows.len();
+    // Top 12 holdings; the rest collapse into "Others".
+    let mut display: Vec<(String, f64)> = Vec::new();
+    let mut others = 0.0;
+    for (i, (sym, mv)) in rows.iter().enumerate() {
+        if i < 12 {
+            display.push((sym.clone(), *mv));
+        } else {
+            others += *mv;
+        }
+    }
+    if others > 0.0 {
+        display.push(("Others".to_string(), others));
+    }
+    let bars: String = display
+        .iter()
+        .map(|(sym, mv)| {
+            let w = mv / total * 100.0;
+            // Flag over-concentration: amber ≥10%, red ≥15% of the book.
+            let color = if sym == "Others" {
+                "#9ca3af"
+            } else if w >= 15.0 {
+                "#dc2626"
+            } else if w >= 10.0 {
+                "#d97706"
+            } else {
+                "#7c3aed"
+            };
+            format!(
+                r#"<div class="alloc-row"><span class="alloc-lbl">{sym}</span><div class="alloc-track"><div class="alloc-fill" style="width:{w:.1}%;background:{color}"></div></div><span class="alloc-pct">{w:.1}%</span></div>"#,
+                sym = esc_html(sym),
+                w = w,
+                color = color,
+            )
+        })
+        .collect();
+    let top_w = display.first().map(|(_, mv)| mv / total * 100.0).unwrap_or(0.0);
+    let note = if top_w >= 15.0 {
+        format!(r#"<div class="np-note" style="color:#b45309">⚠ Top holding is {top_w:.1}% of the book — concentrated. Colour: amber ≥10%, red ≥15%.</div>"#)
+    } else {
+        format!(r#"<div class="np-note">{count} holdings · colour flags weight: amber ≥10%, red ≥15%.</div>"#)
+    };
+    format!(
+        r#"<style>
+        .alloc {{ display:flex; flex-direction:column; gap:6px; margin:6px 0 10px; }}
+        .alloc-row {{ display:flex; align-items:center; gap:10px; font-size:13px; }}
+        .alloc-lbl {{ flex:0 0 72px; font-weight:600; color:#111827; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
+        .alloc-track {{ flex:1; background:#f3f4f6; border-radius:6px; height:16px; overflow:hidden; }}
+        .alloc-fill {{ height:100%; border-radius:6px; min-width:2px; }}
+        .alloc-pct {{ flex:0 0 48px; text-align:right; color:#6b7280; font-variant-numeric:tabular-nums; }}
+        </style>
+        <div class="alloc">{bars}</div>{note}"#,
+    )
+}
+
+// ── Sector allocation donut (holdings grouped by MIH sector) ────────────────
+/// Read a cached HTML fragment + its age from a preference key.
+async fn read_html_cache(pool: &sqlx::PgPool, key: &str) -> Option<(String, chrono::DateTime<chrono::Utc>)> {
+    use sqlx::Row;
+    let row = sqlx::query("SELECT value, updated_at FROM user_preferences WHERE user_id = 1 AND key = $1")
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+        .ok()??;
+    let v: serde_json::Value = row.get("value");
+    let html = v.get("html")?.as_str()?.to_string();
+    let updated: chrono::DateTime<chrono::Utc> = row.try_get("updated_at").ok()?;
+    Some((html, updated))
+}
+
+async fn save_html_cache(pool: &sqlx::PgPool, key: &str, html: &str) {
+    let value = json!({ "html": html });
+    let _ = sqlx::query(
+        "INSERT INTO user_preferences (user_id, key, value) VALUES (1, $1, $2)
+         ON CONFLICT (user_id, key) DO UPDATE SET value = $2, updated_at = NOW()",
+    )
+    .bind(key)
+    .bind(value)
+    .execute(pool)
+    .await;
+}
+
+pub async fn nepse_sectors_handler(State(state): State<AppState>) -> impl IntoResponse {
+    Html(render_sectors(&state.database_pool).await)
+}
+
+async fn render_sectors(pool: &sqlx::PgPool) -> String {
+    // MIH portfolio is a heavy call; the sector mix is stable intraday → cache ~30 min.
+    if let Some((html, updated)) = read_html_cache(pool, "nepse_sector_cache").await {
+        if (chrono::Utc::now() - updated).num_seconds() < 1800 {
+            return html;
+        }
+    }
+    let holdings = read_portfolio(pool).await;
+    if holdings.is_empty() {
+        return r#"<div class="np-note">No holdings yet — record transactions in Settings → NEPSE Portfolio.</div>"#.to_string();
+    }
+    let csv = write_temp_portfolio_csv(&holdings);
+    let breakdown = nepse_plugin::portfolio_breakdown(csv.as_deref()).await;
+    if breakdown.is_empty() {
+        return r#"<div class="np-note">Sector data unavailable (MIH didn't return holdings) — try again shortly.</div>"#.to_string();
+    }
+    use std::collections::BTreeMap;
+    let mut by_sector: BTreeMap<String, f64> = BTreeMap::new();
+    for (_sym, sector, val) in &breakdown {
+        *by_sector.entry(sector.clone()).or_insert(0.0) += val;
+    }
+    let total: f64 = by_sector.values().sum();
+    if total <= 0.0 {
+        return r#"<div class="np-note">Sector data unavailable.</div>"#.to_string();
+    }
+    let mut sectors: Vec<(String, f64)> = by_sector.into_iter().collect();
+    sectors.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let palette = [
+        "#7c3aed", "#2563eb", "#16a34a", "#d97706", "#dc2626", "#0891b2", "#db2777", "#65a30d",
+        "#6b7280",
+    ];
+    let mut stops = String::new();
+    let mut legend = String::new();
+    let mut acc = 0.0;
+    for (i, (sector, val)) in sectors.iter().enumerate() {
+        let pct = val / total * 100.0;
+        let color = palette[i % palette.len()];
+        let end = acc + pct;
+        stops.push_str(&format!("{color} {acc:.2}% {end:.2}%, "));
+        legend.push_str(&format!(
+            r#"<div class="sec-row"><span class="sec-dot" style="background:{color}"></span><span class="sec-name">{name}</span><span class="sec-pct">{pct:.1}%</span></div>"#,
+            color = color,
+            name = esc_html(sector),
+            pct = pct,
+        ));
+        acc = end;
+    }
+    let stops = stops.trim_end_matches(", ").to_string();
+    let top = sectors
+        .first()
+        .map(|(s, v)| format!("{} {:.0}%", esc_html(s), v / total * 100.0))
+        .unwrap_or_default();
+    let html = format!(
+        r#"<style>
+        .sec-wrap {{ display:flex; align-items:center; gap:24px; flex-wrap:wrap; margin:6px 0 8px; }}
+        .sec-donut {{ flex:0 0 auto; width:150px; height:150px; border-radius:50%; background:conic-gradient({stops}); position:relative; }}
+        .sec-donut::after {{ content:''; position:absolute; inset:26px; background:#fff; border-radius:50%; }}
+        .sec-legend {{ flex:1; min-width:180px; display:flex; flex-direction:column; gap:5px; }}
+        .sec-row {{ display:flex; align-items:center; gap:8px; font-size:13px; }}
+        .sec-dot {{ flex:0 0 auto; width:11px; height:11px; border-radius:3px; }}
+        .sec-name {{ flex:1; color:#111827; }}
+        .sec-pct {{ color:#6b7280; font-variant-numeric:tabular-nums; }}
+        </style>
+        <div class="sec-wrap"><div class="sec-donut"></div><div class="sec-legend">{legend}</div></div>
+        <div class="np-note">{n} sectors · largest: {top}</div>"#,
+        stops = stops,
+        legend = legend,
+        n = sectors.len(),
+        top = top,
+    );
+    save_html_cache(pool, "nepse_sector_cache", &html).await;
+    html
 }
 
 // ── Weather + Air Quality (Kathmandu) ──────────────────────────────────────
@@ -5735,6 +5968,10 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
     </section>
     <section class="np-block" id="alerts-block" style="display:none;"><h2>🔔 Alerts</h2><div id="alerts-list"></div></section>
     <section class="np-block"><h2>📊 Portfolio performance</h2><div id="metrics-wrap">{metrics}</div></section>
+    <section class="np-block" id="alloc-block"><h2>🥧 Portfolio allocation</h2>
+      <div id="alloc-body"><p class="np-note">Loading allocation…</p></div></section>
+    <section class="np-block" id="sector-block"><h2>🏦 Sector allocation</h2>
+      <div id="sector-body"><p class="np-note">Loading sectors…</p></div></section>
     <section class="np-block" id="index-chart-block"><h2>📉 NEPSE Index — history</h2>
       <div id="index-chart"><p class="np-note">Loading chart…</p></div></section>
     {cash_card}

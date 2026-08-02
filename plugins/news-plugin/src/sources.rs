@@ -21,6 +21,7 @@ pub const FEEDS: &[Feed] = &[
     Feed { key: "techpana", name: "Tech Pana", url: "https://www.techpana.com/feed" },
     Feed { key: "hackernews", name: "Hacker News", url: "https://news.ycombinator.com/rss" },
     Feed { key: "bbc_world", name: "BBC World", url: "https://feeds.bbci.co.uk/news/world/rss.xml" },
+    Feed { key: "macrumors", name: "MacRumors", url: "https://feeds.macrumors.com/MacRumors-All" },
 ];
 
 pub fn feed_by_key(key: &str) -> Option<&'static Feed> {

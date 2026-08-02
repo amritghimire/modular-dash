@@ -1068,6 +1068,40 @@ pub async fn holding_quotes(portfolio_csv: Option<&str>) -> Vec<(String, f64, f6
     }
 }
 
+/// Per-holding (symbol, sector, market value) from `mih prepare portfolio` — for the
+/// sector-allocation chart. Empty on failure.
+pub async fn portfolio_breakdown(portfolio_csv: Option<&str>) -> Vec<(String, String, f64)> {
+    let mode = provider_mode();
+    let mut args = vec!["prepare".to_string(), "portfolio".to_string()];
+    if let Some(p) = portfolio_csv {
+        args.push("--file".into());
+        args.push(p.to_string());
+    }
+    args.push("--json".into());
+    let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+    match mih_client::run_mih(&argv, &mode).await {
+        Ok(report) => report
+            .holdings
+            .iter()
+            .map(|h| {
+                let sector = if h.sector.trim().is_empty() {
+                    "Other".to_string()
+                } else {
+                    h.sector.clone()
+                };
+                let value = if h.value > 0.0 {
+                    h.value
+                } else {
+                    h.price.unwrap_or(h.cost_price) * h.quantity
+                };
+                (h.symbol.clone(), sector, value)
+            })
+            .filter(|(_, _, v)| *v > 0.0)
+            .collect(),
+        Err(_) => vec![],
+    }
+}
+
 /// Per-stock assessment via `mih prepare stock` — evidence / stance / opportunity
 /// / action for one symbol. Returned as a small JSON-ish tuple for the caller.
 pub async fn stock_signal(symbol: &str) -> Option<(String, String, String, String)> {
