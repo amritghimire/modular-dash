@@ -351,15 +351,19 @@ impl DashboardPlugin for NepsePlugin {
                 let cash = cash_balance(pool).await;
                 let pulse = match latest_reports(pool, DATA_TYPE, 60).await {
                     Ok(reports) if !reports.is_empty() => {
-                        let (cur, ts) = &reports[0];
-                        let cur_day = session_day(cur);
+                        let (cur0, ts) = &reports[0];
+                        // Upgrade the single-session health verdict to a 5-session read
+                        // (one report per distinct session-day).
+                        let sessions = distinct_session_reports(pool, DATA_TYPE, 5).await;
+                        let cur = with_multi_session_health(cur0, &sessions, 5);
+                        let cur_day = session_day(&cur);
                         // Only a report from a *different* session counts as "previous".
                         let prev = reports
                             .iter()
                             .skip(1)
                             .map(|(r, _)| r)
                             .find(|r| session_day(r) != cur_day);
-                        render_pulse(cur, *ts, prev, pf, cash)
+                        render_pulse(&cur, *ts, prev, pf, cash)
                     }
                     Ok(_) => {
                         r#"<div class="loading">Fetching NEPSE market intelligence…</div>"#.to_string()
@@ -522,6 +526,101 @@ fn compute_what_changed(cur: &IntelligenceReport, prev: &IntelligenceReport) -> 
         answer: format!("Market health {dir} versus the previous session."),
         supporting: rows,
     }
+}
+
+/// The "evidence N/3" health score parsed from a report's was_it_healthy question.
+fn health_evidence(r: &IntelligenceReport) -> Option<u8> {
+    let cq = r.core_questions.iter().find(|c| c.id == "was_it_healthy")?;
+    let i = cq.answer.find("evidence ")?;
+    cq.answer[i + "evidence ".len()..]
+        .chars()
+        .next()?
+        .to_digit(10)
+        .map(|d| d as u8)
+}
+
+/// Return `cur` with its "was the market healthy?" verdict upgraded from a single-session
+/// snapshot to a multi-session read over the last `n` distinct stored sessions. MIH is
+/// stateless per run, so the app supplies the trend here — the same pattern used to fill
+/// "what changed" from stored history.
+fn with_multi_session_health(
+    cur: &IntelligenceReport,
+    reports: &[(IntelligenceReport, DateTime<Utc>)],
+    n: usize,
+) -> IntelligenceReport {
+    let mut out = cur.clone();
+    // Newest-first list of up to `n` distinct sessions.
+    let mut seen = std::collections::HashSet::new();
+    let mut sessions: Vec<&IntelligenceReport> = Vec::new();
+    for (r, _) in reports {
+        if seen.insert(session_day(r).to_string()) {
+            sessions.push(r);
+            if sessions.len() >= n {
+                break;
+            }
+        }
+    }
+    if sessions.len() < 2 {
+        return out; // not enough history — keep the honest single-session verdict
+    }
+    sessions.reverse(); // oldest → latest
+    let indices: Vec<f64> = sessions.iter().filter_map(|r| parse_index_value(r)).collect();
+    let evids: Vec<u8> = sessions.iter().filter_map(|r| health_evidence(r)).collect();
+    if indices.len() < 2 {
+        return out;
+    }
+    let first = indices[0];
+    let last = *indices.last().unwrap();
+    let pct = if first > 0.0 { (last - first) / first * 100.0 } else { 0.0 };
+    let up = indices.windows(2).filter(|w| w[1] > w[0]).count();
+    let constructive = evids.iter().filter(|&&e| e == 3).count();
+    let seq = evids.iter().map(|e| e.to_string()).collect::<Vec<_>>().join(",");
+    let line = format!(
+        "Over the last {} sessions the index went {:.0} → {:.0} ({:+.1}%), up in {} of {} moves; per-session health evidence [{}] — {} of {} scored Constructive.",
+        sessions.len(), first, last, pct, up, indices.len() - 1, seq, constructive, evids.len()
+    );
+    if let Some(cq) = out.core_questions.iter_mut().find(|c| c.id == "was_it_healthy") {
+        let caveat = "This is an interpretation of one session — follow-through needs confirmation next session.";
+        if cq.answer.contains(caveat) {
+            cq.answer = cq.answer.replace(caveat, &line);
+        } else {
+            cq.answer = format!("{} {}", cq.answer.trim(), line);
+        }
+    }
+    out
+}
+
+/// The latest stored report for each of the most recent `days` distinct session-days
+/// (newest first) — used to build the multi-session health read.
+async fn distinct_session_reports(
+    pool: &PgPool,
+    data_type: &str,
+    days: i64,
+) -> Vec<(IntelligenceReport, DateTime<Utc>)> {
+    use sqlx::Row;
+    let rows = sqlx::query(
+        "SELECT value, timestamp FROM (
+             SELECT DISTINCT ON (DATE(timestamp)) value, timestamp
+             FROM historical_data
+             WHERE source = $1 AND data_type = $2
+             ORDER BY DATE(timestamp) DESC, timestamp DESC
+         ) d ORDER BY timestamp DESC LIMIT $3",
+    )
+    .bind(SOURCE)
+    .bind(data_type)
+    .bind(days)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let mut out = Vec::new();
+    for row in rows {
+        let value: serde_json::Value = row.get("value");
+        let ts: DateTime<Utc> = row.get("timestamp");
+        if let Ok(report) = serde_json::from_value::<IntelligenceReport>(value) {
+            out.push((report, ts));
+        }
+    }
+    out
 }
 
 fn group_plain(n: f64) -> String {
@@ -981,8 +1080,10 @@ pub async fn details_body(pool: &PgPool, watchlist: &[String]) -> String {
 
     match latest_reports(pool, DATA_TYPE, 60).await {
         Ok(reports) if !reports.is_empty() => {
-            let (cur, ts) = &reports[0];
-            let cur_day = session_day(cur);
+            let (cur0, ts) = &reports[0];
+            let sessions = distinct_session_reports(pool, DATA_TYPE, 5).await;
+            let cur = with_multi_session_health(cur0, &sessions, 5);
+            let cur_day = session_day(&cur);
             let prev = reports
                 .iter()
                 .skip(1)
@@ -991,7 +1092,7 @@ pub async fn details_body(pool: &PgPool, watchlist: &[String]) -> String {
             out.push_str(&format!(
                 r#"<section class="np-block"><h2>Market — EOD <span class="np-ts">({})</span></h2>{}</section>"#,
                 ts.format("%b %d %Y, %H:%M UTC"),
-                render_full_report(cur, prev)
+                render_full_report(&cur, prev)
             ));
         }
         _ => out.push_str(
