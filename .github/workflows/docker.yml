@@ -1,0 +1,64 @@
+name: docker
+
+# Verifies the production Docker image builds and actually runs — catching the
+# glibc mismatch (e.g. "GLIBC_2.39 not found") before it reaches a real machine.
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # Build the production image via the same Dockerfile a real deploy uses.
+      - name: Build production image
+        run: docker build -t modular-dash:ci .
+
+      # The core defense: assert the binary does not require a glibc newer than the
+      # bookworm runtime (2.36). Anything >= 2.37 means the builder base drifted (e.g.
+      # trixie/2.39) and the container would crash-loop at startup.
+      - name: Assert binary needs glibc <= bookworm 2.36
+        run: |
+          cid=$(docker create modular-dash:ci)
+          docker cp "$cid:/usr/local/bin/modular-dash" ./modular-dash-bin
+          docker rm "$cid" >/dev/null
+          echo "GLIBC versions required by the binary:"
+          strings ./modular-dash-bin | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -uV | tail -10 || true
+          if strings ./modular-dash-bin | grep -qE 'GLIBC_2\.(3[7-9]|[4-9][0-9])'; then
+            echo "::error::modular-dash requires a glibc newer than bookworm's 2.36 — the builder base is too new (fix Dockerfile 'FROM' to a bookworm image)."
+            exit 1
+          fi
+          echo "OK: binary is glibc <= 2.36 compatible."
+
+      # Smoke test: bring up the full stack and confirm the app actually starts and
+      # serves /health (this is what fails when the glibc loader rejects the binary).
+      - name: Smoke test (stack boots, /health responds)
+        run: |
+          docker compose up -d --build
+          ok=""
+          for i in $(seq 1 40); do
+            if curl -sf http://localhost:8087/health >/dev/null 2>&1; then ok=1; break; fi
+            sleep 5
+          done
+          if [ -z "$ok" ]; then
+            echo "::error::app did not become healthy"
+            docker compose logs app | tail -100
+            exit 1
+          fi
+          echo "OK: app healthy."
+
+      - name: Dump logs on failure
+        if: failure()
+        run: docker compose logs | tail -200 || true
+
+      - name: Tear down
+        if: always()
+        run: docker compose down -v || true
