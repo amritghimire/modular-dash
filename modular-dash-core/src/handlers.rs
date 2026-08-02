@@ -27,7 +27,7 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>ModularDash - Nepal Financial Dashboard</title>
+    <title>ModularDash — Personal Dashboard</title>
     <script src="https://unpkg.com/htmx.org@1.9.10"></script>
     <script src="https://unpkg.com/htmx.org@1.9.10/dist/ext/ws.js"></script>
     <style>
@@ -291,7 +291,7 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
             <span class="brand-flag" aria-hidden="true">🇳🇵</span>
             <div>
                 <h1>ModularDash</h1>
-                <p>Nepal Financial Dashboard</p>
+                <p>Your personal dashboard</p>
             </div>
         </div>
         <div class="header-actions">
@@ -322,6 +322,20 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
             </div>
         </div>
 
+        <!-- 1b. Your day: Nepali date + weather (ambient, auto-fetched) -->
+        <div class="widget" id="patro-widget">
+            <h2><span class="title-content">📅 Today in Nepal</span></h2>
+            <div hx-get="/api/patro" hx-trigger="load, refresh, every 3600s">
+                <div class="loading">Loading Nepali date…</div>
+            </div>
+        </div>
+        <div class="widget" id="weather-widget">
+            <h2><span class="title-content">🌤️ Weather &amp; Air</span></h2>
+            <div hx-get="/api/weather" hx-trigger="load, refresh, every 1800s">
+                <div class="loading">Loading weather…</div>
+            </div>
+        </div>
+
         <!-- 2. Parliament LIVE banner (shows only when a session is streaming) -->
         <div hx-get="/api/nepse/parliament-live" hx-trigger="load, every 120s" style="grid-column:1/-1"></div>
 
@@ -338,6 +352,14 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
             <h2><a class="title-content" href="/nepse" title="Open full NEPSE analysis">📊 Portfolio Performance <span style="opacity:.4">›</span></a></h2>
             <div hx-get="/api/nepse/metrics" hx-trigger="load, refresh, every 300s">
                 <div class="loading">Loading portfolio performance…</div>
+            </div>
+        </div>
+
+        <!-- 4b. GitHub developer cockpit (auto via GITHUB_TOKEN) -->
+        <div class="widget full-width" id="github-widget">
+            <h2><span class="title-content">🐙 GitHub</span></h2>
+            <div hx-get="/api/github" hx-trigger="load, refresh, every 600s">
+                <div class="loading">Loading GitHub…</div>
             </div>
         </div>
 
@@ -3397,8 +3419,9 @@ const HOLDINGS_JS: &str = r#"
 
 const MD_JS: &str = r#"
 function mdToHtml(s){
-  const esc = t => String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-  const inline = t => esc(t)
+  // LLM output may embed raw HTML (tables, colored spans, inline SVG charts) — it is
+  // rendered as-is. Prose still gets light markdown (bold/italic/links/lists/headers).
+  const inline = t => String(t)
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,'<a href="$2" target="_blank" rel="noopener">$1</a>')
     .replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>')
     .replace(/`([^`]+)`/g,'<code>$1</code>')
@@ -3409,6 +3432,8 @@ function mdToHtml(s){
   for(const raw of lines){
     const line = raw.trim();
     if(line.startsWith('```')){ continue; } // ignore code-fence markers the model may add
+    // A line that starts with an HTML tag is passed through verbatim (block HTML).
+    if(/^<\/?[a-zA-Z]/.test(line)){ closeList(); html += raw; continue; }
     const m = line.match(/^([•\-\*]|\d+\.)\s+(.*)$/);
     if(m){ if(!inList){html+='<ul style="margin:4px 0;padding-left:20px">';inList=true;} html+='<li>'+inline(m[2])+'</li>'; continue; }
     closeList();
@@ -3421,6 +3446,9 @@ function mdToHtml(s){
   return html;
 }
 "#;
+
+/// Appended to every LLM prompt: tells the model it may emit HTML directly.
+const LLM_HTML_HINT: &str = "\n\nOUTPUT FORMAT: Your response is rendered as HTML, so you MAY embed raw HTML directly (it is NOT escaped). Use it to make the answer easy to scan when it helps: <table> with <th>/<td> for tabular data (holdings, comparisons), colored text via <span style=\"color:#16a34a\"> for up / <span style=\"color:#dc2626\"> for down, <b> for emphasis, and small inline <svg> bar or sparkline charts when a visual makes a point clearer. Keep any HTML clean, compact, and self-contained (inline styles only). Plain text with markdown is fine when a table or chart isn't needed — don't force it.";
 
 /// The LLM model to use: a user-selected one (Settings, stored as `nepse_ollama_model`)
 /// takes precedence over the `OLLAMA_SUMMARY_MODEL` env default.
@@ -3546,7 +3574,9 @@ async fn ollama_generate(url: &str, model: &str, prompt: &str) -> Result<String,
 
 async fn ollama_generate_to(url: &str, model: &str, prompt: &str, timeout_secs: u64) -> Result<String, String> {
     let client = reqwest::Client::new();
-    let body = json!({ "model": model, "prompt": prompt, "stream": false });
+    // Every generation may present its answer as HTML — prepend the formatting guidance.
+    let prompt = format!("{}\n\n{}", LLM_HTML_HINT.trim(), prompt);
+    let body = json!({ "model": model, "prompt": &prompt, "stream": false });
     let resp = client
         .post(format!("{}/api/generate", url.trim_end_matches('/')))
         .json(&body)
@@ -4032,9 +4062,9 @@ async fn render_portfolio_metrics(pool: &sqlx::PgPool) -> String {
         None => r#"<div class="npm-sub" title="XIRR: annualized return that accounts for the timing of your buys and sells">XIRR: —</div>"#.to_string(),
     };
 
+    // No heading here — the dashboard card and the /nepse section supply their own.
     format!(
-        r#"<section class="np-block"><h2 style="font-size:16px;margin:0 0 10px">📊 Portfolio performance</h2>
-        <style>
+        r#"<style>
           .npm-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:12px; }}
           .npm-card {{ color:#fff; border-radius:10px; padding:14px 16px; }}
           .npm-label {{ font-size:14px; font-weight:600; opacity:.95; margin-bottom:6px; }}
@@ -4070,7 +4100,7 @@ async fn render_portfolio_metrics(pool: &sqlx::PgPool) -> String {
             <div class="npm-sub">{daily_amt}</div>
           </div>
         </div>
-        <div class="npm-asof">Prices as of {asof} NPT · unofficial NEPSE data — not investment advice.</div></section>"#,
+        <div class="npm-asof">Prices as of {asof} NPT · unofficial NEPSE data — not investment advice.</div>"#,
         asof = npt_hhmm(),
         value = group_thousands(value),
         cost = group_thousands(cost),
@@ -4097,6 +4127,603 @@ pub async fn nepse_metrics_handler(State(state): State<AppState>) -> impl IntoRe
     } else {
         Html(html)
     }
+}
+
+// ── Weather + Air Quality (Kathmandu) ──────────────────────────────────────
+// Open-Meteo — free, no API key. Ambient personal-dashboard widget.
+const KTM_LAT: &str = "27.7172";
+const KTM_LON: &str = "85.3240";
+
+fn wmo_desc(code: i64) -> (&'static str, &'static str) {
+    match code {
+        0 => ("☀️", "Clear sky"),
+        1 => ("🌤️", "Mainly clear"),
+        2 => ("⛅", "Partly cloudy"),
+        3 => ("☁️", "Overcast"),
+        45 | 48 => ("🌫️", "Fog"),
+        51 | 53 | 55 => ("🌦️", "Drizzle"),
+        56 | 57 => ("🌧️", "Freezing drizzle"),
+        61 | 63 | 65 => ("🌧️", "Rain"),
+        66 | 67 => ("🌧️", "Freezing rain"),
+        71 | 73 | 75 | 77 => ("🌨️", "Snow"),
+        80 | 81 | 82 => ("🌦️", "Rain showers"),
+        85 | 86 => ("🌨️", "Snow showers"),
+        95 => ("⛈️", "Thunderstorm"),
+        96 | 99 => ("⛈️", "Thunderstorm w/ hail"),
+        _ => ("🌡️", "—"),
+    }
+}
+
+/// (color, label) for a US AQI value.
+fn aqi_band(aqi: i64) -> (&'static str, &'static str) {
+    match aqi {
+        i64::MIN..=50 => ("#16a34a", "Good"),
+        51..=100 => ("#d97706", "Moderate"),
+        101..=150 => ("#ea580c", "Unhealthy for sensitive"),
+        151..=200 => ("#dc2626", "Unhealthy"),
+        201..=300 => ("#7c3aed", "Very unhealthy"),
+        _ => ("#7f1d1d", "Hazardous"),
+    }
+}
+
+pub async fn weather_handler(State(state): State<AppState>) -> impl IntoResponse {
+    Html(weather_widget(&state.database_pool).await)
+}
+
+/// The weather location: (lat, lon, label). Defaults to Kathmandu.
+async fn weather_location(pool: &sqlx::PgPool) -> (String, String, String) {
+    use sqlx::Row;
+    if let Ok(Some(row)) =
+        sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2")
+            .bind(1i32)
+            .bind("weather_location")
+            .fetch_optional(pool)
+            .await
+    {
+        let v: serde_json::Value = row.get("value");
+        let lat = v.get("lat").and_then(|x| x.as_str()).map(String::from);
+        let lon = v.get("lon").and_then(|x| x.as_str()).map(String::from);
+        let label = v.get("label").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        if let (Some(lat), Some(lon)) = (lat, lon) {
+            let label = if label.is_empty() { "Custom".to_string() } else { label };
+            return (lat, lon, label);
+        }
+    }
+    (KTM_LAT.to_string(), KTM_LON.to_string(), "Kathmandu".to_string())
+}
+
+/// Weather widget with a server-side cache so repeated loads don't hit Open-Meteo each
+/// time (refetches at most ~every 20 min, per location).
+async fn weather_widget(pool: &sqlx::PgPool) -> String {
+    let (lat, lon, label) = weather_location(pool).await;
+    let loc_key = format!("{lat},{lon}");
+    if let Some((cached_loc, html, updated)) = read_weather_cache(pool).await {
+        if cached_loc == loc_key && (chrono::Utc::now() - updated).num_seconds() < 1200 {
+            return html;
+        }
+    }
+    let html = render_weather(&lat, &lon, &label).await;
+    if !html.contains("unavailable") {
+        let value = json!({ "loc": loc_key, "html": html });
+        let _ = sqlx::query(
+            "INSERT INTO user_preferences (user_id, key, value) VALUES (1, 'weather_cache', $1)
+             ON CONFLICT (user_id, key) DO UPDATE SET value = $1, updated_at = NOW()",
+        )
+        .bind(value)
+        .execute(pool)
+        .await;
+    }
+    html
+}
+
+async fn read_weather_cache(pool: &sqlx::PgPool) -> Option<(String, String, chrono::DateTime<chrono::Utc>)> {
+    use sqlx::Row;
+    let row = sqlx::query(
+        "SELECT value, updated_at FROM user_preferences WHERE user_id = 1 AND key = 'weather_cache'",
+    )
+    .fetch_optional(pool)
+    .await
+    .ok()??;
+    let v: serde_json::Value = row.get("value");
+    let loc = v.get("loc")?.as_str()?.to_string();
+    let html = v.get("html")?.as_str()?.to_string();
+    let updated: chrono::DateTime<chrono::Utc> = row.try_get("updated_at").ok()?;
+    Some((loc, html, updated))
+}
+
+async fn render_weather(lat: &str, lon: &str, label: &str) -> String {
+    let client = reqwest::Client::new();
+    let wx_url = format!(
+        "https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}\
+         &current=temperature_2m,weather_code,relative_humidity_2m,wind_speed_10m,apparent_temperature\
+         &daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1"
+    );
+    let aq_url = format!(
+        "https://air-quality-api.open-meteo.com/v1/air-quality?latitude={lat}&longitude={lon}\
+         &current=us_aqi,pm2_5&timezone=auto"
+    );
+    let fetch = |url: String| {
+        let c = client.clone();
+        async move {
+            c.get(&url)
+                .timeout(std::time::Duration::from_secs(10))
+                .send()
+                .await
+                .ok()?
+                .json::<serde_json::Value>()
+                .await
+                .ok()
+        }
+    };
+    let (wx, aq) = tokio::join!(fetch(wx_url), fetch(aq_url));
+    let Some(wx) = wx else {
+        return r#"<p class="loading">Weather unavailable right now.</p>"#.to_string();
+    };
+    let cur = wx.get("current");
+    let f = |k: &str| cur.and_then(|c| c.get(k)).and_then(|v| v.as_f64());
+    let temp = f("temperature_2m").unwrap_or(0.0);
+    let feels = f("apparent_temperature").unwrap_or(temp);
+    let hum = f("relative_humidity_2m").unwrap_or(0.0);
+    let wind = f("wind_speed_10m").unwrap_or(0.0);
+    let code = f("weather_code").unwrap_or(0.0) as i64;
+    let daily = wx.get("daily");
+    let arr0 = |k: &str| {
+        daily
+            .and_then(|d| d.get(k))
+            .and_then(|a| a.get(0))
+            .and_then(|v| v.as_f64())
+    };
+    let hilo = match (arr0("temperature_2m_max"), arr0("temperature_2m_min")) {
+        (Some(h), Some(l)) => format!("H {h:.0}° · L {l:.0}°"),
+        _ => String::new(),
+    };
+    let (emoji, desc) = wmo_desc(code);
+    let aqi_html = match aq
+        .as_ref()
+        .and_then(|a| a.get("current"))
+        .and_then(|c| c.get("us_aqi"))
+        .and_then(|v| v.as_f64())
+    {
+        Some(aqi) => {
+            let aqi = aqi as i64;
+            let (color, label) = aqi_band(aqi);
+            let pm = aq
+                .as_ref()
+                .and_then(|a| a.get("current"))
+                .and_then(|c| c.get("pm2_5"))
+                .and_then(|v| v.as_f64())
+                .map(|p| format!(" · PM2.5 {p:.0}"))
+                .unwrap_or_default();
+            format!(
+                r#"<div style="margin-top:12px;display:flex;align-items:center;gap:8px"><span style="background:{color};color:#fff;padding:3px 10px;border-radius:999px;font-weight:700;font-size:13px">AQI {aqi}</span><span style="color:#374151;font-size:13px">{label}{pm}</span></div>"#
+            )
+        }
+        None => String::new(),
+    };
+    format!(
+        r#"<div style="display:flex;align-items:center;gap:16px">
+          <div style="font-size:44px;line-height:1">{emoji}</div>
+          <div>
+            <div style="font-size:30px;font-weight:800;color:#111827;line-height:1.05">{temp:.0}°C</div>
+            <div style="color:#6b7280;font-size:13px">{desc} · feels {feels:.0}°</div>
+          </div>
+          <div style="margin-left:auto;text-align:right;color:#374151;font-size:13px">
+            <div>{hilo}</div>
+            <div>💧 {hum:.0}%  ·  🌬 {wind:.0} km/h</div>
+          </div>
+        </div>
+        {aqi_html}
+        <div style="margin-top:10px;color:#6b7280;font-size:11px">{label} · updated {asof} · Open-Meteo</div>"#,
+        label = esc_html(label),
+        asof = npt_hhmm(),
+    )
+}
+
+/// Resolve a city name to (lat, lon, label) via Open-Meteo's free geocoding API.
+async fn geocode_city(city: &str) -> Option<(String, String, String)> {
+    let client = reqwest::Client::new();
+    let v: serde_json::Value = client
+        .get("https://geocoding-api.open-meteo.com/v1/search")
+        .query(&[("name", city), ("count", "1"), ("language", "en")])
+        .header("User-Agent", "ModularDash")
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .ok()?
+        .json()
+        .await
+        .ok()?;
+    let first = v.get("results").and_then(|a| a.as_array()).and_then(|a| a.first())?;
+    let lat = first.get("latitude").and_then(|x| x.as_f64())?;
+    let lon = first.get("longitude").and_then(|x| x.as_f64())?;
+    let name = first.get("name").and_then(|x| x.as_str()).unwrap_or(city);
+    let country = first
+        .get("country")
+        .and_then(|x| x.as_str())
+        .map(|c| format!(", {c}"))
+        .unwrap_or_default();
+    Some((format!("{lat:.4}"), format!("{lon:.4}"), format!("{name}{country}")))
+}
+
+#[derive(serde::Deserialize)]
+pub struct WeatherLocBody {
+    #[serde(default)]
+    pub city: String,
+}
+
+pub async fn set_weather_location_handler(
+    State(state): State<AppState>,
+    Json(b): Json<WeatherLocBody>,
+) -> impl IntoResponse {
+    let city = b.city.trim().to_string();
+    if city.is_empty() {
+        // Reset to the Kathmandu default and clear the cache.
+        let _ = sqlx::query(
+            "DELETE FROM user_preferences WHERE user_id = 1 AND key IN ('weather_location','weather_cache')",
+        )
+        .execute(&state.database_pool)
+        .await;
+        return Json(json!({ "ok": true, "label": "Kathmandu" }));
+    }
+    match geocode_city(&city).await {
+        Some((lat, lon, label)) => {
+            let value = json!({ "lat": lat, "lon": lon, "label": label });
+            let _ = sqlx::query(
+                "INSERT INTO user_preferences (user_id, key, value) VALUES (1, 'weather_location', $1)
+                 ON CONFLICT (user_id, key) DO UPDATE SET value = $1, updated_at = NOW()",
+            )
+            .bind(value)
+            .execute(&state.database_pool)
+            .await;
+            // Bust the cache so the new location loads immediately.
+            let _ = sqlx::query(
+                "DELETE FROM user_preferences WHERE user_id = 1 AND key = 'weather_cache'",
+            )
+            .execute(&state.database_pool)
+            .await;
+            Json(json!({ "ok": true, "label": label }))
+        }
+        None => Json(json!({ "ok": false, "error": "Couldn't find that place — try a city name." })),
+    }
+}
+
+pub async fn get_weather_location_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let (_lat, _lon, label) = weather_location(&state.database_pool).await;
+    Json(json!({ "label": label }))
+}
+
+// ── Nepali Patro / Panchang ────────────────────────────────────────────────
+// Pure computation from the news-plugin's authoritative BS↔AD tables — no fetch.
+
+/// All Nepali festivals & public holidays for 2083 BS (AD dates), sourced from
+/// nepalicalendar.online — complete and in chronological order. Update each Nepali year.
+const NEPAL_FESTIVALS: &[(&str, &str)] = &[
+    ("2026-04-14", "Nepali New Year (2083)"),
+    ("2026-04-24", "Loktantra Diwas / Democracy Day"),
+    ("2026-04-27", "Mohini Ekadashi"),
+    ("2026-05-01", "International Workers' Day"),
+    ("2026-05-01", "Buddha Jayanti"),
+    ("2026-05-13", "Apara Ekadashi"),
+    ("2026-05-15", "Brish Sankranti"),
+    ("2026-05-29", "Republic Day"),
+    ("2026-06-15", "Mithun Sankranti"),
+    ("2026-06-25", "Nirjala Ekadashi"),
+    ("2026-07-10", "Yogini Ekadashi"),
+    ("2026-07-13", "Bhanu Jayanti"),
+    ("2026-07-17", "Karkat Sankranti"),
+    ("2026-07-25", "Devshayani Ekadashi"),
+    ("2026-08-09", "Kamika Ekadashi"),
+    ("2026-08-17", "Singha Sankranti"),
+    ("2026-08-23", "Pavitra Ekadashi"),
+    ("2026-08-28", "Janai Purnima"),
+    ("2026-09-04", "Krishna Janmashtami"),
+    ("2026-09-07", "Aja Ekadashi"),
+    ("2026-09-14", "Haritalika Teej"),
+    ("2026-09-15", "Rishi Panchami"),
+    ("2026-09-17", "Kanya Sankranti"),
+    ("2026-09-19", "Constitution Day"),
+    ("2026-09-22", "Haripariwartini Ekadashi"),
+    ("2026-09-25", "Indra Jatra"),
+    ("2026-10-06", "Indira Ekadashi"),
+    ("2026-10-11", "Ghatasthapana (Dashain begins)"),
+    ("2026-10-17", "Phulpati"),
+    ("2026-10-18", "Maha Ashtami"),
+    ("2026-10-20", "Maha Navami"),
+    ("2026-10-21", "Vijaya Dashami (Dashain)"),
+    ("2026-10-22", "Papankusha Ekadashi"),
+    ("2026-10-26", "Kojagrat Purnima"),
+    ("2026-11-05", "Rama Ekadashi"),
+    ("2026-11-07", "Kaag Tihar"),
+    ("2026-11-08", "Kukur Tihar"),
+    ("2026-11-09", "Gai Tihar / Laxmi Puja"),
+    ("2026-11-10", "Govardhan Puja / Mha Puja"),
+    ("2026-11-11", "Bhai Tika"),
+    ("2026-11-15", "Chhath Parva"),
+    ("2026-11-17", "Bishchik Sankranti"),
+    ("2026-11-20", "Devuthani Ekadashi"),
+    ("2026-12-04", "Utpanna Ekadashi"),
+    ("2026-12-20", "Mokshada Ekadashi / Gita Jayanti"),
+    ("2026-12-24", "Yomari Punhi"),
+    ("2026-12-30", "Tamu Lhosar"),
+    ("2027-01-03", "Saphala Ekadashi"),
+    ("2027-01-11", "Prithvi Jayanti / National Unity Day"),
+    ("2027-01-14", "Maghe Sankranti"),
+    ("2027-01-18", "Pausha Putrada Ekadashi"),
+    ("2027-01-30", "Martyrs' Day"),
+    ("2027-02-02", "Shattila Ekadashi"),
+    ("2027-02-06", "Sonam Lhosar"),
+    ("2027-02-11", "Basant Panchami / Saraswati Puja"),
+    ("2027-02-13", "Kumbh Sankranti"),
+    ("2027-02-17", "Jaya Ekadashi"),
+    ("2027-02-19", "Prajatantra Diwas"),
+    ("2027-03-04", "Vijaya Ekadashi"),
+    ("2027-03-06", "Maha Shivaratri"),
+    ("2027-03-08", "International Women's Day"),
+    ("2027-03-09", "Gyalpo Lhosar"),
+    ("2027-03-15", "Min Sankranti"),
+    ("2027-03-21", "Holi / Fagu Purnima"),
+    ("2027-03-22", "Holi (Terai)"),
+    ("2027-04-02", "Papamochani Ekadashi"),
+    ("2027-04-06", "Ghode Jatra"),
+];
+
+pub async fn patro_handler(State(_state): State<AppState>) -> impl IntoResponse {
+    Html(render_patro())
+}
+
+fn render_patro() -> String {
+    use chrono::{Datelike, FixedOffset, Utc};
+    let npt = FixedOffset::east_opt(5 * 3600 + 45 * 60).unwrap();
+    let now = Utc::now().with_timezone(&npt);
+    let today = now.date_naive();
+    let ad_str = now.format("%A, %b %d, %Y").to_string();
+    let Some((y, m, d)) = news_plugin::ad_to_bs(today) else {
+        return format!(r#"<div style="color:#6b7280">Nepali date unavailable for {ad_str}.</div>"#);
+    };
+    let month = news_plugin::BS_MONTHS[(m - 1) as usize];
+    let wd = news_plugin::NP_WEEKDAYS[today.weekday().num_days_from_sunday() as usize];
+    // A festival falling today gets a banner; otherwise show the next few upcoming.
+    let today_fest: Vec<&str> = NEPAL_FESTIVALS
+        .iter()
+        .filter(|(dt, _)| chrono::NaiveDate::parse_from_str(dt, "%Y-%m-%d").ok() == Some(today))
+        .map(|(_, name)| *name)
+        .collect();
+    let today_html = if today_fest.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<div style="margin-top:12px;background:#fef3c7;color:#92400e;border-radius:8px;padding:8px 12px;font-weight:600;font-size:13px">🎊 Today: {}</div>"#,
+            today_fest.join(", ")
+        )
+    };
+    let upcoming: String = NEPAL_FESTIVALS
+        .iter()
+        .filter_map(|(dt, name)| {
+            let fd = chrono::NaiveDate::parse_from_str(dt, "%Y-%m-%d").ok()?;
+            let days = (fd - today).num_days();
+            if days <= 0 {
+                return None;
+            }
+            let when = if days == 1 {
+                "tomorrow".to_string()
+            } else {
+                format!("in {days} days")
+            };
+            Some(format!(
+                r#"<div style="display:flex;justify-content:space-between;gap:10px;padding:4px 0;border-top:1px solid #f3f4f6;font-size:13px"><span>{name}</span><span style="color:#6b7280;white-space:nowrap">{when}</span></div>"#
+            ))
+        })
+        .take(4)
+        .collect();
+    let upcoming_html = if upcoming.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<div style="margin-top:12px"><div style="font-size:12px;color:#6b7280;text-transform:uppercase;letter-spacing:.04em;margin-bottom:2px">Upcoming festivals</div>{upcoming}</div>"#
+        )
+    };
+    // Full chronological list of every festival this Nepali year (past ones dimmed).
+    let all_rows: String = NEPAL_FESTIVALS
+        .iter()
+        .filter_map(|(dt, name)| {
+            let fd = chrono::NaiveDate::parse_from_str(dt, "%Y-%m-%d").ok()?;
+            let dim = if fd < today { "opacity:.4" } else { "" };
+            let ds = fd.format("%b %d").to_string();
+            Some(format!(
+                r#"<div style="display:flex;justify-content:space-between;gap:10px;padding:3px 0;border-top:1px solid #f6f7f9;font-size:12px;{dim}"><span>{name}</span><span style="color:#6b7280;white-space:nowrap">{ds}</span></div>"#
+            ))
+        })
+        .collect();
+    let all_html = format!(
+        r#"<details style="margin-top:10px"><summary style="cursor:pointer;font-size:12px;color:#6d28d9;font-weight:600">All festivals (2083 BS)</summary><div style="margin-top:4px;max-height:260px;overflow-y:auto">{all_rows}</div></details>"#
+    );
+    let fest_html = format!("{upcoming_html}{all_html}");
+    let ny_note = match news_plugin::nepali_new_year_ad(y + 1) {
+        Some(ny) => {
+            let days = (ny - today).num_days();
+            if days > 0 {
+                format!(" · Nawabarsha {} in {} days", y + 1, days)
+            } else {
+                String::new()
+            }
+        }
+        None => String::new(),
+    };
+    format!(
+        r#"<div style="display:flex;align-items:center;gap:16px">
+          <div style="background:#7c3aed;color:#fff;border-radius:14px;padding:10px 16px;text-align:center;min-width:64px">
+            <div style="font-size:30px;font-weight:800;line-height:1">{d}</div>
+            <div style="font-size:12px;opacity:.9">{month}</div>
+          </div>
+          <div>
+            <div style="font-size:20px;font-weight:800;color:#111827">{month} {d}, {y} <span style="color:#6b7280;font-weight:600;font-size:14px">BS</span></div>
+            <div style="color:#6b7280;font-size:13px">{wd} · {ad_str} AD</div>
+          </div>
+        </div>
+        {today_html}
+        {fest_html}
+        <div style="margin-top:10px;color:#6b7280;font-size:11px">Bikram Sambat · Asia/Kathmandu{ny_note}</div>"#,
+    )
+}
+
+// ── GitHub developer cockpit ───────────────────────────────────────────────
+// Token comes from Settings (stored as the `github_token` preference); falls back to
+// the GITHUB_TOKEN env var. Degrades gracefully if neither is set.
+async fn github_token(pool: &sqlx::PgPool) -> Option<String> {
+    use sqlx::Row;
+    if let Ok(Some(row)) =
+        sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2")
+            .bind(1i32)
+            .bind("github_token")
+            .fetch_optional(pool)
+            .await
+    {
+        let v: serde_json::Value = row.get("value");
+        if let Some(t) = v.as_str().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            return Some(t.to_string());
+        }
+    }
+    std::env::var("GITHUB_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+#[derive(serde::Deserialize)]
+pub struct GithubTokenBody {
+    #[serde(default)]
+    pub token: String,
+}
+
+/// Save (or, with an empty token, clear) the GitHub personal access token.
+pub async fn set_github_token_handler(
+    State(state): State<AppState>,
+    Json(b): Json<GithubTokenBody>,
+) -> impl IntoResponse {
+    let token = b.token.trim().to_string();
+    if token.is_empty() {
+        let _ = sqlx::query(
+            "DELETE FROM user_preferences WHERE user_id = 1 AND key = 'github_token'",
+        )
+        .execute(&state.database_pool)
+        .await;
+        return Json(json!({ "ok": true, "connected": false }));
+    }
+    let _ = sqlx::query(
+        "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = NOW()",
+    )
+    .bind(1i32)
+    .bind("github_token")
+    .bind(json!(token))
+    .execute(&state.database_pool)
+    .await;
+    Json(json!({ "ok": true, "connected": true }))
+}
+
+/// Whether a GitHub token is configured (never returns the token itself).
+pub async fn github_status_handler(State(state): State<AppState>) -> impl IntoResponse {
+    Json(json!({ "connected": github_token(&state.database_pool).await.is_some() }))
+}
+
+async fn gh_search(
+    client: &reqwest::Client,
+    token: &str,
+    q: &str,
+) -> Option<(u64, Vec<(String, String, String)>)> {
+    let v: serde_json::Value = client
+        .get("https://api.github.com/search/issues")
+        .query(&[("q", q), ("per_page", "5"), ("sort", "updated")])
+        .header("Authorization", format!("Bearer {token}"))
+        .header("User-Agent", "ModularDash")
+        .header("Accept", "application/vnd.github+json")
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .ok()?
+        .json()
+        .await
+        .ok()?;
+    let total = v.get("total_count").and_then(|x| x.as_u64()).unwrap_or(0);
+    let items = v
+        .get("items")
+        .and_then(|a| a.as_array())
+        .map(|arr| {
+            arr.iter()
+                .take(5)
+                .filter_map(|it| {
+                    let title = it.get("title")?.as_str()?.to_string();
+                    let url = it.get("html_url")?.as_str()?.to_string();
+                    let repo = it
+                        .get("repository_url")
+                        .and_then(|r| r.as_str())
+                        .and_then(|r| r.rsplit('/').next())
+                        .unwrap_or("")
+                        .to_string();
+                    Some((title, url, repo))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some((total, items))
+}
+
+pub async fn github_handler(State(state): State<AppState>) -> impl IntoResponse {
+    Html(render_github(&state.database_pool).await)
+}
+
+async fn render_github(pool: &sqlx::PgPool) -> String {
+    let Some(token) = github_token(pool).await else {
+        return r#"<div style="color:#6b7280;font-size:13px">Connect GitHub in <a href="/settings" style="color:#6d28d9">Settings → GitHub</a> (paste a personal access token) to see PRs awaiting your review and your open PRs.</div>"#.to_string();
+    };
+    let client = reqwest::Client::new();
+    let (reviews, mine) = tokio::join!(
+        gh_search(&client, &token, "is:open is:pr review-requested:@me"),
+        gh_search(&client, &token, "is:open is:pr author:@me"),
+    );
+    let Some((rev_n, rev_items)) = reviews else {
+        return r#"<div style="color:#991b1b;font-size:13px">GitHub unavailable — check that GITHUB_TOKEN is valid.</div>"#.to_string();
+    };
+    let (mine_n, mine_items) = mine.unwrap_or((0, vec![]));
+
+    let list = |items: &[(String, String, String)]| -> String {
+        if items.is_empty() {
+            return r#"<div style="color:#9ca3af;font-size:12px;padding:2px 0">Nothing here 🎉</div>"#.to_string();
+        }
+        items
+            .iter()
+            .map(|(title, url, repo)| {
+                format!(
+                    r#"<div style="padding:5px 0;border-top:1px solid #f3f4f6;font-size:13px"><a href="{url}" target="_blank" rel="noopener" style="color:#111827;text-decoration:none">{t}</a> <span style="color:#6b7280;font-size:11px">{repo}</span></div>"#,
+                    url = url,
+                    t = esc_html(title),
+                    repo = esc_html(repo),
+                )
+            })
+            .collect()
+    };
+    format!(
+        r#"<div style="display:flex;gap:10px;margin-bottom:12px">
+          <span style="background:#7c3aed;color:#fff;padding:3px 10px;border-radius:999px;font-weight:700;font-size:13px">🔍 {rev_n} to review</span>
+          <span style="background:#eef2ff;color:#3730a3;padding:3px 10px;border-radius:999px;font-weight:700;font-size:13px">📤 {mine_n} open PRs</span>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:24px">
+          <div>
+            <div style="font-size:12px;color:#6b7280;text-transform:uppercase;letter-spacing:.04em;margin-bottom:4px">Awaiting your review</div>
+            {rev_list}
+          </div>
+          <div>
+            <div style="font-size:12px;color:#6b7280;text-transform:uppercase;letter-spacing:.04em;margin-bottom:4px">Your open PRs</div>
+            {mine_list}
+          </div>
+        </div>
+        <div style="margin-top:12px;color:#6b7280;font-size:11px">GitHub · updated {asof} NPT</div>"#,
+        rev_n = rev_n,
+        mine_n = mine_n,
+        rev_list = list(&rev_items),
+        mine_list = list(&mine_items),
+        asof = npt_hhmm(),
+    )
 }
 
 /// One button to refresh everything: clears stale NEPSE caches, re-fetches each
@@ -5107,7 +5734,7 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
       <div id="ask-answer" class="np-summary"></div>
     </section>
     <section class="np-block" id="alerts-block" style="display:none;"><h2>🔔 Alerts</h2><div id="alerts-list"></div></section>
-    <div id="metrics-wrap">{metrics}</div>
+    <section class="np-block"><h2>📊 Portfolio performance</h2><div id="metrics-wrap">{metrics}</div></section>
     <section class="np-block" id="index-chart-block"><h2>📉 NEPSE Index — history</h2>
       <div id="index-chart"><p class="np-note">Loading chart…</p></div></section>
     {cash_card}

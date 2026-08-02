@@ -207,6 +207,39 @@
             <div id="ai-model-msg" style="color:#6b7280; font-size:12px; margin-top:6px;"></div>
         </div>
 
+        <div class="section" style="margin-top: 20px;">
+            <h3>🐙 GitHub</h3>
+            <p style="color: #6b7280; margin-bottom: 15px;">
+                A personal access token (scopes: <code>repo</code>, <code>notifications</code>) powers the GitHub
+                dashboard widget — PRs awaiting your review and your open PRs. Stored in your dashboard database;
+                never shown again after saving.
+            </p>
+            <div id="gh-status" style="font-size:13px; margin-bottom:8px;">Checking…</div>
+            <div class="form-group" style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                <input type="password" id="gh-token" placeholder="ghp_… paste token" autocomplete="off"
+                       style="flex:1; min-width:260px; padding:8px; border:1px solid #d1d5db; border-radius:6px;">
+                <button type="button" id="gh-save" class="btn btn-primary">Save</button>
+                <button type="button" id="gh-clear" class="btn btn-secondary">Disconnect</button>
+            </div>
+            <div id="gh-msg" style="color:#6b7280; font-size:12px; margin-top:6px;"></div>
+        </div>
+
+        <div class="section" style="margin-top: 20px;">
+            <h3>🌤️ Weather Location</h3>
+            <p style="color: #6b7280; margin-bottom: 15px;">
+                City for the weather &amp; air-quality widget. Defaults to Kathmandu. Type a city name;
+                it's resolved to coordinates automatically.
+            </p>
+            <div id="wx-current" style="font-size:13px; margin-bottom:8px;">Current: <b>Kathmandu</b></div>
+            <div class="form-group" style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                <input type="text" id="wx-city" placeholder="e.g. Pokhara, Biratnagar, London"
+                       style="flex:1; min-width:240px; padding:8px; border:1px solid #d1d5db; border-radius:6px;">
+                <button type="button" id="wx-save" class="btn btn-primary">Save</button>
+                <button type="button" id="wx-reset" class="btn btn-secondary">Reset to Kathmandu</button>
+            </div>
+            <div id="wx-msg" style="color:#6b7280; font-size:12px; margin-top:6px;"></div>
+        </div>
+
         <form id="settings-form">
             <div class="section">
                 <h3>🥇 Precious Metals</h3>
@@ -488,6 +521,66 @@
         document.getElementById('ai-model-custom-save').addEventListener('click', () => saveModel(document.getElementById('ai-model-custom').value.trim()));
         document.getElementById('ai-model-reload').addEventListener('click', loadAiModels);
         loadAiModels();
+
+        // GitHub token.
+        async function ghStatus() {
+            try {
+                const r = await fetch('/api/github/status');
+                const d = await r.json();
+                document.getElementById('gh-status').innerHTML = d.connected
+                    ? '<span style="color:#166534;font-weight:600">✓ Connected</span>'
+                    : '<span style="color:#6b7280">Not connected</span>';
+            } catch (e) {}
+        }
+        document.getElementById('gh-save').addEventListener('click', async () => {
+            const t = document.getElementById('gh-token').value.trim();
+            const msg = document.getElementById('gh-msg');
+            if (!t) { msg.textContent = 'Paste a token first.'; return; }
+            try {
+                const r = await fetch('/api/github/token', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: t }) });
+                const d = await r.json();
+                if (d.ok) { document.getElementById('gh-token').value = ''; msg.textContent = 'Saved.'; ghStatus(); }
+                else { msg.textContent = 'Failed to save.'; }
+            } catch (e) { msg.textContent = 'Error saving token.'; }
+        });
+        document.getElementById('gh-clear').addEventListener('click', async () => {
+            if (!confirm('Disconnect GitHub? The stored token will be removed.')) return;
+            const msg = document.getElementById('gh-msg');
+            try {
+                await fetch('/api/github/token', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: '' }) });
+                msg.textContent = 'Disconnected.'; ghStatus();
+            } catch (e) { msg.textContent = 'Error.'; }
+        });
+        ghStatus();
+
+        // Weather location.
+        async function wxCurrent() {
+            try {
+                const r = await fetch('/api/weather/location');
+                const d = await r.json();
+                document.getElementById('wx-current').innerHTML = 'Current: <b>' + (d.label || 'Kathmandu') + '</b>';
+            } catch (e) {}
+        }
+        document.getElementById('wx-save').addEventListener('click', async () => {
+            const city = document.getElementById('wx-city').value.trim();
+            const msg = document.getElementById('wx-msg');
+            if (!city) { msg.textContent = 'Type a city name.'; return; }
+            msg.textContent = 'Locating…';
+            try {
+                const r = await fetch('/api/weather/location', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ city: city }) });
+                const d = await r.json();
+                if (d.ok) { msg.textContent = 'Saved: ' + d.label; document.getElementById('wx-city').value = ''; wxCurrent(); }
+                else { msg.textContent = d.error || 'Failed.'; }
+            } catch (e) { msg.textContent = 'Error saving location.'; }
+        });
+        document.getElementById('wx-reset').addEventListener('click', async () => {
+            const msg = document.getElementById('wx-msg');
+            try {
+                await fetch('/api/weather/location', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ city: '' }) });
+                msg.textContent = 'Reset to Kathmandu.'; wxCurrent();
+            } catch (e) { msg.textContent = 'Error.'; }
+        });
+        wxCurrent();
 
         // Price alerts.
         function alToast() {

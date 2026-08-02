@@ -627,6 +627,48 @@ fn bs_month_lengths(year: i32) -> Option<[u32; 12]> {
     })
 }
 
+/// Bikram-Sambat month names (Baisakh..Chaitra), romanized.
+pub const BS_MONTHS: [&str; 12] = [
+    "Baisakh", "Jestha", "Ashad", "Shrawan", "Bhadra", "Ashwin", "Kartik", "Mangsir", "Poush",
+    "Magh", "Falgun", "Chaitra",
+];
+/// Nepali weekday names (Sunday..Saturday), romanized.
+pub const NP_WEEKDAYS: [&str; 7] = [
+    "Aaitabar", "Sombar", "Mangalbar", "Budhabar", "Bihibar", "Shukrabar", "Shanibar",
+];
+
+/// AD date of Baisakh 1 (Nepali New Year) for a BS year (public wrapper).
+pub fn nepali_new_year_ad(year: i32) -> Option<chrono::NaiveDate> {
+    bs_new_year_ad(year)
+}
+
+/// Convert a Gregorian (AD) date to Bikram-Sambat (year, month, day). Uses the same
+/// authoritative per-year anchors + month-length tables as `bs_to_ad`; accurate for the
+/// covered years (BS 2080–2085 ≈ AD 2023–2028).
+pub fn ad_to_bs(date: chrono::NaiveDate) -> Option<(i32, u32, u32)> {
+    for year in 2080..=2085 {
+        let start = bs_new_year_ad(year)?;
+        let within_next = match bs_new_year_ad(year + 1) {
+            Some(n) => date < n,
+            None => true,
+        };
+        if date >= start && within_next {
+            let lens = bs_month_lengths(year)?;
+            let mut rem = (date - start).num_days();
+            let mut month = 0usize;
+            while month < 12 && rem >= lens[month] as i64 {
+                rem -= lens[month] as i64;
+                month += 1;
+            }
+            if month >= 12 {
+                return None;
+            }
+            return Some((year, (month + 1) as u32, (rem + 1) as u32));
+        }
+    }
+    None
+}
+
 /// AD date of Baisakh 1 (Nepali New Year) for each supported BS year.
 fn bs_new_year_ad(year: i32) -> Option<chrono::NaiveDate> {
     let (y, m, d) = match year {

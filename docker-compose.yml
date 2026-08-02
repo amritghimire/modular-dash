@@ -90,6 +90,8 @@ services:
       # LLM for the daily brief / Ask / summaries. Set to a model YOUR Ollama has
       # (e.g. qwen3.6:27b-mlx for local); *:cloud models are fast if cloud-enabled.
       OLLAMA_SUMMARY_MODEL: "minimax-m3:cloud"
+      # Optional: powers the GitHub cockpit widget (reviews + your open PRs).
+      GITHUB_TOKEN: "${GITHUB_TOKEN:-}"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
