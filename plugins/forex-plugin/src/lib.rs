@@ -318,6 +318,10 @@ impl ForexPlugin {
         for day_data in weekly_data.iter() {
             if let Some(old_rate_data) = day_data.rates.iter().find(|r| r.currency.iso3 == currency) {
                 if let Ok(old_rate) = self.parse_rate_string(&old_rate_data.buy) {
+                    // rust_decimal panics on divide-by-zero (unlike f64) — skip a zero base.
+                    if old_rate.is_zero() {
+                        continue;
+                    }
                     let change = ((current_rate - old_rate) / old_rate) * Decimal::from(100);
 
                     let trend = if change > Decimal::from_str_exact("0.1").unwrap() {
@@ -396,6 +400,10 @@ impl ForexPlugin {
     fn calculate_rate_change(&self, currency: &str, current_rate: Decimal) -> (Option<Decimal>, RateTrend) {
         if let Some(previous_rate_data) = self.cached_rates.get(currency) {
             let previous_rate = previous_rate_data.buy_rate;
+            // rust_decimal panics on divide-by-zero (unlike f64) — bail on a zero base.
+            if previous_rate.is_zero() {
+                return (None, RateTrend::Stable);
+            }
             let change = ((current_rate - previous_rate) / previous_rate) * Decimal::from(100);
 
             let trend = if change > Decimal::from_str_exact("0.1").unwrap() {
