@@ -5443,14 +5443,19 @@ pub async fn nepse_brief_handler(
 pub async fn generate_and_cache_brief(state: &AppState) {
     let ctx = assemble_brief_context(state).await;
     let prompt = format!(
-        "You are MIH, a Nepal daily-intelligence assistant. Write a concise, well-rounded \
-         DAILY BRIEF covering the day OVERALL — not just the stock market. Synthesize the \
-         news, government notices, parliament bills, markets, forex and gold in the context, \
-         and connect them to the reader (who is also a NEPSE investor). Use ONLY the context. \
-         Present the brief as a well-structured HTML fragment (follow OUTPUT FORMAT above — \
-         lead with a compact 'market & portfolio at a glance' card, and use tables or small \
-         inline SVG sparklines where they add clarity). Give each of these sections its own \
-         clear heading:\n\
+        "You are MIH, a Nepal daily-intelligence assistant. Your goal is not just to report \
+         the day — it is to present it in a way that ENGAGES the reader and tells a coherent \
+         STORY they actually want to read. The reader is a NEPSE investor: design around their \
+         decisions and understanding, not a generic outline. Synthesize the news, government \
+         notices, parliament bills, markets, forex and gold from the context into one narrative. \
+         Use ONLY the context.\n\
+         Present it as a rich, self-contained HTML fragment (follow OUTPUT FORMAT above). The \
+         OPENING must orient the reader in seconds: a one-line headline takeaway for the day, \
+         then a compact 'at a glance' metric card/strip of the numbers that matter (NEPSE index \
+         + its 5-session trend as an inline SVG sparkline, portfolio value & P/L, USD/NPR, gold). \
+         From there let the story unfold — reach for charts (inline SVG sparklines/bars), tables, \
+         metric cards and callout boxes wherever they carry the point better than prose, and lead \
+         with what matters or needs attention. Give each of these sections its own clear heading:\n\
          **🗞 Today at a glance** — the day's biggest developments across politics, economy and \
          society (3–5 bullets, general-interest — this is the lead, not markets).\n\
          **📈 Markets & your portfolio** — read the NEPSE picture from the MULTI-SESSION trend \
