@@ -125,6 +125,9 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
         /* Clickable widget titles link to their detail page but read as headings. */
         .widget h2 a.title-content { color: inherit; text-decoration: none; }
         .widget h2 a.title-content:hover { color: #6d28d9; }
+        .widget-refresh { flex:0 0 auto; background:none; border:1px solid #e5e7eb; border-radius:8px; color:#6b7280; cursor:pointer; font-size:15px; line-height:1; padding:4px 9px; transition: all .15s ease; }
+        .widget-refresh:hover { background:#f3f4f6; color:#111827; border-color:#d1d5db; }
+        .widget-refresh.spin { animation: spin 1s linear infinite; }
         .price-grid {
             display: grid;
             gap: 16px;
@@ -357,7 +360,7 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
 
         <!-- 4b. GitHub developer cockpit (auto via GITHUB_TOKEN) -->
         <div class="widget full-width" id="github-widget">
-            <h2><span class="title-content">🐙 GitHub</span></h2>
+            <h2><span class="title-content">🐙 GitHub</span><button class="widget-refresh" onclick="refreshWidget('github-widget',null)" title="Refresh GitHub">↻</button></h2>
             <div hx-get="/api/github" hx-trigger="load, refresh, every 600s">
                 <div class="loading">Loading GitHub…</div>
             </div>
@@ -365,7 +368,7 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
 
         <!-- 5. News → detail page -->
         <div class="widget full-width" id="news-widget">
-            <h2><a class="title-content" href="/news" title="Open all news">📰 News at a Glance <span style="opacity:.4">›</span></a></h2>
+            <h2><a class="title-content" href="/news" title="Open all news">📰 News at a Glance <span style="opacity:.4">›</span></a><button class="widget-refresh" onclick="refreshWidget('news-widget','news')" title="Refresh news">↻</button></h2>
             <div hx-get="/api/plugins/news/widget" hx-trigger="load, refresh, every 1800s">
                 <div class="loading">Loading news...</div>
             </div>
@@ -555,6 +558,27 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
             } catch (e) { out.innerHTML = '<span style="color:#991b1b;">Summary error.</span>'; }
         }
 
+        // Refresh a single widget. With a plugin name it re-scrapes upstream first (news);
+        // without one it just re-triggers the widget's own live fetch (GitHub).
+        function refreshWidget(widgetId, plugin) {
+            const w = document.getElementById(widgetId);
+            if (!w) return;
+            const target = w.querySelector('[hx-get]');
+            const btn = w.querySelector('.widget-refresh');
+            if (btn) btn.classList.add('spin');
+            const reload = () => {
+                if (window.htmx && target) htmx.trigger(target, 'refresh');
+                if (btn) setTimeout(() => btn.classList.remove('spin'), 1200);
+            };
+            if (plugin) {
+                fetch('/api/refresh/' + plugin, { method: 'POST' }).catch(() => {});
+                // News re-scrape + embedding takes a few seconds; reload once it's likely done.
+                setTimeout(reload, plugin === 'news' ? 8000 : 1500);
+            } else {
+                reload();
+            }
+        }
+
         async function refreshAll() {
             const rb = document.getElementById('refresh-all');
             if (rb) { rb.disabled = true; rb.textContent = '⏳ Refreshing…'; }
@@ -567,11 +591,12 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
         }
 
         // Daily Brief on the homepage: peek for a cached brief on load; generate + poll on click.
-        function showBrief(text, model, at) {
+        function showBrief(text, model, at, stale) {
             const out = document.getElementById('brief-result');
             const meta = (at ? 'Generated ' + at : '') + (model ? (at ? ' · ' : '') + model : '');
-            const foot = '<div style="margin-top:10px;padding-top:8px;border-top:1px solid #eef0f3;color:#6b7280;font-size:11px">⚠ AI synthesis of today’s feeds — verify specifics before relying on them.' + (meta ? '<br>' + meta : '') + '</div>';
-            out.innerHTML = mdToHtml(text) + foot;
+            const banner = stale ? '<div style="background:#fef3c7;color:#92400e;border-radius:8px;padding:6px 10px;font-size:12px;margin-bottom:8px">⏳ Showing the last brief' + (at ? ' (' + at + ')' : '') + '. Click ✨ Generate for today’s.</div>' : '';
+            const foot = '<div style="margin-top:10px;padding-top:8px;border-top:1px solid #eef0f3;color:#6b7280;font-size:11px">⚠ AI synthesis of feeds — verify specifics before relying on them.' + (meta ? '<br>' + meta : '') + '</div>';
+            out.innerHTML = banner + mdToHtml(text) + foot;
             const b = document.getElementById('brief-gen'); if (b) b.textContent = '↻ Regenerate';
         }
         function briefEmpty(msg) {
@@ -582,7 +607,7 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
             try {
                 const r = await fetch('/api/nepse/brief');
                 const d = await r.json();
-                if (d.brief) showBrief(d.brief, d.model, d.at);
+                if (d.brief) showBrief(d.brief, d.model, d.at, d.stale);
                 else if (d.error) briefEmpty(d.error);
                 else briefEmpty('No brief yet — click ✨ Generate. Needs Ollama running on the host; takes ~1 min.');
             } catch (e) { briefEmpty('No brief yet — click ✨ Generate.'); }
@@ -4969,6 +4994,28 @@ async fn render_github(pool: &sqlx::PgPool) -> String {
 /// plugin's upstream (NEPSE EOD, news scrape, gold/forex/gov-notices), recomputes the
 /// portfolio, and re-checks the parliament live status. Used by the common 🔄 button
 /// on the /nepse and /news pages.
+/// Refresh a single plugin's upstream (e.g. re-scrape news). Runs in the background;
+/// the widget reloads itself once done.
+pub async fn refresh_one_handler(
+    State(state): State<AppState>,
+    Path(plugin): Path<String>,
+) -> impl IntoResponse {
+    let pm = state.plugin_manager.clone();
+    let pool = state.database_pool.clone();
+    tokio::spawn(async move {
+        if pm.is_plugin_loaded(&plugin).await {
+            let _ = pm.refresh_plugin(&plugin).await;
+        }
+        if plugin == "nepse" {
+            let _ = sqlx::query("DELETE FROM historical_data WHERE source = 'MIH_PRICES'")
+                .execute(&pool)
+                .await;
+            compute_portfolio_summary(&pool).await;
+        }
+    });
+    Json(json!({ "ok": true, "started": true }))
+}
+
 pub async fn refresh_all_handler(State(state): State<AppState>) -> impl IntoResponse {
     // The full refresh takes ~1 min (the news re-scrape + embedding dominates), so run
     // it in the background and return at once — the page reloads after a short delay to
@@ -5407,14 +5454,14 @@ pub async fn nepse_brief_handler(
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
     let key = "nepse_daily_brief";
 
-    // Peek: return the same-day cached brief, a same-day failure reason, or null (the UI
-    // then offers "generate").
+    // Peek: return the latest stored brief (never blank if one exists — a brief from a
+    // previous day is shown flagged `stale` until today's is generated), a same-day
+    // failure reason, or null.
     if !refresh {
         if let Some((date, text, model)) = read_cached_summary(&state.database_pool, key).await {
-            if date == today {
-                let at = read_cached_at(&state.database_pool, key).await.unwrap_or_default();
-                return Json(json!({ "brief": text, "cached": true, "date": date, "model": model, "at": at })).into_response();
-            }
+            let at = read_cached_at(&state.database_pool, key).await.unwrap_or_default();
+            let stale = date != today;
+            return Json(json!({ "brief": text, "cached": true, "date": date, "model": model, "at": at, "stale": stale })).into_response();
         }
         if let Some((date, msg, _)) = read_cached_summary(&state.database_pool, "nepse_daily_brief_err").await {
             if date == today {
@@ -6126,18 +6173,19 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
       const btn = document.getElementById('brief-btn');
       const rf = document.getElementById('brief-refresh');
       if (!out || !btn) return;
-      function show(text, model, at) {{
+      function show(text, model, at, stale) {{
         out.style.display = 'block';
         const meta = (at ? 'Generated ' + at : '') + (model ? (at ? ' · ' : '') + model : '');
-        const foot = '<div style="margin-top:10px;padding-top:8px;border-top:1px solid #eef0f3;color:#6b7280;font-size:11px">⚠ AI synthesis of today’s feeds — verify specifics before relying on them.' + (meta ? '<br>' + meta : '') + '</div>';
-        out.innerHTML = mdToHtml(text) + foot;
+        const banner = stale ? '<div style="background:#fef3c7;color:#92400e;border-radius:8px;padding:6px 10px;font-size:12px;margin-bottom:8px">⏳ Showing the last brief' + (at ? ' (' + at + ')' : '') + '. Click ↻ Regenerate for today’s.</div>' : '';
+        const foot = '<div style="margin-top:10px;padding-top:8px;border-top:1px solid #eef0f3;color:#6b7280;font-size:11px">⚠ AI synthesis of feeds — verify specifics before relying on them.' + (meta ? '<br>' + meta : '') + '</div>';
+        out.innerHTML = banner + mdToHtml(text) + foot;
       }}
       function empty(msg, color) {{ out.style.display = 'block'; out.innerHTML = '<span style="color:' + (color || '#6b7280') + '">' + msg + '</span>'; }}
       async function peek() {{
         try {{
           const r = await fetch('/api/nepse/brief');
           const d = await r.json();
-          if (d.brief) {{ show(d.brief, d.model, d.at); btn.textContent = '↻ Regenerate'; return true; }}
+          if (d.brief) {{ show(d.brief, d.model, d.at, d.stale); btn.textContent = '↻ Regenerate'; return true; }}
           if (d.error) {{ empty(d.error); return true; }}
         }} catch (e) {{}}
         return false;

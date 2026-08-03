@@ -150,6 +150,34 @@ async fn main() -> Result<()> {
         });
     }
 
+    // Gold & forex rates: refresh once a day at ~12:00 PM Nepal time (06:15 UTC).
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            use chrono::{Datelike, Duration, TimeZone, Utc};
+            loop {
+                let now = Utc::now();
+                let today_target = Utc
+                    .with_ymd_and_hms(now.year(), now.month(), now.day(), 6, 15, 0)
+                    .single();
+                let next = match today_target {
+                    Some(t) if t > now => t,
+                    Some(t) => t + Duration::days(1),
+                    None => now + Duration::days(1),
+                };
+                let wait = (next - now).to_std().unwrap_or(std::time::Duration::from_secs(3600));
+                info!("gold/forex refresh scheduled in {}s (next 12:00 NPT)", wait.as_secs());
+                tokio::time::sleep(wait).await;
+                info!("running scheduled noon gold/forex refresh");
+                for p in ["gold-silver", "forex"] {
+                    if state.plugin_manager.is_plugin_loaded(p).await {
+                        let _ = state.plugin_manager.refresh_plugin(p).await;
+                    }
+                }
+            }
+        });
+    }
+
     // Build router
     let app = Router::new()
         // Dashboard routes
@@ -195,6 +223,7 @@ async fn main() -> Result<()> {
         .route("/api/nepse/brief", get(nepse_brief_handler))
         .route("/api/nepse/bill-analyze", get(bill_analyze_handler))
         .route("/api/refresh-all", post(refresh_all_handler))
+        .route("/api/refresh/:plugin", post(refresh_one_handler))
         .route("/api/nepse/metrics", get(nepse_metrics_handler))
         .route("/api/nepse/allocation", get(nepse_allocation_handler))
         .route("/api/nepse/sectors", get(nepse_sectors_handler))
@@ -256,28 +285,37 @@ async fn main() -> Result<()> {
 async fn load_builtin_plugins(plugin_manager: &PluginManager) -> Result<()> {
     info!("Loading built-in plugins...");
 
-    // Load gold/silver plugin
+    // Per-plugin background refresh cadence. `0` disables the manager's interval loop
+    // (gold/forex are instead refreshed once a day at ~noon by a dedicated scheduler
+    // below; nepse self-manages via NEPSE_UPDATE_INTERVAL).
+    let cfg = |secs: u64| {
+        Some(modular_dash_plugins::PluginConfig { update_interval: secs, ..Default::default() })
+    };
+
+    // Load gold/silver plugin — refreshed daily at noon (no interval loop).
     info!("Loading gold-silver plugin...");
     let gold_silver_plugin = Box::new(gold_silver_plugin::GoldSilverPlugin::new());
-    plugin_manager.load_plugin(gold_silver_plugin, None).await?;
+    plugin_manager.load_plugin(gold_silver_plugin, cfg(0)).await?;
 
-    // Load forex plugin
+    // Load forex plugin — refreshed daily at noon (no interval loop).
     info!("Loading forex plugin...");
     let forex_plugin = Box::new(forex_plugin::ForexPlugin::new());
-    plugin_manager.load_plugin(forex_plugin, None).await?;
+    plugin_manager.load_plugin(forex_plugin, cfg(0)).await?;
 
     // Load currency analysis plugin
     info!("Loading currency-analysis plugin...");
     let currency_analysis_plugin = Box::new(currency_analysis_plugin::CurrencyAnalysisPlugin::new());
     plugin_manager.load_plugin(currency_analysis_plugin, None).await?;
 
+    // Government notices — hourly.
     info!("Loading gov-notices plugin...");
     let gov_notices_plugin = Box::new(gov_notices_plugin::GovNoticesPlugin::new());
-    plugin_manager.load_plugin(gov_notices_plugin, None).await?;
+    plugin_manager.load_plugin(gov_notices_plugin, cfg(3600)).await?;
 
+    // News — hourly.
     info!("Loading news plugin...");
     let news_plugin = Box::new(news_plugin::NewsPlugin::new());
-    plugin_manager.load_plugin(news_plugin, None).await?;
+    plugin_manager.load_plugin(news_plugin, cfg(3600)).await?;
 
     // NEPSE market-intelligence plugin (MIH-backed). Gated on NEPSE_ENABLED so it
     // can be turned off where the `mih` binary is not installed.
@@ -287,7 +325,9 @@ async fn load_builtin_plugins(plugin_manager: &PluginManager) -> Result<()> {
     if nepse_enabled {
         info!("Loading nepse plugin...");
         let nepse_plugin = Box::new(nepse_plugin::NepsePlugin::new());
-        plugin_manager.load_plugin(nepse_plugin, None).await?;
+        // nepse self-manages its own hourly loop (NEPSE_UPDATE_INTERVAL); disable the
+        // manager's interval loop so it isn't double-fetched.
+        plugin_manager.load_plugin(nepse_plugin, cfg(0)).await?;
     } else {
         info!("NEPSE plugin disabled via NEPSE_ENABLED");
     }
