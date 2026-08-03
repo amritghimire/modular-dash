@@ -1992,6 +1992,10 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
         .filter:hover { background: #f3f4f6; }
         .filter.active { background: #7c3aed; color: #fff; font-weight: 600; }
         .main { background: #fff; border-radius: 12px; padding: 6px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); min-height: 300px; }
+        .newsfilter { display: flex; gap: 6px; padding: 10px 0 12px; }
+        .nf { background: #fff; border: 1px solid #e5e7eb; border-radius: 999px; padding: 6px 14px; font-size: 13px; font-weight: 600; color: #374151; cursor: pointer; }
+        .nf:hover { background: #f3f4f6; }
+        .nf.active { background: #7c3aed; color: #fff; border-color: #7c3aed; }
         .story { display: block; padding: 14px 16px; border-bottom: 1px solid #f3f4f6; color: inherit; }
         .story:hover { background: #f9fafb; }
         .story.read { background: #eceff3; }
@@ -2053,7 +2057,7 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
     </div>
     <script>
         /*MD_JS*/
-        let ALL = [], SOURCES = [], active = 'all', offset = 0, hasMore = false;
+        let ALL = [], SOURCES = [], active = 'all', readFilter = 'all', offset = 0, hasMore = false;
         const PAGE = 100;
         async function askNews() {
             const q = document.getElementById('news-ask-q').value.trim();
@@ -2151,16 +2155,35 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
                 '</div>';
         }
 
+        function matchesReadFilter(n) {
+            if (readFilter === 'unread') return !n.is_read;
+            if (readFilter === 'new') return !!n.is_new;
+            return true;
+        }
         function renderList() {
-            if (!ALL.length) { document.getElementById('main').innerHTML = '<div class="state">No news.</div>'; return; }
+            // Filter toggle with live counts over the loaded items.
+            const unreadN = ALL.filter(n => !n.is_read).length;
+            const newN = ALL.filter(n => n.is_new).length;
+            const bar = '<div class="newsfilter">' +
+                '<button class="nf ' + (readFilter==='all'?'active':'') + '" data-f="all">All</button>' +
+                '<button class="nf ' + (readFilter==='unread'?'active':'') + '" data-f="unread">Unread' + (unreadN ? ' (' + unreadN + ')' : '') + '</button>' +
+                '<button class="nf ' + (readFilter==='new'?'active':'') + '" data-f="new">New' + (newN ? ' (' + newN + ')' : '') + '</button>' +
+                '</div>';
+            const items = ALL.filter(matchesReadFilter);
+            const main = document.getElementById('main');
+            if (!items.length) {
+                main.innerHTML = bar + '<div class="state">' + (ALL.length ? ('No ' + readFilter + ' news.') : 'No news.') + '</div>';
+                wireFilter();
+                return;
+            }
             // Group by day (server returns items already sorted newest-first).
             const groups = [], idx = {};
-            for (const n of ALL) {
+            for (const n of items) {
                 const d = n.day || 'undated';
                 if (idx[d] === undefined) { idx[d] = groups.length; groups.push({ day: d, items: [] }); }
                 groups[idx[d]].items.push(n);
             }
-            let html = '';
+            let html = bar;
             groups.forEach((g, gi) => {
                 const open = gi < 2 ? ' open' : ''; // expand the two most recent days
                 html += '<details class="daygroup"' + open + '><summary>' + esc(fmtDay(g.day)) +
@@ -2168,9 +2191,13 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
                     g.items.map(storyHtml).join('') + '</details>';
             });
             if (hasMore) html += '<button id="loadmore" class="loadmore">Load more ▾</button>';
-            document.getElementById('main').innerHTML = html;
+            main.innerHTML = html;
+            wireFilter();
             const lm = document.getElementById('loadmore');
             if (lm) lm.onclick = () => { lm.textContent = 'Loading…'; lm.disabled = true; fetchPage(false); };
+        }
+        function wireFilter() {
+            document.querySelectorAll('.nf').forEach(b => b.onclick = () => { readFilter = b.dataset.f; renderList(); });
         }
 
         async function fetchPage(reset) {
@@ -2205,6 +2232,9 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
             if (!story || !story.dataset.url || story.classList.contains('read')) return;
             markRead(story.dataset.url);
             story.classList.add('read');
+            // Keep local state in sync so the Unread filter/count is accurate on next render.
+            const it = ALL.find(n => n.url === story.dataset.url);
+            if (it) it.is_read = true;
         });
 
         // On-demand AI analysis of a parliament bill (fetches + reads its PDF).
