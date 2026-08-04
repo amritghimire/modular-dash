@@ -300,6 +300,13 @@ async fn create_plugin_tables(pool: &PgPool) -> Result<()> {
         )
     "#).execute(pool).await?;
 
+    // Cross-check of the AI analysis against the official order paper (दैनिक कार्यसूची):
+    // extracted agenda items, the corroboration result, and the source document URL.
+    sqlx::query("ALTER TABLE parliament_sessions ADD COLUMN IF NOT EXISTS agenda JSONB NULL").execute(pool).await?;
+    sqlx::query("ALTER TABLE parliament_sessions ADD COLUMN IF NOT EXISTS validation JSONB NULL").execute(pool).await?;
+    sqlx::query("ALTER TABLE parliament_sessions ADD COLUMN IF NOT EXISTS notice_url TEXT NULL").execute(pool).await?;
+    sqlx::query("ALTER TABLE parliament_sessions ADD COLUMN IF NOT EXISTS validated_at TIMESTAMP WITH TIME ZONE NULL").execute(pool).await?;
+
     // One row per MP per analyzed session — the association backing MP timelines.
     sqlx::query(r#"
         CREATE TABLE IF NOT EXISTS parliament_contributions (

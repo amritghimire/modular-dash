@@ -6872,6 +6872,170 @@ pub async fn analyze_parliament_session(state: AppState, video_id: String, url: 
     let _ = sqlx::query("UPDATE parliament_sessions SET status='done', summary_html=$2, topics=$3, chunks_done=chunks_total, updated_at=NOW() WHERE video_id=$1")
         .bind(&video_id).bind(&summary_html).bind(json!(topics)).execute(pool).await;
     info!("parliament session {video_id} analyzed ({} speakers)", speakers.len());
+    // Cross-check the analysis against the official order paper for the sitting (best-effort).
+    validate_session_against_order_paper(state.clone(), video_id.clone()).await;
+}
+
+/// Pull the first `uploads/attachments/<hash>.pdf` link out of a notice detail page.
+fn extract_attachment_pdf(html: &str) -> Option<String> {
+    let key = "uploads/attachments/";
+    let i = html.find(key)?;
+    let fname: String = html[i + key.len()..]
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '_' || *c == '-')
+        .collect();
+    if fname.to_lowercase().ends_with(".pdf") {
+        Some(format!("https://hr.parliament.gov.np/{key}{fname}"))
+    } else {
+        None
+    }
+}
+
+/// Cross-check a completed session's AI analysis against the official order paper (दैनिक
+/// कार्यसूची) published for that date under gov-notices `parliament_notices`. Best-effort:
+/// resolves the notice's PDF, extracts the agenda via the LLM, and asks the LLM to corroborate
+/// the analysis topics against it. Fills parliament_sessions.agenda/validation/notice_url. The
+/// order-paper PDF has imperfect (font-scrambled) text extraction, so this is semantic and
+/// tolerant, never exact-match — surfaced as best-effort in the UI.
+pub async fn validate_session_against_order_paper(state: AppState, video_id: String) {
+    use sqlx::Row;
+    let pool = &state.database_pool;
+    async fn save(pool: &sqlx::PgPool, vid: &str, validation: serde_json::Value, agenda: serde_json::Value, notice_url: Option<String>) {
+        let _ = sqlx::query("UPDATE parliament_sessions SET validation=$2, agenda=$3, notice_url=$4, validated_at=NOW() WHERE video_id=$1")
+            .bind(vid).bind(validation).bind(agenda).bind(notice_url).execute(pool).await;
+    }
+    info!("parliament validate: start {video_id}");
+    let Some(row) = sqlx::query("SELECT url, topics FROM parliament_sessions WHERE video_id=$1")
+        .bind(&video_id).fetch_optional(pool).await.ok().flatten() else { return; };
+    let url: String = row.try_get("url").unwrap_or_default();
+    let topics: Vec<String> = row.try_get::<serde_json::Value, _>("topics").ok()
+        .and_then(|t| t.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()))
+        .unwrap_or_default();
+    if topics.is_empty() {
+        save(pool, &video_id, json!({"source":"none","note":"No analysis topics to validate yet."}), json!([]), None).await;
+        return;
+    }
+    let date: Option<chrono::NaiveDate> = sqlx::query_scalar("SELECT published_at::date FROM news_items WHERE url=$1 LIMIT 1")
+        .bind(&url).fetch_optional(pool).await.ok().flatten();
+    let Some(date) = date else {
+        save(pool, &video_id, json!({"source":"none","note":"No session date to match an official notice."}), json!([]), None).await;
+        return;
+    };
+    // Prefer the order paper (दैनिक कार्यसूची); fall back to the notice paper (सूचनापत्र).
+    let notices = sqlx::query("SELECT title, url FROM government_notices WHERE ministry_key='parliament_notices' AND ad_date=$1")
+        .bind(date).fetch_all(pool).await.unwrap_or_default();
+    let pick = notices.iter().map(|r| (r.get::<String, _>("title"), r.get::<String, _>("url")))
+        .max_by_key(|(t, _)| if t.contains("कार्यसूची") { 2 } else if t.contains("सूचनापत्र") { 1 } else { 0 });
+    let Some((notice_title, notice_page_url)) = pick else {
+        info!("parliament validate: {video_id} no parliament notice for {date}");
+        save(pool, &video_id, json!({"source":"none","note":format!("No official order paper published for {date} yet.")}), json!([]), None).await;
+        return;
+    };
+    let source = if notice_title.contains("कार्यसूची") { "order_paper" } else { "notice_paper" };
+
+    // Extract the order-paper text (cache it so re-runs don't re-download).
+    let cache_key = format!("order_paper_{video_id}");
+    let op_text = if let Some((_, t, _)) = read_cached_summary(pool, &cache_key).await {
+        t
+    } else {
+        let client = match reqwest::Client::builder().danger_accept_invalid_certs(true)
+            .user_agent("Mozilla/5.0").timeout(std::time::Duration::from_secs(30)).build() {
+            Ok(c) => c, Err(_) => return,
+        };
+        let page_html = match client.get(&notice_page_url).send().await { Ok(r) => r.text().await.unwrap_or_default(), Err(_) => String::new() };
+        let Some(pdf_url) = extract_attachment_pdf(&page_html) else {
+            info!("parliament validate: {video_id} notice page has no PDF attachment yet");
+            save(pool, &video_id, json!({"source":"none","note":"The order paper for this sitting isn't attached yet (common for a live/just-ended sitting) — re-check later."}), json!([]), Some(notice_page_url.clone())).await;
+            return;
+        };
+        let bytes = match client.get(&pdf_url).send().await { Ok(r) => r.bytes().await.ok(), Err(_) => None };
+        let Some(bytes) = bytes else {
+            save(pool, &video_id, json!({"source":"none","note":"Could not download the order-paper PDF."}), json!([]), Some(pdf_url)).await;
+            return;
+        };
+        let vid2 = video_id.clone();
+        let text = tokio::task::spawn_blocking(move || {
+            let dir = std::env::temp_dir().join(format!("op-{vid2}"));
+            let _ = std::fs::create_dir_all(&dir);
+            let pdf = dir.join("o.pdf");
+            let txt = dir.join("o.txt");
+            let out = if std::fs::write(&pdf, &bytes).is_ok() {
+                std::process::Command::new("pdftotext").args(["-layout"]).arg(&pdf).arg(&txt).output().ok()
+                    .and_then(|_| std::fs::read_to_string(&txt).ok())
+            } else { None };
+            let _ = std::fs::remove_dir_all(&dir);
+            out.unwrap_or_default()
+        }).await.unwrap_or_default();
+        if text.trim().chars().count() < 40 {
+            save(pool, &video_id, json!({"source":"none","note":"Order-paper PDF text could not be extracted."}), json!([]), Some(pdf_url)).await;
+            return;
+        }
+        let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+        save_cached_summary(pool, &cache_key, &today, &text, "order_paper").await;
+        text
+    };
+    info!("parliament validate: {video_id} order-paper text {} chars ({source})", op_text.len());
+
+    let ourl = ollama_url();
+    let model = resolved_model(pool).await;
+    // Stage A — recover the official agenda from the (noisy) order paper.
+    let excerpt: String = op_text.chars().take(16000).collect();
+    let agenda_prompt = format!(
+        "This is an excerpt of a Nepal House of Representatives daily order paper (दैनिक कार्यसूची) \
+         — its PDF text extraction is imperfect/garbled. Recover the official agenda / business \
+         items scheduled for the sitting (bills, motions, questions, statements). Output STRICT \
+         JSON, no prose: {{\"agenda\":[\"short item\"]}}. Items may be Nepali or English; ignore \
+         garbled fragments and page headers.\nEXCERPT:\n{excerpt}\nJSON:"
+    );
+    let mut agenda: Vec<String> = Vec::new();
+    if let Ok(resp) = ollama_generate_raw(&ourl, &model, &agenda_prompt, 240).await {
+        if let Some(j) = extract_json_object(&resp) {
+            if let Some(a) = j.get("agenda").and_then(|x| x.as_array()) {
+                for it in a {
+                    if let Some(s) = it.as_str() {
+                        let s = s.trim().to_string();
+                        if !s.is_empty() && !agenda.iter().any(|e| e.eq_ignore_ascii_case(&s)) { agenda.push(s); }
+                    }
+                }
+            }
+        }
+    }
+    agenda.truncate(40);
+    if agenda.is_empty() {
+        save(pool, &video_id, json!({"source":"none","note":"Couldn't recover a readable agenda from the order paper."}), json!([]), Some(notice_page_url)).await;
+        return;
+    }
+    // Stage B — semantically corroborate the analysis topics against the official agenda.
+    let cmp_prompt = format!(
+        "You are cross-checking an AI analysis of a Nepal HoR sitting against its OFFICIAL order \
+         paper. Match items SEMANTICALLY (Nepali/English, fuzzy — the order paper text is noisy). \
+         Output STRICT JSON, no prose: \
+         {{\"corroborated\":[\"AI topic also on the agenda\"],\"unconfirmed\":[\"AI topic not on \
+         the agenda\"],\"missed\":[\"agenda item the analysis didn't surface\"],\"score\":0.0}}. \
+         score = fraction of AI topics corroborated (0..1).\n\
+         AI_TOPICS: {topics}\nOFFICIAL_AGENDA: {agenda}\nJSON:",
+        topics = topics.join(" | "),
+        agenda = agenda.join(" | ")
+    );
+    let mut validation = json!({
+        "source": source, "agenda_count": agenda.len(),
+        "corroborated": [], "unconfirmed": topics, "missed": [], "score": null,
+        "note": "Best-effort semantic cross-check; the official PDF has imperfect text extraction."
+    });
+    if let Ok(resp) = ollama_generate_raw(&ourl, &model, &cmp_prompt, 240).await {
+        if let Some(j) = extract_json_object(&resp) {
+            let arr = |k: &str| j.get(k).and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect::<Vec<_>>()).unwrap_or_default();
+            let score = j.get("score").and_then(|x| x.as_f64());
+            validation = json!({
+                "source": source, "agenda_count": agenda.len(),
+                "corroborated": arr("corroborated"), "unconfirmed": arr("unconfirmed"), "missed": arr("missed"),
+                "score": score,
+                "note": "Best-effort semantic cross-check; the official PDF has imperfect text extraction."
+            });
+        }
+    }
+    save(pool, &video_id, validation, json!(agenda), Some(notice_page_url)).await;
+    info!("parliament validate: {video_id} done ({} agenda items)", agenda.len());
 }
 
 pub async fn parliament_members_refresh_handler(State(state): State<AppState>) -> impl IntoResponse {
@@ -6979,15 +7143,30 @@ pub async fn parliament_session_analyze_handler(
     Json(json!({ "ok": true, "status": "running" })).into_response()
 }
 
+/// Re-run (or run) the order-paper cross-check for an already-analyzed session — used by the
+/// "Re-check" button when the official notice wasn't yet published at analysis time.
+pub async fn parliament_session_validate_handler(
+    State(state): State<AppState>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> impl IntoResponse {
+    let vid = params.get("video").map(|s| s.trim().to_string()).unwrap_or_default();
+    if vid.is_empty() {
+        return Json(json!({ "error": "missing video id" })).into_response();
+    }
+    let st = state.clone();
+    tokio::spawn(async move { validate_session_against_order_paper(st, vid).await; });
+    Json(json!({ "ok": true, "started": true })).into_response()
+}
+
 pub async fn parliament_session_get_handler(
     State(state): State<AppState>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
     use sqlx::Row;
     let vid = params.get("video").map(|s| s.trim().to_string()).unwrap_or_default();
-    let row = sqlx::query("SELECT title, status, chunks_done, chunks_total, summary_html, topics, error FROM parliament_sessions WHERE video_id=$1")
+    let row = sqlx::query("SELECT title, status, chunks_done, chunks_total, summary_html, topics, error, agenda, validation, notice_url FROM parliament_sessions WHERE video_id=$1")
         .bind(&vid).fetch_optional(&state.database_pool).await.ok().flatten();
-    let (title, status, done, total, summary, topics, error) = match &row {
+    let (title, status, done, total, summary, topics, error, agenda, validation, notice_url) = match &row {
         Some(r) => (
             r.try_get::<String, _>("title").unwrap_or_default(),
             r.get::<String, _>("status"),
@@ -6996,8 +7175,11 @@ pub async fn parliament_session_get_handler(
             r.try_get::<String, _>("summary_html").unwrap_or_default(),
             r.try_get::<serde_json::Value, _>("topics").unwrap_or(json!([])),
             r.try_get::<String, _>("error").ok(),
+            r.try_get::<serde_json::Value, _>("agenda").unwrap_or(json!([])),
+            r.try_get::<serde_json::Value, _>("validation").unwrap_or(json!(null)),
+            r.try_get::<String, _>("notice_url").ok(),
         ),
-        None => (String::new(), "none".to_string(), 0, 0, String::new(), json!([]), None),
+        None => (String::new(), "none".to_string(), 0, 0, String::new(), json!([]), None, json!([]), json!(null), None),
     };
     let crows = sqlx::query(
         "SELECT c.member_id, c.member_name, c.topics, c.summary, c.confidence, m.english_name, m.gov_role, m.portfolio
@@ -7034,7 +7216,7 @@ pub async fn parliament_session_get_handler(
         }
     }
     let contributions: Vec<serde_json::Value> = c_order.into_iter().filter_map(|k| c_by.remove(&k)).collect();
-    Json(json!({ "video_id": vid, "title": title, "status": status, "chunks_done": done, "chunks_total": total, "summary_html": summary, "topics": topics, "contributions": contributions, "error": error }))
+    Json(json!({ "video_id": vid, "title": title, "status": status, "chunks_done": done, "chunks_total": total, "summary_html": summary, "topics": topics, "contributions": contributions, "error": error, "agenda": agenda, "validation": validation, "notice_url": notice_url }))
 }
 
 pub async fn parliament_mp_handler(
@@ -7204,6 +7386,7 @@ async function toggleTr(vid,encUrl,el){
   }catch(e){ p.textContent='Transcript unavailable.'; }
 }
 async function analyze(encUrl,btn){ btn.disabled=true; btn.textContent='Starting…'; await fetch('/api/parliament/session/analyze?url='+encUrl,{method:'POST'}); setTimeout(renderSessions,1500); }
+async function recheck(vid,btn){ btn.disabled=true; btn.textContent='Re-checking… (fetching the order paper)'; await fetch('/api/parliament/session/validate?video='+encodeURIComponent(vid),{method:'POST'}); setTimeout(()=>go({session:vid}),14000); }
 
 async function renderSession(vid){
   const poll=async()=>{
@@ -7217,6 +7400,25 @@ async function renderSession(vid){
     if(d.status==='running'){ const pct=d.chunks_total?Math.round(d.chunks_done/d.chunks_total*100):0; html+='<div class="card"><div class="row"><span class="muted">'+(d.chunks_total?('Analyzing transcript in the background… '+d.chunks_done+'/'+d.chunks_total):'Preparing transcript…')+'</span><div class="prog"><div style="width:'+pct+'%"></div></div></div></div>'; view.innerHTML=html; setTimeout(poll,4000); return; }
     if(d.status!=='done'){ html+='<div class="card muted">'+(d.status==='failed'?('⚠ Analysis failed — '+esc(d.error||'no captions available yet.')+' Use ↻ Retry from the Sessions list once captions are ready.'):'Not analyzed yet.')+'</div>'; view.innerHTML=html; return; }
     if(d.summary_html) html+='<div class="card">'+mdToHtml(d.summary_html)+'</div>';
+    // Cross-check the analysis against the official order paper (दैनिक कार्यसूची) for the sitting.
+    (function(){
+      const V=d.validation, notice=d.notice_url;
+      const reBtn='<button class="btn" onclick="recheck(\''+vid+'\',this)">↻ Re-check order paper</button>';
+      const noticeLink=notice?'<a class="btn ghost" href="'+esc(notice)+'" target="_blank" rel="noopener">📄 Official order paper</a>':'';
+      const chips=(a,bg,fg)=>((a&&a.length)?a.map(t=>'<span class="chip" style="background:'+bg+';color:'+fg+'">'+esc(t)+'</span>').join(''):'<span class="muted">—</span>');
+      if(V && V.source && V.source!=='none'){
+        const pct=(V.score!=null)?(Math.round(V.score*100)+'% of topics corroborated · '):'';
+        html+='<div class="card"><div class="row"><b>✅ Cross-check vs official order paper</b>'+noticeLink+'</div>'
+          +'<div class="muted" style="margin:2px 0 8px">'+esc(pct)+esc(V.note||'')+'</div>'
+          +'<div style="margin-bottom:8px"><div style="font-weight:600;color:#166534">✓ Corroborated by the agenda</div><div style="margin-top:4px">'+chips(V.corroborated,'#dcfce7','#166534')+'</div></div>'
+          +'<div style="margin-bottom:8px"><div style="font-weight:600;color:#b45309">⚠ In captions only (not on the agenda)</div><div style="margin-top:4px">'+chips(V.unconfirmed,'#fef3c7','#b45309')+'</div></div>'
+          +'<div style="margin-bottom:8px"><div style="font-weight:600;color:#6b7280">✗ On the agenda, not detected</div><div style="margin-top:4px">'+chips(V.missed,'#f3f4f6','#374151')+'</div></div>'
+          +'<div>'+reBtn+'</div></div>';
+      } else {
+        const note=(V&&V.note)?V.note:'Not cross-checked against the official order paper yet.';
+        html+='<div class="card"><div class="row"><b>Official order paper</b>'+noticeLink+'</div><div class="muted" style="margin:4px 0 8px">'+esc(note)+'</div>'+reBtn+'</div>';
+      }
+    })();
     // Group speakers under each issue cluster (a contribution topic maps to a cluster by
     // fuzzy substring). Shows all clusters raised + who raised each.
     const topics=d.topics||[], contribs=d.contributions||[];

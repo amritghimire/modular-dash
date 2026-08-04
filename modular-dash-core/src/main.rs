@@ -275,6 +275,7 @@ async fn main() -> Result<()> {
         .route("/api/parliament/members/refresh", post(parliament_members_refresh_handler))
         .route("/api/parliament/sessions", get(parliament_sessions_handler))
         .route("/api/parliament/session/analyze", post(parliament_session_analyze_handler))
+        .route("/api/parliament/session/validate", post(parliament_session_validate_handler))
         .route("/api/parliament/session", get(parliament_session_get_handler))
         .route("/api/parliament/mp", get(parliament_mp_handler))
         .route("/api/refresh-all", post(refresh_all_handler))
