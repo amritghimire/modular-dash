@@ -215,6 +215,11 @@ async fn main() -> Result<()> {
                 .unwrap_or(0);
             if n == 0 {
                 handlers::fetch_parliament_members(&state.database_pool).await;
+            } else {
+                // Roster already present: (re)seed cabinet posts (populates newly-added
+                // columns) and re-link contributions via portfolio-based minister matching.
+                handlers::seed_cabinet(&state.database_pool).await;
+                handlers::rematch_contributions(&state.database_pool).await;
             }
         });
     }

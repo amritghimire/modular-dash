@@ -6295,7 +6295,9 @@ pub async fn fetch_parliament_members(pool: &sqlx::PgPool) {
         }
     }
     info!("parliament roster ingested ({total} members)");
-    // Re-link any existing contributions with the (possibly improved) roster + matcher.
+    // Tag cabinet posts, then re-link contributions (rematch needs the seeded cabinet for
+    // portfolio-based minister matching).
+    seed_cabinet(pool).await;
     rematch_contributions(pool).await;
 }
 
@@ -6365,6 +6367,28 @@ fn tok_match(a: &str, b: &str) -> bool {
     lev(&ca, &cb) <= if m >= 6 { 2 } else { 1 }
 }
 
+/// Strip a leading ministerial/portfolio title so the residual is the person's name.
+/// Nepali convention names ministers as "<portfolio> मन्त्री <name>" (e.g. "कानुन न्याय तथा
+/// संसदीय मामिला मन्त्री सोभिता गौतम"), and the PM as "प्रधानमन्त्री <name>". Keep the name that
+/// follows the last minister-title word so it can match the roster. English "… Minister <name>"
+/// too. If nothing plausible follows, the input is returned unchanged.
+fn strip_ministerial_title(s: &str) -> String {
+    if let Some(p) = s.rfind("मन्त्री") {
+        let rest = s["मन्त्री".len() + p..].trim();
+        if rest.chars().filter(|c| c.is_alphabetic()).count() >= 3 {
+            return rest.to_string();
+        }
+    }
+    let lc = s.to_lowercase();
+    if let Some(p) = lc.rfind("minister") {
+        let rest = s["minister".len() + p..].trim();
+        if rest.chars().filter(|c| c.is_alphabetic()).count() >= 3 {
+            return rest.to_string();
+        }
+    }
+    s.to_string()
+}
+
 /// Best roster match for a spoken name → (member_id, canonical nepali name). Token-based:
 /// exact compact, then all-shorter-tokens-match (subset), then ≥2 fuzzy token overlaps.
 /// Genuinely nameless speakers (Speaker, "name unclear") yield no tokens → no match.
@@ -6378,6 +6402,9 @@ fn match_member(spoken: &str, members: &[(i32, String, String)]) -> Option<(i32,
             return Some((*id, np.clone()));
         }
     }
+    // Drop any ministerial portfolio prefix before tokenizing ("… मन्त्री सोभिता गौतम" → "सोभिता गौतम").
+    let spoken = strip_ministerial_title(spoken);
+    let spoken = spoken.as_str();
     let stoks = name_tokens(spoken);
     let scompact = stoks.join("");
     if scompact.chars().count() < 4 || stoks.is_empty() {
@@ -6425,10 +6452,186 @@ fn match_member(spoken: &str, members: &[(i32, String, String)]) -> Option<(i32,
     best.filter(|b| b.2 >= 30).map(|(id, name, _)| (id, name))
 }
 
+/// Current cabinet — (nepali name, role, portfolio). Ministers are named in captions as
+/// "<portfolio> मन्त्री <name>", so the portfolio lets us attribute a minister even when the
+/// caption garbles the name (e.g. "सावित्री गौतम" for the Law Minister सोविता गौतम). Update
+/// this list when the cabinet changes; `seed_cabinet` links each entry to the roster.
+const CABINET: &[(&str, &str, &str)] = &[
+    ("वालेन्द्र शाह", "pm", "रक्षा"),
+    ("स्वर्णिम वाग्ले", "minister", "अर्थ"),
+    ("शिशिर खनाल", "minister", "परराष्ट्र"),
+    ("बिराज भक्त श्रेष्ठ", "minister", "ऊर्जा, जलस्रोत तथा सिँचाइ"),
+    ("सुधन गुरुङ", "minister", "गृह"),
+    ("सुनिल लम्साल", "minister", "पूर्वाधार विकास"),
+    ("सोविता गौतम", "minister", "कानून, न्याय तथा संसदीय मामिला"),
+    ("महावीर पुन", "minister", "विज्ञान, प्रविधि तथा नवप्रवर्तन"),
+    ("सिता बादी", "minister", "महिला, बालबालिका, लैङ्गिक तथा यौनिक अल्पसङ्ख्यक र सामाजिक सुरक्षा"),
+    ("प्रतिभा रावल", "minister", "भूमि व्यवस्था, सहकारी, सङ्घीय मामिला तथा सामान्य प्रशासन"),
+    ("निशा मेहता", "minister", "स्वास्थ्य तथा खाद्य स्वच्छता"),
+    ("सस्मित पोखरेल", "minister", "शिक्षा तथा खेलकुद"),
+    ("खडक राज पौडेल", "minister", "संस्कृति, पर्यटन तथा नागरिक उड्डयन"),
+    ("विक्रम तिमिल्सिना", "minister", "सूचना तथा सञ्चार"),
+    ("गिता चौधरी", "minister", "कृषि, वन तथा पर्यावरण"),
+    ("गौरी कुमारी", "minister", "उद्योग, वाणिज्य तथा आपूर्ति"),
+    ("रामजी यादव", "minister", "युवा, श्रम तथा रोजगार"),
+];
+
+/// Distinctive keyword tokens of a portfolio string (folded), dropping connectors and generic
+/// admin words so only domain nouns remain (अर्थ, गृह, कानून, संसदीय, स्वास्थ्य…). Handles both
+/// Nepali and English portfolio strings.
+fn portfolio_key_tokens(s: &str) -> Vec<String> {
+    const DROP: &[&str] = &[
+        "तथा", "र", "मामिला", "मन्त्री", "मन्त्रालय", "माननीय", "श्री", "सरकार", "नेपाल",
+        "विकास", "व्यवस्था", "प्रशासन", "सामान्य", "सुरक्षा", "सामाजिक",
+        // English generics/connectors so "Finance Minister" reduces to ["finance"].
+        "minister", "ministry", "the", "and", "of", "affairs", "hon", "honorable", "honourable",
+        "development", "general", "administration", "social",
+    ];
+    // Fold FIRST: fold_np drops the virama (्) and ZW-joiners, so a half-consonant word like
+    // "अर्थ" collapses to "अरथ" instead of splitting into short fragments. Tokenizing on
+    // is_alphabetic() after folding keeps whole Devanagari words intact.
+    let folded = fold_np(&s.to_lowercase());
+    let spaced: String = folded.chars().map(|c| if c.is_alphabetic() { c } else { ' ' }).collect();
+    spaced
+        .split_whitespace()
+        .map(|t| t.to_string())
+        .filter(|t| t.chars().count() >= 3 && !DROP.iter().any(|d| fold_np(d) == *t))
+        .collect()
+}
+
+/// Map an English portfolio word to its Nepali portfolio keyword, so an English ministerial
+/// reference ("Finance Minister") lines up with the Nepali `CABINET` portfolios ("अर्थ").
+fn en_portfolio_np(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "finance" | "economy" | "economic" => "अर्थ",
+        "home" | "interior" => "गृह",
+        "foreign" | "external" => "परराष्ट्र",
+        "law" | "legal" => "कानून",
+        "justice" => "न्याय",
+        "parliamentary" | "parliament" => "संसदीय",
+        "energy" | "power" => "ऊर्जा",
+        "water" | "resources" => "जलस्रोत",
+        "irrigation" => "सिँचाइ",
+        "infrastructure" | "physical" => "पूर्वाधार",
+        "health" => "स्वास्थ्य",
+        "food" => "खाद्य",
+        "education" => "शिक्षा",
+        "sports" | "sport" => "खेलकुद",
+        "agriculture" => "कृषि",
+        "forest" | "forests" | "environment" => "वन",
+        "industry" | "industries" => "उद्योग",
+        "commerce" | "supplies" | "supply" => "वाणिज्य",
+        "culture" | "cultural" => "संस्कृति",
+        "tourism" => "पर्यटन",
+        "aviation" => "उड्डयन",
+        "information" => "सूचना",
+        "communication" | "communications" => "सञ्चार",
+        "land" => "भूमि",
+        "cooperatives" | "cooperative" => "सहकारी",
+        "women" | "woman" => "महिला",
+        "children" | "child" => "बालबालिका",
+        "science" | "scientific" => "विज्ञान",
+        "technology" => "प्रविधि",
+        "innovation" => "नवप्रवर्तन",
+        "youth" => "युवा",
+        "labor" | "labour" => "श्रम",
+        "employment" => "रोजगार",
+        "defense" | "defence" => "रक्षा",
+        _ => return None,
+    })
+}
+
+/// Resolve a ministerial reference ("प्रधानमन्त्री …" / "<portfolio> मन्त्री …") to a cabinet
+/// member by PORTFOLIO — robust to garbled minister names. `cabinet`: (member_id, role, portfolio).
+fn match_minister(spoken: &str, cabinet: &[(i32, String, String)]) -> Option<i32> {
+    let lc = spoken.to_lowercase();
+    if !(spoken.contains("मन्त्री") || lc.contains("minister")) {
+        return None;
+    }
+    if spoken.contains("प्रधानमन्त्री") || lc.contains("prime minister") {
+        return cabinet.iter().find(|(_, r, _)| r == "pm").map(|(id, _, _)| *id);
+    }
+    // Portfolio text = whatever precedes "मन्त्री" (Nepali); for an English reference like
+    // "Finance Minister" there's no मन्त्री, so use the whole string.
+    let port_part = spoken.rfind("मन्त्री").map(|p| &spoken[..p]).unwrap_or(spoken);
+    let mut sk: std::collections::HashSet<String> = portfolio_key_tokens(port_part).into_iter().collect();
+    // Bridge English portfolio words to their Nepali keywords (Finance → अर्थ).
+    for raw in port_part.to_lowercase().split(|c: char| !c.is_alphabetic()).filter(|s| !s.is_empty()) {
+        if let Some(np) = en_portfolio_np(raw) {
+            sk.insert(fold_np(np));
+        }
+    }
+    if sk.is_empty() {
+        return None;
+    }
+    let mut best: Option<(i32, usize)> = None;
+    for (id, role, port) in cabinet {
+        if role != "minister" {
+            continue;
+        }
+        let overlap = portfolio_key_tokens(port).iter().filter(|t| sk.contains(*t)).count();
+        if overlap > 0 && best.map(|b| overlap > b.1).unwrap_or(true) {
+            best = Some((*id, overlap));
+        }
+    }
+    best.map(|(id, _)| id)
+}
+
+/// Load the seeded cabinet as (member_id, role, portfolio) for portfolio matching.
+async fn load_cabinet(pool: &sqlx::PgPool) -> Vec<(i32, String, String)> {
+    use sqlx::Row;
+    sqlx::query("SELECT id, gov_role, portfolio FROM parliament_members WHERE gov_role IS NOT NULL")
+        .fetch_all(pool).await.unwrap_or_default().iter()
+        .map(|r| (r.get::<i32, _>("id"), r.get::<String, _>("gov_role"), r.try_get::<String, _>("portfolio").unwrap_or_default()))
+        .collect()
+}
+
+/// Attribute a spoken name: prefer a confident name match; fall back to portfolio-based
+/// minister matching (handles captions that garble a minister's name).
+fn resolve_speaker(spoken: &str, members: &[(i32, String, String)], cabinet: &[(i32, String, String)]) -> Option<(i32, String)> {
+    if let Some(hit) = match_member(spoken, members) {
+        return Some(hit);
+    }
+    if let Some(mid) = match_minister(spoken, cabinet) {
+        if let Some((_, np, _)) = members.iter().find(|(id, _, _)| *id == mid) {
+            return Some((mid, np.clone()));
+        }
+    }
+    None
+}
+
+/// Tag roster members who hold a cabinet post (PM/minister + portfolio) from `CABINET`,
+/// matching each entry to the roster by name. Idempotent; run after a roster ingest/refresh
+/// and on startup (so newly-added columns get populated).
+pub async fn seed_cabinet(pool: &sqlx::PgPool) {
+    use sqlx::Row;
+    let member_rows = sqlx::query("SELECT id, nepali_name, english_name FROM parliament_members")
+        .fetch_all(pool).await.unwrap_or_default();
+    if member_rows.is_empty() {
+        return;
+    }
+    let members: Vec<(i32, String, String)> = member_rows.iter()
+        .map(|r| (r.get::<i32, _>("id"), r.get::<String, _>("nepali_name"), r.get::<String, _>("english_name")))
+        .collect();
+    let _ = sqlx::query("UPDATE parliament_members SET gov_role=NULL, portfolio=NULL WHERE gov_role IS NOT NULL").execute(pool).await;
+    let mut matched = 0;
+    for (name, role, portfolio) in CABINET {
+        match match_member(name, &members) {
+            Some((id, _)) => {
+                let _ = sqlx::query("UPDATE parliament_members SET gov_role=$1, portfolio=$2 WHERE id=$3")
+                    .bind(role).bind(portfolio).bind(id).execute(pool).await;
+                matched += 1;
+            }
+            None => warn!("cabinet: no roster match for '{name}' ({role} — {portfolio})"),
+        }
+    }
+    info!("cabinet seeded: {matched}/{} posts linked to roster members", CABINET.len());
+}
+
 /// Re-link every stored contribution's `member_id` using the current roster + matcher —
 /// so improved matching (or a fresh roster) fixes past attributions without re-running
 /// the LLM. Called after a roster ingest/refresh.
-async fn rematch_contributions(pool: &sqlx::PgPool) {
+pub async fn rematch_contributions(pool: &sqlx::PgPool) {
     use sqlx::Row;
     let member_rows = sqlx::query("SELECT id, nepali_name, english_name FROM parliament_members")
         .fetch_all(pool).await.unwrap_or_default();
@@ -6438,12 +6641,13 @@ async fn rematch_contributions(pool: &sqlx::PgPool) {
     if members.is_empty() {
         return;
     }
+    let cabinet = load_cabinet(pool).await;
     let rows = sqlx::query("SELECT id, member_name FROM parliament_contributions")
         .fetch_all(pool).await.unwrap_or_default();
     for r in &rows {
         let cid: i32 = r.get("id");
         let name: String = r.get("member_name");
-        if let Some((mid, _)) = match_member(&name, &members) {
+        if let Some((mid, _)) = resolve_speaker(&name, &members, &cabinet) {
             let _ = sqlx::query("UPDATE parliament_contributions SET member_id=$1 WHERE id=$2")
                 .bind(mid).bind(cid).execute(pool).await;
         }
@@ -6621,21 +6825,34 @@ pub async fn analyze_parliament_session(state: AppState, video_id: String, url: 
     let members: Vec<(i32, String, String)> = member_rows.iter()
         .map(|r| (r.get::<i32, _>("id"), r.get::<String, _>("nepali_name"), r.get::<String, _>("english_name")))
         .collect();
+    let cabinet = load_cabinet(pool).await;
     let session_date: Option<chrono::NaiveDate> =
         sqlx::query_scalar("SELECT published_at::date FROM news_items WHERE url=$1 LIMIT 1")
             .bind(&url).fetch_optional(pool).await.ok().flatten();
     let _ = sqlx::query("DELETE FROM parliament_contributions WHERE video_id=$1").bind(&video_id).execute(pool).await;
+    // Collapse speakers that resolve to the SAME roster member (different caption spellings or
+    // honorific prefixes like "माननीय सदस्य आरन राई" vs "आरन राई") into one contribution, so an
+    // MP appears at most once per session. Key on member_id when matched, else the raw name.
+    struct Merged { name: String, mid: Option<i32>, topics: Vec<String>, sums: Vec<String>, conf: u8 }
+    let mut merged: std::collections::BTreeMap<String, Merged> = std::collections::BTreeMap::new();
     for (name, (ts, sums, conf)) in &speakers {
-        let (mid, mname) = match match_member(name, &members) {
+        let (mid, mname) = match resolve_speaker(name, &members, &cabinet) {
             Some((id, n)) => (Some(id), n),
-            None => (None, name.clone()),
+            None => (None, strip_ministerial_title(name)),
         };
+        let key = mid.map(|i| format!("id:{i}")).unwrap_or_else(|| format!("nm:{}", mname.to_lowercase()));
+        let e = merged.entry(key).or_insert_with(|| Merged { name: mname.clone(), mid, topics: Vec::new(), sums: Vec::new(), conf: 1 });
+        for t in ts { if !t.trim().is_empty() && !e.topics.iter().any(|z| z.eq_ignore_ascii_case(t)) { e.topics.push(t.clone()); } }
+        for s in sums { if e.sums.len() < 4 && !s.trim().is_empty() && !e.sums.iter().any(|z| z == s) { e.sums.push(s.clone()); } }
+        e.conf = e.conf.max(*conf);
+    }
+    for m in merged.values() {
         let _ = sqlx::query(
             "INSERT INTO parliament_contributions (video_id, session_date, member_id, member_name, topics, summary, confidence)
              VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (video_id, member_name) DO NOTHING",
         )
-        .bind(&video_id).bind(session_date).bind(mid).bind(&mname)
-        .bind(json!(ts)).bind(sums.join(" ")).bind(conf_name(*conf))
+        .bind(&video_id).bind(session_date).bind(m.mid).bind(&m.name)
+        .bind(json!(m.topics)).bind(m.sums.join(" ")).bind(conf_name(m.conf))
         .execute(pool).await;
     }
     // Civic session summary from the merged data.
@@ -6670,7 +6887,7 @@ pub async fn parliament_members_handler(
     use sqlx::Row;
     // Per-member activity: how many analyzed sessions they were attributed in.
     let counts: std::collections::HashMap<i32, i64> = sqlx::query(
-        "SELECT member_id, COUNT(*) AS c FROM parliament_contributions WHERE member_id IS NOT NULL GROUP BY member_id",
+        "SELECT member_id, COUNT(DISTINCT video_id) AS c FROM parliament_contributions WHERE member_id IS NOT NULL GROUP BY member_id",
     )
     .fetch_all(&state.database_pool)
     .await
@@ -6678,7 +6895,7 @@ pub async fn parliament_members_handler(
     .iter()
     .filter_map(|r| Some((r.try_get::<i32, _>("member_id").ok()?, r.try_get::<i64, _>("c").ok()?)))
     .collect();
-    let rows = sqlx::query("SELECT id, english_name, nepali_name, district, party, image_url FROM parliament_members ORDER BY english_name")
+    let rows = sqlx::query("SELECT id, english_name, nepali_name, district, party, image_url, gov_role, portfolio FROM parliament_members ORDER BY english_name")
         .fetch_all(&state.database_pool).await.unwrap_or_default();
     let party = q.get("party").map(|s| s.trim()).filter(|s| !s.is_empty());
     let district = q.get("district").map(|s| s.trim()).filter(|s| !s.is_empty());
@@ -6698,7 +6915,9 @@ pub async fn parliament_members_handler(
         if let Some(s) = &search { if !en.to_lowercase().contains(s) && !np.contains(s.as_str()) { continue; } }
         let image: Option<String> = r.try_get("image_url").ok();
         let mid = r.get::<i32, _>("id");
-        members.push(json!({ "id": mid, "english": en, "nepali": np, "district": dist, "party": pty, "image": image, "sessions": counts.get(&mid).copied().unwrap_or(0) }));
+        let gov_role: Option<String> = r.try_get("gov_role").ok();
+        let portfolio: Option<String> = r.try_get("portfolio").ok();
+        members.push(json!({ "id": mid, "english": en, "nepali": np, "district": dist, "party": pty, "image": image, "sessions": counts.get(&mid).copied().unwrap_or(0), "gov_role": gov_role, "portfolio": portfolio }));
     }
     let total = members.len();
     Json(json!({ "members": members, "parties": parties.into_iter().collect::<Vec<_>>(), "districts": districts.into_iter().collect::<Vec<_>>(), "total": total }))
@@ -6781,18 +7000,40 @@ pub async fn parliament_session_get_handler(
         None => (String::new(), "none".to_string(), 0, 0, String::new(), json!([]), None),
     };
     let crows = sqlx::query(
-        "SELECT c.member_id, c.member_name, c.topics, c.summary, c.confidence, m.english_name
+        "SELECT c.member_id, c.member_name, c.topics, c.summary, c.confidence, m.english_name, m.gov_role, m.portfolio
          FROM parliament_contributions c LEFT JOIN parliament_members m ON m.id=c.member_id
-         WHERE c.video_id=$1 ORDER BY (c.confidence='high') DESC, c.member_name",
+         WHERE c.video_id=$1 ORDER BY (m.gov_role='pm') DESC, (m.gov_role IS NOT NULL) DESC, (c.confidence='high') DESC, c.member_name",
     ).bind(&vid).fetch_all(&state.database_pool).await.unwrap_or_default();
-    let contributions: Vec<serde_json::Value> = crows.iter().map(|r| json!({
-        "member_id": r.try_get::<i32,_>("member_id").ok(),
-        "name": r.get::<String,_>("member_name"),
-        "english": r.try_get::<String,_>("english_name").ok(),
-        "topics": r.try_get::<serde_json::Value,_>("topics").unwrap_or(json!([])),
-        "summary": r.try_get::<String,_>("summary").unwrap_or_default(),
-        "confidence": r.try_get::<String,_>("confidence").unwrap_or_default(),
-    })).collect();
+    // Merge rows that resolve to the same member (e.g. "Finance Minister" + "डा. स्वर्णिम वाग्ले")
+    // into one contributor, unioning their topics. Keyed by member_id, else the raw name.
+    let mut c_order: Vec<String> = Vec::new();
+    let mut c_by: std::collections::HashMap<String, serde_json::Value> = std::collections::HashMap::new();
+    for r in &crows {
+        let mid = r.try_get::<i32, _>("member_id").ok();
+        let name: String = r.get("member_name");
+        let key = mid.map(|i| format!("id:{i}")).unwrap_or_else(|| format!("nm:{name}"));
+        let row_topics: Vec<String> = r.try_get::<serde_json::Value, _>("topics").ok()
+            .and_then(|t| t.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()))
+            .unwrap_or_default();
+        let entry = c_by.entry(key.clone()).or_insert_with(|| { c_order.push(key.clone()); json!({
+            "member_id": mid,
+            "name": name,
+            "english": r.try_get::<String,_>("english_name").ok(),
+            "gov_role": r.try_get::<String,_>("gov_role").ok(),
+            "portfolio": r.try_get::<String,_>("portfolio").ok(),
+            "topics": json!([]),
+            "summary": r.try_get::<String,_>("summary").unwrap_or_default(),
+            "confidence": r.try_get::<String,_>("confidence").unwrap_or_default(),
+        }) });
+        if let Some(arr) = entry.get_mut("topics").and_then(|t| t.as_array_mut()) {
+            for s in row_topics {
+                if !arr.iter().any(|e| e.as_str().map(|z| z.eq_ignore_ascii_case(&s)).unwrap_or(false)) {
+                    arr.push(json!(s));
+                }
+            }
+        }
+    }
+    let contributions: Vec<serde_json::Value> = c_order.into_iter().filter_map(|k| c_by.remove(&k)).collect();
     Json(json!({ "video_id": vid, "title": title, "status": status, "chunks_done": done, "chunks_total": total, "summary_html": summary, "topics": topics, "contributions": contributions, "error": error }))
 }
 
@@ -6802,11 +7043,11 @@ pub async fn parliament_mp_handler(
 ) -> impl IntoResponse {
     use sqlx::Row;
     let id: i32 = params.get("id").and_then(|s| s.parse().ok()).unwrap_or(0);
-    let m = sqlx::query("SELECT english_name, nepali_name, district, party, image_url FROM parliament_members WHERE id=$1")
+    let m = sqlx::query("SELECT english_name, nepali_name, district, party, image_url, gov_role, portfolio FROM parliament_members WHERE id=$1")
         .bind(id).fetch_optional(&state.database_pool).await.ok().flatten();
-    let (en, np, dist, party, image) = match &m {
-        Some(r) => (r.get::<String,_>("english_name"), r.get::<String,_>("nepali_name"), r.get::<String,_>("district"), r.get::<String,_>("party"), r.try_get::<String,_>("image_url").ok()),
-        None => (String::new(), String::new(), String::new(), String::new(), None),
+    let (en, np, dist, party, image, gov_role, portfolio) = match &m {
+        Some(r) => (r.get::<String,_>("english_name"), r.get::<String,_>("nepali_name"), r.get::<String,_>("district"), r.get::<String,_>("party"), r.try_get::<String,_>("image_url").ok(), r.try_get::<String,_>("gov_role").ok(), r.try_get::<String,_>("portfolio").ok()),
+        None => (String::new(), String::new(), String::new(), String::new(), None, None, None),
     };
     let rows = sqlx::query(
         "SELECT c.video_id, c.topics, c.summary, c.confidence, c.session_date, s.title
@@ -6815,32 +7056,42 @@ pub async fn parliament_mp_handler(
     ).bind(id).fetch_all(&state.database_pool).await.unwrap_or_default();
     let spoke_in: std::collections::BTreeSet<String> = rows.iter().map(|r| r.get::<String, _>("video_id")).collect();
     let mut all_topics: Vec<String> = Vec::new();
-    let contributions: Vec<serde_json::Value> = rows.iter().map(|r| {
-        if let Ok(t) = r.try_get::<serde_json::Value, _>("topics") {
-            if let Some(a) = t.as_array() {
-                for x in a {
-                    if let Some(s) = x.as_str() {
-                        if !all_topics.iter().any(|e| e.eq_ignore_ascii_case(s)) { all_topics.push(s.to_string()); }
-                    }
+    // Collapse to one entry per session: legacy rows or a roster re-match can leave two
+    // contribution rows for the same member+video (different caption spellings). Merge them so
+    // the MP timeline shows each session once, with the union of its topics.
+    let mut order: Vec<String> = Vec::new();
+    let mut by_vid: std::collections::HashMap<String, serde_json::Value> = std::collections::HashMap::new();
+    for r in &rows {
+        let vid: String = r.get("video_id");
+        let row_topics: Vec<String> = r.try_get::<serde_json::Value, _>("topics").ok()
+            .and_then(|t| t.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()))
+            .unwrap_or_default();
+        for s in &row_topics { if !all_topics.iter().any(|e| e.eq_ignore_ascii_case(s)) { all_topics.push(s.clone()); } }
+        let entry = by_vid.entry(vid.clone()).or_insert_with(|| { order.push(vid.clone()); json!({
+            "video_id": vid,
+            "title": r.try_get::<String,_>("title").unwrap_or_default(),
+            "date": r.try_get::<chrono::NaiveDate,_>("session_date").ok().map(|d| d.to_string()),
+            "topics": json!([]),
+            "summary": r.try_get::<String,_>("summary").unwrap_or_default(),
+            "confidence": r.try_get::<String,_>("confidence").unwrap_or_default(),
+        }) });
+        // Union topics into the merged entry.
+        if let Some(arr) = entry.get_mut("topics").and_then(|t| t.as_array_mut()) {
+            for s in row_topics {
+                if !arr.iter().any(|e| e.as_str().map(|z| z.eq_ignore_ascii_case(&s)).unwrap_or(false)) {
+                    arr.push(json!(s));
                 }
             }
         }
-        json!({
-            "video_id": r.get::<String,_>("video_id"),
-            "title": r.try_get::<String,_>("title").unwrap_or_default(),
-            "date": r.try_get::<chrono::NaiveDate,_>("session_date").ok().map(|d| d.to_string()),
-            "topics": r.try_get::<serde_json::Value,_>("topics").unwrap_or(json!([])),
-            "summary": r.try_get::<String,_>("summary").unwrap_or_default(),
-            "confidence": r.try_get::<String,_>("confidence").unwrap_or_default(),
-        })
-    }).collect();
+    }
+    let contributions: Vec<serde_json::Value> = order.into_iter().filter_map(|v| by_vid.remove(&v)).collect();
     let done_sessions = sqlx::query("SELECT video_id, title FROM parliament_sessions WHERE status='done' ORDER BY updated_at DESC")
         .fetch_all(&state.database_pool).await.unwrap_or_default();
     let silent: Vec<serde_json::Value> = done_sessions.iter()
         .filter(|r| !spoke_in.contains(&r.get::<String, _>("video_id")))
         .map(|r| json!({ "video_id": r.get::<String,_>("video_id"), "title": r.try_get::<String,_>("title").unwrap_or_default() }))
         .collect();
-    Json(json!({ "english": en, "nepali": np, "district": dist, "party": party, "image": image, "topics": all_topics, "contributions": contributions, "silent_sessions": silent }))
+    Json(json!({ "english": en, "nepali": np, "district": dist, "party": party, "image": image, "gov_role": gov_role, "portfolio": portfolio, "topics": all_topics, "contributions": contributions, "silent_sessions": silent }))
 }
 
 /// The Parliament analytics page — Sessions & Members tabs, with MP and session detail
@@ -6996,8 +7247,9 @@ async function renderSession(vid){
       html+=contribs.map(c=>{
         const nm=c.member_id?'<a href="#" onclick="go({mp:\''+c.member_id+'\'});return false">'+esc(c.english||c.name)+'</a>':esc(c.name);
         const cf='<span class="badge conf-'+esc(c.confidence)+'">'+esc(c.confidence)+'</span>';
+        const gb=govBadge(c);
         const tp=(c.topics||[]).map(t=>'<span class="chip">'+esc(t)+'</span>').join('');
-        return '<div style="padding:8px 0;border-top:1px solid #f3f4f6"><div><b>'+nm+'</b> '+cf+'</div><div>'+tp+'</div>'+(c.summary?'<div class="muted">'+esc(c.summary)+'</div>':'')+'</div>';
+        return '<div style="padding:8px 0;border-top:1px solid #f3f4f6"><div><b>'+nm+'</b> '+cf+(gb?' '+gb:'')+'</div><div>'+tp+'</div>'+(c.summary?'<div class="muted">'+esc(c.summary)+'</div>':'')+'</div>';
       }).join('');
       html+='</details>';
     }
@@ -7016,6 +7268,11 @@ async function renderMembers(){
   ['fp','fd','fq'].forEach(id=>document.getElementById(id).addEventListener('input',drawMembers));
   drawMembers();
 }
+function govBadge(m){
+  if(!m || !m.gov_role) return '';
+  if(m.gov_role==='pm') return '<span class="badge" style="background:#fef3c7;color:#92400e">👑 Prime Minister</span>';
+  return '<span class="badge" style="background:#dbeafe;color:#1e40af">🏛 Minister'+(m.portfolio?' · '+esc(m.portfolio):'')+'</span>';
+}
 function drawMembers(){
   const p=document.getElementById('fp').value, dist=document.getElementById('fd').value, s=(document.getElementById('fq').value||'').toLowerCase();
   const list=MEMBERS.members.filter(m=>(!p||m.party===p)&&(!dist||m.district===dist)&&(!s||m.english.toLowerCase().includes(s)||m.nepali.includes(s)));
@@ -7027,7 +7284,8 @@ function drawMembers(){
       ? '<img src="'+esc(m.image)+'" loading="lazy" onerror="this.replaceWith(Object.assign(document.createElement(\'div\'),{className:\'avph\',textContent:\''+esc((m.english||'?').slice(0,1))+'\'}))" class="av">'
       : '<div class="avph">'+esc((m.english||'?').slice(0,1))+'</div>';
     const stat=m.sessions?'<span class="badge" style="background:#ede9fe;color:#5b21b6">'+m.sessions+' session'+(m.sessions>1?'s':'')+'</span>':'<span class="muted">no attributed sessions</span>';
-    return '<div class="mp" style="border-left:4px solid '+col+'" onclick="go({mp:\''+m.id+'\'})"><div style="display:flex;gap:10px;align-items:center">'+img+'<div style="min-width:0"><div class="en">'+esc(m.english)+'</div><div class="np">'+esc(m.nepali)+'</div></div></div><div class="meta">'+esc(m.district)+' · '+esc(m.party)+'</div><div style="margin-top:6px">'+stat+'</div></div>';
+    const gb=govBadge(m);
+    return '<div class="mp" style="border-left:4px solid '+col+'" onclick="go({mp:\''+m.id+'\'})"><div style="display:flex;gap:10px;align-items:center">'+img+'<div style="min-width:0"><div class="en">'+esc(m.english)+'</div><div class="np">'+esc(m.nepali)+'</div></div></div>'+(gb?'<div style="margin-top:6px">'+gb+'</div>':'')+'<div class="meta">'+esc(m.district)+' · '+esc(m.party)+'</div><div style="margin-top:6px">'+stat+'</div></div>';
   }).join('');
 }
 async function refreshRoster(btn){ btn.disabled=true; btn.textContent='Refreshing…'; await fetch('/api/parliament/members/refresh',{method:'POST'}); setTimeout(()=>{MEMBERS=null;renderMembers();},5000); }
@@ -7038,7 +7296,8 @@ async function renderMp(id){
   let html='<div class="muted" style="margin-bottom:8px"><a href="#" onclick="tab=\'members\';go({});return false">‹ members</a></div>';
   const col=partyColor(d.party);
   const img=d.image?'<img src="'+esc(d.image)+'" onerror="this.style.display=\'none\'" style="width:64px;height:64px;border-radius:50%;object-fit:cover;background:#e5e7eb;flex:0 0 auto">':'';
-  html+='<div style="display:flex;gap:14px;align-items:center;margin-top:4px">'+img+'<div><h2 style="font-size:20px;margin:0">'+esc(d.english)+'</h2><div class="muted">'+esc(d.nepali)+' · '+esc(d.district)+'</div><div style="margin-top:5px"><span class="badge" style="background:'+col+'1f;color:'+col+'">'+esc(d.party)+'</span></div></div></div>';
+  const gb=govBadge(d);
+  html+='<div style="display:flex;gap:14px;align-items:center;margin-top:4px">'+img+'<div><h2 style="font-size:20px;margin:0">'+esc(d.english)+'</h2><div class="muted">'+esc(d.nepali)+' · '+esc(d.district)+'</div><div style="margin-top:5px"><span class="badge" style="background:'+col+'1f;color:'+col+'">'+esc(d.party)+'</span>'+(gb?' '+gb:'')+'</div></div></div>';
   if(d.topics && d.topics.length) html+='<div class="card" style="margin-top:12px"><b>Topics raised (across analyzed sessions)</b><div style="margin-top:6px">'+d.topics.map(t=>'<span class="chip">'+esc(t)+'</span>').join('')+'</div></div>';
   if(d.contributions && d.contributions.length){
     html+='<div class="card"><b>Timeline — sessions they spoke in</b>';

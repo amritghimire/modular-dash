@@ -279,6 +279,10 @@ async fn create_plugin_tables(pool: &PgPool) -> Result<()> {
         )
     "#).execute(pool).await?;
 
+    // Cabinet role (pm|minister) and portfolio, seeded from the known cabinet list.
+    sqlx::query("ALTER TABLE parliament_members ADD COLUMN IF NOT EXISTS gov_role TEXT NULL").execute(pool).await?;
+    sqlx::query("ALTER TABLE parliament_members ADD COLUMN IF NOT EXISTS portfolio TEXT NULL").execute(pool).await?;
+
     // Per-session analysis job/result (full transcript, chunked in the background).
     sqlx::query(r#"
         CREATE TABLE IF NOT EXISTS parliament_sessions (
