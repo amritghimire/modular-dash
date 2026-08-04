@@ -3743,10 +3743,16 @@ async fn ollama_generate(url: &str, model: &str, prompt: &str) -> Result<String,
 }
 
 async fn ollama_generate_to(url: &str, model: &str, prompt: &str, timeout_secs: u64) -> Result<String, String> {
-    let client = reqwest::Client::new();
-    // Every generation may present its answer as HTML — prepend the formatting guidance.
+    // Human-facing answers present as HTML — prepend the formatting guidance.
     let prompt = format!("{}\n\n{}", LLM_HTML_HINT.trim(), prompt);
-    let body = json!({ "model": model, "prompt": &prompt, "stream": false });
+    ollama_generate_raw(url, model, &prompt, timeout_secs).await
+}
+
+/// Like `ollama_generate_to` but WITHOUT the HTML-output hint — for prompts that must
+/// return machine-readable output (e.g. strict JSON extraction).
+async fn ollama_generate_raw(url: &str, model: &str, prompt: &str, timeout_secs: u64) -> Result<String, String> {
+    let client = reqwest::Client::new();
+    let body = json!({ "model": model, "prompt": prompt, "stream": false });
     let resp = client
         .post(format!("{}/api/generate", url.trim_end_matches('/')))
         .json(&body)
@@ -4165,6 +4171,7 @@ fn nav_bar(active: &str) -> String {
         ("/nepse", "nepse", "NEPSE"),
         ("/news", "news", "News"),
         ("/gov-notices", "gov", "Gov Notices"),
+        ("/parliament", "parliament", "Parliament"),
         ("/settings", "settings", "Settings"),
     ];
     let links: String = items
@@ -6099,20 +6106,17 @@ pub async fn session_analyze_handler(
     } else {
         ""
     };
-    let holdings = read_portfolio(&state.database_pool).await;
-    let syms: Vec<String> = holdings.iter().map(|h| h.symbol.clone()).collect();
     let prompt = format!(
-        "You are MIH, a Nepal legislative + investment analyst. Summarize this House of \
-         Representatives session from its transcript (auto-generated captions — likely Nepali, \
-         possibly noisy; read sensibly and do NOT invent facts). Reply in Markdown:\n\
+        "You are a civic analyst. Summarize this Nepal House of Representatives session from its \
+         transcript (auto-generated captions — likely Nepali, possibly noisy; read sensibly and \
+         do NOT invent facts). This is a CIVIC/legislative summary — do NOT mention the stock \
+         market, NEPSE, shares or investments. Reply in Markdown:\n\
          **What was discussed** — the main agenda/topics (3–6 bullets).\n\
          **Bills / decisions** — any bills, motions, votes or rulings mentioned.\n\
          **Notable statements** — significant remarks and who made them, if identifiable.\n\
-         **NEPSE / economic relevance** — sectors or listed companies affected and how; if none clearly, say so.\n\
-         **Relevance to my holdings** — from this list, name any affected and why: {syms}.\n\
-         Be concise and specific. This is information, not investment advice.{trunc_note}\n\n\
+         **Who spoke** — MPs who took the floor and their focus, if identifiable.\n\
+         Be concise and specific. This is information for public understanding.{trunc_note}\n\n\
          TRANSCRIPT\n{text}\n\nSUMMARY:",
-        syms = syms.join(", "),
         trunc_note = trunc_note,
         text = text
     );
@@ -6156,6 +6160,710 @@ pub async fn session_transcript_handler(
         Ok(Err(e)) => Json(json!({ "error": e })).into_response(),
         Err(e) => Json(json!({ "error": format!("caption task failed: {e}") })).into_response(),
     }
+}
+
+// ═══ Parliament analytics module (civic — independent of NEPSE / portfolio) ═══
+const PARLIAMENT_PARTY_IDS: [i64; 9] =
+    [2502, 2536, 2522, 2506, 2544, 2527, 2541, 2542, 2510];
+
+/// Ingest the full HoR roster from the parliament API (members serve a 5-year term, so
+/// this is a one-time / on-demand fill, not a periodic refresh).
+pub async fn fetch_parliament_members(pool: &sqlx::PgPool) {
+    let client = match reqwest::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .user_agent("Mozilla/5.0")
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+    let mut total = 0;
+    for pid in PARLIAMENT_PARTY_IDS {
+        let mut page = 1;
+        loop {
+            let url = format!(
+                "https://hr.parliament.gov.np/api/v1/members?page={page}&show_member=active\
+                 &frontend_member_search=true&member_type=member&registered_date=2082\
+                 &old_list=false&all_member_listing=true&political_party_id={pid}"
+            );
+            let v: serde_json::Value = match client.get(&url).send().await {
+                Ok(r) => match r.json().await {
+                    Ok(j) => j,
+                    Err(_) => break,
+                },
+                Err(_) => break,
+            };
+            let data = v.get("data");
+            let list = data
+                .and_then(|d| d.get("data"))
+                .and_then(|x| x.as_array())
+                .cloned()
+                .unwrap_or_default();
+            if list.is_empty() {
+                break;
+            }
+            let last_page = data.and_then(|d| d.get("last_page")).and_then(|x| x.as_i64()).unwrap_or(1);
+            for m in &list {
+                let Some(id) = m.get("id").and_then(|x| x.as_i64()) else { continue };
+                let tr = |loc: &str| {
+                    m.get("parliament_member_translations")
+                        .and_then(|a| a.as_array())
+                        .and_then(|a| a.iter().find(|t| t.get("locale").and_then(|l| l.as_str()) == Some(loc)))
+                        .and_then(|t| t.get("name"))
+                        .and_then(|n| n.as_str())
+                        .map(str::to_string)
+                };
+                let english = tr("en")
+                    .or_else(|| m.get("slug").and_then(|s| s.as_str()).map(str::to_string))
+                    .unwrap_or_default();
+                let nepali = tr("np").or_else(|| tr("ne")).unwrap_or_default();
+                let district = m.get("district").and_then(|d| d.get("name_en")).and_then(|x| x.as_str()).unwrap_or("").to_string();
+                let party = m.get("political_party").and_then(|p| p.get("party_name_en")).and_then(|x| x.as_str()).unwrap_or("").to_string();
+                let party_id = m.get("political_party_id").and_then(|x| x.as_i64()).map(|x| x as i32);
+                let slug = m.get("slug").and_then(|s| s.as_str()).map(str::to_string);
+                let gender = m.get("gender").and_then(|s| s.as_str()).map(str::to_string);
+                let area = m.get("election_area_no").and_then(|x| x.as_i64()).map(|n| n.to_string());
+                let image_url = m
+                    .get("images")
+                    .and_then(|im| im.get("images"))
+                    .and_then(|ii| ii.get("thumbnail"))
+                    .and_then(|t| t.as_str())
+                    .filter(|t| !t.is_empty())
+                    .map(|t| format!("https://hr.parliament.gov.np/uploads/images/{t}"));
+                let _ = sqlx::query(
+                    "INSERT INTO parliament_members
+                       (id, english_name, nepali_name, district, party, party_id, slug, gender, area_no, image_url, updated_at)
+                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NOW())
+                     ON CONFLICT (id) DO UPDATE SET
+                       english_name=$2, nepali_name=$3, district=$4, party=$5, party_id=$6,
+                       slug=$7, gender=$8, area_no=$9, image_url=$10, updated_at=NOW()",
+                )
+                .bind(id as i32)
+                .bind(&english)
+                .bind(&nepali)
+                .bind(&district)
+                .bind(&party)
+                .bind(party_id)
+                .bind(&slug)
+                .bind(&gender)
+                .bind(&area)
+                .bind(&image_url)
+                .execute(pool)
+                .await;
+                total += 1;
+            }
+            if page >= last_page {
+                break;
+            }
+            page += 1;
+        }
+    }
+    info!("parliament roster ingested ({total} members)");
+    // Re-link any existing contributions with the (possibly improved) roster + matcher.
+    rematch_contributions(pool).await;
+}
+
+/// Compact key for fuzzy MP-name matching: drop honorifics/titles, then keep ONLY letters
+/// (no spaces, dots, digits or punctuation) so abbreviations like "के.सी." and "केसी" —
+/// or "बि.क." and "बिक" — collapse to the same key.
+fn normalize_mp_name(s: &str) -> String {
+    const DROP: [&str; 16] = [
+        "माननीय", "सदस्य", "सभामुख", "सम्माननीय", "ज्यू", "जी", "डा", "श्री", "श्रीमती", "प्रा",
+        "hon", "honorable", "dr", "mr", "mrs", "prof",
+    ];
+    // Tokenize on any non-letter, drop honorific tokens, then join with NO separator.
+    let spaced: String = s.chars().map(|c| if c.is_alphabetic() { c } else { ' ' }).collect();
+    spaced
+        .split_whitespace()
+        .map(|t| t.to_lowercase())
+        .filter(|t| !DROP.contains(&t.as_str()))
+        .collect::<Vec<_>>()
+        .join("")
+}
+
+/// Best roster match for a spoken name → (member_id, canonical nepali name). Prefers an
+/// exact compact match, then the longest length-guarded containment (to avoid matching a
+/// common first name to the wrong MP).
+fn match_member(spoken: &str, members: &[(i32, String, String)]) -> Option<(i32, String)> {
+    let n = normalize_mp_name(spoken);
+    if n.chars().count() < 4 {
+        return None;
+    }
+    // Exact compact match first (handles के.सी. vs केसी).
+    for (id, np, en) in members {
+        if normalize_mp_name(np) == n || normalize_mp_name(en) == n {
+            return Some((*id, np.clone()));
+        }
+    }
+    // Then containment, preferring the longest overlap; require ≥6 letters to avoid
+    // spuriously matching a short common name.
+    let mut best: Option<(usize, i32, String)> = None;
+    for (id, np, en) in members {
+        for cand in [normalize_mp_name(np), normalize_mp_name(en)] {
+            let cl = cand.chars().count();
+            let nl = n.chars().count();
+            if cl < 6 {
+                continue;
+            }
+            let (short, long) = if nl <= cl { (&n, &cand) } else { (&cand, &n) };
+            if short.chars().count() >= 6 && long.contains(short.as_str()) {
+                let l = short.chars().count();
+                if best.as_ref().map(|b| l > b.0).unwrap_or(true) {
+                    best = Some((l, *id, np.clone()));
+                }
+            }
+        }
+    }
+    best.map(|(_, id, name)| (id, name))
+}
+
+/// Re-link every stored contribution's `member_id` using the current roster + matcher —
+/// so improved matching (or a fresh roster) fixes past attributions without re-running
+/// the LLM. Called after a roster ingest/refresh.
+async fn rematch_contributions(pool: &sqlx::PgPool) {
+    use sqlx::Row;
+    let member_rows = sqlx::query("SELECT id, nepali_name, english_name FROM parliament_members")
+        .fetch_all(pool).await.unwrap_or_default();
+    let members: Vec<(i32, String, String)> = member_rows.iter()
+        .map(|r| (r.get::<i32, _>("id"), r.get::<String, _>("nepali_name"), r.get::<String, _>("english_name")))
+        .collect();
+    if members.is_empty() {
+        return;
+    }
+    let rows = sqlx::query("SELECT id, member_name FROM parliament_contributions")
+        .fetch_all(pool).await.unwrap_or_default();
+    for r in &rows {
+        let cid: i32 = r.get("id");
+        let name: String = r.get("member_name");
+        if let Some((mid, _)) = match_member(&name, &members) {
+            let _ = sqlx::query("UPDATE parliament_contributions SET member_id=$1 WHERE id=$2")
+                .bind(mid).bind(cid).execute(pool).await;
+        }
+    }
+}
+
+/// Split text into ~`size`-char chunks on whitespace boundaries.
+fn chunk_text(text: &str, size: usize) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let mut end = (i + size).min(chars.len());
+        if end < chars.len() {
+            let mut j = end;
+            while j > i + size / 2 && !chars[j - 1].is_whitespace() {
+                j -= 1;
+            }
+            if j > i + size / 2 {
+                end = j;
+            }
+        }
+        out.push(chars[i..end].iter().collect());
+        i = end;
+    }
+    out
+}
+
+/// Extract the first balanced {...} JSON object from a string (models sometimes wrap it).
+fn extract_json_object(s: &str) -> Option<serde_json::Value> {
+    let start = s.find('{')?;
+    let mut depth = 0i32;
+    let mut end = None;
+    for (idx, c) in s[start..].char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = Some(start + idx + c.len_utf8());
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    serde_json::from_str(&s[start..end?]).ok()
+}
+
+/// Background pipeline: analyze a full session transcript in sequential chunks, extract
+/// civic topics + best-effort speaker attributions, match MPs, and persist. Progress is
+/// written to `parliament_sessions` as it goes so the page can poll.
+pub async fn analyze_parliament_session(state: AppState, video_id: String, url: String) {
+    use sqlx::Row;
+    let pool = &state.database_pool;
+    let fail = |msg: &str| {
+        let vid = video_id.clone();
+        let pool = pool.clone();
+        let msg = msg.to_string();
+        async move {
+            let _ = sqlx::query("UPDATE parliament_sessions SET status='failed', error=$2, updated_at=NOW() WHERE video_id=$1")
+                .bind(&vid).bind(&msg).execute(&pool).await;
+        }
+    };
+    // Transcript (reuse cache or fetch).
+    let tkey = format!("session_transcript_{video_id}");
+    let transcript = if let Some((_, t, _)) = read_cached_summary(pool, &tkey).await {
+        t
+    } else {
+        let (idc, urlc) = (video_id.clone(), url.clone());
+        match tokio::task::spawn_blocking(move || fetch_youtube_captions(&idc, &urlc)).await {
+            Ok(Ok(t)) => {
+                let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+                save_cached_summary(pool, &tkey, &today, &t, "transcript").await;
+                t
+            }
+            _ => {
+                fail("No captions available for this session.").await;
+                return;
+            }
+        }
+    };
+    if transcript.trim().chars().count() < 80 {
+        fail("Transcript too short / unavailable.").await;
+        return;
+    }
+    let chunks = chunk_text(&transcript, 12000);
+    let _ = sqlx::query("UPDATE parliament_sessions SET status='running', chunks_total=$2, chunks_done=0, error=NULL, updated_at=NOW() WHERE video_id=$1")
+        .bind(&video_id).bind(chunks.len() as i32).execute(pool).await;
+    let ourl = ollama_url();
+    let model = resolved_model(pool).await;
+    let mut topics: Vec<String> = Vec::new();
+    let mut speakers: std::collections::BTreeMap<String, (Vec<String>, Vec<String>, u8)> = std::collections::BTreeMap::new();
+    let conf_rank = |c: &str| match c { "high" => 3u8, "medium" => 2, _ => 1 };
+    let conf_name = |r: u8| match r { 3 => "high", 2 => "medium", _ => "low" };
+    for (i, chunk) in chunks.iter().enumerate() {
+        let prompt = format!(
+            "You are analyzing an excerpt of a Nepal House of Representatives session transcript \
+             (auto-captions, mostly Nepali, possibly noisy). This is a CIVIC/legislative analysis \
+             — do NOT mention the stock market, NEPSE, shares or investments. From THIS excerpt \
+             only, output STRICT JSON (no prose, no markdown fences) exactly as:\n\
+             {{\"session_topics\":[\"short topic\"],\"speakers\":[{{\"name\":\"MP name as heard\",\"topics\":[\"topic\"],\"summary\":\"1-2 lines\",\"confidence\":\"high|medium|low\"}}]}}\n\
+             Include a speaker only when the excerpt shows they are speaking (e.g. the Speaker \
+             सभामुख gives them the floor by name, or they are addressed). confidence: high if the \
+             name is explicit, medium if inferred, low if unsure. If no clear speaker, use an empty \
+             speakers array. Keep topics short (2-5 words).\nEXCERPT:\n{chunk}\nJSON:"
+        );
+        if let Ok(resp) = ollama_generate_raw(&ourl, &model, &prompt, 240).await {
+            if let Some(j) = extract_json_object(&resp) {
+                if let Some(ts) = j.get("session_topics").and_then(|x| x.as_array()) {
+                    for t in ts {
+                        if let Some(s) = t.as_str() {
+                            let s = s.trim().to_string();
+                            if !s.is_empty() && !topics.iter().any(|e| e.eq_ignore_ascii_case(&s)) {
+                                topics.push(s);
+                            }
+                        }
+                    }
+                }
+                if let Some(sp) = j.get("speakers").and_then(|x| x.as_array()) {
+                    for s in sp {
+                        let name = s.get("name").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+                        if name.chars().count() < 3 {
+                            continue;
+                        }
+                        let e = speakers.entry(name).or_insert((Vec::new(), Vec::new(), 1));
+                        if let Some(tt) = s.get("topics").and_then(|x| x.as_array()) {
+                            for t in tt {
+                                if let Some(x) = t.as_str() {
+                                    let x = x.trim().to_string();
+                                    if !x.is_empty() && !e.0.iter().any(|z| z.eq_ignore_ascii_case(&x)) {
+                                        e.0.push(x);
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(sum) = s.get("summary").and_then(|x| x.as_str()) {
+                            let sum = sum.trim();
+                            if !sum.is_empty() && e.1.len() < 4 {
+                                e.1.push(sum.to_string());
+                            }
+                        }
+                        e.2 = e.2.max(conf_rank(s.get("confidence").and_then(|x| x.as_str()).unwrap_or("low")));
+                    }
+                }
+            }
+        }
+        let _ = sqlx::query("UPDATE parliament_sessions SET chunks_done=$2, updated_at=NOW() WHERE video_id=$1")
+            .bind(&video_id).bind((i + 1) as i32).execute(pool).await;
+    }
+    topics.truncate(18);
+    // Match speakers to the roster.
+    let member_rows = sqlx::query("SELECT id, nepali_name, english_name FROM parliament_members")
+        .fetch_all(pool).await.unwrap_or_default();
+    let members: Vec<(i32, String, String)> = member_rows.iter()
+        .map(|r| (r.get::<i32, _>("id"), r.get::<String, _>("nepali_name"), r.get::<String, _>("english_name")))
+        .collect();
+    let session_date: Option<chrono::NaiveDate> =
+        sqlx::query_scalar("SELECT published_at::date FROM news_items WHERE url=$1 LIMIT 1")
+            .bind(&url).fetch_optional(pool).await.ok().flatten();
+    let _ = sqlx::query("DELETE FROM parliament_contributions WHERE video_id=$1").bind(&video_id).execute(pool).await;
+    for (name, (ts, sums, conf)) in &speakers {
+        let (mid, mname) = match match_member(name, &members) {
+            Some((id, n)) => (Some(id), n),
+            None => (None, name.clone()),
+        };
+        let _ = sqlx::query(
+            "INSERT INTO parliament_contributions (video_id, session_date, member_id, member_name, topics, summary, confidence)
+             VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (video_id, member_name) DO NOTHING",
+        )
+        .bind(&video_id).bind(session_date).bind(mid).bind(&mname)
+        .bind(json!(ts)).bind(sums.join(" ")).bind(conf_name(*conf))
+        .execute(pool).await;
+    }
+    // Civic session summary from the merged data.
+    let spk_lines: String = speakers.iter().take(40)
+        .map(|(n, (t, _, _))| format!("- {}: {}", n, t.join(", ")))
+        .collect::<Vec<_>>().join("\n");
+    let sum_prompt = format!(
+        "You are a civic analyst. Write a concise, well-structured HTML summary of a Nepal House \
+         of Representatives session — CIVIC ONLY; do NOT mention the stock market, NEPSE, shares \
+         or investment. Use the extracted data. Bold section headings: 'What was discussed' (the \
+         main topics/agenda) and 'Notable contributors' (who raised what). Compact self-contained \
+         HTML (no <html>/<body>).\nTOPICS: {topics}\nCONTRIBUTORS:\n{spk}\nHTML:",
+        topics = topics.join("; "),
+        spk = spk_lines
+    );
+    let summary_html = ollama_generate_to(&ourl, &model, &sum_prompt, 240).await.unwrap_or_default();
+    let _ = sqlx::query("UPDATE parliament_sessions SET status='done', summary_html=$2, topics=$3, chunks_done=chunks_total, updated_at=NOW() WHERE video_id=$1")
+        .bind(&video_id).bind(&summary_html).bind(json!(topics)).execute(pool).await;
+    info!("parliament session {video_id} analyzed ({} speakers)", speakers.len());
+}
+
+pub async fn parliament_members_refresh_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let pool = state.database_pool.clone();
+    tokio::spawn(async move { fetch_parliament_members(&pool).await; });
+    Json(json!({ "ok": true, "started": true }))
+}
+
+pub async fn parliament_members_handler(
+    State(state): State<AppState>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> impl IntoResponse {
+    use sqlx::Row;
+    // Per-member activity: how many analyzed sessions they were attributed in.
+    let counts: std::collections::HashMap<i32, i64> = sqlx::query(
+        "SELECT member_id, COUNT(*) AS c FROM parliament_contributions WHERE member_id IS NOT NULL GROUP BY member_id",
+    )
+    .fetch_all(&state.database_pool)
+    .await
+    .unwrap_or_default()
+    .iter()
+    .filter_map(|r| Some((r.try_get::<i32, _>("member_id").ok()?, r.try_get::<i64, _>("c").ok()?)))
+    .collect();
+    let rows = sqlx::query("SELECT id, english_name, nepali_name, district, party, image_url FROM parliament_members ORDER BY english_name")
+        .fetch_all(&state.database_pool).await.unwrap_or_default();
+    let party = q.get("party").map(|s| s.trim()).filter(|s| !s.is_empty());
+    let district = q.get("district").map(|s| s.trim()).filter(|s| !s.is_empty());
+    let search = q.get("q").map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
+    let mut members = Vec::new();
+    let mut parties = std::collections::BTreeSet::new();
+    let mut districts = std::collections::BTreeSet::new();
+    for r in &rows {
+        let en: String = r.get("english_name");
+        let np: String = r.get("nepali_name");
+        let dist: String = r.get("district");
+        let pty: String = r.get("party");
+        if !pty.is_empty() { parties.insert(pty.clone()); }
+        if !dist.is_empty() { districts.insert(dist.clone()); }
+        if let Some(p) = party { if &pty != p { continue; } }
+        if let Some(d) = district { if &dist != d { continue; } }
+        if let Some(s) = &search { if !en.to_lowercase().contains(s) && !np.contains(s.as_str()) { continue; } }
+        let image: Option<String> = r.try_get("image_url").ok();
+        let mid = r.get::<i32, _>("id");
+        members.push(json!({ "id": mid, "english": en, "nepali": np, "district": dist, "party": pty, "image": image, "sessions": counts.get(&mid).copied().unwrap_or(0) }));
+    }
+    let total = members.len();
+    Json(json!({ "members": members, "parties": parties.into_iter().collect::<Vec<_>>(), "districts": districts.into_iter().collect::<Vec<_>>(), "total": total }))
+}
+
+pub async fn parliament_sessions_handler(State(state): State<AppState>) -> impl IntoResponse {
+    use sqlx::Row;
+    let rows = sqlx::query(
+        "SELECT n.title, n.url, n.published_at, s.status, s.chunks_done, s.chunks_total
+         FROM news_items n LEFT JOIN parliament_sessions s ON s.url = n.url
+         WHERE n.source_key='parliament' AND n.is_primary=TRUE
+         ORDER BY COALESCE(n.published_at, n.first_seen_at) DESC LIMIT 60",
+    ).fetch_all(&state.database_pool).await.unwrap_or_default();
+    let items: Vec<serde_json::Value> = rows.iter().filter_map(|r| {
+        let url: String = r.get("url");
+        if !(url.contains("youtube") || url.contains("youtu.be")) { return None; }
+        let vid = youtube_video_id(&url)?;
+        let title: String = r.get("title");
+        let pub_at: Option<chrono::DateTime<chrono::Utc>> = r.try_get("published_at").ok();
+        Some(json!({
+            "video_id": vid, "title": title, "url": url,
+            "date": pub_at.map(|d| d.format("%b %d, %Y").to_string()),
+            "status": r.try_get::<String,_>("status").ok().unwrap_or_else(|| "none".into()),
+            "chunks_done": r.try_get::<i32,_>("chunks_done").ok().unwrap_or(0),
+            "chunks_total": r.try_get::<i32,_>("chunks_total").ok().unwrap_or(0),
+        }))
+    }).collect();
+    Json(json!({ "sessions": items }))
+}
+
+pub async fn parliament_session_analyze_handler(
+    State(state): State<AppState>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> impl IntoResponse {
+    let url = params.get("url").map(|s| s.trim().to_string()).unwrap_or_default();
+    let Some(id) = youtube_video_id(&url) else {
+        return Json(json!({ "error": "Invalid session URL." })).into_response();
+    };
+    let existing: Option<String> = sqlx::query_scalar("SELECT status FROM parliament_sessions WHERE video_id=$1")
+        .bind(&id).fetch_optional(&state.database_pool).await.ok().flatten();
+    if existing.as_deref() == Some("running") {
+        return Json(json!({ "ok": true, "status": "running" })).into_response();
+    }
+    let title: Option<String> = sqlx::query_scalar("SELECT title FROM news_items WHERE url=$1 LIMIT 1")
+        .bind(&url).fetch_optional(&state.database_pool).await.ok().flatten();
+    let _ = sqlx::query(
+        "INSERT INTO parliament_sessions (video_id, title, url, status, chunks_done, chunks_total, updated_at)
+         VALUES ($1,$2,$3,'running',0,0,NOW())
+         ON CONFLICT (video_id) DO UPDATE SET status='running', title=$2, url=$3, error=NULL, updated_at=NOW()",
+    ).bind(&id).bind(&title).bind(&url).execute(&state.database_pool).await;
+    let (st, idc, urlc) = (state.clone(), id.clone(), url.clone());
+    tokio::spawn(async move { analyze_parliament_session(st, idc, urlc).await; });
+    Json(json!({ "ok": true, "status": "running" })).into_response()
+}
+
+pub async fn parliament_session_get_handler(
+    State(state): State<AppState>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> impl IntoResponse {
+    use sqlx::Row;
+    let vid = params.get("video").map(|s| s.trim().to_string()).unwrap_or_default();
+    let row = sqlx::query("SELECT title, status, chunks_done, chunks_total, summary_html, topics FROM parliament_sessions WHERE video_id=$1")
+        .bind(&vid).fetch_optional(&state.database_pool).await.ok().flatten();
+    let (title, status, done, total, summary, topics) = match &row {
+        Some(r) => (
+            r.try_get::<String, _>("title").unwrap_or_default(),
+            r.get::<String, _>("status"),
+            r.get::<i32, _>("chunks_done"),
+            r.get::<i32, _>("chunks_total"),
+            r.try_get::<String, _>("summary_html").unwrap_or_default(),
+            r.try_get::<serde_json::Value, _>("topics").unwrap_or(json!([])),
+        ),
+        None => (String::new(), "none".to_string(), 0, 0, String::new(), json!([])),
+    };
+    let crows = sqlx::query(
+        "SELECT c.member_id, c.member_name, c.topics, c.summary, c.confidence, m.english_name
+         FROM parliament_contributions c LEFT JOIN parliament_members m ON m.id=c.member_id
+         WHERE c.video_id=$1 ORDER BY (c.confidence='high') DESC, c.member_name",
+    ).bind(&vid).fetch_all(&state.database_pool).await.unwrap_or_default();
+    let contributions: Vec<serde_json::Value> = crows.iter().map(|r| json!({
+        "member_id": r.try_get::<i32,_>("member_id").ok(),
+        "name": r.get::<String,_>("member_name"),
+        "english": r.try_get::<String,_>("english_name").ok(),
+        "topics": r.try_get::<serde_json::Value,_>("topics").unwrap_or(json!([])),
+        "summary": r.try_get::<String,_>("summary").unwrap_or_default(),
+        "confidence": r.try_get::<String,_>("confidence").unwrap_or_default(),
+    })).collect();
+    Json(json!({ "video_id": vid, "title": title, "status": status, "chunks_done": done, "chunks_total": total, "summary_html": summary, "topics": topics, "contributions": contributions }))
+}
+
+pub async fn parliament_mp_handler(
+    State(state): State<AppState>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> impl IntoResponse {
+    use sqlx::Row;
+    let id: i32 = params.get("id").and_then(|s| s.parse().ok()).unwrap_or(0);
+    let m = sqlx::query("SELECT english_name, nepali_name, district, party, image_url FROM parliament_members WHERE id=$1")
+        .bind(id).fetch_optional(&state.database_pool).await.ok().flatten();
+    let (en, np, dist, party, image) = match &m {
+        Some(r) => (r.get::<String,_>("english_name"), r.get::<String,_>("nepali_name"), r.get::<String,_>("district"), r.get::<String,_>("party"), r.try_get::<String,_>("image_url").ok()),
+        None => (String::new(), String::new(), String::new(), String::new(), None),
+    };
+    let rows = sqlx::query(
+        "SELECT c.video_id, c.topics, c.summary, c.confidence, c.session_date, s.title
+         FROM parliament_contributions c LEFT JOIN parliament_sessions s ON s.video_id=c.video_id
+         WHERE c.member_id=$1 ORDER BY c.session_date DESC NULLS LAST",
+    ).bind(id).fetch_all(&state.database_pool).await.unwrap_or_default();
+    let spoke_in: std::collections::BTreeSet<String> = rows.iter().map(|r| r.get::<String, _>("video_id")).collect();
+    let mut all_topics: Vec<String> = Vec::new();
+    let contributions: Vec<serde_json::Value> = rows.iter().map(|r| {
+        if let Ok(t) = r.try_get::<serde_json::Value, _>("topics") {
+            if let Some(a) = t.as_array() {
+                for x in a {
+                    if let Some(s) = x.as_str() {
+                        if !all_topics.iter().any(|e| e.eq_ignore_ascii_case(s)) { all_topics.push(s.to_string()); }
+                    }
+                }
+            }
+        }
+        json!({
+            "video_id": r.get::<String,_>("video_id"),
+            "title": r.try_get::<String,_>("title").unwrap_or_default(),
+            "date": r.try_get::<chrono::NaiveDate,_>("session_date").ok().map(|d| d.to_string()),
+            "topics": r.try_get::<serde_json::Value,_>("topics").unwrap_or(json!([])),
+            "summary": r.try_get::<String,_>("summary").unwrap_or_default(),
+            "confidence": r.try_get::<String,_>("confidence").unwrap_or_default(),
+        })
+    }).collect();
+    let done_sessions = sqlx::query("SELECT video_id, title FROM parliament_sessions WHERE status='done' ORDER BY updated_at DESC")
+        .fetch_all(&state.database_pool).await.unwrap_or_default();
+    let silent: Vec<serde_json::Value> = done_sessions.iter()
+        .filter(|r| !spoke_in.contains(&r.get::<String, _>("video_id")))
+        .map(|r| json!({ "video_id": r.get::<String,_>("video_id"), "title": r.try_get::<String,_>("title").unwrap_or_default() }))
+        .collect();
+    Json(json!({ "english": en, "nepali": np, "district": dist, "party": party, "image": image, "topics": all_topics, "contributions": contributions, "silent_sessions": silent }))
+}
+
+/// The Parliament analytics page — Sessions & Members tabs, with MP and session detail
+/// views (plain-fetch SPA over the /api/parliament endpoints).
+pub async fn parliament_page_handler(State(_state): State<AppState>) -> impl IntoResponse {
+    Html(r##"<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Parliament — ModularDash</title>
+<style>
+  body { font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; margin:0; background:#f4f5f7; color:#1f2937; }
+  .wrap { max-width:1100px; margin:0 auto; padding:18px 20px 60px; }
+  h1 { font-size:22px; margin:14px 0 4px; }
+  .sub { color:#6b7280; font-size:13px; margin-bottom:14px; }
+  .tabs { display:flex; gap:8px; margin-bottom:16px; }
+  .tab { background:#fff; border:1px solid #e5e7eb; border-radius:999px; padding:7px 16px; font-weight:600; font-size:14px; cursor:pointer; color:#374151; }
+  .tab.active { background:#7c3aed; color:#fff; border-color:#7c3aed; }
+  .card { background:#fff; border:1px solid #e5e7eb; border-radius:12px; padding:14px 16px; margin-bottom:12px; line-height:1.5; }
+  .row { display:flex; justify-content:space-between; gap:12px; align-items:center; flex-wrap:wrap; }
+  .btn { background:#7c3aed; color:#fff; border:none; border-radius:8px; padding:7px 14px; font-weight:600; font-size:13px; cursor:pointer; }
+  .btn.ghost { background:#f3f4f6; color:#374151; border:1px solid #e5e7eb; }
+  .btn:disabled{opacity:.6}
+  .muted { color:#6b7280; font-size:12px; }
+  .chip { display:inline-block; background:#ede9fe; color:#5b21b6; border-radius:999px; padding:2px 10px; font-size:12px; margin:2px 4px 2px 0; }
+  .badge{border-radius:999px;padding:2px 8px;font-size:11px;font-weight:600}
+  .conf-high{background:#dcfce7;color:#166534} .conf-medium{background:#fef3c7;color:#92400e} .conf-low{background:#f3f4f6;color:#6b7280}
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(220px,1fr)); gap:10px; }
+  .mp { background:#fff;border:1px solid #e5e7eb;border-radius:10px;padding:10px 12px;cursor:pointer; }
+  .mp:hover{border-color:#7c3aed}
+  .mp .en{font-weight:700} .mp .np{color:#374151;font-size:13px} .mp .meta{color:#6b7280;font-size:12px;margin-top:3px}
+  .av{width:44px;height:44px;border-radius:50%;object-fit:cover;flex:0 0 auto;background:#e5e7eb}
+  .avph{width:44px;height:44px;border-radius:50%;flex:0 0 auto;background:#e5e7eb;display:flex;align-items:center;justify-content:center;color:#6b7280;font-weight:700}
+  select,input{padding:8px 10px;border:1px solid #d1d5db;border-radius:8px;font-size:13px}
+  .filters{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+  a{color:#6d28d9;text-decoration:none} a:hover{text-decoration:underline}
+  .prog{height:8px;background:#f3f4f6;border-radius:6px;overflow:hidden;flex:1;min-width:120px} .prog>div{height:100%;background:#7c3aed}
+</style></head>
+<body>
+<!--NAV-->
+<div class="wrap">
+  <h1>🏛️ Parliament</h1>
+  <div class="sub">House of Representatives — session analysis &amp; member activity. Civic information; session attributions are best-effort from auto-captions.</div>
+  <div class="tabs">
+    <button class="tab active" data-tab="sessions">Sessions</button>
+    <button class="tab" data-tab="members">Members</button>
+  </div>
+  <div id="view"><div class="muted">Loading…</div></div>
+</div>
+<script>
+/*MD_JS*/
+const view = document.getElementById('view');
+let tab = 'sessions';
+function esc(s){ return String(s==null?'':s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+function partyColor(p){ const s=(p||'').toLowerCase();
+  if(s.includes('uml')) return '#eab308';                 // yellow — UML
+  if(s.includes('congress')) return '#16a34a';            // green — Nepali Congress
+  if(s.includes('swatantra')) return '#2563eb';           // blue — RSP
+  if(s.includes('communist')) return '#dc2626';           // red — other communist parties
+  if(s.includes('prajatantra')||s.includes('prajantantra')) return '#ea580c'; // RPP
+  return '#6b7280'; }
+function q(name){ return new URLSearchParams(location.search).get(name); }
+function go(params){ const u=new URL(location); u.search=''; for(const k in params){ if(params[k]) u.searchParams.set(k,params[k]); } history.pushState({},'',u); route(); }
+
+async function route(){
+  const mp=q('mp'), session=q('session');
+  if(mp) return renderMp(mp);
+  if(session) return renderSession(session);
+  document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active', t.dataset.tab===tab));
+  return tab==='members' ? renderMembers() : renderSessions();
+}
+
+async function renderSessions(){
+  view.innerHTML='<div class="muted">Loading sessions…</div>';
+  const d=await (await fetch('/api/parliament/sessions')).json();
+  if(!d.sessions || !d.sessions.length){ view.innerHTML='<div class="card muted">No parliament sessions ingested yet — they arrive from the Parliament YouTube feed.</div>'; return; }
+  view.innerHTML=d.sessions.map(s=>{
+    let action;
+    if(s.status==='done') action='<a href="#" onclick="go({session:\''+s.video_id+'\'});return false" class="btn ghost">View analysis ›</a>';
+    else if(s.status==='running') action='<span class="muted">Analyzing '+s.chunks_done+'/'+s.chunks_total+'…</span>';
+    else action='<button class="btn" onclick="analyze(\''+encodeURIComponent(s.url)+'\',this)">'+(s.status==='failed'?'Retry':'🔍 Analyze')+'</button>';
+    return '<div class="card"><div class="row"><div><div style="font-weight:600">'+esc(s.title)+'</div><div class="muted">'+esc(s.date||'')+'</div></div><div>'+action+'</div></div></div>';
+  }).join('');
+}
+async function analyze(encUrl,btn){ btn.disabled=true; btn.textContent='Starting…'; await fetch('/api/parliament/session/analyze?url='+encUrl,{method:'POST'}); setTimeout(renderSessions,1500); }
+
+async function renderSession(vid){
+  const poll=async()=>{
+    const d=await (await fetch('/api/parliament/session?video='+encodeURIComponent(vid))).json();
+    let html='<div class="muted" style="margin-bottom:8px"><a href="#" onclick="go({});return false">‹ all sessions</a></div>';
+    html+='<h2 style="font-size:18px">'+esc(d.title||'Session')+'</h2>';
+    if(d.status==='running'){ const pct=d.chunks_total?Math.round(d.chunks_done/d.chunks_total*100):0; html+='<div class="card"><div class="row"><span class="muted">Analyzing transcript in the background… '+d.chunks_done+'/'+d.chunks_total+'</span><div class="prog"><div style="width:'+pct+'%"></div></div></div></div>'; view.innerHTML=html; setTimeout(poll,4000); return; }
+    if(d.status!=='done'){ html+='<div class="card muted">Not analyzed yet'+(d.status==='failed'?' (failed — try again from the Sessions list).':'.')+'</div>'; view.innerHTML=html; return; }
+    if(d.summary_html) html+='<div class="card">'+mdToHtml(d.summary_html)+'</div>';
+    if(d.topics && d.topics.length) html+='<div class="card"><b>Topics</b><div style="margin-top:6px">'+d.topics.map(t=>'<span class="chip">'+esc(t)+'</span>').join('')+'</div></div>';
+    if(d.contributions && d.contributions.length){
+      html+='<div class="card"><b>Who spoke on what</b><div class="muted" style="margin-bottom:6px">Best-effort attribution from captions.</div>';
+      html+=d.contributions.map(c=>{
+        const nm=c.member_id?'<a href="#" onclick="go({mp:\''+c.member_id+'\'});return false">'+esc(c.english||c.name)+'</a>':esc(c.name);
+        const cf='<span class="badge conf-'+esc(c.confidence)+'">'+esc(c.confidence)+'</span>';
+        const tp=(c.topics||[]).map(t=>'<span class="chip">'+esc(t)+'</span>').join('');
+        return '<div style="padding:8px 0;border-top:1px solid #f3f4f6"><div><b>'+nm+'</b> '+cf+'</div><div>'+tp+'</div>'+(c.summary?'<div class="muted">'+esc(c.summary)+'</div>':'')+'</div>';
+      }).join('');
+      html+='</div>';
+    }
+    view.innerHTML=html;
+  };
+  view.innerHTML='<div class="muted">Loading…</div>'; poll();
+}
+
+let MEMBERS=null;
+async function renderMembers(){
+  view.innerHTML='<div class="muted">Loading members…</div>';
+  MEMBERS=await (await fetch('/api/parliament/members')).json();
+  const partyOpts='<option value="">All parties</option>'+MEMBERS.parties.map(p=>'<option>'+esc(p)+'</option>').join('');
+  const distOpts='<option value="">All districts</option>'+MEMBERS.districts.map(p=>'<option>'+esc(p)+'</option>').join('');
+  view.innerHTML='<div class="filters"><select id="fp">'+partyOpts+'</select><select id="fd">'+distOpts+'</select><input id="fq" placeholder="Search name…" style="flex:1;min-width:180px"><button class="btn ghost" onclick="refreshRoster(this)">↻ Refresh roster</button></div><div class="muted" id="mcount"></div><div class="grid" id="mgrid" style="margin-top:8px"></div>';
+  ['fp','fd','fq'].forEach(id=>document.getElementById(id).addEventListener('input',drawMembers));
+  drawMembers();
+}
+function drawMembers(){
+  const p=document.getElementById('fp').value, dist=document.getElementById('fd').value, s=(document.getElementById('fq').value||'').toLowerCase();
+  const list=MEMBERS.members.filter(m=>(!p||m.party===p)&&(!dist||m.district===dist)&&(!s||m.english.toLowerCase().includes(s)||m.nepali.includes(s)));
+  list.sort((a,b)=>(b.sessions||0)-(a.sessions||0) || a.english.localeCompare(b.english)); // most active first
+  document.getElementById('mcount').textContent=list.length+' of '+MEMBERS.total+' members · most active first';
+  document.getElementById('mgrid').innerHTML=list.map(m=>{
+    const col=partyColor(m.party);
+    const img=m.image
+      ? '<img src="'+esc(m.image)+'" loading="lazy" onerror="this.replaceWith(Object.assign(document.createElement(\'div\'),{className:\'avph\',textContent:\''+esc((m.english||'?').slice(0,1))+'\'}))" class="av">'
+      : '<div class="avph">'+esc((m.english||'?').slice(0,1))+'</div>';
+    const stat=m.sessions?'<span class="badge" style="background:#ede9fe;color:#5b21b6">'+m.sessions+' session'+(m.sessions>1?'s':'')+'</span>':'<span class="muted">no attributed sessions</span>';
+    return '<div class="mp" style="border-left:4px solid '+col+'" onclick="go({mp:\''+m.id+'\'})"><div style="display:flex;gap:10px;align-items:center">'+img+'<div style="min-width:0"><div class="en">'+esc(m.english)+'</div><div class="np">'+esc(m.nepali)+'</div></div></div><div class="meta">'+esc(m.district)+' · '+esc(m.party)+'</div><div style="margin-top:6px">'+stat+'</div></div>';
+  }).join('');
+}
+async function refreshRoster(btn){ btn.disabled=true; btn.textContent='Refreshing…'; await fetch('/api/parliament/members/refresh',{method:'POST'}); setTimeout(()=>{MEMBERS=null;renderMembers();},5000); }
+
+async function renderMp(id){
+  view.innerHTML='<div class="muted">Loading…</div>';
+  const d=await (await fetch('/api/parliament/mp?id='+encodeURIComponent(id))).json();
+  let html='<div class="muted" style="margin-bottom:8px"><a href="#" onclick="tab=\'members\';go({});return false">‹ members</a></div>';
+  const col=partyColor(d.party);
+  const img=d.image?'<img src="'+esc(d.image)+'" onerror="this.style.display=\'none\'" style="width:64px;height:64px;border-radius:50%;object-fit:cover;background:#e5e7eb;flex:0 0 auto">':'';
+  html+='<div style="display:flex;gap:14px;align-items:center;margin-top:4px">'+img+'<div><h2 style="font-size:20px;margin:0">'+esc(d.english)+'</h2><div class="muted">'+esc(d.nepali)+' · '+esc(d.district)+'</div><div style="margin-top:5px"><span class="badge" style="background:'+col+'1f;color:'+col+'">'+esc(d.party)+'</span></div></div></div>';
+  if(d.topics && d.topics.length) html+='<div class="card" style="margin-top:12px"><b>Topics raised (across analyzed sessions)</b><div style="margin-top:6px">'+d.topics.map(t=>'<span class="chip">'+esc(t)+'</span>').join('')+'</div></div>';
+  if(d.contributions && d.contributions.length){
+    html+='<div class="card"><b>Timeline — sessions they spoke in</b>';
+    html+=d.contributions.map(c=>'<div style="padding:8px 0;border-top:1px solid #f3f4f6"><div class="row"><a href="#" onclick="go({session:\''+c.video_id+'\'});return false">'+esc(c.title||c.video_id)+'</a><span class="muted">'+esc(c.date||'')+'</span></div><div style="margin-top:4px">'+(c.topics||[]).map(t=>'<span class="chip">'+esc(t)+'</span>').join('')+'</div>'+(c.summary?'<div class="muted">'+esc(c.summary)+'</div>':'')+'</div>').join('');
+    html+='</div>';
+  } else html+='<div class="card muted">No attributed contributions in analyzed sessions yet.</div>';
+  if(d.silent_sessions && d.silent_sessions.length) html+='<div class="card"><b>Analyzed sessions where not attributed</b><div class="muted" style="margin-top:4px">'+d.silent_sessions.map(s=>'<div><a href="#" onclick="go({session:\''+s.video_id+'\'});return false">'+esc(s.title||s.video_id)+'</a></div>').join('')+'</div></div>';
+  view.innerHTML=html;
+}
+
+document.querySelectorAll('.tab').forEach(t=>t.addEventListener('click',()=>{tab=t.dataset.tab;go({});}));
+window.addEventListener('popstate',route);
+route();
+</script>
+</body></html>
+"##.replace("<!--NAV-->", &nav_bar("parliament")).replace("/*MD_JS*/", MD_JS))
 }
 
 /// Assemble a compact live-context bundle (market, portfolio, watchlist, news) —

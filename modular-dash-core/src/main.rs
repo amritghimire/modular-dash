@@ -189,6 +189,21 @@ async fn main() -> Result<()> {
         });
     }
 
+    // Ingest the parliament roster once if the table is empty (members serve 5 years).
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+            let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM parliament_members")
+                .fetch_one(&state.database_pool)
+                .await
+                .unwrap_or(0);
+            if n == 0 {
+                handlers::fetch_parliament_members(&state.database_pool).await;
+            }
+        });
+    }
+
     // Build router
     let app = Router::new()
         // Dashboard routes
@@ -235,6 +250,13 @@ async fn main() -> Result<()> {
         .route("/api/nepse/bill-analyze", get(bill_analyze_handler))
         .route("/api/nepse/session-analyze", get(session_analyze_handler))
         .route("/api/nepse/session-transcript", get(session_transcript_handler))
+        .route("/parliament", get(parliament_page_handler))
+        .route("/api/parliament/members", get(parliament_members_handler))
+        .route("/api/parliament/members/refresh", post(parliament_members_refresh_handler))
+        .route("/api/parliament/sessions", get(parliament_sessions_handler))
+        .route("/api/parliament/session/analyze", post(parliament_session_analyze_handler))
+        .route("/api/parliament/session", get(parliament_session_get_handler))
+        .route("/api/parliament/mp", get(parliament_mp_handler))
         .route("/api/refresh-all", post(refresh_all_handler))
         .route("/api/refresh/:plugin", post(refresh_one_handler))
         .route("/api/nepse/metrics", get(nepse_metrics_handler))

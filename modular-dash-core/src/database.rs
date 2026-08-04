@@ -261,6 +261,57 @@ async fn create_plugin_tables(pool: &PgPool) -> Result<()> {
         .execute(pool)
         .await?;
 
+    // ── Parliament analytics module (civic — independent of NEPSE/portfolio) ──
+    // Roster of sitting House-of-Representatives members (from the HR API).
+    sqlx::query(r#"
+        CREATE TABLE IF NOT EXISTS parliament_members (
+            id INTEGER PRIMARY KEY,
+            english_name TEXT NOT NULL DEFAULT '',
+            nepali_name  TEXT NOT NULL DEFAULT '',
+            district     TEXT NOT NULL DEFAULT '',
+            party        TEXT NOT NULL DEFAULT '',
+            party_id     INTEGER NULL,
+            slug         TEXT NULL,
+            image_url    TEXT NULL,
+            gender       TEXT NULL,
+            area_no      TEXT NULL,
+            updated_at   TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+        )
+    "#).execute(pool).await?;
+
+    // Per-session analysis job/result (full transcript, chunked in the background).
+    sqlx::query(r#"
+        CREATE TABLE IF NOT EXISTS parliament_sessions (
+            video_id     TEXT PRIMARY KEY,
+            title        TEXT NULL,
+            url          TEXT NULL,
+            session_date DATE NULL,
+            status       TEXT NOT NULL DEFAULT 'pending',
+            chunks_total INTEGER NOT NULL DEFAULT 0,
+            chunks_done  INTEGER NOT NULL DEFAULT 0,
+            summary_html TEXT NULL,
+            topics       JSONB NULL,
+            error        TEXT NULL,
+            updated_at   TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+        )
+    "#).execute(pool).await?;
+
+    // One row per MP per analyzed session — the association backing MP timelines.
+    sqlx::query(r#"
+        CREATE TABLE IF NOT EXISTS parliament_contributions (
+            id           SERIAL PRIMARY KEY,
+            video_id     TEXT NOT NULL,
+            session_date DATE NULL,
+            member_id    INTEGER NULL,
+            member_name  TEXT NOT NULL,
+            topics       JSONB NULL,
+            summary      TEXT NULL,
+            confidence   TEXT NULL,
+            created_at   TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+            UNIQUE (video_id, member_name)
+        )
+    "#).execute(pool).await?;
+
     info!("Plugin tables created successfully");
     Ok(())
 }
@@ -288,6 +339,17 @@ async fn create_indexes(pool: &PgPool) -> Result<()> {
         .await?;
 
     sqlx::query("CREATE INDEX IF NOT EXISTS idx_news_source ON news_items(source_key)")
+        .execute(pool)
+        .await?;
+
+    // Parliament indexes
+    sqlx::query("CREATE INDEX IF NOT EXISTS idx_parl_contrib_member ON parliament_contributions(member_id)")
+        .execute(pool)
+        .await?;
+    sqlx::query("CREATE INDEX IF NOT EXISTS idx_parl_contrib_video ON parliament_contributions(video_id)")
+        .execute(pool)
+        .await?;
+    sqlx::query("CREATE INDEX IF NOT EXISTS idx_parl_members_party ON parliament_members(party_id)")
         .execute(pool)
         .await?;
 
