@@ -354,7 +354,7 @@ impl DashboardPlugin for NepsePlugin {
                         let (cur0, ts) = &reports[0];
                         // Upgrade the single-session health verdict to a 5-session read
                         // (one report per distinct session-day).
-                        let sessions = distinct_session_reports(pool, DATA_TYPE, 5).await;
+                        let sessions = distinct_session_reports(pool, DATA_TYPE, 12).await;
                         let cur = with_multi_session_health(cur0, &sessions, 5);
                         let cur_day = session_day(&cur);
                         // Only a report from a *different* session counts as "previous".
@@ -549,21 +549,38 @@ fn with_multi_session_health(
     n: usize,
 ) -> IntelligenceReport {
     let mut out = cur.clone();
-    // Newest-first list of up to `n` distinct sessions.
+    // One report per distinct calendar day, oldest → latest.
     let mut seen = std::collections::HashSet::new();
-    let mut sessions: Vec<&IntelligenceReport> = Vec::new();
+    let mut days: Vec<&IntelligenceReport> = Vec::new();
     for (r, _) in reports {
         if seen.insert(session_day(r).to_string()) {
-            sessions.push(r);
-            if sessions.len() >= n {
-                break;
-            }
+            days.push(r);
         }
     }
-    if sessions.len() < 2 {
-        return out; // not enough history — keep the honest single-session verdict
+    days.reverse(); // oldest → latest
+    // Collapse non-trading days: NEPSE is closed Fri/Sat but we still store a snapshot
+    // that just repeats the last close. Keep a day only when its index changed from the
+    // previous kept day, so "N sessions" means N real trading days — then keep the last N.
+    let mut sessions: Vec<&IntelligenceReport> = Vec::new();
+    let mut last_idx: Option<f64> = None;
+    for r in days {
+        let idx = parse_index_value(r);
+        if let (Some(a), Some(b)) = (idx, last_idx) {
+            if (a - b).abs() < 0.001 {
+                continue;
+            }
+        }
+        if idx.is_some() {
+            last_idx = idx;
+        }
+        sessions.push(r);
     }
-    sessions.reverse(); // oldest → latest
+    if sessions.len() > n {
+        sessions = sessions.split_off(sessions.len() - n);
+    }
+    if sessions.len() < 2 {
+        return out; // not enough real trading history — keep the single-session verdict
+    }
     let indices: Vec<f64> = sessions.iter().filter_map(|r| parse_index_value(r)).collect();
     let evids: Vec<u8> = sessions.iter().filter_map(|r| health_evidence(r)).collect();
     if indices.len() < 2 {
@@ -1081,7 +1098,7 @@ pub async fn details_body(pool: &PgPool, watchlist: &[String]) -> String {
     match latest_reports(pool, DATA_TYPE, 60).await {
         Ok(reports) if !reports.is_empty() => {
             let (cur0, ts) = &reports[0];
-            let sessions = distinct_session_reports(pool, DATA_TYPE, 5).await;
+            let sessions = distinct_session_reports(pool, DATA_TYPE, 12).await;
             let cur = with_multi_session_health(cur0, &sessions, 5);
             let cur_day = session_day(&cur);
             let prev = reports

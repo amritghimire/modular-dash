@@ -5436,7 +5436,24 @@ async fn nepse_session_trend(pool: &sqlx::PgPool, n: usize) -> Option<String> {
     if by_day.len() < 2 {
         return None;
     }
-    let window: Vec<serde_json::Value> = by_day.values().rev().take(n).rev().cloned().collect();
+    // Collapse non-trading days: NEPSE is closed Fri/Sat, but we still store a snapshot
+    // those days that just repeats the last close. Keep a day only when its index actually
+    // changed from the previous kept day — so 5 "sessions" means 5 real trading days.
+    let mut collapsed: Vec<serde_json::Value> = Vec::new();
+    let mut last_idx: Option<f64> = None;
+    for v in by_day.into_values() {
+        let idx = extract_index_value(&v);
+        if let (Some(a), Some(b)) = (idx, last_idx) {
+            if (a - b).abs() < 0.001 {
+                continue; // unchanged close → non-trading repeat, skip
+            }
+        }
+        if idx.is_some() {
+            last_idx = idx;
+        }
+        collapsed.push(v);
+    }
+    let window: Vec<serde_json::Value> = collapsed.into_iter().rev().take(n).rev().collect();
     let indices: Vec<f64> = window.iter().filter_map(extract_index_value).collect();
     let evidences: Vec<u8> = window.iter().filter_map(|v| extract_health(v).map(|(_, e)| e)).collect();
     if indices.len() < 2 {
