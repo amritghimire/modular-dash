@@ -6657,7 +6657,7 @@ pub async fn parliament_sessions_handler(State(state): State<AppState>) -> impl 
          WHERE n.source_key='parliament' AND n.is_primary=TRUE
          ORDER BY COALESCE(n.published_at, n.first_seen_at) DESC LIMIT 60",
     ).fetch_all(&state.database_pool).await.unwrap_or_default();
-    let mut items: Vec<serde_json::Value> = rows.iter().filter_map(|r| {
+    let items: Vec<serde_json::Value> = rows.iter().filter_map(|r| {
         let url: String = r.get("url");
         if !(url.contains("youtube") || url.contains("youtu.be")) { return None; }
         let vid = youtube_video_id(&url)?;
@@ -6671,15 +6671,6 @@ pub async fn parliament_sessions_handler(State(state): State<AppState>) -> impl 
             "chunks_total": r.try_get::<i32,_>("chunks_total").ok().unwrap_or(0),
         }))
     }).collect();
-    // Surface the currently-live session at the top (captions/analysis come once it ends).
-    if let Some((vid, title)) = read_parliament_live(&state.database_pool).await {
-        items.retain(|it| it.get("video_id").and_then(|v| v.as_str()) != Some(vid.as_str()));
-        items.insert(0, json!({
-            "video_id": vid, "title": title,
-            "url": format!("https://www.youtube.com/watch?v={vid}"),
-            "date": "Live now", "status": "live", "chunks_done": 0, "chunks_total": 0,
-        }));
-    }
     Json(json!({ "sessions": items }))
 }
 
@@ -6859,17 +6850,21 @@ async function route(){
 }
 
 async function renderSessions(){
-  view.innerHTML='<div class="muted">Loading sessions…</div>';
+  view.innerHTML='<div class="muted">Loading…</div>';
+  // Embedded live player at the top when a session is streaming (watch it here).
+  let live='';
+  try{ const lv=await (await fetch('/api/nepse/parliament-live')).text(); if(lv && lv.trim()) live=lv; }catch(e){}
   const d=await (await fetch('/api/parliament/sessions')).json();
-  if(!d.sessions || !d.sessions.length){ view.innerHTML='<div class="card muted">No parliament sessions ingested yet — they arrive from the Parliament YouTube feed.</div>'; return; }
-  view.innerHTML=d.sessions.map(s=>{
-    let action;
-    if(s.status==='live') action='<span class="badge" style="background:#fee2e2;color:#991b1b">🔴 LIVE</span> <span class="muted">analysis available once it ends</span>';
-    else if(s.status==='done') action='<a href="#" onclick="go({session:\''+s.video_id+'\'});return false" class="btn ghost">View analysis ›</a>';
-    else if(s.status==='running') action='<span class="muted">Analyzing '+s.chunks_done+'/'+s.chunks_total+'…</span>';
-    else action='<button class="btn" onclick="analyze(\''+encodeURIComponent(s.url)+'\',this)">'+(s.status==='failed'?'Retry':'🔍 Analyze')+'</button>';
-    return '<div class="card"><div class="row"><div><div style="font-weight:600">'+esc(s.title)+'</div><div class="muted">'+esc(s.date||'')+'</div></div><div>'+action+'</div></div></div>';
-  }).join('');
+  const list=(!d.sessions || !d.sessions.length)
+    ? '<div class="card muted">No completed parliament sessions ingested yet — they arrive from the Parliament YouTube feed.</div>'
+    : d.sessions.map(s=>{
+        let action;
+        if(s.status==='done') action='<a href="#" onclick="go({session:\''+s.video_id+'\'});return false" class="btn ghost">View analysis ›</a>';
+        else if(s.status==='running') action='<span class="muted">Analyzing '+s.chunks_done+'/'+s.chunks_total+'…</span>';
+        else action='<button class="btn" onclick="analyze(\''+encodeURIComponent(s.url)+'\',this)">'+(s.status==='failed'?'Retry':'🔍 Analyze')+'</button>';
+        return '<div class="card"><div class="row"><div><div style="font-weight:600">'+esc(s.title)+'</div><div class="muted">'+esc(s.date||'')+'</div></div><div>'+action+'</div></div></div>';
+      }).join('');
+  view.innerHTML=live+list;
 }
 async function analyze(encUrl,btn){ btn.disabled=true; btn.textContent='Starting…'; await fetch('/api/parliament/session/analyze?url='+encUrl,{method:'POST'}); setTimeout(renderSessions,1500); }
 
@@ -6884,21 +6879,28 @@ async function renderSession(vid){
     // Group speakers under each issue cluster (a contribution topic maps to a cluster by
     // fuzzy substring). Shows all clusters raised + who raised each.
     const topics=d.topics||[], contribs=d.contributions||[];
-    const clusters=topics.map(t=>({topic:t,mps:[]}));
-    const nl=s=>String(s||'').toLowerCase();
-    contribs.forEach(c=>{ (c.topics||[]).forEach(ct=>{
-      const cl=clusters.find(cl=>nl(cl.topic).includes(nl(ct))||nl(ct).includes(nl(cl.topic)));
-      const key=c.member_id||c.name;
-      if(cl && !cl.mps.some(m=>m.key===key)) cl.mps.push({name:c.english||c.name,id:c.member_id,key});
-    }); });
-    if(clusters.length){
-      html+='<div class="card"><b>🗂 '+clusters.length+' issue clusters raised</b>';
-      html+=clusters.map(cl=>{
+    // Clusters = the session's issue topics; attribute each MP to a cluster when their
+    // granular topics/summary share a keyword with it (so "Panchthar flood damage" maps to
+    // "flood and landslide disaster"). Empty clusters are then dropped, not shown as "—".
+    const STOP=new Set(['and','the','of','in','on','for','to','a','an','issue','issues','incident','demand','case','matter','problem','session','about','regarding','new','call','national']);
+    const kw=s=>String(s||'').toLowerCase().split(/[^a-z0-9ऀ-ॿ]+/).filter(w=>w.length>=4 && !STOP.has(w));
+    const clusters=topics.map(t=>({topic:t,kw:kw(t),mps:[]}));
+    contribs.forEach(c=>{
+      const ck=kw((c.topics||[]).join(' ')+' '+(c.summary||''));
+      const mk=c.member_id||c.name, nm={name:c.english||c.name,id:c.member_id,key:mk};
+      clusters.forEach(cl=>{ if(cl.kw.length && cl.kw.some(k=>ck.includes(k)) && !cl.mps.some(m=>m.key===mk)) cl.mps.push(nm); });
+    });
+    const filled=clusters.filter(cl=>cl.mps.length).sort((a,b)=>b.mps.length-a.mps.length);
+    if(filled.length){
+      html+='<div class="card"><b>🗂 '+filled.length+' issue clusters raised</b><div class="muted" style="margin-bottom:2px">Most-discussed first.</div>';
+      html+=filled.map(cl=>{
         const mps=cl.mps.map(m=>m.id?'<a href="#" onclick="go({mp:\''+m.id+'\'});return false">'+esc(m.name)+'</a>':esc(m.name)).join(', ');
-        return '<div style="padding:8px 0;border-top:1px solid #f3f4f6"><div style="font-weight:600">'+esc(cl.topic)+'</div><div class="muted" style="margin-top:2px">'+(mps?'Raised by: '+mps:'—')+'</div></div>';
+        return '<div style="padding:8px 0;border-top:1px solid #f3f4f6"><div style="font-weight:600">'+esc(cl.topic)+' <span class="muted">('+cl.mps.length+')</span></div><div class="muted" style="margin-top:2px">Raised by: '+mps+'</div></div>';
       }).join('');
       html+='</div>';
     }
+    const other=clusters.filter(cl=>!cl.mps.length).map(cl=>cl.topic);
+    if(other.length) html+='<div class="card"><b>Other themes noted</b><div class="muted" style="margin:4px 0">Raised in the session but not clearly tied to a specific member.</div><div>'+other.map(t=>'<span class="chip">'+esc(t)+'</span>').join('')+'</div></div>';
     if(contribs.length){
       html+='<details class="card"><summary style="cursor:pointer;font-weight:700">All contributors ('+contribs.length+')</summary><div class="muted" style="margin:4px 0 6px">Best-effort attribution from captions.</div>';
       html+=contribs.map(c=>{
