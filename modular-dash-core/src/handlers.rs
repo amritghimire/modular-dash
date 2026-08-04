@@ -591,45 +591,58 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
         }
 
         // Daily Brief on the homepage: peek for a cached brief on load; generate + poll on click.
-        function showBrief(text, model, at, stale) {
+        // Unified Daily Brief renderer. Generation runs server-side (tracked in the DB),
+        // so a browser refresh never cancels it and never blanks the brief: while a new one
+        // is being generated the previous brief stays visible under a "generating" banner.
+        let briefPoll = null, lastBrief = null;
+        function renderBrief(d, secs) {
+            if (d.brief) lastBrief = d;
             const out = document.getElementById('brief-result');
-            const meta = (at ? 'Generated ' + at : '') + (model ? (at ? ' · ' : '') + model : '');
-            const banner = stale ? '<div style="background:#fef3c7;color:#92400e;border-radius:8px;padding:6px 10px;font-size:12px;margin-bottom:8px">⏳ Showing the last brief' + (at ? ' (' + at + ')' : '') + '. Click ✨ Generate for today’s.</div>' : '';
-            const foot = '<div style="margin-top:10px;padding-top:8px;border-top:1px solid #eef0f3;color:#6b7280;font-size:11px">⚠ AI synthesis of feeds — verify specifics before relying on them.' + (meta ? '<br>' + meta : '') + '</div>';
-            out.innerHTML = banner + mdToHtml(text) + foot;
-            const b = document.getElementById('brief-gen'); if (b) b.textContent = '↻ Regenerate';
+            const gen = d.generating || secs != null;
+            let html = '';
+            if (gen) {
+                html += '<div style="background:#ede9fe;color:#5b21b6;border-radius:8px;padding:8px 12px;font-size:13px;margin-bottom:10px">✨ Generating today’s brief…' + (secs != null ? ' ' + secs + 's' : '') + ' <span style="opacity:.7">(runs in the background — safe to navigate away)</span></div>';
+            }
+            if (d.brief) {
+                const meta = (d.at ? 'Generated ' + d.at : '') + (d.model ? (d.at ? ' · ' : '') + d.model : '');
+                if (d.stale && !gen) {
+                    html += '<div style="background:#fef3c7;color:#92400e;border-radius:8px;padding:6px 10px;font-size:12px;margin-bottom:8px">⏳ Showing the last brief' + (d.at ? ' (' + d.at + ')' : '') + '. Click ↻ Regenerate for today’s.</div>';
+                }
+                html += mdToHtml(d.brief) + '<div style="margin-top:10px;padding-top:8px;border-top:1px solid #eef0f3;color:#6b7280;font-size:11px">⚠ AI synthesis of feeds — verify specifics before relying on them.' + (meta ? '<br>' + meta : '') + '</div>';
+            } else if (d.error && !gen) {
+                html += '<span style="color:#991b1b">' + d.error + '</span>';
+            } else if (!gen) {
+                html += '<span style="color:#6b7280">No brief yet — click ✨ Generate. Needs Ollama running on the host; takes ~1 min.</span>';
+            }
+            out.innerHTML = html;
+            const b = document.getElementById('brief-gen'); if (b) b.textContent = d.brief ? '↻ Regenerate' : '✨ Generate';
         }
-        function briefEmpty(msg) {
-            const out = document.getElementById('brief-result');
-            out.innerHTML = '<span style="color:#6b7280">' + msg + '</span>';
+        function startBriefPoll() {
+            if (briefPoll) return; // already polling
+            const b = document.getElementById('brief-gen'); if (b) b.disabled = true;
+            let tries = 0;
+            briefPoll = setInterval(async () => {
+                tries++;
+                try {
+                    const d = await (await fetch('/api/nepse/brief')).json();
+                    if (!d.generating) { clearInterval(briefPoll); briefPoll = null; renderBrief(d); if (b) b.disabled = false; return; }
+                    renderBrief(d, tries * 4); // still generating — keep old brief + progress
+                } catch (e) {}
+                if (tries >= 120) { clearInterval(briefPoll); briefPoll = null; if (b) b.disabled = false; }
+            }, 4000);
         }
         async function peekBrief() {
             try {
-                const r = await fetch('/api/nepse/brief');
-                const d = await r.json();
-                if (d.brief) showBrief(d.brief, d.model, d.at, d.stale);
-                else if (d.error) briefEmpty(d.error);
-                else briefEmpty('No brief yet — click ✨ Generate. Needs Ollama running on the host; takes ~1 min.');
-            } catch (e) { briefEmpty('No brief yet — click ✨ Generate.'); }
+                const d = await (await fetch('/api/nepse/brief')).json();
+                renderBrief(d);
+                if (d.generating) startBriefPoll(); // a regen is in flight (e.g. from before a refresh)
+            } catch (e) { renderBrief({}); }
         }
         async function generateBrief() {
-            const out = document.getElementById('brief-result');
-            const b = document.getElementById('brief-gen');
-            if (b) b.disabled = true;
-            out.textContent = 'Generating today’s brief… synthesizing news, notices, bills, market, forex & gold (this can take a minute).';
+            // Immediate feedback; keep the previous brief visible under the banner.
+            renderBrief(Object.assign({}, lastBrief || {}, { generating: true }), 0);
             try { await fetch('/api/nepse/brief?refresh=1'); } catch (e) {}
-            let tries = 0;
-            const t = setInterval(async () => {
-                tries++;
-                try {
-                    const r = await fetch('/api/nepse/brief');
-                    const d = await r.json();
-                    if (d.brief) { clearInterval(t); showBrief(d.brief, d.model, d.at); if (b) b.disabled = false; return; }
-                    if (d.error) { clearInterval(t); briefEmpty(d.error); if (b) b.disabled = false; return; }
-                } catch (e) {}
-                if (tries >= 90) { clearInterval(t); briefEmpty('Timed out — is Ollama running? Set your model in Settings → AI Model, then try again.'); if (b) b.disabled = false; }
-                else { out.textContent = 'Generating today’s brief… ' + (tries * 4) + 's'; }
-            }, 4000);
+            startBriefPoll();
         }
         peekBrief();
 
@@ -3508,6 +3521,13 @@ const HOLDINGS_JS: &str = r#"
     .then(function(h){ el.innerHTML = h; })
     .catch(function(){ el.innerHTML = '<p class="np-note">Sector data unavailable.</p>'; });
 })();
+(function(){
+  var el = document.getElementById('fund-body');
+  if (!el) return;
+  fetch('/api/nepse/fundamentals').then(function(r){ return r.text(); })
+    .then(function(h){ el.innerHTML = h; })
+    .catch(function(){ el.innerHTML = '<p class="np-note">Fundamentals unavailable.</p>'; });
+})();
 "#;
 
 const MD_JS: &str = r#"
@@ -4421,6 +4441,107 @@ async fn render_sectors(pool: &sqlx::PgPool) -> String {
     );
     save_html_cache(pool, "nepse_sector_cache", &html).await;
     html
+}
+
+// ── Fundamentals feed (EPS / P/E / PBV / dividend, per symbol) ──────────────
+// Sourced from MIH (`mih prepare stock` → Merolagani). Merolagani is rate-limited, so
+// fundamentals are cached ~1 day and warmed by a background job, never on the request path.
+async fn read_fund_cache(pool: &sqlx::PgPool, symbol: &str) -> Option<(f64, f64, f64, f64)> {
+    use sqlx::Row;
+    let key = format!("nepse_fund_{symbol}");
+    let row = sqlx::query(
+        "SELECT value FROM user_preferences WHERE user_id = 1 AND key = $1
+         AND updated_at > NOW() - INTERVAL '26 hours'",
+    )
+    .bind(&key)
+    .fetch_optional(pool)
+    .await
+    .ok()??;
+    let v: serde_json::Value = row.get("value");
+    let f = |k: &str| v.get(k).and_then(|x| x.as_f64());
+    Some((f("eps")?, f("pe").unwrap_or(0.0), f("pbv").unwrap_or(0.0), f("div").unwrap_or(0.0)))
+}
+
+async fn save_fund_cache(pool: &sqlx::PgPool, symbol: &str, eps: f64, pe: f64, pbv: f64, div: f64) {
+    let key = format!("nepse_fund_{symbol}");
+    let value = json!({ "eps": eps, "pe": pe, "pbv": pbv, "div": div });
+    let _ = sqlx::query(
+        "INSERT INTO user_preferences (user_id, key, value) VALUES (1, $1, $2)
+         ON CONFLICT (user_id, key) DO UPDATE SET value = $2, updated_at = NOW()",
+    )
+    .bind(&key)
+    .bind(value)
+    .execute(pool)
+    .await;
+}
+
+/// The symbols we track fundamentals for: current holdings + watchlist.
+async fn fundamentals_symbols(pool: &sqlx::PgPool) -> Vec<String> {
+    let mut syms: std::collections::BTreeSet<String> =
+        read_portfolio(pool).await.into_iter().map(|h| h.symbol).collect();
+    for w in read_nepse_watchlist(pool).await {
+        syms.insert(w);
+    }
+    syms.into_iter().collect()
+}
+
+/// Background: fetch fundamentals for any holdings/watchlist symbol whose cache is stale.
+/// Sequential on purpose — Merolagani rate-limits. Called on startup and daily at noon.
+pub async fn warm_fundamentals(state: &AppState) {
+    let pool = &state.database_pool;
+    let syms = fundamentals_symbols(pool).await;
+    let mut fetched = 0;
+    for sym in syms {
+        if read_fund_cache(pool, &sym).await.is_some() {
+            continue; // still fresh
+        }
+        if let Some((eps, pe, pbv, div)) = nepse_plugin::stock_fundamentals(&sym).await {
+            save_fund_cache(pool, &sym, eps, pe, pbv, div).await;
+            fetched += 1;
+        }
+    }
+    if fetched > 0 {
+        info!("fundamentals cache warmed ({fetched} symbols)");
+    }
+}
+
+pub async fn nepse_fundamentals_handler(State(state): State<AppState>) -> impl IntoResponse {
+    Html(render_fundamentals(&state.database_pool).await)
+}
+
+async fn render_fundamentals(pool: &sqlx::PgPool) -> String {
+    let syms = fundamentals_symbols(pool).await;
+    if syms.is_empty() {
+        return r#"<div class="np-note">No holdings or watchlist yet — add them to see valuation fundamentals.</div>"#.to_string();
+    }
+    let mut rows = String::new();
+    let mut have = 0usize;
+    for sym in &syms {
+        if let Some((eps, pe, pbv, div)) = read_fund_cache(pool, sym).await {
+            have += 1;
+            // Colour valuation: cheap = green, rich = red.
+            let pe_c = if pe > 0.0 && pe < 15.0 { "#16a34a" } else if pe > 30.0 { "#dc2626" } else { "#374151" };
+            let pbv_c = if pbv > 0.0 && pbv < 2.0 { "#16a34a" } else if pbv > 4.0 { "#dc2626" } else { "#374151" };
+            let pe_s = if pe > 0.0 { format!("{pe:.1}") } else { "—".to_string() };
+            let pbv_s = if pbv > 0.0 { format!("{pbv:.2}") } else { "—".to_string() };
+            rows.push_str(&format!(
+                r#"<tr><td class="np-sym">{sym}</td><td class="np-num">{eps:.2}</td><td class="np-num" style="color:{pe_c}">{pe_s}</td><td class="np-num" style="color:{pbv_c}">{pbv_s}</td><td class="np-num">{div:.1}%</td></tr>"#,
+                sym = esc_html(sym),
+            ));
+        }
+    }
+    if have == 0 {
+        return r#"<div class="np-note">Fundamentals are still being fetched (they refresh daily via Merolagani). Check back in a minute.</div>"#.to_string();
+    }
+    let missing = syms.len() - have;
+    let note = if missing > 0 {
+        format!(r#"<div class="np-note">{have} of {} loaded · {missing} still warming · P/E &lt;15 green (cheap) / &gt;30 red · PBV &lt;2 green / &gt;4 red · daily (Merolagani).</div>"#, syms.len())
+    } else {
+        r#"<div class="np-note">P/E &lt;15 green (cheap) / &gt;30 red · PBV &lt;2 green / &gt;4 red · daily (Merolagani).</div>"#.to_string()
+    };
+    format!(
+        r#"<div class="np-tablewrap"><table class="np-holdings"><thead><tr><th>Symbol</th><th>EPS</th><th>P/E</th><th>PBV</th><th>Div</th></tr></thead><tbody>{rows}</tbody></table></div>{note}"#
+    )
 }
 
 // ── Weather + Air Quality (Kathmandu) ──────────────────────────────────────
@@ -5404,6 +5525,22 @@ async fn assemble_brief_context(state: &AppState) -> String {
         ctx.push('\n');
     }
 
+    // Valuation fundamentals (cached) for holdings + watchlist, so the brief can weigh
+    // cheap vs rich names. Cache-only — no slow mih calls on the brief path.
+    {
+        let mut fl: Vec<String> = Vec::new();
+        for sym in fundamentals_symbols(pool).await {
+            if let Some((eps, pe, pbv, div)) = read_fund_cache(pool, &sym).await {
+                fl.push(format!("{sym}: EPS {eps:.1}, P/E {pe:.1}, PBV {pbv:.2}, Div {div:.1}%"));
+            }
+        }
+        if !fl.is_empty() {
+            ctx.push_str("\n## Fundamentals (EPS/PE/PBV/Div — cached, valuation)\n");
+            ctx.push_str(&fl.join("\n"));
+            ctx.push('\n');
+        }
+    }
+
     // Forex + precious metals (macro backdrop). The forex plugin stores under a
     // `USD_NPR`-style key, so scan all rates for the USD→NPR entry rather than relying
     // on get_forex_rate's differing key format.
@@ -5473,6 +5610,43 @@ async fn assemble_brief_context(state: &AppState) -> String {
     ctx
 }
 
+const BRIEF_GEN_KEY: &str = "nepse_daily_brief_gen";
+
+async fn set_brief_generating(pool: &sqlx::PgPool) {
+    let _ = sqlx::query(
+        "INSERT INTO user_preferences (user_id, key, value) VALUES (1, $1, to_jsonb('generating'::text))
+         ON CONFLICT (user_id, key) DO UPDATE SET value = to_jsonb('generating'::text), updated_at = NOW()",
+    )
+    .bind(BRIEF_GEN_KEY)
+    .execute(pool)
+    .await;
+}
+
+async fn clear_brief_generating(pool: &sqlx::PgPool) {
+    let _ = sqlx::query("DELETE FROM user_preferences WHERE user_id = 1 AND key = $1")
+        .bind(BRIEF_GEN_KEY)
+        .execute(pool)
+        .await;
+}
+
+/// True if a brief generation is in flight — the marker exists and was set within the
+/// last 10 minutes (so a crashed generation doesn't peg "generating" forever). This is
+/// DB-backed, so it survives a browser refresh: the client resumes polling.
+async fn is_brief_generating(pool: &sqlx::PgPool) -> bool {
+    use sqlx::Row;
+    sqlx::query(
+        "SELECT (updated_at > NOW() - INTERVAL '10 minutes') AS fresh
+         FROM user_preferences WHERE user_id = 1 AND key = $1",
+    )
+    .bind(BRIEF_GEN_KEY)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .map(|r| r.get::<bool, _>("fresh"))
+    .unwrap_or(false)
+}
+
 /// Daily Brief: an LLM synthesis across all data streams, tying news/notices/bills to
 /// the user's holdings. Day-cached; only (re)generated when `refresh=1`, so an ordinary
 /// page load just shows the cached brief (or nothing) without a slow LLM call.
@@ -5485,34 +5659,39 @@ pub async fn nepse_brief_handler(
     let key = "nepse_daily_brief";
 
     // Peek: return the latest stored brief (never blank if one exists — a brief from a
-    // previous day is shown flagged `stale` until today's is generated), a same-day
-    // failure reason, or null.
+    // previous day is shown flagged `stale` until today's is generated), whether a
+    // regeneration is in flight, a same-day failure reason, or null.
     if !refresh {
+        let generating = is_brief_generating(&state.database_pool).await;
         if let Some((date, text, model)) = read_cached_summary(&state.database_pool, key).await {
             let at = read_cached_at(&state.database_pool, key).await.unwrap_or_default();
             let stale = date != today;
-            return Json(json!({ "brief": text, "cached": true, "date": date, "model": model, "at": at, "stale": stale })).into_response();
+            return Json(json!({ "brief": text, "cached": true, "date": date, "model": model, "at": at, "stale": stale, "generating": generating })).into_response();
         }
         if let Some((date, msg, _)) = read_cached_summary(&state.database_pool, "nepse_daily_brief_err").await {
             if date == today {
-                return Json(json!({ "brief": null, "error": msg })).into_response();
+                return Json(json!({ "brief": null, "error": msg, "generating": generating })).into_response();
             }
         }
-        return Json(json!({ "brief": null })).into_response();
+        return Json(json!({ "brief": null, "generating": generating })).into_response();
     }
 
-    // Generate in the background (the 27B synthesis can take minutes) so we don't hold
-    // the request open. Clear any prior brief first so the client's poll waits for the
-    // freshly-generated one. The client polls the peek endpoint until it appears.
-    let _ = sqlx::query("DELETE FROM user_preferences WHERE user_id = 1 AND key IN ($1, 'nepse_daily_brief_err')")
-        .bind(key)
+    // Regenerate: generation runs in the BACKGROUND and is tracked in the DB (a
+    // `generating` marker), so a browser refresh doesn't cancel it and the client can
+    // resume polling. We intentionally KEEP the existing brief visible while the new one
+    // is produced, rather than blanking it. Don't start a second run if one is in flight.
+    if is_brief_generating(&state.database_pool).await {
+        return Json(json!({ "started": true, "generating": true })).into_response();
+    }
+    let _ = sqlx::query("DELETE FROM user_preferences WHERE user_id = 1 AND key = 'nepse_daily_brief_err'")
         .execute(&state.database_pool)
         .await;
+    set_brief_generating(&state.database_pool).await;
     let st = state.clone();
     tokio::spawn(async move {
         generate_and_cache_brief(&st).await;
     });
-    Json(json!({ "started": true })).into_response()
+    Json(json!({ "started": true, "generating": true })).into_response()
 }
 
 /// Assemble the cross-domain context, run the LLM, and cache today's Daily Brief.
@@ -5557,7 +5736,8 @@ pub async fn generate_and_cache_brief(state: &AppState) {
     let url = ollama_url();
     let model = resolved_model(&state.database_pool).await;
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
-    match ollama_generate_to(&url, &model, &prompt, 600).await {
+    let result = ollama_generate_to(&url, &model, &prompt, 600).await;
+    match result {
         Ok(text) => {
             save_cached_summary(&state.database_pool, "nepse_daily_brief", &today, &text, &model).await;
             // Clear any prior failure marker on success.
@@ -5572,6 +5752,8 @@ pub async fn generate_and_cache_brief(state: &AppState) {
             save_cached_summary(&state.database_pool, "nepse_daily_brief_err", &today, &msg, "error").await;
         }
     }
+    // Generation done (either way) — clear the in-flight marker so peeks stop reporting it.
+    clear_brief_generating(&state.database_pool).await;
 }
 
 /// First PDF attachment link on a parliament bill page (the bill's own uploads path).
@@ -5779,6 +5961,21 @@ async fn assemble_ask_context(pool: &sqlx::PgPool, question: &str) -> String {
         ctx.push_str(&format!("\n## Watchlist: {}\n", wl.join(", ")));
     }
 
+    // Cached valuation fundamentals for holdings + watchlist (cheap; always-on).
+    {
+        let mut fl: Vec<String> = Vec::new();
+        for sym in fundamentals_symbols(pool).await {
+            if let Some((eps, pe, pbv, div)) = read_fund_cache(pool, &sym).await {
+                fl.push(format!("{sym}: EPS {eps:.1}, P/E {pe:.1}, PBV {pbv:.2}, Div {div:.1}%"));
+            }
+        }
+        if !fl.is_empty() {
+            ctx.push_str("\n## Fundamentals (EPS/PE/PBV/Div — for valuation)\n");
+            ctx.push_str(&fl.join("\n"));
+            ctx.push('\n');
+        }
+    }
+
     use sqlx::Row;
     if let Ok(rows) = sqlx::query(
         "SELECT source_name, title, COALESCE(excerpt, '') AS excerpt FROM news_items WHERE is_primary = TRUE
@@ -5804,7 +6001,23 @@ async fn assemble_ask_context(pool: &sqlx::PgPool, question: &str) -> String {
     }
 
     // Agent-style deep-dive: for tickers named in the question, pull stock analysis.
-    let tickers = detect_tickers(question);
+    let mut tickers = detect_tickers(question);
+    // Buy / what-to-buy intent with no named ticker → analyze the watchlist anyway, so
+    // MIH can actually compare candidates instead of saying "not in context".
+    let ql = question.to_lowercase();
+    let buy_intent = [
+        "buy", "purchase", "add ", "deploy", "invest", "accumulate", "candidate",
+        "what should i", "which stock", "what to", "pick",
+    ]
+    .iter()
+    .any(|k| ql.contains(k));
+    if buy_intent {
+        for w in read_nepse_watchlist(pool).await {
+            if !tickers.iter().any(|t| t.eq_ignore_ascii_case(&w)) {
+                tickers.push(w);
+            }
+        }
+    }
     if !tickers.is_empty() {
         let mut known: std::collections::BTreeSet<String> =
             read_portfolio(pool).await.into_iter().map(|h| h.symbol).collect();
@@ -5844,7 +6057,10 @@ pub async fn nepse_ask_handler(
          using ONLY the live context below. Be concise and specific, cite the relevant numbers and signals \
          from the context, and tie any suggestion to the evidence, confidence, and risks shown. Do NOT give \
          blind buy/sell calls or price targets you can't support from the context; say what needs further \
-         analysis; the final decision is the user's.\n\n\
+         analysis; the final decision is the user's.\n\
+         HARD RULE: never name a NEPSE stock/ticker symbol that does not appear verbatim in the context \
+         (the user's holdings, watchlist, or stock deep-dives). Do not invent tickers. If the context lacks \
+         a name to support the answer, say so plainly instead of guessing one.\n\n\
          CONTEXT\n{ctx}\n\nQUESTION: {q}\n\nANSWER:",
         ctx = ctx,
         q = q
@@ -6136,6 +6352,8 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
       <div id="alloc-body"><p class="np-note">Loading allocation…</p></div></section>
     <section class="np-block" id="sector-block"><h2>🏦 Sector allocation</h2>
       <div id="sector-body"><p class="np-note">Loading sectors…</p></div></section>
+    <section class="np-block" id="fund-block"><h2>📐 Fundamentals — holdings &amp; watchlist</h2>
+      <div id="fund-body"><p class="np-note">Loading fundamentals…</p></div></section>
     <section class="np-block" id="index-chart-block"><h2>📉 NEPSE Index — history</h2>
       <div id="index-chart"><p class="np-note">Loading chart…</p></div></section>
     {cash_card}
@@ -6203,44 +6421,49 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
       const btn = document.getElementById('brief-btn');
       const rf = document.getElementById('brief-refresh');
       if (!out || !btn) return;
-      function show(text, model, at, stale) {{
+      let poll = null, lastBrief = null;
+      // Generation runs server-side (DB-tracked), so a browser refresh never cancels it
+      // and never blanks the brief — the previous one stays visible under a banner.
+      function render(d, secs) {{
+        if (d.brief) lastBrief = d;
         out.style.display = 'block';
-        const meta = (at ? 'Generated ' + at : '') + (model ? (at ? ' · ' : '') + model : '');
-        const banner = stale ? '<div style="background:#fef3c7;color:#92400e;border-radius:8px;padding:6px 10px;font-size:12px;margin-bottom:8px">⏳ Showing the last brief' + (at ? ' (' + at + ')' : '') + '. Click ↻ Regenerate for today’s.</div>' : '';
-        const foot = '<div style="margin-top:10px;padding-top:8px;border-top:1px solid #eef0f3;color:#6b7280;font-size:11px">⚠ AI synthesis of feeds — verify specifics before relying on them.' + (meta ? '<br>' + meta : '') + '</div>';
-        out.innerHTML = banner + mdToHtml(text) + foot;
+        const gen = d.generating || secs != null;
+        let html = '';
+        if (gen) html += '<div style="background:#ede9fe;color:#5b21b6;border-radius:8px;padding:8px 12px;font-size:13px;margin-bottom:10px">✨ Generating today’s brief…' + (secs != null ? ' ' + secs + 's' : '') + ' <span style="opacity:.7">(runs in the background — safe to navigate away)</span></div>';
+        if (d.brief) {{
+          const meta = (d.at ? 'Generated ' + d.at : '') + (d.model ? (d.at ? ' · ' : '') + d.model : '');
+          if (d.stale && !gen) html += '<div style="background:#fef3c7;color:#92400e;border-radius:8px;padding:6px 10px;font-size:12px;margin-bottom:8px">⏳ Showing the last brief' + (d.at ? ' (' + d.at + ')' : '') + '. Click ↻ Regenerate for today’s.</div>';
+          html += mdToHtml(d.brief) + '<div style="margin-top:10px;padding-top:8px;border-top:1px solid #eef0f3;color:#6b7280;font-size:11px">⚠ AI synthesis of feeds — verify specifics before relying on them.' + (meta ? '<br>' + meta : '') + '</div>';
+        }} else if (d.error && !gen) {{ html += '<span style="color:#991b1b">' + d.error + '</span>'; }}
+        else if (!gen) {{ html += '<span style="color:#6b7280">No brief yet — click ✨ Generate.</span>'; }}
+        out.innerHTML = html;
+        btn.textContent = d.brief ? '↻ Regenerate' : '✨ Generate';
       }}
-      function empty(msg, color) {{ out.style.display = 'block'; out.innerHTML = '<span style="color:' + (color || '#6b7280') + '">' + msg + '</span>'; }}
-      async function peek() {{
-        try {{
-          const r = await fetch('/api/nepse/brief');
-          const d = await r.json();
-          if (d.brief) {{ show(d.brief, d.model, d.at, d.stale); btn.textContent = '↻ Regenerate'; return true; }}
-          if (d.error) {{ empty(d.error); return true; }}
-        }} catch (e) {{}}
-        return false;
-      }}
-      async function gen() {{
-        out.style.display = 'block';
-        out.textContent = 'Generating today’s brief… synthesizing news, notices, bills, market, forex & gold (this can take a minute).';
+      function startPoll() {{
+        if (poll) return;
         btn.disabled = true; rf.disabled = true;
-        try {{ await fetch('/api/nepse/brief?refresh=1'); }} catch (e) {{}}
         let tries = 0;
-        const t = setInterval(async () => {{
+        poll = setInterval(async () => {{
           tries++;
           try {{
-            const r = await fetch('/api/nepse/brief');
-            const d = await r.json();
-            if (d.brief) {{ clearInterval(t); show(d.brief, d.model, d.at); btn.textContent = '↻ Regenerate'; btn.disabled = false; rf.disabled = false; return; }}
-            if (d.error) {{ clearInterval(t); empty(d.error); btn.disabled = false; rf.disabled = false; return; }}
+            const d = await (await fetch('/api/nepse/brief')).json();
+            if (!d.generating) {{ clearInterval(poll); poll = null; render(d); btn.disabled = false; rf.disabled = false; return; }}
+            render(d, tries * 4);
           }} catch (e) {{}}
-          if (tries >= 90) {{ clearInterval(t); empty('Timed out — is Ollama running? Set your model in Settings → AI Model, then try again.'); btn.disabled = false; rf.disabled = false; }}
-          else {{ out.textContent = 'Generating today’s brief… ' + (tries * 4) + 's'; }}
+          if (tries >= 120) {{ clearInterval(poll); poll = null; btn.disabled = false; rf.disabled = false; }}
         }}, 4000);
+      }}
+      async function peek() {{
+        try {{ const d = await (await fetch('/api/nepse/brief')).json(); render(d); if (d.generating) startPoll(); }} catch (e) {{}}
+      }}
+      async function gen() {{
+        render(Object.assign({{}}, lastBrief || {{}}, {{ generating: true }}), 0);
+        try {{ await fetch('/api/nepse/brief?refresh=1'); }} catch (e) {{}}
+        startPoll();
       }}
       btn.addEventListener('click', gen);
       rf.addEventListener('click', gen);
-      peek(); // show a cached brief if one exists
+      peek();
     }})();
 
     let lkPoll = null;

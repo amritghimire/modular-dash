@@ -174,7 +174,18 @@ async fn main() -> Result<()> {
                         let _ = state.plugin_manager.refresh_plugin(p).await;
                     }
                 }
+                // Fundamentals also change slowly — refresh them daily alongside rates.
+                handlers::warm_fundamentals(&state).await;
             }
+        });
+    }
+
+    // Warm the fundamentals cache shortly after startup so the valuation panel fills in.
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+            handlers::warm_fundamentals(&state).await;
         });
     }
 
@@ -227,6 +238,7 @@ async fn main() -> Result<()> {
         .route("/api/nepse/metrics", get(nepse_metrics_handler))
         .route("/api/nepse/allocation", get(nepse_allocation_handler))
         .route("/api/nepse/sectors", get(nepse_sectors_handler))
+        .route("/api/nepse/fundamentals", get(nepse_fundamentals_handler))
         .route("/api/weather", get(weather_handler))
         .route("/api/weather/location", get(get_weather_location_handler))
         .route("/api/weather/location", post(set_weather_location_handler))

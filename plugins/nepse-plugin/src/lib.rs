@@ -1203,6 +1203,37 @@ pub async fn portfolio_breakdown(portfolio_csv: Option<&str>) -> Vec<(String, St
     }
 }
 
+/// Structured fundamentals (EPS, P/E, PBV, dividend %) for a symbol, parsed from the
+/// "Fundamentals:" key-finding in `mih prepare stock` (sourced from Merolagani).
+pub async fn stock_fundamentals(symbol: &str) -> Option<(f64, f64, f64, f64)> {
+    let mode = provider_mode();
+    let report = mih_client::run_mih(&["prepare", "stock", symbol, "--json"], &mode)
+        .await
+        .ok()?;
+    let line = report
+        .key_findings
+        .iter()
+        .find(|k| k.starts_with("Fundamentals:"))?;
+    // Pull the first number following a label like "EPS ", "P/E ", "PBV ", "Div ".
+    let num_after = |label: &str| -> Option<f64> {
+        let i = line.find(label)?;
+        let rest = &line[i + label.len()..];
+        let s: String = rest
+            .chars()
+            .skip_while(|c| !c.is_ascii_digit() && *c != '-')
+            .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-')
+            .collect();
+        s.parse().ok()
+    };
+    let eps = num_after("EPS ")?;
+    Some((
+        eps,
+        num_after("P/E ").unwrap_or(0.0),
+        num_after("PBV ").unwrap_or(0.0),
+        num_after("Div ").unwrap_or(0.0),
+    ))
+}
+
 /// Per-stock assessment via `mih prepare stock` — evidence / stance / opportunity
 /// / action for one symbol. Returned as a small JSON-ish tuple for the caller.
 pub async fn stock_signal(symbol: &str) -> Option<(String, String, String, String)> {
