@@ -6264,58 +6264,130 @@ pub async fn fetch_parliament_members(pool: &sqlx::PgPool) {
     rematch_contributions(pool).await;
 }
 
-/// Compact key for fuzzy MP-name matching: drop honorifics/titles, then keep ONLY letters
-/// (no spaces, dots, digits or punctuation) so abbreviations like "के.सी." and "केसी" —
-/// or "बि.क." and "बिक" — collapse to the same key.
-fn normalize_mp_name(s: &str) -> String {
-    const DROP: [&str; 16] = [
-        "माननीय", "सदस्य", "सभामुख", "सम्माननीय", "ज्यू", "जी", "डा", "श्री", "श्रीमती", "प्रा",
-        "hon", "honorable", "dr", "mr", "mrs", "prof",
+/// Fold characters that Nepali auto-captions routinely confuse, so name spellings line up:
+/// ब↔व, sibilants श/ष→स, ण→न, long↔short vowel signs, and drop ZW-joiners + virama.
+fn fold_np(s: &str) -> String {
+    s.chars()
+        .filter_map(|c| match c {
+            '\u{200c}' | '\u{200d}' | '\u{094d}' => None, // ZWNJ / ZWJ / virama
+            'ब' => Some('व'),
+            'श' | 'ष' => Some('स'),
+            'ण' => Some('न'),
+            'ी' => Some('ि'),
+            'ई' => Some('इ'),
+            'ू' => Some('ु'),
+            'ऊ' => Some('उ'),
+            c => Some(c),
+        })
+        .collect()
+}
+
+/// Name → folded, honorific-stripped tokens (used for fuzzy matching).
+fn name_tokens(s: &str) -> Vec<String> {
+    const DROP: [&str; 18] = [
+        "माननीय", "सदस्य", "सभामुख", "सम्माननीय", "ज्यू", "जी", "डा", "डाक्टर", "श्री", "श्रीमती",
+        "प्रा", "hon", "honorable", "dr", "mr", "mrs", "prof", "the",
     ];
-    // Tokenize on any non-letter, drop honorific tokens, then join with NO separator.
     let spaced: String = s.chars().map(|c| if c.is_alphabetic() { c } else { ' ' }).collect();
     spaced
         .split_whitespace()
         .map(|t| t.to_lowercase())
-        .filter(|t| !DROP.contains(&t.as_str()))
-        .collect::<Vec<_>>()
-        .join("")
+        .filter(|t| !DROP.contains(&t.as_str()) && t.chars().count() >= 2)
+        .map(|t| fold_np(&t))
+        .collect()
 }
 
-/// Best roster match for a spoken name → (member_id, canonical nepali name). Prefers an
-/// exact compact match, then the longest length-guarded containment (to avoid matching a
-/// common first name to the wrong MP).
-fn match_member(spoken: &str, members: &[(i32, String, String)]) -> Option<(i32, String)> {
-    let n = normalize_mp_name(spoken);
-    if n.chars().count() < 4 {
-        return None;
+/// Compact folded key (kept for callers that want a single string).
+fn normalize_mp_name(s: &str) -> String {
+    name_tokens(s).join("")
+}
+
+/// Levenshtein distance over chars (small tokens only).
+fn lev(a: &[char], b: &[char]) -> usize {
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut cur = vec![i + 1];
+        for (j, cb) in b.iter().enumerate() {
+            let cost = if ca == cb { 0 } else { 1 };
+            cur.push((prev[j + 1] + 1).min(cur[j] + 1).min(prev[j] + cost));
+        }
+        prev = cur;
     }
-    // Exact compact match first (handles के.सी. vs केसी).
-    for (id, np, en) in members {
-        if normalize_mp_name(np) == n || normalize_mp_name(en) == n {
+    prev[b.len()]
+}
+
+/// Two name tokens are "the same" if equal, or within a small edit distance (1 for short
+/// tokens, 2 for longer) — tolerating typos like आरन/आरेन, बोगठी/बोगटी, खाटुन/खातुन.
+fn tok_match(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let (ca, cb): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let m = ca.len().min(cb.len());
+    if m < 3 {
+        return false;
+    }
+    lev(&ca, &cb) <= if m >= 6 { 2 } else { 1 }
+}
+
+/// Best roster match for a spoken name → (member_id, canonical nepali name). Token-based:
+/// exact compact, then all-shorter-tokens-match (subset), then ≥2 fuzzy token overlaps.
+/// Genuinely nameless speakers (Speaker, "name unclear") yield no tokens → no match.
+fn match_member(spoken: &str, members: &[(i32, String, String)]) -> Option<(i32, String)> {
+    // The Speaker of the House (सभामुख) is Dol Prasad Aryal — attribute Speaker lines to him.
+    let lc = spoken.to_lowercase();
+    if spoken.contains("सभामुख") || lc.contains("speaker") {
+        if let Some((id, np, _)) = members.iter().find(|(_, np, en)| {
+            en.to_lowercase().contains("dol prasad aryal") || (np.contains("डोल") && np.contains("अर्याल"))
+        }) {
             return Some((*id, np.clone()));
         }
     }
-    // Then containment, preferring the longest overlap; require ≥6 letters to avoid
-    // spuriously matching a short common name.
-    let mut best: Option<(usize, i32, String)> = None;
+    let stoks = name_tokens(spoken);
+    let scompact = stoks.join("");
+    if scompact.chars().count() < 4 || stoks.is_empty() {
+        return None;
+    }
+    let mut best: Option<(i32, String, i32)> = None; // (id, name, score)
     for (id, np, en) in members {
-        for cand in [normalize_mp_name(np), normalize_mp_name(en)] {
-            let cl = cand.chars().count();
-            let nl = n.chars().count();
-            if cl < 6 {
+        for toks in [name_tokens(np), name_tokens(en)] {
+            if toks.is_empty() {
                 continue;
             }
-            let (short, long) = if nl <= cl { (&n, &cand) } else { (&cand, &n) };
-            if short.chars().count() >= 6 && long.contains(short.as_str()) {
-                let l = short.chars().count();
-                if best.as_ref().map(|b| l > b.0).unwrap_or(true) {
-                    best = Some((l, *id, np.clone()));
+            let compact = toks.join("");
+            let mut score = 0i32;
+            if compact == scompact {
+                score = 100;
+            } else {
+                let mut used = vec![false; toks.len()];
+                let mut matched = 0i32;
+                for s in &stoks {
+                    for (i, t) in toks.iter().enumerate() {
+                        if !used[i] && tok_match(s, t) {
+                            used[i] = true;
+                            matched += 1;
+                            break;
+                        }
+                    }
                 }
+                let small = stoks.len().min(toks.len()) as i32;
+                if small >= 2 && matched >= small {
+                    score = 60 + matched; // every token of the shorter name matched
+                } else if matched >= 2 {
+                    score = 30 + matched; // strong multi-token overlap
+                } else if compact.chars().count() >= 6
+                    && scompact.chars().count() >= 6
+                    && (compact.contains(&scompact) || scompact.contains(&compact))
+                {
+                    score = 40;
+                }
+            }
+            if score > 0 && best.as_ref().map(|b| score > b.2).unwrap_or(true) {
+                best = Some((*id, np.clone(), score));
             }
         }
     }
-    best.map(|(_, id, name)| (id, name))
+    best.filter(|b| b.2 >= 30).map(|(id, name, _)| (id, name))
 }
 
 /// Re-link every stored contribution's `member_id` using the current roster + matcher —
@@ -6487,7 +6559,7 @@ pub async fn analyze_parliament_session(state: AppState, video_id: String, url: 
         let _ = sqlx::query("UPDATE parliament_sessions SET chunks_done=$2, updated_at=NOW() WHERE video_id=$1")
             .bind(&video_id).bind((i + 1) as i32).execute(pool).await;
     }
-    topics.truncate(18);
+    topics.truncate(40); // keep the full set of issue clusters, not just the top few
     // Match speakers to the roster.
     let member_rows = sqlx::query("SELECT id, nepali_name, english_name FROM parliament_members")
         .fetch_all(pool).await.unwrap_or_default();
@@ -6585,7 +6657,7 @@ pub async fn parliament_sessions_handler(State(state): State<AppState>) -> impl 
          WHERE n.source_key='parliament' AND n.is_primary=TRUE
          ORDER BY COALESCE(n.published_at, n.first_seen_at) DESC LIMIT 60",
     ).fetch_all(&state.database_pool).await.unwrap_or_default();
-    let items: Vec<serde_json::Value> = rows.iter().filter_map(|r| {
+    let mut items: Vec<serde_json::Value> = rows.iter().filter_map(|r| {
         let url: String = r.get("url");
         if !(url.contains("youtube") || url.contains("youtu.be")) { return None; }
         let vid = youtube_video_id(&url)?;
@@ -6599,6 +6671,15 @@ pub async fn parliament_sessions_handler(State(state): State<AppState>) -> impl 
             "chunks_total": r.try_get::<i32,_>("chunks_total").ok().unwrap_or(0),
         }))
     }).collect();
+    // Surface the currently-live session at the top (captions/analysis come once it ends).
+    if let Some((vid, title)) = read_parliament_live(&state.database_pool).await {
+        items.retain(|it| it.get("video_id").and_then(|v| v.as_str()) != Some(vid.as_str()));
+        items.insert(0, json!({
+            "video_id": vid, "title": title,
+            "url": format!("https://www.youtube.com/watch?v={vid}"),
+            "date": "Live now", "status": "live", "chunks_done": 0, "chunks_total": 0,
+        }));
+    }
     Json(json!({ "sessions": items }))
 }
 
@@ -6783,7 +6864,8 @@ async function renderSessions(){
   if(!d.sessions || !d.sessions.length){ view.innerHTML='<div class="card muted">No parliament sessions ingested yet — they arrive from the Parliament YouTube feed.</div>'; return; }
   view.innerHTML=d.sessions.map(s=>{
     let action;
-    if(s.status==='done') action='<a href="#" onclick="go({session:\''+s.video_id+'\'});return false" class="btn ghost">View analysis ›</a>';
+    if(s.status==='live') action='<span class="badge" style="background:#fee2e2;color:#991b1b">🔴 LIVE</span> <span class="muted">analysis available once it ends</span>';
+    else if(s.status==='done') action='<a href="#" onclick="go({session:\''+s.video_id+'\'});return false" class="btn ghost">View analysis ›</a>';
     else if(s.status==='running') action='<span class="muted">Analyzing '+s.chunks_done+'/'+s.chunks_total+'…</span>';
     else action='<button class="btn" onclick="analyze(\''+encodeURIComponent(s.url)+'\',this)">'+(s.status==='failed'?'Retry':'🔍 Analyze')+'</button>';
     return '<div class="card"><div class="row"><div><div style="font-weight:600">'+esc(s.title)+'</div><div class="muted">'+esc(s.date||'')+'</div></div><div>'+action+'</div></div></div>';
@@ -6799,16 +6881,33 @@ async function renderSession(vid){
     if(d.status==='running'){ const pct=d.chunks_total?Math.round(d.chunks_done/d.chunks_total*100):0; html+='<div class="card"><div class="row"><span class="muted">Analyzing transcript in the background… '+d.chunks_done+'/'+d.chunks_total+'</span><div class="prog"><div style="width:'+pct+'%"></div></div></div></div>'; view.innerHTML=html; setTimeout(poll,4000); return; }
     if(d.status!=='done'){ html+='<div class="card muted">Not analyzed yet'+(d.status==='failed'?' (failed — try again from the Sessions list).':'.')+'</div>'; view.innerHTML=html; return; }
     if(d.summary_html) html+='<div class="card">'+mdToHtml(d.summary_html)+'</div>';
-    if(d.topics && d.topics.length) html+='<div class="card"><b>Topics</b><div style="margin-top:6px">'+d.topics.map(t=>'<span class="chip">'+esc(t)+'</span>').join('')+'</div></div>';
-    if(d.contributions && d.contributions.length){
-      html+='<div class="card"><b>Who spoke on what</b><div class="muted" style="margin-bottom:6px">Best-effort attribution from captions.</div>';
-      html+=d.contributions.map(c=>{
+    // Group speakers under each issue cluster (a contribution topic maps to a cluster by
+    // fuzzy substring). Shows all clusters raised + who raised each.
+    const topics=d.topics||[], contribs=d.contributions||[];
+    const clusters=topics.map(t=>({topic:t,mps:[]}));
+    const nl=s=>String(s||'').toLowerCase();
+    contribs.forEach(c=>{ (c.topics||[]).forEach(ct=>{
+      const cl=clusters.find(cl=>nl(cl.topic).includes(nl(ct))||nl(ct).includes(nl(cl.topic)));
+      const key=c.member_id||c.name;
+      if(cl && !cl.mps.some(m=>m.key===key)) cl.mps.push({name:c.english||c.name,id:c.member_id,key});
+    }); });
+    if(clusters.length){
+      html+='<div class="card"><b>🗂 '+clusters.length+' issue clusters raised</b>';
+      html+=clusters.map(cl=>{
+        const mps=cl.mps.map(m=>m.id?'<a href="#" onclick="go({mp:\''+m.id+'\'});return false">'+esc(m.name)+'</a>':esc(m.name)).join(', ');
+        return '<div style="padding:8px 0;border-top:1px solid #f3f4f6"><div style="font-weight:600">'+esc(cl.topic)+'</div><div class="muted" style="margin-top:2px">'+(mps?'Raised by: '+mps:'—')+'</div></div>';
+      }).join('');
+      html+='</div>';
+    }
+    if(contribs.length){
+      html+='<details class="card"><summary style="cursor:pointer;font-weight:700">All contributors ('+contribs.length+')</summary><div class="muted" style="margin:4px 0 6px">Best-effort attribution from captions.</div>';
+      html+=contribs.map(c=>{
         const nm=c.member_id?'<a href="#" onclick="go({mp:\''+c.member_id+'\'});return false">'+esc(c.english||c.name)+'</a>':esc(c.name);
         const cf='<span class="badge conf-'+esc(c.confidence)+'">'+esc(c.confidence)+'</span>';
         const tp=(c.topics||[]).map(t=>'<span class="chip">'+esc(t)+'</span>').join('');
         return '<div style="padding:8px 0;border-top:1px solid #f3f4f6"><div><b>'+nm+'</b> '+cf+'</div><div>'+tp+'</div>'+(c.summary?'<div class="muted">'+esc(c.summary)+'</div>':'')+'</div>';
       }).join('');
-      html+='</div>';
+      html+='</details>';
     }
     view.innerHTML=html;
   };
