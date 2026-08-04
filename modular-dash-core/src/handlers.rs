@@ -3336,10 +3336,11 @@ fn str_between(hay: &str, start: &str, end: &str) -> Option<String> {
     Some(rest[..j].to_string())
 }
 
-/// Scrape the channel's `/live` page to see if a stream is on air right now. Returns
-/// `(video_id, title)` when live. Conservative: needs both an active-stream marker
-/// (hlsManifestUrl / isLiveNow) AND a canonical watch id, so an idle channel reads offline.
-async fn check_parliament_live() -> Option<(String, String)> {
+/// Scrape the channel's `/live` page. Returns `(live_now, video_id, title)` for the channel's
+/// current live target — which, when nothing is on air, is the most-recently-concluded
+/// broadcast (so a just-ended sitting is still reachable). `live_now` is true only with an
+/// active-stream marker (hlsManifestUrl / isLiveNow). None only if no canonical id is found.
+async fn check_parliament_live() -> Option<(bool, String, String)> {
     let url = format!("https://www.youtube.com/@{PARLIAMENT_HANDLE}/live");
     let client = reqwest::Client::builder()
         .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36")
@@ -3348,20 +3349,29 @@ async fn check_parliament_live() -> Option<(String, String)> {
         .ok()?;
     let html = client.get(&url).send().await.ok()?.text().await.ok()?;
     let live_now = html.contains("hlsManifestUrl") || html.contains("\"isLiveNow\":true");
-    if !live_now {
-        return None;
-    }
-    // Canonical watch URL carries the live video id when a stream is on.
+    // Canonical watch URL carries the (live or most-recent) broadcast video id.
     let vid = str_between(&html, "https://www.youtube.com/watch?v=", "\"")
         .or_else(|| str_between(&html, "\"videoId\":\"", "\""))
         .map(|s| s.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect::<String>())
         .filter(|s| s.len() == 11)?;
-    let title = str_between(&html, "<meta property=\"og:title\" content=\"", "\"")
+    // The /live page's og:title is the channel name once a stream ends, so fetch the video's
+    // own watch page for a reliable per-sitting title (e.g. "… साउन १९ गते …").
+    let watch_title = match client.get(format!("https://www.youtube.com/watch?v={vid}")).send().await {
+        Ok(r) => r.text().await.ok(),
+        Err(_) => None,
+    }
+    .and_then(|h| str_between(&h, "<meta property=\"og:title\" content=\"", "\""))
+    .map(|t| t.replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'"));
+    let title = watch_title
+        .or_else(|| str_between(&html, "<meta property=\"og:title\" content=\"", "\""))
+        .filter(|t| !t.trim().is_empty())
         .unwrap_or_else(|| "House of Representatives Nepal".to_string());
-    Some((vid, title))
+    Some((live_now, vid, title))
 }
 
-async fn read_parliament_live(pool: &sqlx::PgPool) -> Option<(String, String)> {
+/// Read the stored live target → `(live_now, video_id, title)`. Present whenever we have a
+/// broadcast id (live OR most-recently concluded); None only if never polled / no id.
+async fn read_parliament_live(pool: &sqlx::PgPool) -> Option<(bool, String, String)> {
     use sqlx::Row;
     let row = sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2")
         .bind(1i32)
@@ -3370,19 +3380,19 @@ async fn read_parliament_live(pool: &sqlx::PgPool) -> Option<(String, String)> {
         .await
         .ok()??;
     let v: serde_json::Value = row.get("value");
-    if v.get("live").and_then(|x| x.as_bool()) != Some(true) {
+    let vid = v.get("video_id")?.as_str()?.to_string();
+    if vid.is_empty() {
         return None;
     }
-    Some((
-        v.get("video_id")?.as_str()?.to_string(),
-        v.get("title").and_then(|x| x.as_str()).unwrap_or("House of Representatives Nepal").to_string(),
-    ))
+    let live = v.get("live").and_then(|x| x.as_bool()).unwrap_or(false);
+    let title = v.get("title").and_then(|x| x.as_str()).unwrap_or("House of Representatives Nepal").to_string();
+    Some((live, vid, title))
 }
 
 /// Poll YouTube and store the current live status (called from the background task).
 pub async fn refresh_parliament_live(pool: &sqlx::PgPool) {
     let (live, vid, title) = match check_parliament_live().await {
-        Some((v, t)) => (true, v, t),
+        Some((l, v, t)) => (l, v, t),
         None => (false, String::new(), String::new()),
     };
     let val = json!({ "live": live, "video_id": vid, "title": title });
@@ -3451,10 +3461,30 @@ fn parliament_live_block(video_id: &str, title: &str) -> String {
     )
 }
 
-/// HTML for the live banner (empty when not live). Used by the hx-get endpoint and inline.
+/// Card for the most-recent (concluded) sitting, so a just-ended broadcast stays watchable and
+/// analyzable even before its polished VOD is posted. Links analysis into the /parliament view.
+fn parliament_recent_block(video_id: &str, title: &str) -> String {
+    format!(
+        r#"<div style="border:1px solid #e5e7eb;border-radius:10px;padding:12px;margin-bottom:12px;background:#fff">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+            <div><div style="font-weight:700">📺 Most recent sitting</div><div style="color:#6b7280;font-size:13px">{title}</div></div>
+            <div style="display:flex;gap:8px">
+              <a href="https://www.youtube.com/watch?v={vid}" target="_blank" rel="noopener" style="text-decoration:none;background:#f3f4f6;color:#374151;padding:6px 12px;border-radius:6px;font-size:13px;font-weight:600">▶ Watch</a>
+              <a href="/parliament?session={vid}" style="text-decoration:none;background:#6d28d9;color:#fff;padding:6px 12px;border-radius:6px;font-size:13px;font-weight:600">🔍 Analyze ›</a>
+            </div>
+          </div>
+        </div>"#,
+        vid = esc_html(video_id),
+        title = esc_html(title),
+    )
+}
+
+/// HTML for the parliament banner: the live player while on air, else a "most recent sitting"
+/// card so today's just-concluded sitting is still reachable. Empty only if never polled.
 async fn parliament_live_html(pool: &sqlx::PgPool) -> String {
     match read_parliament_live(pool).await {
-        Some((vid, title)) => parliament_live_block(&vid, &title),
+        Some((true, vid, title)) => parliament_live_block(&vid, &title),
+        Some((false, vid, title)) => parliament_recent_block(&vid, &title),
         None => String::new(),
     }
 }
@@ -7067,7 +7097,7 @@ pub async fn parliament_sessions_handler(State(state): State<AppState>) -> impl 
     // The channel's recycled live-feed id (and any we've seen live) isn't a real archived
     // session — its content changes daily — so drop those rows as invalid.
     let mut blocked = parliament_live_ids(&state.database_pool).await;
-    if let Some((lv, _)) = read_parliament_live(&state.database_pool).await { blocked.insert(lv); }
+    if let Some((_, lv, _)) = read_parliament_live(&state.database_pool).await { blocked.insert(lv); }
     let items: Vec<serde_json::Value> = rows.iter().filter_map(|r| {
         let url: String = r.get("url");
         if !(url.contains("youtube") || url.contains("youtu.be")) { return None; }
