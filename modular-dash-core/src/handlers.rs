@@ -3540,13 +3540,21 @@ function mdToHtml(s){
     .replace(/`([^`]+)`/g,'<code>$1</code>')
     .replace(/(^|[^*_])[*_]([^*_\n]+)[*_](?![*_])/g,'$1<em>$2</em>');
   const lines = String(s==null?'':s).split(/\r?\n/);
-  let html='', inList=false;
+  let html='', inList=false, raw=0;
   const closeList=()=>{ if(inList){html+='</ul>';inList=false;} };
-  for(const raw of lines){
-    const line = raw.trim();
+  // Multi-line containers whose inner lines may NOT start with '<' (an <svg> with comment
+  // or path lines, a <style> with CSS rules, a <table>). While one is open, pass EVERY
+  // line through verbatim so it stays intact instead of being split into <div>s. Only
+  // these top-level tags are tracked (not <div>), so ordinary card prose is untouched.
+  const OPEN = /<(svg|style|table)\b/gi;
+  const CLOSE = /<\/(svg|style|table)>/gi;
+  const netDepth = (t)=> (t.match(OPEN)||[]).length - (t.match(CLOSE)||[]).length;
+  for(const rawline of lines){
+    const line = rawline.trim();
+    if(raw>0){ html += rawline + '\n'; raw += netDepth(line); if(raw<0) raw=0; continue; }
     if(line.startsWith('```')){ continue; } // ignore code-fence markers the model may add
-    // A line that starts with an HTML tag is passed through verbatim (block HTML).
-    if(/^<\/?[a-zA-Z]/.test(line)){ closeList(); html += raw; continue; }
+    // A line that opens/contains an HTML tag is passed through verbatim (block HTML).
+    if(/^<\/?[a-zA-Z!]/.test(line)){ closeList(); html += rawline + '\n'; raw += netDepth(line); if(raw<0) raw=0; continue; }
     const m = line.match(/^([•\-\*]|\d+\.)\s+(.*)$/);
     if(m){ if(!inList){html+='<ul style="margin:4px 0;padding-left:20px">';inList=true;} html+='<li>'+inline(m[2])+'</li>'; continue; }
     closeList();
