@@ -7242,15 +7242,23 @@ async function renderSession(vid){
     }
     const other=clusters.filter(cl=>!cl.mps.length).map(cl=>cl.topic);
     if(other.length) html+='<div class="card"><b>Other themes noted</b><div class="muted" style="margin:4px 0">Raised in the session but not clearly tied to a specific member.</div><div>'+other.map(t=>'<span class="chip">'+esc(t)+'</span>').join('')+'</div></div>';
-    if(contribs.length){
-      html+='<details class="card"><summary style="cursor:pointer;font-weight:700">All contributors ('+contribs.length+')</summary><div class="muted" style="margin:4px 0 6px">Best-effort attribution from captions.</div>';
-      html+=contribs.map(c=>{
-        const nm=c.member_id?'<a href="#" onclick="go({mp:\''+c.member_id+'\'});return false">'+esc(c.english||c.name)+'</a>':esc(c.name);
-        const cf='<span class="badge conf-'+esc(c.confidence)+'">'+esc(c.confidence)+'</span>';
-        const gb=govBadge(c);
-        const tp=(c.topics||[]).map(t=>'<span class="chip">'+esc(t)+'</span>').join('');
-        return '<div style="padding:8px 0;border-top:1px solid #f3f4f6"><div><b>'+nm+'</b> '+cf+(gb?' '+gb:'')+'</div><div>'+tp+'</div>'+(c.summary?'<div class="muted">'+esc(c.summary)+'</div>':'')+'</div>';
-      }).join('');
+    const contribRow=c=>{
+      const nm=c.member_id?'<a href="#" onclick="go({mp:\''+c.member_id+'\'});return false">'+esc(c.english||c.name)+'</a>':esc(c.name);
+      const cf='<span class="badge conf-'+esc(c.confidence)+'">'+esc(c.confidence)+'</span>';
+      const gb=govBadge(c);
+      const tp=(c.topics||[]).map(t=>'<span class="chip">'+esc(t)+'</span>').join('');
+      return '<div style="padding:8px 0;border-top:1px solid #f3f4f6"><div><b>'+nm+'</b> '+cf+(gb?' '+gb:'')+'</div><div>'+tp+'</div>'+(c.summary?'<div class="muted">'+esc(c.summary)+'</div>':'')+'</div>';
+    };
+    // Cabinet (PM + ministers) shown in their own section, apart from ordinary MPs.
+    const cab=contribs.filter(c=>c.gov_role), rest=contribs.filter(c=>!c.gov_role);
+    if(cab.length){
+      html+='<div class="card"><b>🏛 Government — ministers & PM ('+cab.length+')</b><div class="muted" style="margin:4px 0 6px">Cabinet members who spoke in this sitting.</div>';
+      html+=cab.map(contribRow).join('');
+      html+='</div>';
+    }
+    if(rest.length){
+      html+='<details class="card"><summary style="cursor:pointer;font-weight:700">Other contributors ('+rest.length+')</summary><div class="muted" style="margin:4px 0 6px">Best-effort attribution from captions.</div>';
+      html+=rest.map(contribRow).join('');
       html+='</details>';
     }
     view.innerHTML=html;
