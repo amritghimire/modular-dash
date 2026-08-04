@@ -6464,11 +6464,13 @@ fn extract_json_object(s: &str) -> Option<serde_json::Value> {
 pub async fn analyze_parliament_session(state: AppState, video_id: String, url: String) {
     use sqlx::Row;
     let pool = &state.database_pool;
+    info!("parliament analyze: start {video_id} ({url})");
     let fail = |msg: &str| {
         let vid = video_id.clone();
         let pool = pool.clone();
         let msg = msg.to_string();
         async move {
+            warn!("parliament analyze: {vid} failed — {msg}");
             let _ = sqlx::query("UPDATE parliament_sessions SET status='failed', error=$2, updated_at=NOW() WHERE video_id=$1")
                 .bind(&vid).bind(&msg).execute(&pool).await;
         }
@@ -6476,17 +6478,26 @@ pub async fn analyze_parliament_session(state: AppState, video_id: String, url: 
     // Transcript (reuse cache or fetch).
     let tkey = format!("session_transcript_{video_id}");
     let transcript = if let Some((_, t, _)) = read_cached_summary(pool, &tkey).await {
+        info!("parliament analyze: {video_id} transcript from cache ({} chars)", t.len());
         t
     } else {
+        info!("parliament analyze: {video_id} fetching captions via yt-dlp…");
         let (idc, urlc) = (video_id.clone(), url.clone());
         match tokio::task::spawn_blocking(move || fetch_youtube_captions(&idc, &urlc)).await {
             Ok(Ok(t)) => {
+                info!("parliament analyze: {video_id} captions fetched ({} chars)", t.len());
                 let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
                 save_cached_summary(pool, &tkey, &today, &t, "transcript").await;
                 t
             }
-            _ => {
-                fail("No captions available for this session.").await;
+            Ok(Err(e)) => {
+                // Surface yt-dlp's real reason (e.g. "has no automatic captions" for a
+                // just-ended/live session) instead of a generic message.
+                fail(&format!("No captions available yet — {e}")).await;
+                return;
+            }
+            Err(e) => {
+                fail(&format!("Caption task crashed: {e}")).await;
                 return;
             }
         }
@@ -6496,6 +6507,7 @@ pub async fn analyze_parliament_session(state: AppState, video_id: String, url: 
         return;
     }
     let chunks = chunk_text(&transcript, 12000);
+    info!("parliament analyze: {video_id} transcript {} chars → {} chunks", transcript.len(), chunks.len());
     let _ = sqlx::query("UPDATE parliament_sessions SET status='running', chunks_total=$2, chunks_done=0, error=NULL, updated_at=NOW() WHERE video_id=$1")
         .bind(&video_id).bind(chunks.len() as i32).execute(pool).await;
     let ourl = ollama_url();
@@ -6516,7 +6528,14 @@ pub async fn analyze_parliament_session(state: AppState, video_id: String, url: 
              name is explicit, medium if inferred, low if unsure. If no clear speaker, use an empty \
              speakers array. Keep topics short (2-5 words).\nEXCERPT:\n{chunk}\nJSON:"
         );
-        if let Ok(resp) = ollama_generate_raw(&ourl, &model, &prompt, 240).await {
+        let chunk_res = ollama_generate_raw(&ourl, &model, &prompt, 240).await;
+        if let Err(e) = &chunk_res {
+            warn!("parliament analyze: {video_id} chunk {}/{} LLM error — {e}", i + 1, chunks.len());
+        }
+        if let Ok(resp) = chunk_res {
+            if extract_json_object(&resp).is_none() {
+                warn!("parliament analyze: {video_id} chunk {}/{} returned no parseable JSON", i + 1, chunks.len());
+            }
             if let Some(j) = extract_json_object(&resp) {
                 if let Some(ts) = j.get("session_topics").and_then(|x| x.as_array()) {
                     for t in ts {
@@ -6558,6 +6577,7 @@ pub async fn analyze_parliament_session(state: AppState, video_id: String, url: 
         }
         let _ = sqlx::query("UPDATE parliament_sessions SET chunks_done=$2, updated_at=NOW() WHERE video_id=$1")
             .bind(&video_id).bind((i + 1) as i32).execute(pool).await;
+        info!("parliament analyze: {video_id} chunk {}/{} done ({} topics, {} speakers so far)", i + 1, chunks.len(), topics.len(), speakers.len());
     }
     topics.truncate(40); // keep the full set of issue clusters, not just the top few
     // Match speakers to the roster.
@@ -6652,7 +6672,7 @@ pub async fn parliament_members_handler(
 pub async fn parliament_sessions_handler(State(state): State<AppState>) -> impl IntoResponse {
     use sqlx::Row;
     let rows = sqlx::query(
-        "SELECT n.title, n.url, n.published_at, s.status, s.chunks_done, s.chunks_total
+        "SELECT n.title, n.url, n.published_at, s.status, s.chunks_done, s.chunks_total, s.error
          FROM news_items n LEFT JOIN parliament_sessions s ON s.url = n.url
          WHERE n.source_key='parliament' AND n.is_primary=TRUE
          ORDER BY COALESCE(n.published_at, n.first_seen_at) DESC LIMIT 60",
@@ -6669,6 +6689,7 @@ pub async fn parliament_sessions_handler(State(state): State<AppState>) -> impl 
             "status": r.try_get::<String,_>("status").ok().unwrap_or_else(|| "none".into()),
             "chunks_done": r.try_get::<i32,_>("chunks_done").ok().unwrap_or(0),
             "chunks_total": r.try_get::<i32,_>("chunks_total").ok().unwrap_or(0),
+            "error": r.try_get::<String,_>("error").ok(),
         }))
     }).collect();
     Json(json!({ "sessions": items }))
@@ -6705,9 +6726,9 @@ pub async fn parliament_session_get_handler(
 ) -> impl IntoResponse {
     use sqlx::Row;
     let vid = params.get("video").map(|s| s.trim().to_string()).unwrap_or_default();
-    let row = sqlx::query("SELECT title, status, chunks_done, chunks_total, summary_html, topics FROM parliament_sessions WHERE video_id=$1")
+    let row = sqlx::query("SELECT title, status, chunks_done, chunks_total, summary_html, topics, error FROM parliament_sessions WHERE video_id=$1")
         .bind(&vid).fetch_optional(&state.database_pool).await.ok().flatten();
-    let (title, status, done, total, summary, topics) = match &row {
+    let (title, status, done, total, summary, topics, error) = match &row {
         Some(r) => (
             r.try_get::<String, _>("title").unwrap_or_default(),
             r.get::<String, _>("status"),
@@ -6715,8 +6736,9 @@ pub async fn parliament_session_get_handler(
             r.get::<i32, _>("chunks_total"),
             r.try_get::<String, _>("summary_html").unwrap_or_default(),
             r.try_get::<serde_json::Value, _>("topics").unwrap_or(json!([])),
+            r.try_get::<String, _>("error").ok(),
         ),
-        None => (String::new(), "none".to_string(), 0, 0, String::new(), json!([])),
+        None => (String::new(), "none".to_string(), 0, 0, String::new(), json!([]), None),
     };
     let crows = sqlx::query(
         "SELECT c.member_id, c.member_name, c.topics, c.summary, c.confidence, m.english_name
@@ -6731,7 +6753,7 @@ pub async fn parliament_session_get_handler(
         "summary": r.try_get::<String,_>("summary").unwrap_or_default(),
         "confidence": r.try_get::<String,_>("confidence").unwrap_or_default(),
     })).collect();
-    Json(json!({ "video_id": vid, "title": title, "status": status, "chunks_done": done, "chunks_total": total, "summary_html": summary, "topics": topics, "contributions": contributions }))
+    Json(json!({ "video_id": vid, "title": title, "status": status, "chunks_done": done, "chunks_total": total, "summary_html": summary, "topics": topics, "contributions": contributions, "error": error }))
 }
 
 pub async fn parliament_mp_handler(
@@ -6858,23 +6880,51 @@ async function renderSessions(){
   const list=(!d.sessions || !d.sessions.length)
     ? '<div class="card muted">No completed parliament sessions ingested yet — they arrive from the Parliament YouTube feed.</div>'
     : d.sessions.map(s=>{
+        const enc=encodeURIComponent(s.url);
+        const watch='https://www.youtube.com/watch?v='+s.video_id;
         let action;
         if(s.status==='done') action='<a href="#" onclick="go({session:\''+s.video_id+'\'});return false" class="btn ghost">View analysis ›</a>';
-        else if(s.status==='running') action='<span class="muted">Analyzing '+s.chunks_done+'/'+s.chunks_total+'…</span>';
-        else action='<button class="btn" onclick="analyze(\''+encodeURIComponent(s.url)+'\',this)">'+(s.status==='failed'?'Retry':'🔍 Analyze')+'</button>';
-        return '<div class="card"><div class="row"><div><div style="font-weight:600">'+esc(s.title)+'</div><div class="muted">'+esc(s.date||'')+'</div></div><div>'+action+'</div></div></div>';
+        else if(s.status==='running') action='<span class="muted">'+(s.chunks_total?('Analyzing '+s.chunks_done+'/'+s.chunks_total+'…'):'Preparing transcript…')+'</span>';
+        else action='<button class="btn" onclick="analyze(\''+enc+'\',this)">'+(s.status==='failed'?'↻ Retry':'🔍 Analyze')+'</button>';
+        // Every session points to its YouTube video (covers live/ongoing sittings) plus a
+        // transcript viewer. Failed rows explain why (usually: captions not ready yet).
+        const reason=(s.status==='failed'&&s.error)?'<div class="muted" style="color:#b45309;font-size:12px;margin-top:3px">⚠ '+esc(s.error)+'</div>':'';
+        return '<div class="card"><div class="row">'
+          +'<div><div style="font-weight:600">'+esc(s.title)+'</div><div class="muted">'+esc(s.date||'')+'</div>'+reason+'</div>'
+          +'<div style="display:flex;flex-direction:column;gap:6px;align-items:flex-end">'
+          +'<a class="btn ghost" href="'+watch+'" target="_blank" rel="noopener">▶ YouTube</a>'
+          +action
+          +'<a href="#" onclick="toggleTr(\''+s.video_id+'\',\''+enc+'\',this);return false" class="muted" style="font-size:12px">📄 Transcript</a>'
+          +'</div></div>'
+          +'<div id="tr-'+s.video_id+'" style="display:none;max-height:280px;overflow:auto;white-space:pre-wrap;font-size:12px;line-height:1.5;color:#374151;margin-top:8px;border-top:1px solid #f3f4f6;padding-top:8px"></div>'
+          +'</div>';
       }).join('');
   view.innerHTML=live+list;
+}
+async function toggleTr(vid,encUrl,el){
+  const p=document.getElementById('tr-'+vid);
+  if(!p) return;
+  if(p.style.display!=='none'){ p.style.display='none'; return; }
+  p.style.display='block';
+  if(p.dataset.loaded) return;
+  p.textContent='Loading transcript…';
+  try{ const t=await (await fetch('/api/nepse/session-transcript?url='+encUrl)).json();
+    p.textContent=t.transcript||t.error||'No transcript yet — captions may not be ready for a live or just-ended sitting.'; p.dataset.loaded='1';
+  }catch(e){ p.textContent='Transcript unavailable.'; }
 }
 async function analyze(encUrl,btn){ btn.disabled=true; btn.textContent='Starting…'; await fetch('/api/parliament/session/analyze?url='+encUrl,{method:'POST'}); setTimeout(renderSessions,1500); }
 
 async function renderSession(vid){
   const poll=async()=>{
     const d=await (await fetch('/api/parliament/session?video='+encodeURIComponent(vid))).json();
+    const enc=encodeURIComponent('https://www.youtube.com/watch?v='+vid);
+    const watch='https://www.youtube.com/watch?v='+vid;
     let html='<div class="muted" style="margin-bottom:8px"><a href="#" onclick="go({});return false">‹ all sessions</a></div>';
     html+='<h2 style="font-size:18px">'+esc(d.title||'Session')+'</h2>';
-    if(d.status==='running'){ const pct=d.chunks_total?Math.round(d.chunks_done/d.chunks_total*100):0; html+='<div class="card"><div class="row"><span class="muted">Analyzing transcript in the background… '+d.chunks_done+'/'+d.chunks_total+'</span><div class="prog"><div style="width:'+pct+'%"></div></div></div></div>'; view.innerHTML=html; setTimeout(poll,4000); return; }
-    if(d.status!=='done'){ html+='<div class="card muted">Not analyzed yet'+(d.status==='failed'?' (failed — try again from the Sessions list).':'.')+'</div>'; view.innerHTML=html; return; }
+    html+='<div style="display:flex;gap:8px;margin-bottom:10px"><a class="btn ghost" href="'+watch+'" target="_blank" rel="noopener">▶ Watch on YouTube</a><a href="#" onclick="toggleTr(\''+vid+'\',\''+enc+'\',this);return false" class="btn ghost">📄 View full transcript</a></div>';
+    html+='<div id="tr-'+vid+'" style="display:none;max-height:340px;overflow:auto;white-space:pre-wrap;font-size:12px;line-height:1.5;color:#374151;margin-bottom:10px;border:1px solid #f3f4f6;border-radius:8px;padding:10px"></div>';
+    if(d.status==='running'){ const pct=d.chunks_total?Math.round(d.chunks_done/d.chunks_total*100):0; html+='<div class="card"><div class="row"><span class="muted">'+(d.chunks_total?('Analyzing transcript in the background… '+d.chunks_done+'/'+d.chunks_total):'Preparing transcript…')+'</span><div class="prog"><div style="width:'+pct+'%"></div></div></div></div>'; view.innerHTML=html; setTimeout(poll,4000); return; }
+    if(d.status!=='done'){ html+='<div class="card muted">'+(d.status==='failed'?('⚠ Analysis failed — '+esc(d.error||'no captions available yet.')+' Use ↻ Retry from the Sessions list once captions are ready.'):'Not analyzed yet.')+'</div>'; view.innerHTML=html; return; }
     if(d.summary_html) html+='<div class="card">'+mdToHtml(d.summary_html)+'</div>';
     // Group speakers under each issue cluster (a contribution topic maps to a cluster by
     // fuzzy substring). Shows all clusters raised + who raised each.

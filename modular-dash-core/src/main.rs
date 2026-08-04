@@ -189,6 +189,21 @@ async fn main() -> Result<()> {
         });
     }
 
+    // A background analysis is an in-process tokio task, so a restart orphans any session
+    // left in 'running' — it would otherwise show "Analyzing N/M…" forever. Reset those to
+    // 'failed' so the UI offers Retry instead of hanging.
+    {
+        let pool = state.database_pool.clone();
+        let n = sqlx::query("UPDATE parliament_sessions SET status='failed', error='Analysis interrupted by a server restart — press Retry.', updated_at=NOW() WHERE status='running'")
+            .execute(&pool)
+            .await
+            .map(|r| r.rows_affected())
+            .unwrap_or(0);
+        if n > 0 {
+            tracing::warn!("reset {n} orphaned parliament session(s) from 'running' to 'failed' after restart");
+        }
+    }
+
     // Ingest the parliament roster once if the table is empty (members serve 5 years).
     {
         let state = state.clone();
