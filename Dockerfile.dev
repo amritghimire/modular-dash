@@ -20,6 +20,15 @@ RUN apt-get update && apt-get install -y \
     poppler-utils \
     && rm -rf /var/lib/apt/lists/*
 
+# yt-dlp (standalone) for parliament-session caption analysis (arch-aware).
+RUN arch="$(uname -m)"; \
+    case "$arch" in \
+      aarch64|arm64) f=yt-dlp_linux_aarch64 ;; \
+      *) f=yt-dlp_linux ;; \
+    esac; \
+    curl -fsSL "https://github.com/yt-dlp/yt-dlp/releases/latest/download/$f" \
+      -o /usr/local/bin/yt-dlp && chmod +x /usr/local/bin/yt-dlp
+
 # nrb.org.np serves an incomplete TLS chain (missing the "GeoTrust TLS RSA CA G1"
 # intermediate). Install it into the trust store so the forex fetch's chain
 # resolves to the DigiCert root instead of failing cert verification.

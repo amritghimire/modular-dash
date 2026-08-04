@@ -233,6 +233,8 @@ async fn main() -> Result<()> {
         .route("/api/nepse/ask", post(nepse_ask_handler))
         .route("/api/nepse/brief", get(nepse_brief_handler))
         .route("/api/nepse/bill-analyze", get(bill_analyze_handler))
+        .route("/api/nepse/session-analyze", get(session_analyze_handler))
+        .route("/api/nepse/session-transcript", get(session_transcript_handler))
         .route("/api/refresh-all", post(refresh_all_handler))
         .route("/api/refresh/:plugin", post(refresh_one_handler))
         .route("/api/nepse/metrics", get(nepse_metrics_handler))

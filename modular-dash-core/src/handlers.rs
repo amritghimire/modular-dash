@@ -2035,9 +2035,9 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
         .loadmore:hover { background: #ddd6fe; }
         .loadmore:disabled { opacity: .6; cursor: default; }
         .bill-analyze-wrap { margin-top: 8px; }
-        .bill-analyze { background: #eef2ff; color: #3730a3; border: 1px solid #c7d2fe; border-radius: 6px; padding: 5px 10px; font-size: 12px; font-weight: 600; cursor: pointer; }
-        .bill-analyze:hover { background: #e0e7ff; }
-        .bill-analyze:disabled { opacity: .7; cursor: default; }
+        .bill-analyze, .session-analyze { background: #eef2ff; color: #3730a3; border: 1px solid #c7d2fe; border-radius: 6px; padding: 5px 10px; font-size: 12px; font-weight: 600; cursor: pointer; }
+        .bill-analyze:hover, .session-analyze:hover { background: #e0e7ff; }
+        .bill-analyze:disabled, .session-analyze:disabled { opacity: .7; cursor: default; }
         .bill-analysis { display: none; margin-top: 8px; padding: 10px 12px; background: #f8fafc; border: 1px solid #e5e7eb; border-radius: 8px; line-height: 1.5; font-size: 13.5px; }
         .new { background: #dc2626; color: #fff; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 4px; margin-right: 8px; vertical-align: middle; }
         .state { text-align: center; padding: 48px; color: #6b7280; }
@@ -2162,9 +2162,12 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
             const bill = (n.source_key === 'bills')
                 ? '<div class="bill-analyze-wrap"><button class="bill-analyze" data-url="' + esc(n.url) + '" data-cached="' + (n.analyzed ? '1' : '') + '">' + (n.analyzed ? '📄 View analysis (cached)' : '🔍 Analyze bill (AI)') + '</button><div class="bill-analysis"></div></div>'
                 : '';
+            const session = (n.source_key === 'parliament' && /youtube\.com|youtu\.be/.test(n.url || ''))
+                ? '<div class="bill-analyze-wrap"><button class="session-analyze" data-url="' + esc(n.url) + '">🔍 Analyze session (AI)</button><div class="bill-analysis"></div></div>'
+                : '';
             return '<div class="' + cls + '" data-url="' + esc(n.url) + '">' +
                 '<div class="title"><a href="' + esc(n.url) + '" target="_blank" rel="noopener">' + badge + esc(n.title) + '</a></div>' + excerpt +
-                '<div class="meta"><span class="source">' + esc(n.source_name) + '</span>' + comments + alsoLinks + '<span class="date">' + esc(n.date || '') + '</span></div>' + bill +
+                '<div class="meta"><span class="source">' + esc(n.source_name) + '</span>' + comments + alsoLinks + '<span class="date">' + esc(n.date || '') + '</span></div>' + bill + session +
                 '</div>';
         }
 
@@ -2277,6 +2280,46 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
             } catch (err) {
                 res.innerHTML = '<span style="color:#991b1b;">' + (err.name === 'AbortError' ? 'Timed out — is Ollama running? Try again.' : 'Analysis failed — try again.') + '</span>';
                 ab.disabled = false; ab.textContent = orig;
+            } finally { clearTimeout(to); }
+        });
+
+        // On-demand AI analysis of a parliament SESSION (fetches the YouTube captions).
+        document.getElementById('main').addEventListener('click', async function(e) {
+            const sb = e.target.closest('.session-analyze');
+            if (!sb) return;
+            e.preventDefault();
+            const res = sb.parentElement.querySelector('.bill-analysis');
+            const orig = sb.textContent;
+            sb.disabled = true; sb.textContent = '🔍 Analyzing… (reading the transcript)';
+            res.style.display = 'block';
+            res.textContent = 'Fetching the session captions and summarizing… (can take a minute)';
+            const ctrl = new AbortController();
+            const to = setTimeout(() => ctrl.abort(), 180000);
+            try {
+                const r = await fetch('/api/nepse/session-analyze?url=' + encodeURIComponent(sb.dataset.url), { signal: ctrl.signal });
+                const d = await r.json();
+                if (d.analysis) {
+                    res.innerHTML = mdToHtml(d.analysis) +
+                        '<div style="opacity:.55;font-size:11px;margin-top:6px">' + (d.model || '') + (d.cached ? ' · cached' : '') + ' · AI summary of auto-captions — may contain transcription errors.</div>' +
+                        '<details class="sess-tr" style="margin-top:6px"><summary style="cursor:pointer;color:#6d28d9;font-size:12px;font-weight:600">📄 View full transcript</summary><div class="sess-tr-body" style="max-height:260px;overflow:auto;white-space:pre-wrap;font-size:12px;line-height:1.5;color:#374151;margin-top:6px">Loading…</div></details>';
+                    sb.textContent = '✓ Analyzed';
+                    const det = res.querySelector('.sess-tr');
+                    det.addEventListener('toggle', async function() {
+                        if (!det.open || det.dataset.loaded) return;
+                        det.dataset.loaded = '1';
+                        const body = det.querySelector('.sess-tr-body');
+                        try {
+                            const tr = await (await fetch('/api/nepse/session-transcript?url=' + encodeURIComponent(sb.dataset.url))).json();
+                            body.textContent = tr.transcript || tr.error || 'Transcript unavailable.';
+                        } catch (e) { body.textContent = 'Transcript unavailable.'; }
+                    });
+                } else {
+                    res.innerHTML = '<span style="color:#991b1b;">' + (d.error || 'Analysis failed.') + '</span>';
+                    sb.disabled = false; sb.textContent = orig;
+                }
+            } catch (err) {
+                res.innerHTML = '<span style="color:#991b1b;">' + (err.name === 'AbortError' ? 'Timed out — try again.' : 'Analysis failed — try again.') + '</span>';
+                sb.disabled = false; sb.textContent = orig;
             } finally { clearTimeout(to); }
         });
 
@@ -5894,6 +5937,224 @@ pub async fn bill_analyze_handler(
             Json(json!({ "error": format!("LLM unavailable ({e}).") })),
         )
             .into_response(),
+    }
+}
+
+/// Extract a YouTube video id from a watch / youtu.be / live URL.
+fn youtube_video_id(url: &str) -> Option<String> {
+    let raw = if let Some(i) = url.find("v=") {
+        &url[i + 2..]
+    } else if let Some(i) = url.find("youtu.be/") {
+        &url[i + 9..]
+    } else if let Some(i) = url.find("/live/") {
+        &url[i + 6..]
+    } else {
+        url.rsplit('/').next().unwrap_or("")
+    };
+    let id: String = raw
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    if id.len() >= 6 { Some(id) } else { None }
+}
+
+/// Turn a WebVTT captions file into de-rolled plain text (auto-captions repeat lines
+/// with growing prefixes; collapse those).
+fn parse_vtt(content: &str) -> String {
+    let mut kept: Vec<String> = Vec::new();
+    for raw in content.lines() {
+        let line = raw.trim();
+        if line.is_empty()
+            || line == "WEBVTT"
+            || line.contains("-->")
+            || line.starts_with("Kind:")
+            || line.starts_with("Language:")
+            || line.starts_with("NOTE")
+        {
+            continue;
+        }
+        // Strip inline <...> tags (e.g. <00:00:01.000>, <c>).
+        let mut s = String::new();
+        let mut in_tag = false;
+        for c in line.chars() {
+            match c {
+                '<' => in_tag = true,
+                '>' => in_tag = false,
+                _ if !in_tag => s.push(c),
+                _ => {}
+            }
+        }
+        let s = s.trim().to_string();
+        if s.is_empty() {
+            continue;
+        }
+        if let Some(last) = kept.last() {
+            if *last == s {
+                continue; // exact repeat
+            }
+            if s.starts_with(last.as_str()) {
+                kept.pop(); // rolling growth → replace the shorter prefix
+            }
+        }
+        kept.push(s);
+    }
+    kept.join(" ")
+}
+
+/// Fetch a YouTube video's captions (auto or uploaded, Nepali preferred) via yt-dlp and
+/// return the de-rolled transcript. Blocking — run under spawn_blocking.
+fn fetch_youtube_captions(id: &str, url: &str) -> Result<String, String> {
+    let dir = std::env::temp_dir().join(format!("sess-{id}"));
+    let _ = std::fs::create_dir_all(&dir);
+    let out_tmpl = dir.join("s.%(ext)s");
+    let output = std::process::Command::new("yt-dlp")
+        .args([
+            "--skip-download",
+            "--write-auto-subs",
+            "--write-subs",
+            "--sub-langs",
+            "ne.*,en.*,en",
+            "--sub-format",
+            "vtt",
+            "--no-playlist",
+            "--no-warnings",
+            "-o",
+        ])
+        .arg(&out_tmpl)
+        .arg(url)
+        .output();
+    let output = match output {
+        Ok(o) => o,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(format!("yt-dlp unavailable: {e}"));
+        }
+    };
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().and_then(|x| x.to_str()) == Some("vtt"))
+        .collect();
+    // Prefer Nepali captions, then English.
+    files.sort_by_key(|p| {
+        let s = p.to_string_lossy().to_lowercase();
+        if s.contains(".ne") { 0 } else if s.contains(".en") { 1 } else { 2 }
+    });
+    let vtt = files.first().and_then(|p| std::fs::read_to_string(p).ok());
+    let _ = std::fs::remove_dir_all(&dir);
+    match vtt {
+        Some(v) => Ok(parse_vtt(&v)),
+        None => Err(format!(
+            "No captions available for this session yet. {}",
+            String::from_utf8_lossy(&output.stderr).chars().take(160).collect::<String>()
+        )),
+    }
+}
+
+/// On-demand AI summary of a parliament HoR session from its YouTube captions. Cached
+/// per video id (`session_analysis_<id>`).
+pub async fn session_analyze_handler(
+    State(state): State<AppState>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> impl IntoResponse {
+    let url = params.get("url").map(|s| s.trim().to_string()).unwrap_or_default();
+    if !(url.contains("youtube.com") || url.contains("youtu.be")) {
+        return Json(json!({ "error": "Invalid session URL." })).into_response();
+    }
+    let Some(id) = youtube_video_id(&url) else {
+        return Json(json!({ "error": "Couldn't parse the video id from the URL." })).into_response();
+    };
+    let refresh = params.get("refresh").map(|v| v == "1" || v == "true").unwrap_or(false);
+    let key = format!("session_analysis_{id}");
+    if !refresh {
+        if let Some((_d, text, model)) = read_cached_summary(&state.database_pool, &key).await {
+            return Json(json!({ "analysis": text, "cached": true, "model": model })).into_response();
+        }
+    }
+    // Reuse a cached transcript if we already fetched it (e.g. via the transcript link).
+    let text = if let Some((_d, t, _)) = read_cached_summary(&state.database_pool, &format!("session_transcript_{id}")).await {
+        t
+    } else {
+        let (idc, urlc) = (id.clone(), url.clone());
+        match tokio::task::spawn_blocking(move || fetch_youtube_captions(&idc, &urlc)).await {
+            Ok(Ok(t)) => t,
+            Ok(Err(e)) => return Json(json!({ "error": e })).into_response(),
+            Err(e) => return Json(json!({ "error": format!("caption task failed: {e}") })).into_response(),
+        }
+    };
+    if text.trim().chars().count() < 80 {
+        return Json(json!({ "error": "No usable captions found for this session (it may not have subtitles yet)." })).into_response();
+    }
+    // Cache the full transcript for the "view full script" link, then feed a capped slice
+    // to the LLM.
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    save_cached_summary(&state.database_pool, &format!("session_transcript_{id}"), &today, &text, "transcript").await;
+    let full_len = text.chars().count();
+    let cap = 60000usize;
+    let truncated = full_len > cap;
+    let text: String = text.chars().take(cap).collect();
+    let trunc_note = if truncated {
+        "\nNOTE: this is a long session; only the first portion of the transcript is included below — summarize what is present and say the session continues beyond it."
+    } else {
+        ""
+    };
+    let holdings = read_portfolio(&state.database_pool).await;
+    let syms: Vec<String> = holdings.iter().map(|h| h.symbol.clone()).collect();
+    let prompt = format!(
+        "You are MIH, a Nepal legislative + investment analyst. Summarize this House of \
+         Representatives session from its transcript (auto-generated captions — likely Nepali, \
+         possibly noisy; read sensibly and do NOT invent facts). Reply in Markdown:\n\
+         **What was discussed** — the main agenda/topics (3–6 bullets).\n\
+         **Bills / decisions** — any bills, motions, votes or rulings mentioned.\n\
+         **Notable statements** — significant remarks and who made them, if identifiable.\n\
+         **NEPSE / economic relevance** — sectors or listed companies affected and how; if none clearly, say so.\n\
+         **Relevance to my holdings** — from this list, name any affected and why: {syms}.\n\
+         Be concise and specific. This is information, not investment advice.{trunc_note}\n\n\
+         TRANSCRIPT\n{text}\n\nSUMMARY:",
+        syms = syms.join(", "),
+        trunc_note = trunc_note,
+        text = text
+    );
+    let ourl = ollama_url();
+    let model = resolved_model(&state.database_pool).await;
+    match ollama_generate_to(&ourl, &model, &prompt, 300).await {
+        Ok(analysis) => {
+            let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+            save_cached_summary(&state.database_pool, &key, &today, &analysis, &model).await;
+            Json(json!({ "analysis": analysis, "cached": false, "model": model })).into_response()
+        }
+        Err(e) => (
+            axum::http::StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": format!("LLM unavailable ({e}).") })),
+        )
+            .into_response(),
+    }
+}
+
+/// The full de-rolled transcript for a session (from cache, or fetched on demand) — backs
+/// the "view full transcript" link.
+pub async fn session_transcript_handler(
+    State(state): State<AppState>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> impl IntoResponse {
+    let url = params.get("url").map(|s| s.trim().to_string()).unwrap_or_default();
+    let Some(id) = youtube_video_id(&url) else {
+        return Json(json!({ "error": "Couldn't parse the video id." })).into_response();
+    };
+    let key = format!("session_transcript_{id}");
+    if let Some((_d, text, _)) = read_cached_summary(&state.database_pool, &key).await {
+        return Json(json!({ "transcript": text })).into_response();
+    }
+    let (idc, urlc) = (id.clone(), url.clone());
+    match tokio::task::spawn_blocking(move || fetch_youtube_captions(&idc, &urlc)).await {
+        Ok(Ok(text)) => {
+            let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+            save_cached_summary(&state.database_pool, &key, &today, &text, "transcript").await;
+            Json(json!({ "transcript": text })).into_response()
+        }
+        Ok(Err(e)) => Json(json!({ "error": e })).into_response(),
+        Err(e) => Json(json!({ "error": format!("caption task failed: {e}") })).into_response(),
     }
 }
 

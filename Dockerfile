@@ -83,6 +83,16 @@ RUN apt-get update && apt-get install -y \
     poppler-utils \
     && rm -rf /var/lib/apt/lists/*
 
+# yt-dlp (standalone binary — no Python needed) for parliament-session caption analysis.
+# Pick the binary matching the build arch (amd64 vs arm64).
+RUN arch="$(uname -m)"; \
+    case "$arch" in \
+      aarch64|arm64) f=yt-dlp_linux_aarch64 ;; \
+      *) f=yt-dlp_linux ;; \
+    esac; \
+    curl -fsSL "https://github.com/yt-dlp/yt-dlp/releases/latest/download/$f" \
+      -o /usr/local/bin/yt-dlp && chmod +x /usr/local/bin/yt-dlp
+
 # nrb.org.np serves an incomplete TLS chain (leaf only, missing the
 # "GeoTrust TLS RSA CA G1" intermediate). OpenSSL can't build the chain and the
 # forex fetch fails with "unable to get local issuer certificate". Install the
