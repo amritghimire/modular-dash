@@ -3426,6 +3426,41 @@ pub async fn refresh_parliament_live(pool: &sqlx::PgPool) {
     .bind(val)
     .execute(pool)
     .await;
+    // The channel reuses ONE video id for its daily live broadcast (its title changes to
+    // whatever is on air), so an archived-session row that captured that id is invalid.
+    // Remember every live id we see so those rows can be filtered out of the sessions list.
+    if live && !vid.is_empty() {
+        remember_parliament_live_id(pool, &vid).await;
+    }
+}
+
+/// Read the accumulated set of known live-feed video ids (recycled daily-broadcast ids).
+async fn parliament_live_ids(pool: &sqlx::PgPool) -> std::collections::HashSet<String> {
+    use sqlx::Row;
+    let mut set = std::collections::HashSet::new();
+    if let Ok(Some(row)) = sqlx::query("SELECT value FROM user_preferences WHERE user_id=$1 AND key=$2")
+        .bind(1i32).bind("parliament_live_ids").fetch_optional(pool).await
+    {
+        let v: serde_json::Value = row.get("value");
+        if let Some(arr) = v.as_array() {
+            for x in arr { if let Some(s) = x.as_str() { set.insert(s.to_string()); } }
+        }
+    }
+    set
+}
+
+/// Add a video id to the persistent live-feed blocklist.
+async fn remember_parliament_live_id(pool: &sqlx::PgPool, vid: &str) {
+    let mut set = parliament_live_ids(pool).await;
+    if !set.insert(vid.to_string()) {
+        return; // already known
+    }
+    let arr: Vec<String> = set.into_iter().collect();
+    let _ = sqlx::query(
+        "INSERT INTO user_preferences (user_id, key, value) VALUES ($1,$2,$3)
+         ON CONFLICT (user_id, key) DO UPDATE SET value=$3, updated_at=NOW()",
+    )
+    .bind(1i32).bind("parliament_live_ids").bind(json!(arr)).execute(pool).await;
 }
 
 fn parliament_live_block(video_id: &str, title: &str) -> String {
@@ -6677,10 +6712,15 @@ pub async fn parliament_sessions_handler(State(state): State<AppState>) -> impl 
          WHERE n.source_key='parliament' AND n.is_primary=TRUE
          ORDER BY COALESCE(n.published_at, n.first_seen_at) DESC LIMIT 60",
     ).fetch_all(&state.database_pool).await.unwrap_or_default();
+    // The channel's recycled live-feed id (and any we've seen live) isn't a real archived
+    // session — its content changes daily — so drop those rows as invalid.
+    let mut blocked = parliament_live_ids(&state.database_pool).await;
+    if let Some((lv, _)) = read_parliament_live(&state.database_pool).await { blocked.insert(lv); }
     let items: Vec<serde_json::Value> = rows.iter().filter_map(|r| {
         let url: String = r.get("url");
         if !(url.contains("youtube") || url.contains("youtu.be")) { return None; }
         let vid = youtube_video_id(&url)?;
+        if blocked.contains(&vid) { return None; }
         let title: String = r.get("title");
         let pub_at: Option<chrono::DateTime<chrono::Utc>> = r.try_get("published_at").ok();
         Some(json!({
