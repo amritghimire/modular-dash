@@ -1861,6 +1861,10 @@ pub async fn news_list_handler(
     let bill_code = |url: &str| -> String {
         url.rsplit('/').next().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric()).collect()
     };
+    // Drop parliament rows that point at the channel's recycled live-feed id (their title is
+    // stale — it was captured on an earlier sitting; the video now streams a different one).
+    let blocked_live = parliament_live_ids(&state.database_pool).await;
+    let is_blocked = |sk: &str, url: &str| sk == "parliament" && blocked_live.iter().any(|id| url.contains(id.as_str()));
 
     let items: Result<Vec<serde_json::Value>, sqlx::Error> = if let Some(s) = &source {
         sqlx::query!(
@@ -1872,7 +1876,7 @@ pub async fn news_list_handler(
         )
         .fetch_all(&state.database_pool)
         .await
-        .map(|rows| rows.into_iter().map(|r| json!({
+        .map(|rows| rows.into_iter().filter(|r| !is_blocked(&r.source_key, &r.url)).map(|r| json!({
             "source_key": r.source_key,
             "source_name": r.source_name,
             "title": r.title,
@@ -1896,7 +1900,7 @@ pub async fn news_list_handler(
         )
         .fetch_all(&state.database_pool)
         .await
-        .map(|rows| rows.into_iter().map(|r| json!({
+        .map(|rows| rows.into_iter().filter(|r| !is_blocked(&r.source_key, &r.url)).map(|r| json!({
             "source_key": r.source_key,
             "source_name": r.source_name,
             "title": r.title,
@@ -2162,8 +2166,11 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
             const bill = (n.source_key === 'bills')
                 ? '<div class="bill-analyze-wrap"><button class="bill-analyze" data-url="' + esc(n.url) + '" data-cached="' + (n.analyzed ? '1' : '') + '">' + (n.analyzed ? '📄 View analysis (cached)' : '🔍 Analyze bill (AI)') + '</button><div class="bill-analysis"></div></div>'
                 : '';
-            const session = (n.source_key === 'parliament' && /youtube\.com|youtu\.be/.test(n.url || ''))
-                ? '<div class="bill-analyze-wrap"><button class="session-analyze" data-url="' + esc(n.url) + '">🔍 Analyze session (AI)</button><div class="bill-analysis"></div></div>'
+            // Route session analysis into the richer /parliament session view (topics, issue
+            // clusters, government section, order-paper cross-check) so all analysis is one format.
+            const svid = (n.source_key === 'parliament') ? ((n.url||'').match(/(?:v=|youtu\.be\/|\/live\/)([\w-]{11})/)||[])[1] : null;
+            const session = svid
+                ? '<div class="bill-analyze-wrap"><a class="session-analyze" href="/parliament?session=' + svid + '">🔍 Analyze session (AI) ›</a></div>'
                 : '';
             return '<div class="' + cls + '" data-url="' + esc(n.url) + '">' +
                 '<div class="title"><a href="' + esc(n.url) + '" target="_blank" rel="noopener">' + badge + esc(n.title) + '</a></div>' + excerpt +
@@ -2283,45 +2290,7 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
             } finally { clearTimeout(to); }
         });
 
-        // On-demand AI analysis of a parliament SESSION (fetches the YouTube captions).
-        document.getElementById('main').addEventListener('click', async function(e) {
-            const sb = e.target.closest('.session-analyze');
-            if (!sb) return;
-            e.preventDefault();
-            const res = sb.parentElement.querySelector('.bill-analysis');
-            const orig = sb.textContent;
-            sb.disabled = true; sb.textContent = '🔍 Analyzing… (reading the transcript)';
-            res.style.display = 'block';
-            res.textContent = 'Fetching the session captions and summarizing… (can take a minute)';
-            const ctrl = new AbortController();
-            const to = setTimeout(() => ctrl.abort(), 180000);
-            try {
-                const r = await fetch('/api/nepse/session-analyze?url=' + encodeURIComponent(sb.dataset.url), { signal: ctrl.signal });
-                const d = await r.json();
-                if (d.analysis) {
-                    res.innerHTML = mdToHtml(d.analysis) +
-                        '<div style="opacity:.55;font-size:11px;margin-top:6px">' + (d.model || '') + (d.cached ? ' · cached' : '') + ' · AI summary of auto-captions — may contain transcription errors.</div>' +
-                        '<details class="sess-tr" style="margin-top:6px"><summary style="cursor:pointer;color:#6d28d9;font-size:12px;font-weight:600">📄 View full transcript</summary><div class="sess-tr-body" style="max-height:260px;overflow:auto;white-space:pre-wrap;font-size:12px;line-height:1.5;color:#374151;margin-top:6px">Loading…</div></details>';
-                    sb.textContent = '✓ Analyzed';
-                    const det = res.querySelector('.sess-tr');
-                    det.addEventListener('toggle', async function() {
-                        if (!det.open || det.dataset.loaded) return;
-                        det.dataset.loaded = '1';
-                        const body = det.querySelector('.sess-tr-body');
-                        try {
-                            const tr = await (await fetch('/api/nepse/session-transcript?url=' + encodeURIComponent(sb.dataset.url))).json();
-                            body.textContent = tr.transcript || tr.error || 'Transcript unavailable.';
-                        } catch (e) { body.textContent = 'Transcript unavailable.'; }
-                    });
-                } else {
-                    res.innerHTML = '<span style="color:#991b1b;">' + (d.error || 'Analysis failed.') + '</span>';
-                    sb.disabled = false; sb.textContent = orig;
-                }
-            } catch (err) {
-                res.innerHTML = '<span style="color:#991b1b;">' + (err.name === 'AbortError' ? 'Timed out — try again.' : 'Analysis failed — try again.') + '</span>';
-                sb.disabled = false; sb.textContent = orig;
-            } finally { clearTimeout(to); }
-        });
+        // (Session analysis now lives on the /parliament session page — the news card links there.)
 
         (function () {
             const rb = document.getElementById('refresh-all');
@@ -7387,6 +7356,7 @@ async function toggleTr(vid,encUrl,el){
 }
 async function analyze(encUrl,btn){ btn.disabled=true; btn.textContent='Starting…'; await fetch('/api/parliament/session/analyze?url='+encUrl,{method:'POST'}); setTimeout(renderSessions,1500); }
 async function recheck(vid,btn){ btn.disabled=true; btn.textContent='Re-checking… (fetching the order paper)'; await fetch('/api/parliament/session/validate?video='+encodeURIComponent(vid),{method:'POST'}); setTimeout(()=>go({session:vid}),14000); }
+async function reanalyze(vid){ if(window.__pstart)window.__pstart[vid]=0; await fetch('/api/parliament/session/analyze?url='+encodeURIComponent('https://www.youtube.com/watch?v='+vid),{method:'POST'}); go({session:vid}); }
 
 async function renderSession(vid){
   const poll=async()=>{
@@ -7397,8 +7367,16 @@ async function renderSession(vid){
     html+='<h2 style="font-size:18px">'+esc(d.title||'Session')+'</h2>';
     html+='<div style="display:flex;gap:8px;margin-bottom:10px"><a class="btn ghost" href="'+watch+'" target="_blank" rel="noopener">▶ Watch on YouTube</a><a href="#" onclick="toggleTr(\''+vid+'\',\''+enc+'\',this);return false" class="btn ghost">📄 View full transcript</a></div>';
     html+='<div id="tr-'+vid+'" style="display:none;max-height:340px;overflow:auto;white-space:pre-wrap;font-size:12px;line-height:1.5;color:#374151;margin-bottom:10px;border:1px solid #f3f4f6;border-radius:8px;padding:10px"></div>';
+    // Never analyzed (e.g. arrived via a news-page link): kick off the full analysis so every
+    // session lands in this same rich view. Guard with a flag so polling doesn't re-POST.
+    if(d.status==='none' || d.status==='pending'){
+      html+='<div class="card"><span class="muted">Starting analysis…</span></div>'; view.innerHTML=html;
+      if(!window.__pstart){ window.__pstart={}; }
+      if(!window.__pstart[vid]){ window.__pstart[vid]=1; await fetch('/api/parliament/session/analyze?url='+enc,{method:'POST'}); }
+      setTimeout(poll,2500); return;
+    }
     if(d.status==='running'){ const pct=d.chunks_total?Math.round(d.chunks_done/d.chunks_total*100):0; html+='<div class="card"><div class="row"><span class="muted">'+(d.chunks_total?('Analyzing transcript in the background… '+d.chunks_done+'/'+d.chunks_total):'Preparing transcript…')+'</span><div class="prog"><div style="width:'+pct+'%"></div></div></div></div>'; view.innerHTML=html; setTimeout(poll,4000); return; }
-    if(d.status!=='done'){ html+='<div class="card muted">'+(d.status==='failed'?('⚠ Analysis failed — '+esc(d.error||'no captions available yet.')+' Use ↻ Retry from the Sessions list once captions are ready.'):'Not analyzed yet.')+'</div>'; view.innerHTML=html; return; }
+    if(d.status!=='done'){ html+='<div class="card muted">'+(d.status==='failed'?('⚠ Analysis failed — '+esc(d.error||'no captions available yet.')+' <button class="btn" onclick="reanalyze(\''+vid+'\')">↻ Retry</button>'):'Not analyzed yet.')+'</div>'; view.innerHTML=html; return; }
     if(d.summary_html) html+='<div class="card">'+mdToHtml(d.summary_html)+'</div>';
     // Cross-check the analysis against the official order paper (दैनिक कार्यसूची) for the sitting.
     (function(){
