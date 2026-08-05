@@ -5319,7 +5319,16 @@ pub async fn data_freshness_handler(State(state): State<AppState>) -> impl IntoR
     let nepse = scalar("SELECT MAX(timestamp) FROM historical_data WHERE source='MIH' AND data_type='eod'").await;
     let news = scalar("SELECT MAX(first_seen_at) FROM news_items").await;
     let gov = scalar("SELECT MAX(scraped_at) FROM government_notices").await;
-    let parl = scalar("SELECT MAX(first_seen_at) FROM news_items WHERE source_key='parliament'").await;
+    // Parliament freshness = the most recent of: latest ingested sitting VOD, latest analyzed
+    // session, and the live-poll timestamp (which tracks the just-concluded "most recent
+    // sitting" that never lands as a news_item). GREATEST ignores NULL args.
+    let parl = scalar(
+        "SELECT GREATEST(
+            (SELECT MAX(first_seen_at) FROM news_items WHERE source_key='parliament'),
+            (SELECT MAX(updated_at) FROM parliament_sessions),
+            (SELECT updated_at FROM user_preferences WHERE user_id=1 AND key='parliament_live')
+        )",
+    ).await;
     let mk = |dt: Option<chrono::DateTime<chrono::Utc>>| json!({ "iso": dt.map(|d| d.to_rfc3339()), "ago": human_ago(dt) });
     Json(json!({ "nepse": mk(nepse), "news": mk(news), "gov-notices": mk(gov), "parliament": mk(parl) }))
 }
@@ -8108,6 +8117,12 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
   .np-aibtn {{ background:#7c3aed; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:600; font-size:13px; }}
   .np-aibtn-ghost {{ background:#ede9fe; color:#6d28d9; }}
   .np-summary {{ display:none; white-space:pre-wrap; background:#faf5ff; border:1px solid #e9d5ff; border-radius:8px; padding:10px 12px; margin:8px 0; line-height:1.5; max-height:280px; overflow-y:auto; }}
+  /* The Daily Brief flows naturally inside its card — no inner scroll, no nested box. */
+  #brief-block {{ border-top:3px solid #7c3aed; }}
+  #brief-result {{ background:transparent; border:none; border-radius:0; padding:0; margin:10px 0 0; max-height:none; overflow:visible; white-space:normal; }}
+  #brief-result h1, #brief-result h2, #brief-result h3 {{ font-size:15px; margin:12px 0 4px; }}
+  #brief-result ul, #brief-result ol {{ margin:6px 0 6px 2px; padding-left:20px; }}
+  #brief-result li {{ margin:4px 0; }}
   .np-ask-form {{ display:flex; gap:8px; margin-top:8px; }}
   .np-ask-form input {{ flex:1; padding:9px 11px; border:1px solid #d1d5db; border-radius:8px; font-size:14px; }}
   .np-ask-form button {{ padding:9px 18px; background:#7c3aed; color:#fff; border:none; border-radius:8px; cursor:pointer; font-weight:600; }}
