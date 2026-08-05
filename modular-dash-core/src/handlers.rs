@@ -6854,20 +6854,75 @@ pub async fn analyze_parliament_session(state: AppState, video_id: String, url: 
         .bind(json!(m.topics)).bind(m.sums.join(" ")).bind(conf_name(m.conf))
         .execute(pool).await;
     }
-    // Civic session summary from the merged data.
-    let spk_lines: String = speakers.iter().take(40)
-        .map(|(n, (t, _, _))| format!("- {}: {}", n, t.join(", ")))
-        .collect::<Vec<_>>().join("\n");
-    let sum_prompt = format!(
-        "You are a civic analyst. Write a concise, well-structured HTML summary of a Nepal House \
-         of Representatives session — CIVIC ONLY; do NOT mention the stock market, NEPSE, shares \
-         or investment. Use the extracted data. Bold section headings: 'What was discussed' (the \
-         main topics/agenda) and 'Notable contributors' (who raised what). Compact self-contained \
-         HTML (no <html>/<body>).\nTOPICS: {topics}\nCONTRIBUTORS:\n{spk}\nHTML:",
-        topics = topics.join("; "),
-        spk = spk_lines
-    );
-    let summary_html = ollama_generate_to(&ourl, &model, &sum_prompt, 240).await.unwrap_or_default();
+    // Civic session summary from the merged data. Feed the model richer, grounded inputs:
+    // each contributor's party/district + minister tag, the constituencies represented (for
+    // sub-national focus), and the ministers/PM who spoke.
+    let meta: std::collections::HashMap<i32, (String, String, Option<String>, Option<String>)> =
+        sqlx::query("SELECT id, district, party, gov_role, portfolio FROM parliament_members")
+            .fetch_all(pool).await.unwrap_or_default().iter()
+            .map(|r| (r.get::<i32, _>("id"), (
+                r.try_get::<String, _>("district").unwrap_or_default(),
+                r.try_get::<String, _>("party").unwrap_or_default(),
+                r.try_get::<String, _>("gov_role").ok(),
+                r.try_get::<String, _>("portfolio").ok(),
+            ))).collect();
+    let mut districts: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut minister_lines: Vec<String> = Vec::new();
+    let contributor_lines: String = merged.values().map(|m| {
+        let (district, party, role, portfolio) = m.mid.and_then(|id| meta.get(&id)).cloned().unwrap_or_default();
+        if !district.is_empty() { districts.insert(district.clone()); }
+        let tag = match (role.as_deref(), portfolio.as_deref()) {
+            (Some("pm"), _) => " [PM]".to_string(),
+            (Some("minister"), Some(pf)) => format!(" [Minister — {pf}]"),
+            _ => String::new(),
+        };
+        if !tag.is_empty() { minister_lines.push(format!("{}{}", m.name, tag.trim())); }
+        let ctx = match (party.is_empty(), district.is_empty()) {
+            (false, false) => format!(" ({party}, {district})"),
+            (false, true) => format!(" ({party})"),
+            (true, false) => format!(" ({district})"),
+            _ => String::new(),
+        };
+        let summ: String = m.sums.join(" ").chars().take(220).collect();
+        format!("- {}{}{}: {} — {}", m.name, tag, ctx, m.topics.join("; "), summ)
+    }).collect::<Vec<_>>().join("\n");
+
+    let summary_html = if topics.is_empty() && merged.is_empty() {
+        // Nothing substantive extracted (e.g. procedural sitting or low-quality captions).
+        String::from("<div style=\"color:#6b7280\">No civic topics or speakers could be extracted from this sitting's captions — they may be procedural, low-quality, or unavailable. Try ↻ Re-analyze, or watch the recording.</div>")
+    } else {
+        let sum_prompt = format!(
+            "You are a civic analyst writing a citizen briefing on a Nepal House of Representatives \
+             sitting. CIVIC ONLY — never mention the stock market, NEPSE, shares or investment. Use \
+             ONLY the extracted data below; never invent names or figures. Output clean, \
+             self-contained HTML (no <html>/<body>) with bold section headings in THIS order, and \
+             OMIT any heading you have no data for:\n\
+             • <b>What was discussed</b> — a 3–6 sentence plain-language overview of the sitting.\n\
+             • <b>🔑 Key takeaways</b> — 4–6 crisp bullets a citizen should remember.\n\
+             • <b>🏛️ Ministers &amp; government</b> — which ministers/PM spoke and on what.\n\
+             • <b>Cross-cutting themes</b> — themes raised by several different members.\n\
+             • <b>📊 Topic frequency (indicative)</b> — the recurring topics ranked by how many \
+             members raised them (infer counts from the contributors list).\n\
+             • <b>🏛️ Sub-national focus mentioned</b> — districts/regions in focus (use the \
+             constituencies list plus any places named in contributions).\n\
+             • <b>▶ Notable contributors (selected, grouped by theme)</b> — group a handful of \
+             notable members under the theme each raised.\n\
+             Keep it tight, factual, well-spaced.\n\
+             TOPICS: {topics}\n\
+             CONSTITUENCIES REPRESENTED BY SPEAKERS: {districts}\n\
+             MINISTERS/PM WHO SPOKE: {ministers}\n\
+             CONTRIBUTORS (name [role] (party, district): topics — summary):\n{contribs}\nHTML:",
+            topics = topics.join("; "),
+            districts = districts.iter().cloned().collect::<Vec<_>>().join(", "),
+            ministers = if minister_lines.is_empty() { "(none identified)".into() } else { minister_lines.join("; ") },
+            contribs = contributor_lines,
+        );
+        let raw = ollama_generate_to(&ourl, &model, &sum_prompt, 300).await.unwrap_or_default();
+        // Some models wrap HTML in a ```html … ``` fence — strip it so it renders as markup.
+        let raw = raw.trim();
+        raw.strip_prefix("```html").or_else(|| raw.strip_prefix("```")).unwrap_or(raw)
+            .trim().trim_end_matches("```").trim().to_string()
+    };
     let _ = sqlx::query("UPDATE parliament_sessions SET status='done', summary_html=$2, topics=$3, chunks_done=chunks_total, updated_at=NOW() WHERE video_id=$1")
         .bind(&video_id).bind(&summary_html).bind(json!(topics)).execute(pool).await;
     info!("parliament session {video_id} analyzed ({} speakers)", speakers.len());
@@ -7406,6 +7461,9 @@ async function renderSession(vid){
     if(d.status==='running'){ const pct=d.chunks_total?Math.round(d.chunks_done/d.chunks_total*100):0; html+='<div class="card"><div class="row"><span class="muted">'+(d.chunks_total?('Analyzing transcript in the background… '+d.chunks_done+'/'+d.chunks_total):'Preparing transcript…')+'</span><div class="prog"><div style="width:'+pct+'%"></div></div></div></div>'; view.innerHTML=html; setTimeout(poll,4000); return; }
     if(d.status!=='done'){ html+='<div class="card muted">'+(d.status==='failed'?('⚠ Analysis failed — '+esc(d.error||'no captions available yet.')+' <button class="btn" onclick="reanalyze(\''+vid+'\')">↻ Retry</button>'):'Not analyzed yet.')+'</div>'; view.innerHTML=html; return; }
     if(d.summary_html) html+='<div class="card">'+mdToHtml(d.summary_html)+'</div>';
+    if(!d.summary_html && !((d.topics||[]).length) && !((d.contributions||[]).length)){
+      html+='<div class="card muted">No analysis content was produced for this sitting — its captions may be procedural, low-quality, or unavailable. Try ↻ Re-analyze, or watch the recording.</div>';
+    }
     // Cross-check the analysis against the official order paper (दैनिक कार्यसूची) for the sitting.
     (function(){
       const V=d.validation, notice=d.notice_url;
