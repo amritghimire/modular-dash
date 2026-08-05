@@ -280,6 +280,7 @@ async fn main() -> Result<()> {
         .route("/api/parliament/mp", get(parliament_mp_handler))
         .route("/api/refresh-all", post(refresh_all_handler))
         .route("/api/refresh/:plugin", post(refresh_one_handler))
+        .route("/api/freshness", get(data_freshness_handler))
         .route("/api/nepse/metrics", get(nepse_metrics_handler))
         .route("/api/nepse/allocation", get(nepse_allocation_handler))
         .route("/api/nepse/sectors", get(nepse_sectors_handler))

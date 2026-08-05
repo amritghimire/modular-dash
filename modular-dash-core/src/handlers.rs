@@ -344,7 +344,7 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
 
         <!-- 3. NEPSE Market Pulse → detail page -->
         <div class="widget full-width" id="nepse-widget">
-            <h2><a class="title-content" href="/nepse" title="Open full NEPSE analysis">📈 NEPSE Market Pulse <span style="opacity:.4">›</span></a></h2>
+            <h2><a class="title-content" href="/nepse" title="Open full NEPSE analysis">📈 NEPSE Market Pulse <span style="opacity:.4">›</span></a><span class="widget-updated" data-fresh="nepse" style="margin-left:auto;font-size:12px;color:#9ca3af;font-weight:400">Updated —</span><button class="widget-refresh" onclick="refreshWidget('nepse-widget','nepse')" title="Refresh NEPSE market data">↻</button></h2>
             <div hx-get="/api/plugins/nepse/widget" hx-trigger="load, refresh, every 3600s">
                 <div class="loading">Loading NEPSE market intelligence...</div>
             </div>
@@ -569,6 +569,7 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
             const reload = () => {
                 if (window.htmx && target) htmx.trigger(target, 'refresh');
                 if (btn) setTimeout(() => btn.classList.remove('spin'), 1200);
+                setTimeout(loadFreshness, 2500);
             };
             if (plugin) {
                 fetch('/api/refresh/' + plugin, { method: 'POST' }).catch(() => {});
@@ -1677,6 +1678,8 @@ pub async fn gov_notices_page_handler(State(_state): State<AppState>) -> impl In
     <div class="topbar">
         <h1>📢 Government Notices</h1>
         <div style="display:flex; gap:12px; align-items:center;">
+            <span data-fresh="gov-notices" style="font-size:12px;color:#9ca3af">Updated —</span>
+            <button onclick="refreshOne('gov-notices',this)" title="Refresh government notices only" style="background:#eef2ff;color:#4338ca;border:none;border-radius:8px;padding:8px 12px;cursor:pointer;font-weight:600;font-size:14px;">↻</button>
             <button id="refresh-all" class="refresh-all" title="Refresh all data">🔄 Refresh all</button>
             <a class="back-link" href="/">← Dashboard</a>
         </div>
@@ -1796,6 +1799,18 @@ pub async fn gov_notices_page_handler(State(_state): State<AppState>) -> impl In
                 const t = setInterval(() => { rb.textContent = '⏳ Refreshing… ' + (--n) + 's'; if (n <= 0) { clearInterval(t); location.reload(); } }, 1000);
             });
         })();
+
+        async function refreshOne(key, btn){
+            if(btn){ btn.disabled=true; btn.textContent='⏳'; }
+            try{ await fetch('/api/refresh/'+key,{method:'POST'}); }catch(e){}
+            setTimeout(function(){ location.reload(); }, 4000);
+        }
+        async function loadFreshness(){
+            try{ const f=await (await fetch('/api/freshness')).json();
+                document.querySelectorAll('[data-fresh]').forEach(function(el){ const v=f[el.dataset.fresh]; el.textContent=(v&&v.ago)?('Updated '+v.ago):'Updated —'; });
+            }catch(e){}
+        }
+        loadFreshness();
 
         async function load() {
             await selectSource('all');
@@ -2053,6 +2068,8 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
     <div class="topbar">
         <h1>📰 News at a Glance</h1>
         <div style="display:flex; gap:12px; align-items:center;">
+            <span data-fresh="news" style="font-size:12px;color:#9ca3af">Updated —</span>
+            <button onclick="refreshOne('news',this)" title="Refresh news only" style="background:#eef2ff;color:#4338ca;border:none;border-radius:8px;padding:8px 12px;cursor:pointer;font-weight:600;font-size:14px;">↻</button>
             <button id="refresh-all" title="Refresh all data" style="background:#7c3aed; color:#fff; border:none; border-radius:8px; padding:8px 14px; cursor:pointer; font-weight:600; font-size:13px;">🔄 Refresh all</button>
             <a class="back-link" href="/">← Dashboard</a>
         </div>
@@ -3608,6 +3625,18 @@ const HOLDINGS_JS: &str = r#"
 "#;
 
 const MD_JS: &str = r#"
+// Per-plugin refresh + "Updated …" freshness labels (shared across pages).
+async function refreshOne(key, btn){
+  if(btn){ btn.disabled=true; btn.dataset._o=btn.textContent; btn.textContent='⏳'; }
+  try{ await fetch('/api/refresh/'+key,{method:'POST'}); }catch(e){}
+  setTimeout(function(){ location.reload(); }, (key==='news'||key==='parliament')?9000:4000);
+}
+async function loadFreshness(){
+  try{ const f=await (await fetch('/api/freshness')).json();
+    document.querySelectorAll('[data-fresh]').forEach(function(el){ const v=f[el.dataset.fresh]; el.textContent=(v&&v.ago)?('Updated '+v.ago):'Updated —'; });
+  }catch(e){}
+}
+document.addEventListener('DOMContentLoaded', loadFreshness); if(document.readyState!=='loading') loadFreshness();
 function mdToHtml(s){
   // LLM output may embed raw HTML (tables, colored spans, inline SVG charts) — it is
   // rendered as-is. Prose still gets light markdown (bold/italic/links/lists/headers).
@@ -5255,8 +5284,44 @@ pub async fn refresh_one_handler(
                 .await;
             compute_portfolio_summary(&pool).await;
         }
+        // Parliament isn't a plugin — its sessions come from the news scrape, plus its own
+        // live/roster state. Refresh the live target and re-scrape the news feed.
+        if plugin == "parliament" {
+            refresh_parliament_live(&pool).await;
+            let _ = pm.refresh_plugin("news").await;
+        }
     });
     Json(json!({ "ok": true, "started": true }))
+}
+
+/// "5 min ago" style relative label for a timestamp (None → None).
+fn human_ago(dt: Option<chrono::DateTime<chrono::Utc>>) -> Option<String> {
+    let dt = dt?;
+    let secs = (chrono::Utc::now() - dt).num_seconds().max(0);
+    Some(if secs < 60 {
+        "just now".to_string()
+    } else if secs < 3600 {
+        format!("{} min ago", secs / 60)
+    } else if secs < 86_400 {
+        format!("{} h ago", secs / 3600)
+    } else {
+        format!("{} d ago", secs / 86_400)
+    })
+}
+
+/// When each data source was last updated, for the "Updated …" labels + refresh controls.
+pub async fn data_freshness_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let pool = &state.database_pool;
+    let scalar = |sql: &'static str| async move {
+        sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(sql)
+            .fetch_one(pool).await.ok().flatten()
+    };
+    let nepse = scalar("SELECT MAX(timestamp) FROM historical_data WHERE source='MIH' AND data_type='eod'").await;
+    let news = scalar("SELECT MAX(first_seen_at) FROM news_items").await;
+    let gov = scalar("SELECT MAX(scraped_at) FROM government_notices").await;
+    let parl = scalar("SELECT MAX(first_seen_at) FROM news_items WHERE source_key='parliament'").await;
+    let mk = |dt: Option<chrono::DateTime<chrono::Utc>>| json!({ "iso": dt.map(|d| d.to_rfc3339()), "ago": human_ago(dt) });
+    Json(json!({ "nepse": mk(nepse), "news": mk(news), "gov-notices": mk(gov), "parliament": mk(parl) }))
 }
 
 pub async fn refresh_all_handler(State(state): State<AppState>) -> impl IntoResponse {
@@ -7368,7 +7433,7 @@ pub async fn parliament_page_handler(State(_state): State<AppState>) -> impl Int
 <body>
 <!--NAV-->
 <div class="wrap">
-  <h1>🏛️ Parliament</h1>
+  <div style="display:flex;align-items:center;gap:12px"><h1 style="margin:0">🏛️ Parliament</h1><span data-fresh="parliament" style="margin-left:auto;font-size:12px;color:#9ca3af">Updated —</span><button onclick="refreshOne('parliament',this)" title="Refresh parliament data (re-scrape sessions + live)" style="background:#eef2ff;color:#4338ca;border:none;border-radius:8px;padding:8px 12px;cursor:pointer;font-weight:600;font-size:14px">↻</button></div>
   <div class="sub">House of Representatives — session analysis &amp; member activity. Civic information; session attributions are best-effort from auto-captions.</div>
   <div class="tabs">
     <button class="tab active" data-tab="sessions">Sessions</button>
@@ -8097,7 +8162,7 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
 </style></head>
 <body>
   {nav}
-  <div class="np-top"><h1>📈 NEPSE — Full Analysis</h1><button id="refresh-all" class="np-refresh-all" title="Refresh all data">🔄 Refresh all</button></div>
+  <div class="np-top"><h1>📈 NEPSE — Full Analysis</h1><span data-fresh="nepse" style="margin-left:auto;font-size:12px;color:#9ca3af">Updated —</span><button onclick="refreshOne('nepse',this)" title="Refresh NEPSE data only" style="background:#e5e7eb;color:#374151;border:none;border-radius:8px;padding:8px 12px;cursor:pointer;font-weight:600;font-size:14px">↻</button><button id="refresh-all" class="np-refresh-all" style="margin-left:0" title="Refresh all data">🔄 Refresh all</button></div>
   <div class="np-container">
     <div class="np-lookup">
       <form id="lk-form">
