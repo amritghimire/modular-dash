@@ -7236,7 +7236,7 @@ pub async fn parliament_session_get_handler(
         None => (String::new(), "none".to_string(), 0, 0, String::new(), json!([]), None, json!([]), json!(null), None),
     };
     let crows = sqlx::query(
-        "SELECT c.member_id, c.member_name, c.topics, c.summary, c.confidence, m.english_name, m.gov_role, m.portfolio
+        "SELECT c.member_id, c.member_name, c.topics, c.summary, c.confidence, m.english_name, m.nepali_name, m.gov_role, m.portfolio
          FROM parliament_contributions c LEFT JOIN parliament_members m ON m.id=c.member_id
          WHERE c.video_id=$1 ORDER BY (m.gov_role='pm') DESC, (m.gov_role IS NOT NULL) DESC, (c.confidence='high') DESC, c.member_name",
     ).bind(&vid).fetch_all(&state.database_pool).await.unwrap_or_default();
@@ -7255,6 +7255,7 @@ pub async fn parliament_session_get_handler(
             "member_id": mid,
             "name": name,
             "english": r.try_get::<String,_>("english_name").ok(),
+            "nepali": r.try_get::<String,_>("nepali_name").ok(),
             "gov_role": r.try_get::<String,_>("gov_role").ok(),
             "portfolio": r.try_get::<String,_>("portfolio").ok(),
             "topics": json!([]),
@@ -7439,6 +7440,76 @@ async function toggleTr(vid,encUrl,el){
     p.textContent=t.transcript||t.error||'No transcript yet — captions may not be ready for a live or just-ended sitting.'; p.dataset.loaded='1';
   }catch(e){ p.textContent='Transcript unavailable.'; }
 }
+// Fetch a session's full transcript once and cache it in-page (shared by the excerpt search).
+async function loadTranscript(vid){
+  window.__trc=window.__trc||{};
+  if(window.__trc[vid]!==undefined) return window.__trc[vid];
+  try{ const t=await (await fetch('/api/nepse/session-transcript?url='+encodeURIComponent('https://www.youtube.com/watch?v='+vid))).json();
+    window.__trc[vid]=t.transcript||''; }catch(e){ window.__trc[vid]=''; }
+  return window.__trc[vid];
+}
+// Find where a speaker's name appears → match positions (idx + matched term).
+function findExcerpts(tr,name){
+  name=String(name||'').trim(); if(!name||!tr) return [];
+  const toks=name.split(/\s+/).filter(w=>w.length>=2);
+  // Try the full name, then the last two tokens, then the longest single token.
+  const terms=[name]; if(toks.length>=2) terms.push(toks.slice(-2).join(' ')); if(toks.length) terms.push(toks.slice().sort((a,b)=>b.length-a.length)[0]);
+  for(const term of terms){
+    if(!term) continue;
+    const out=[]; const seen=new Set(); let from=0,idx;
+    while((idx=tr.indexOf(term,from))!==-1 && out.length<8){
+      const bucket=Math.floor(idx/400);
+      if(!seen.has(bucket)){ seen.add(bucket); out.push({idx:idx, term:term}); }
+      from=idx+term.length;
+    }
+    if(out.length) return out;
+  }
+  return [];
+}
+// Render one excerpt window from the cached transcript, with its current before/after radius.
+function renderExcerpt(exId){
+  const st=(window.__ex||{})[exId]; if(!st) return;
+  const tr=(window.__trc||{})[st.vid]||'';
+  const a=Math.max(0,st.idx-st.before), b=Math.min(tr.length,st.idx+st.term.length+st.after);
+  const seg=esc(tr.slice(a,b)).split(esc(st.term)).join('<mark style="background:#fde68a">'+esc(st.term)+'</mark>');
+  const body=document.getElementById(exId+'-b');
+  if(body) body.innerHTML=(a>0?'… ':'')+seg+(b<tr.length?' …':'');
+  const bb=document.getElementById(exId+'-before'), ab=document.getElementById(exId+'-after');
+  if(bb){ bb.disabled=(a<=0); bb.style.opacity=(a<=0)?.4:1; }
+  if(ab){ ab.disabled=(b>=tr.length); ab.style.opacity=(b>=tr.length)?.4:1; }
+}
+function expandExcerpt(exId,dir){
+  const st=(window.__ex||{})[exId]; if(!st) return;
+  if(dir<0) st.before+=700; else st.after+=700;
+  renderExcerpt(exId);
+}
+async function speakerExcerpt(el){
+  const name=el.dataset.nm, tid=el.dataset.tid, vid=el.dataset.vid;
+  const p=document.getElementById(tid); if(!p) return;
+  if(p.style.display!=='none'){ p.style.display='none'; return; }
+  p.style.display='block';
+  if(p.dataset.loaded){ return; }
+  p.textContent='Searching the transcript…';
+  const tr=await loadTranscript(vid);
+  if(!tr){ p.textContent='Transcript unavailable (captions may not be ready).'; return; }
+  const hits=findExcerpts(tr,name);
+  p.dataset.loaded='1';
+  if(!hits.length){ p.innerHTML='<span class="muted">No direct mention of “'+esc(name)+'” in the captions — they may have been given the floor without a full-name cue. Use 📄 View full transcript above.</span>'; return; }
+  window.__ex=window.__ex||{};
+  const btn='cursor:pointer;font-size:11px;padding:2px 10px;border:1px solid #d1d5db;border-radius:12px;background:#fff;color:#6d28d9';
+  let out='<div class="muted" style="margin-bottom:4px">Where “'+esc(name)+'” appears in the captions ('+hits.length+') — expand for more context:</div>';
+  hits.forEach((h,i)=>{
+    const exId=tid+'-x'+i;
+    window.__ex[exId]={vid:vid, idx:h.idx, term:h.term, before:170, after:260};
+    out+='<div style="padding:8px 0;border-top:1px dashed #e5e7eb">'
+      +'<div style="text-align:center;margin-bottom:5px"><button id="'+exId+'-before" style="'+btn+'" onclick="expandExcerpt(\''+exId+'\',-1)">▲ more before</button></div>'
+      +'<div id="'+exId+'-b"></div>'
+      +'<div style="text-align:center;margin-top:5px"><button id="'+exId+'-after" style="'+btn+'" onclick="expandExcerpt(\''+exId+'\',1)">▼ more after</button></div>'
+      +'</div>';
+  });
+  p.innerHTML=out;
+  hits.forEach((h,i)=>renderExcerpt(tid+'-x'+i));
+}
 async function analyze(encUrl,btn){ btn.disabled=true; btn.textContent='Starting…'; await fetch('/api/parliament/session/analyze?url='+encUrl,{method:'POST'}); setTimeout(renderSessions,1500); }
 async function recheck(vid,btn){ btn.disabled=true; btn.textContent='Re-checking… (fetching the order paper)'; await fetch('/api/parliament/session/validate?video='+encodeURIComponent(vid),{method:'POST'}); setTimeout(()=>go({session:vid}),14000); }
 async function reanalyze(vid){ if(window.__pstart)window.__pstart[vid]=0; await fetch('/api/parliament/session/analyze?url='+encodeURIComponent('https://www.youtube.com/watch?v='+vid),{method:'POST'}); go({session:vid}); }
@@ -7513,7 +7584,10 @@ async function renderSession(vid){
       const cf='<span class="badge conf-'+esc(c.confidence)+'">'+esc(c.confidence)+'</span>';
       const gb=govBadge(c);
       const tp=(c.topics||[]).map(t=>'<span class="chip">'+esc(t)+'</span>').join('');
-      return '<div style="padding:8px 0;border-top:1px solid #f3f4f6"><div><b>'+nm+'</b> '+cf+(gb?' '+gb:'')+'</div><div>'+tp+'</div>'+(c.summary?'<div class="muted">'+esc(c.summary)+'</div>':'')+'</div>';
+      // Find this speaker's own words in the full transcript — pure text search, no LLM.
+      const tid='ex-'+vid+'-'+(c.member_id||String(c.name||'').replace(/[^a-zA-Z0-9ऀ-ॿ]/g,'').slice(0,20));
+      const exlink='<a href="#" data-nm="'+esc(c.nepali||c.name||'')+'" data-tid="'+tid+'" data-vid="'+vid+'" onclick="speakerExcerpt(this);return false" class="muted" style="font-size:12px;margin-left:8px">📄 find in transcript</a>';
+      return '<div style="padding:8px 0;border-top:1px solid #f3f4f6"><div><b>'+nm+'</b> '+cf+(gb?' '+gb:'')+exlink+'</div><div>'+tp+'</div>'+(c.summary?'<div class="muted">'+esc(c.summary)+'</div>':'')+'<div id="'+tid+'" style="display:none;margin-top:6px;max-height:260px;overflow:auto;font-size:12px;line-height:1.5;color:#374151;background:#f9fafb;border-radius:6px;padding:8px"></div></div>';
     };
     // Cabinet (PM + ministers) shown in their own section, apart from ordinary MPs.
     const cab=contribs.filter(c=>c.gov_role), rest=contribs.filter(c=>!c.gov_role);
