@@ -7395,15 +7395,13 @@ async function renderSession(vid){
     const watch='https://www.youtube.com/watch?v='+vid;
     let html='<div class="muted" style="margin-bottom:8px"><a href="#" onclick="go({});return false">‹ all sessions</a></div>';
     html+='<h2 style="font-size:18px">'+esc(d.title||'Session')+'</h2>';
-    html+='<div style="display:flex;gap:8px;margin-bottom:10px"><a class="btn ghost" href="'+watch+'" target="_blank" rel="noopener">▶ Watch on YouTube</a><a href="#" onclick="toggleTr(\''+vid+'\',\''+enc+'\',this);return false" class="btn ghost">📄 View full transcript</a></div>';
+    html+='<div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap"><a class="btn ghost" href="'+watch+'" target="_blank" rel="noopener">▶ Watch on YouTube</a><a href="#" onclick="toggleTr(\''+vid+'\',\''+enc+'\',this);return false" class="btn ghost">📄 View full transcript</a>'+(d.status==='done'?'<button class="btn ghost" onclick="reanalyze(\''+vid+'\')">↻ Re-analyze</button>':'')+'</div>';
     html+='<div id="tr-'+vid+'" style="display:none;max-height:340px;overflow:auto;white-space:pre-wrap;font-size:12px;line-height:1.5;color:#374151;margin-bottom:10px;border:1px solid #f3f4f6;border-radius:8px;padding:10px"></div>';
-    // Never analyzed (e.g. arrived via a news-page link): kick off the full analysis so every
-    // session lands in this same rich view. Guard with a flag so polling doesn't re-POST.
+    // Analysis is always on-demand — never auto-started. Offer an Analyze button when a
+    // session hasn't been analyzed yet (e.g. arrived here via a news-page link).
     if(d.status==='none' || d.status==='pending'){
-      html+='<div class="card"><span class="muted">Starting analysis…</span></div>'; view.innerHTML=html;
-      if(!window.__pstart){ window.__pstart={}; }
-      if(!window.__pstart[vid]){ window.__pstart[vid]=1; await fetch('/api/parliament/session/analyze?url='+enc,{method:'POST'}); }
-      setTimeout(poll,2500); return;
+      html+='<div class="card"><div class="muted" style="margin-bottom:8px">This session hasn\'t been analyzed yet.</div><button class="btn" onclick="reanalyze(\''+vid+'\')">🔍 Analyze this session</button></div>';
+      view.innerHTML=html; return;
     }
     if(d.status==='running'){ const pct=d.chunks_total?Math.round(d.chunks_done/d.chunks_total*100):0; html+='<div class="card"><div class="row"><span class="muted">'+(d.chunks_total?('Analyzing transcript in the background… '+d.chunks_done+'/'+d.chunks_total):'Preparing transcript…')+'</span><div class="prog"><div style="width:'+pct+'%"></div></div></div></div>'; view.innerHTML=html; setTimeout(poll,4000); return; }
     if(d.status!=='done'){ html+='<div class="card muted">'+(d.status==='failed'?('⚠ Analysis failed — '+esc(d.error||'no captions available yet.')+' <button class="btn" onclick="reanalyze(\''+vid+'\')">↻ Retry</button>'):'Not analyzed yet.')+'</div>'; view.innerHTML=html; return; }
