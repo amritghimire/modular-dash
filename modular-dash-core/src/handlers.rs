@@ -7868,6 +7868,24 @@ async fn assemble_ask_context(pool: &sqlx::PgPool, question: &str) -> String {
 
     // Agent-style deep-dive: for tickers named in the question, pull stock analysis.
     let mut tickers = detect_tickers(question);
+    // Also match any holding/watchlist symbol named in the question in ANY case (e.g. "ebl",
+    // "Ebl"), so a question about a specific stock always pulls that stock's live deep-dive
+    // (fundamentals + technicals via `mih prepare stock`), not just an uppercase-only match.
+    {
+        let qtokens: std::collections::BTreeSet<String> = question
+            .to_uppercase()
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|s| s.len() >= 2)
+            .map(|s| s.to_string())
+            .collect();
+        let mut known: Vec<String> = read_portfolio(pool).await.into_iter().map(|h| h.symbol).collect();
+        known.extend(read_nepse_watchlist(pool).await);
+        for sym in known {
+            if qtokens.contains(&sym) && !tickers.iter().any(|t| t.eq_ignore_ascii_case(&sym)) {
+                tickers.push(sym);
+            }
+        }
+    }
     // Buy / what-to-buy intent with no named ticker → analyze the watchlist anyway, so
     // MIH can actually compare candidates instead of saying "not in context".
     let ql = question.to_lowercase();
@@ -8123,6 +8141,11 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
   #brief-result h1, #brief-result h2, #brief-result h3 {{ font-size:15px; margin:12px 0 4px; }}
   #brief-result ul, #brief-result ol {{ margin:6px 0 6px 2px; padding-left:20px; }}
   #brief-result li {{ margin:4px 0; }}
+  /* Ask MIH answers can be long — keep the box for definition but drop the inner scroll. */
+  #ask-answer {{ max-height:none; overflow:visible; }}
+  #ask-answer h1, #ask-answer h2, #ask-answer h3 {{ font-size:15px; margin:12px 0 4px; }}
+  #ask-answer ul, #ask-answer ol {{ margin:6px 0 6px 2px; padding-left:20px; }}
+  #ask-answer li {{ margin:4px 0; }}
   .np-ask-form {{ display:flex; gap:8px; margin-top:8px; }}
   .np-ask-form input {{ flex:1; padding:9px 11px; border:1px solid #d1d5db; border-radius:8px; font-size:14px; }}
   .np-ask-form button {{ padding:9px 18px; background:#7c3aed; color:#fff; border:none; border-radius:8px; cursor:pointer; font-weight:600; }}
