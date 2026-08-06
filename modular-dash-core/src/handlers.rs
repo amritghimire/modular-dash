@@ -128,6 +128,15 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
         .widget-refresh { flex:0 0 auto; background:none; border:1px solid #e5e7eb; border-radius:8px; color:#6b7280; cursor:pointer; font-size:15px; line-height:1; padding:4px 9px; transition: all .15s ease; }
         .widget-refresh:hover { background:#f3f4f6; color:#111827; border-color:#d1d5db; }
         .widget-refresh.spin { animation: spin 1s linear infinite; }
+        #glance-widget { padding:10px 12px; }
+        .glance-row { display:flex; gap:10px; flex-wrap:wrap; }
+        .glance-tile { flex:1 1 150px; display:block; text-decoration:none; color:inherit; background:#fafafe; border:1px solid #eef0f3; border-radius:10px; padding:9px 13px; transition:all .12s ease; }
+        .glance-tile:hover { border-color:#c4b5fd; box-shadow:0 1px 4px rgba(124,58,237,.12); }
+        .glance-tile .gl-label { font-size:11px; color:#6b7280; text-transform:uppercase; letter-spacing:.3px; display:flex; align-items:center; gap:6px; }
+        .glance-tile .gl-val { font-size:19px; font-weight:700; margin-top:3px; line-height:1.2; }
+        .glance-tile .gl-sub { font-size:11px; color:#9ca3af; margin-top:1px; }
+        .glance-upd { margin-left:auto; background:none; border:1px solid #e5e7eb; border-radius:6px; color:#6b7280; cursor:pointer; font-size:12px; padding:1px 6px; }
+        .glance-upd:hover { background:#f3f4f6; color:#111827; }
         .price-grid {
             display: grid;
             gap: 16px;
@@ -313,6 +322,11 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
     </script>
 
     <div id="dashboard" class="dashboard" hx-ext="ws" ws-connect="/ws">
+        <!-- 0. At a glance: NEPSE value, P/L, new news + notices -->
+        <div class="widget full-width" id="glance-widget">
+            <div id="glance" class="glance-row"><span style="color:#9ca3af">Loading…</span></div>
+        </div>
+
         <!-- 1. Daily Brief (collapsible; state remembered) -->
         <div class="widget full-width" id="brief-widget">
             <h2>
@@ -579,6 +593,31 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
                 reload();
             }
         }
+
+        // At-a-glance strip: NEPSE index, portfolio value + P/L, new news + notices.
+        async function loadGlance() {
+            const el = document.getElementById('glance'); if (!el) return;
+            const esc = s => String(s == null ? '' : s).replace(/[<>&]/g, c => ({'<':'&lt;','>':'&gt;','&':'&amp;'}[c]));
+            try {
+                const g = await (await fetch('/api/glance')).json();
+                const p = g.portfolio || {};
+                const num = x => Math.round(x).toLocaleString('en-IN');
+                const tile = (label, val, href, sub) => '<a class="glance-tile" href="' + href + '"><div class="gl-label">' + label + '</div><div class="gl-val">' + val + '</div>' + (sub ? '<div class="gl-sub">' + sub + '</div>' : '') + '</a>';
+                const idx = esc(String(g.nepse_index || '').replace(/NEPSE Index:\s*/i, '').trim()) || '—';
+                let plHtml = '—', plSub = '';
+                if (p.pl != null) { const c = p.pl >= 0 ? '#059669' : '#dc2626'; plHtml = '<span style="color:' + c + '">' + (p.pl >= 0 ? '▲ +' : '▼ −') + 'Rs ' + num(Math.abs(p.pl)) + '</span>'; }
+                if (p.pl_pct != null) plSub = (p.pl_pct >= 0 ? '+' : '') + p.pl_pct.toFixed(2) + '%';
+                const valHtml = (p.value != null) ? ('Rs ' + num(p.value)) : '—';
+                let html = '';
+                html += '<a class="glance-tile" href="/nepse"><div class="gl-label">📈 NEPSE index</div><div class="gl-val" style="font-size:15px">' + idx + '</div></a>';
+                html += '<a class="glance-tile" href="/nepse"><div class="gl-label">💼 Portfolio value <button class="glance-upd" title="Update NEPSE value now" onclick="event.preventDefault();event.stopPropagation();refreshOne(\'nepse\',this)">↻</button></div><div class="gl-val">' + valHtml + '</div></a>';
+                html += tile('📊 Profit / loss', plHtml, '/nepse', plSub);
+                html += tile('📰 New news', g.new_news || 0, '/news', 'since last visit');
+                html += tile('📢 New notices', g.new_notices || 0, '/gov-notices', 'since last visit');
+                el.innerHTML = html;
+            } catch (e) { el.innerHTML = '<span style="color:#9ca3af">At-a-glance unavailable.</span>'; }
+        }
+        loadGlance();
 
         async function refreshAll() {
             const rb = document.getElementById('refresh-all');
@@ -4002,7 +4041,9 @@ async fn render_actions_section(pool: &sqlx::PgPool) -> String {
     let trim = read_cached_actions(pool, "trim").await;
     let reb = read_cached_actions(pool, "rebalance").await;
     format!(
-        r#"<section class="np-block"><h2>✅ Recommended actions</h2>{trim}{reb}</section>"#,
+        r#"<section class="np-block" id="suggest-block"><h2>💡 AI Suggestions — buy / trim / rebalance <button class="np-aibtn" id="suggest-all" style="margin-left:8px;font-size:12px;padding:5px 11px">✨ Generate all</button></h2>
+        <p class="np-note"><b>Rebalance</b> proposes buys &amp; trims to move your holdings toward sector-balanced target weights; <b>Trim</b> flags overweight or weakening positions to reduce. Each runs a fresh <code>mih</code> analysis over your live portfolio (~1 min). Pair with the market read above &amp; the Daily Brief's news for context.</p>
+        {reb}{trim}</section>"#,
         trim = render_actions_list(&trim, "trim"),
         reb = render_actions_list(&reb, "rebalance"),
     )
@@ -5331,6 +5372,35 @@ pub async fn data_freshness_handler(State(state): State<AppState>) -> impl IntoR
     ).await;
     let mk = |dt: Option<chrono::DateTime<chrono::Utc>>| json!({ "iso": dt.map(|d| d.to_rfc3339()), "ago": human_ago(dt) });
     Json(json!({ "nepse": mk(nepse), "news": mk(news), "gov-notices": mk(gov), "parliament": mk(parl) }))
+}
+
+/// Compact dashboard "at a glance": NEPSE index, portfolio value + P/L, and counts of new
+/// news / gov notices since last seen.
+pub async fn glance_handler(State(state): State<AppState>) -> impl IntoResponse {
+    use sqlx::Row;
+    let pool = &state.database_pool;
+    let ns = news_last_seen(pool).await;
+    let gs = gov_last_seen(pool).await;
+    let new_news: i64 = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM news_items WHERE is_primary AND first_seen_at > $1",
+    ).bind(ns).fetch_one(pool).await.unwrap_or(0);
+    let new_notices: i64 = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM government_notices WHERE first_seen_at > $1",
+    ).bind(gs).fetch_one(pool).await.unwrap_or(0);
+    let portfolio: Option<serde_json::Value> = sqlx::query(
+        "SELECT value FROM user_preferences WHERE user_id=1 AND key='nepse_portfolio_summary'",
+    ).fetch_optional(pool).await.ok().flatten().map(|r| r.get::<serde_json::Value, _>("value"));
+    let nepse_index = latest_eod_value(pool).await.and_then(|v| {
+        v.get("key_findings").and_then(|k| k.as_array()).and_then(|a| {
+            a.iter().filter_map(|x| x.as_str()).find(|s| s.contains("NEPSE Index")).map(|s| s.to_string())
+        })
+    });
+    Json(json!({
+        "portfolio": portfolio,
+        "nepse_index": nepse_index,
+        "new_news": new_news,
+        "new_notices": new_notices,
+    }))
 }
 
 pub async fn refresh_all_handler(State(state): State<AppState>) -> impl IntoResponse {
@@ -8507,6 +8577,27 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
         }} catch (e) {{ if (ul) ul.innerHTML = '<li class="error">Failed.</li>'; }}
       }});
     }});
+
+    // "Generate all": run rebalance + trim in one click.
+    (function () {{
+      const b = document.getElementById('suggest-all');
+      if (!b) return;
+      const run = async (kind) => {{
+        const ul = document.getElementById('act-' + kind);
+        if (ul) ul.innerHTML = '<li class="loading">Running mih ' + kind + '… (~1 min)</li>';
+        try {{
+          const d = await (await fetch('/api/nepse/actions?kind=' + kind + '&refresh=1')).json();
+          const items = (d.actions || []);
+          if (ul) ul.innerHTML = items.length ? items.map(a => '<li>' + a.replace(/</g,'&lt;') + '</li>').join('') : '<li>No actions.</li>';
+          decorateActions();
+        }} catch (e) {{ if (ul) ul.innerHTML = '<li class="error">Failed.</li>'; }}
+      }};
+      b.addEventListener('click', async () => {{
+        b.disabled = true; const o = b.textContent; b.textContent = '⏳ Generating…';
+        await run('rebalance'); await run('trim');
+        b.disabled = false; b.textContent = o;
+      }});
+    }})();
 
     // Per-stock signals (one mih prepare stock per holding — slow).
     (function () {{
