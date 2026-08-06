@@ -129,6 +129,10 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
         .widget-refresh:hover { background:#f3f4f6; color:#111827; border-color:#d1d5db; }
         .widget-refresh.spin { animation: spin 1s linear infinite; }
         #glance-widget { padding:10px 12px; }
+        .glance-head { display:flex; align-items:center; justify-content:flex-end; gap:12px; margin-bottom:7px; }
+        .glance-ts { font-size:11px; color:#9ca3af; }
+        .glance-auto { font-size:12px; color:#6b7280; display:flex; align-items:center; gap:5px; cursor:pointer; user-select:none; }
+        .glance-auto input { cursor:pointer; margin:0; }
         .glance-row { display:flex; gap:10px; flex-wrap:wrap; }
         .glance-tile { flex:1 1 150px; display:block; text-decoration:none; color:inherit; background:#fafafe; border:1px solid #eef0f3; border-radius:10px; padding:9px 13px; transition:all .12s ease; }
         .glance-tile:hover { border-color:#c4b5fd; box-shadow:0 1px 4px rgba(124,58,237,.12); }
@@ -324,6 +328,7 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
     <div id="dashboard" class="dashboard" hx-ext="ws" ws-connect="/ws">
         <!-- 0. At a glance: NEPSE value, P/L, new news + notices -->
         <div class="widget full-width" id="glance-widget">
+            <div class="glance-head"><span id="glance-upd-ts" class="glance-ts"></span><label class="glance-auto" title="Lightweight auto-update of NEPSE index, news &amp; notices every 2 min"><input type="checkbox" id="glance-auto"> ⟳ Auto-refresh (2m)</label></div>
             <div id="glance" class="glance-row"><span style="color:#9ca3af">Loading…</span></div>
         </div>
 
@@ -603,21 +608,48 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
                 const p = g.portfolio || {};
                 const num = x => Math.round(x).toLocaleString('en-IN');
                 const tile = (label, val, href, sub) => '<a class="glance-tile" href="' + href + '"><div class="gl-label">' + label + '</div><div class="gl-val">' + val + '</div>' + (sub ? '<div class="gl-sub">' + sub + '</div>' : '') + '</a>';
-                const idx = esc(String(g.nepse_index || '').replace(/NEPSE Index:\s*/i, '').trim()) || '—';
+                // Parse "NEPSE Index: 2,666.71 (-0.04%, -1.26)" → value + day change (vs last session).
+                const raw = String(g.nepse_index || '');
+                const mv = raw.match(/Index:\s*([\d,]+(?:\.\d+)?)/i) || raw.match(/([\d,]+\.\d+)/);
+                const idxVal = mv ? esc(mv[1]) : '—';
+                const mc = raw.match(/\(\s*([+\-−]?[\d.]+)\s*%\s*,\s*([+\-−]?[\d.,]+)\s*\)/);
+                let idxSub = '';
+                if (mc) {
+                    const pct = mc[1], pts = mc[2];
+                    const neg = /[-−]/.test(pct + pts);
+                    const c = neg ? '#dc2626' : '#059669';
+                    idxSub = '<span style="color:' + c + '">' + (neg ? '▼' : '▲') + ' ' + esc(pts) + ' (' + esc(pct) + '%)</span>';
+                }
                 let plHtml = '—', plSub = '';
                 if (p.pl != null) { const c = p.pl >= 0 ? '#059669' : '#dc2626'; plHtml = '<span style="color:' + c + '">' + (p.pl >= 0 ? '▲ +' : '▼ −') + 'Rs ' + num(Math.abs(p.pl)) + '</span>'; }
                 if (p.pl_pct != null) plSub = (p.pl_pct >= 0 ? '+' : '') + p.pl_pct.toFixed(2) + '%';
                 const valHtml = (p.value != null) ? ('Rs ' + num(p.value)) : '—';
                 let html = '';
-                html += '<a class="glance-tile" href="/nepse"><div class="gl-label">📈 NEPSE index</div><div class="gl-val" style="font-size:15px">' + idx + '</div></a>';
+                html += tile('📈 NEPSE index', idxVal, '/nepse', idxSub);
                 html += '<a class="glance-tile" href="/nepse"><div class="gl-label">💼 Portfolio value <button class="glance-upd" title="Update NEPSE value now" onclick="event.preventDefault();event.stopPropagation();refreshOne(\'nepse\',this)">↻</button></div><div class="gl-val">' + valHtml + '</div></a>';
                 html += tile('📊 Profit / loss', plHtml, '/nepse', plSub);
                 html += tile('📰 New news', g.new_news || 0, '/news', 'since last visit');
                 html += tile('📢 New notices', g.new_notices || 0, '/gov-notices', 'since last visit');
                 el.innerHTML = html;
+                const ts = document.getElementById('glance-upd-ts');
+                if (ts) ts.textContent = 'updated ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
             } catch (e) { el.innerHTML = '<span style="color:#9ca3af">At-a-glance unavailable.</span>'; }
         }
         loadGlance();
+        // Optional lightweight auto-refresh of the glance strip (index/news/notices) every 2 min.
+        let glanceTimer = null;
+        function setGlanceAuto(on) {
+            try { localStorage.setItem('md-glance-auto', on ? '1' : '0'); } catch (e) {}
+            if (glanceTimer) { clearInterval(glanceTimer); glanceTimer = null; }
+            if (on) glanceTimer = setInterval(loadGlance, 120000);
+        }
+        (function () {
+            const cb = document.getElementById('glance-auto'); if (!cb) return;
+            let on = false; try { on = localStorage.getItem('md-glance-auto') === '1'; } catch (e) {}
+            cb.checked = on;
+            cb.addEventListener('change', () => { setGlanceAuto(cb.checked); if (cb.checked) loadGlance(); });
+            setGlanceAuto(on);
+        })();
 
         async function refreshAll() {
             const rb = document.getElementById('refresh-all');
