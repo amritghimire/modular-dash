@@ -323,6 +323,27 @@ async fn create_plugin_tables(pool: &PgPool) -> Result<()> {
         )
     "#).execute(pool).await?;
 
+    // IRD bill-lottery prize draws (prize.ird.gov.np) — winners are anonymized coupon numbers,
+    // stored as a JSONB array so a citizen can check whether their bill coupon won.
+    sqlx::query(r#"
+        CREATE TABLE IF NOT EXISTS ird_prize_draws (
+            draw_id           TEXT PRIMARY KEY,
+            category_title_en TEXT NULL,
+            category_title_ne TEXT NULL,
+            title_en          TEXT NULL,
+            title_ne          TEXT NULL,
+            eligible_from     DATE NULL,
+            eligible_to       DATE NULL,
+            winner_count      INTEGER NOT NULL DEFAULT 0,
+            published_at      TIMESTAMP WITH TIME ZONE NULL,
+            claim_deadline    TIMESTAMP WITH TIME ZONE NULL,
+            claim_open        BOOLEAN NOT NULL DEFAULT TRUE,
+            fiscal_year_code  TEXT NULL,
+            winners           JSONB NULL,
+            updated_at        TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+        )
+    "#).execute(pool).await?;
+
     info!("Plugin tables created successfully");
     Ok(())
 }
@@ -337,6 +358,11 @@ async fn create_indexes(pool: &PgPool) -> Result<()> {
         .await?;
 
     sqlx::query("CREATE INDEX IF NOT EXISTS idx_gov_notices_ministry ON government_notices(ministry_key)")
+        .execute(pool)
+        .await?;
+
+    // IRD prize draws (newest first)
+    sqlx::query("CREATE INDEX IF NOT EXISTS idx_ird_prize_published ON ird_prize_draws(published_at DESC NULLS LAST)")
         .execute(pool)
         .await?;
 

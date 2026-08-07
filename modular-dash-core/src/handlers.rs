@@ -401,6 +401,14 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
             </div>
         </div>
 
+        <!-- 6b. IRD bill-lottery prizes → detail page -->
+        <div class="widget" id="ird-widget">
+            <h2><a class="title-content" href="/ird-prizes" title="Check your bill coupon">🎫 IRD Bill Prizes <span style="opacity:.4">›</span></a><span class="widget-updated" data-fresh="ird" style="margin-left:auto;font-size:12px;color:#9ca3af;font-weight:400">Updated —</span><button class="widget-refresh" onclick="refreshWidget('ird-widget','ird')" title="Refresh IRD prize draws">↻</button></h2>
+            <div hx-get="/api/ird-prizes/widget" hx-trigger="load, refresh, every 21600s">
+                <div class="loading">Loading IRD prize draws…</div>
+            </div>
+        </div>
+
         <!-- 7-8. Macro: precious metals + forex (secondary) -->
         <div class="widget" id="gold-silver-widget">
             <h2><span class="title-content">🥇 Precious Metals</span></h2>
@@ -4308,6 +4316,7 @@ fn nav_bar(active: &str) -> String {
         ("/news", "news", "News"),
         ("/gov-notices", "gov", "Gov Notices"),
         ("/parliament", "parliament", "Parliament"),
+        ("/ird-prizes", "ird", "IRD Prizes"),
         ("/settings", "settings", "Settings"),
     ];
     let links: String = items
@@ -5363,6 +5372,9 @@ pub async fn refresh_one_handler(
             refresh_parliament_live(&pool).await;
             let _ = pm.refresh_plugin("news").await;
         }
+        if plugin == "ird" {
+            fetch_ird_prizes(&pool).await;
+        }
     });
     Json(json!({ "ok": true, "started": true }))
 }
@@ -5402,8 +5414,9 @@ pub async fn data_freshness_handler(State(state): State<AppState>) -> impl IntoR
             (SELECT updated_at FROM user_preferences WHERE user_id=1 AND key='parliament_live')
         )",
     ).await;
+    let ird = scalar("SELECT MAX(updated_at) FROM ird_prize_draws").await;
     let mk = |dt: Option<chrono::DateTime<chrono::Utc>>| json!({ "iso": dt.map(|d| d.to_rfc3339()), "ago": human_ago(dt) });
-    Json(json!({ "nepse": mk(nepse), "news": mk(news), "gov-notices": mk(gov), "parliament": mk(parl) }))
+    Json(json!({ "nepse": mk(nepse), "news": mk(news), "gov-notices": mk(gov), "parliament": mk(parl), "ird": mk(ird) }))
 }
 
 /// Compact dashboard "at a glance": NEPSE index, portfolio value + P/L, and counts of new
@@ -5433,6 +5446,207 @@ pub async fn glance_handler(State(state): State<AppState>) -> impl IntoResponse 
         "new_news": new_news,
         "new_notices": new_notices,
     }))
+}
+
+// ═══ IRD bill-lottery prizes (civic — prize.ird.gov.np) ════════════════════════
+
+/// Fetch the latest IRD prize draws + winning coupon numbers and upsert them. Winners are
+/// anonymized coupon numbers (no PII), stored as JSONB so a citizen can check their bill coupon.
+pub async fn fetch_ird_prizes(pool: &sqlx::PgPool) {
+    let client = match reqwest::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .user_agent("Mozilla/5.0")
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+    let url = "https://prize.ird.gov.np/api/v1/public/winners?limit=50&offset=0";
+    let v: serde_json::Value = match client.get(url).send().await {
+        Ok(r) => match r.json().await {
+            Ok(j) => j,
+            Err(e) => { warn!("ird: response not JSON: {e}"); return; }
+        },
+        Err(e) => { warn!("ird: fetch failed: {e}"); return; }
+    };
+    let draws = v.get("draws").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+    let pdate = |s: Option<&str>| s.and_then(|x| chrono::NaiveDate::parse_from_str(x, "%Y-%m-%d").ok());
+    let pts = |s: Option<&str>| s.and_then(|x| chrono::DateTime::parse_from_rfc3339(x).ok().map(|d| d.with_timezone(&chrono::Utc)));
+    let mut n = 0;
+    for d in &draws {
+        let Some(draw_id) = d.get("draw_id").and_then(|x| x.as_str()) else { continue };
+        let winners: Vec<serde_json::Value> = d.get("winners").and_then(|w| w.as_array())
+            .map(|a| a.iter().map(|w| json!({
+                "rank": w.get("winner_rank").and_then(|x| x.as_i64()),
+                "coupon": w.get("prize_coupon_number").and_then(|x| x.as_str()),
+                "official_id": w.get("official_prize_coupon_id").and_then(|x| x.as_str()),
+            })).collect())
+            .unwrap_or_default();
+        let fy = d.get("winners").and_then(|w| w.as_array()).and_then(|a| a.first())
+            .and_then(|w| w.get("prize_fiscal_year_code")).and_then(|x| x.as_str());
+        let _ = sqlx::query(
+            "INSERT INTO ird_prize_draws (draw_id, category_title_en, category_title_ne, title_en, title_ne, eligible_from, eligible_to, winner_count, published_at, claim_deadline, claim_open, fiscal_year_code, winners, updated_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,NOW())
+             ON CONFLICT (draw_id) DO UPDATE SET category_title_en=$2, category_title_ne=$3, title_en=$4, title_ne=$5, eligible_from=$6, eligible_to=$7, winner_count=$8, published_at=$9, claim_deadline=$10, claim_open=$11, fiscal_year_code=$12, winners=$13, updated_at=NOW()",
+        )
+        .bind(draw_id)
+        .bind(d.get("category_title_en").and_then(|x| x.as_str()))
+        .bind(d.get("category_title_ne").and_then(|x| x.as_str()))
+        .bind(d.get("title_en").and_then(|x| x.as_str()))
+        .bind(d.get("title_ne").and_then(|x| x.as_str()))
+        .bind(pdate(d.get("eligible_from").and_then(|x| x.as_str())))
+        .bind(pdate(d.get("eligible_to").and_then(|x| x.as_str())))
+        .bind(d.get("winner_count").and_then(|x| x.as_i64()).unwrap_or(0) as i32)
+        .bind(pts(d.get("published_at").and_then(|x| x.as_str())))
+        .bind(pts(d.get("claim_deadline").and_then(|x| x.as_str())))
+        .bind(d.get("claim_open").and_then(|x| x.as_bool()).unwrap_or(true))
+        .bind(fy)
+        .bind(json!(winners))
+        .execute(pool).await;
+        n += 1;
+    }
+    info!("ird: {n} prize draw(s) ingested");
+}
+
+/// JSON of stored IRD prize draws + winners (backs the /ird-prizes page).
+pub async fn ird_prizes_json_handler(State(state): State<AppState>) -> impl IntoResponse {
+    use sqlx::Row;
+    let rows = sqlx::query(
+        "SELECT draw_id, category_title_en, category_title_ne, title_en, title_ne, eligible_from, eligible_to, winner_count, published_at, claim_deadline, claim_open, fiscal_year_code, winners
+         FROM ird_prize_draws ORDER BY published_at DESC NULLS LAST, category_title_en",
+    ).fetch_all(&state.database_pool).await.unwrap_or_default();
+    let draws: Vec<serde_json::Value> = rows.iter().map(|r| json!({
+        "draw_id": r.get::<String, _>("draw_id"),
+        "category_en": r.try_get::<String, _>("category_title_en").ok(),
+        "category_ne": r.try_get::<String, _>("category_title_ne").ok(),
+        "title_en": r.try_get::<String, _>("title_en").ok(),
+        "title_ne": r.try_get::<String, _>("title_ne").ok(),
+        "from": r.try_get::<chrono::NaiveDate, _>("eligible_from").ok().map(|d| d.to_string()),
+        "to": r.try_get::<chrono::NaiveDate, _>("eligible_to").ok().map(|d| d.to_string()),
+        "winner_count": r.try_get::<i32, _>("winner_count").unwrap_or(0),
+        "published_at": r.try_get::<chrono::DateTime<chrono::Utc>, _>("published_at").ok().map(|d| d.to_rfc3339()),
+        "claim_deadline": r.try_get::<chrono::DateTime<chrono::Utc>, _>("claim_deadline").ok().map(|d| d.to_rfc3339()),
+        "claim_open": r.try_get::<bool, _>("claim_open").unwrap_or(true),
+        "fiscal_year": r.try_get::<String, _>("fiscal_year_code").ok(),
+        "winners": r.try_get::<serde_json::Value, _>("winners").unwrap_or(json!([])),
+    })).collect();
+    Json(json!({ "draws": draws }))
+}
+
+/// Compact dashboard widget fragment for IRD prizes.
+pub async fn ird_widget_handler(State(state): State<AppState>) -> impl IntoResponse {
+    use sqlx::Row;
+    let rows = sqlx::query(
+        "SELECT category_title_en, winner_count, claim_open FROM ird_prize_draws ORDER BY published_at DESC NULLS LAST LIMIT 4",
+    ).fetch_all(&state.database_pool).await.unwrap_or_default();
+    if rows.is_empty() {
+        return Html(r#"<div class="loading">No IRD prize draws yet.</div>"#.to_string());
+    }
+    let mut html = String::from(r#"<div style="font-size:13px">"#);
+    for r in &rows {
+        let cat: String = r.try_get("category_title_en").unwrap_or_default();
+        let wc: i32 = r.try_get("winner_count").unwrap_or(0);
+        let open: bool = r.try_get("claim_open").unwrap_or(true);
+        let badge = if open { r#"<span style="color:#059669;font-weight:600">claim open</span>"# } else { r#"<span style="color:#9ca3af">closed</span>"# };
+        html.push_str(&format!(
+            r#"<div style="display:flex;justify-content:space-between;gap:8px;padding:5px 0;border-top:1px solid #f3f4f6"><span>{cat} · {wc} winner{s}</span>{badge}</div>"#,
+            cat = esc_html(&cat), s = if wc == 1 { "" } else { "s" },
+        ));
+    }
+    html.push_str(r#"<div style="margin-top:9px"><a href="/ird-prizes" style="color:#6d28d9;font-weight:600;text-decoration:none">🎫 Check your bill coupon →</a></div></div>"#);
+    Html(html)
+}
+
+/// The IRD Prizes page — check your bill coupon against the latest winning draws.
+pub async fn ird_prizes_page_handler(State(_state): State<AppState>) -> impl IntoResponse {
+    Html(r##"<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IRD Bill Prizes — ModularDash</title>
+<style>
+  body { font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; margin:0; background:#f4f5f7; color:#1f2937; }
+  .wrap { max-width:900px; margin:0 auto; padding:18px 20px 60px; }
+  h1 { font-size:22px; margin:0; }
+  .sub { color:#6b7280; font-size:13px; margin:4px 0 14px; }
+  .card { background:#fff; border-radius:12px; padding:16px 18px; margin-bottom:14px; box-shadow:0 1px 3px rgba(0,0,0,.07); }
+  .check { border:2px solid #7c3aed22; }
+  .check input { width:100%; box-sizing:border-box; padding:11px 13px; border:1px solid #d1d5db; border-radius:9px; font-size:16px; letter-spacing:1px; }
+  .check button { margin-top:9px; background:#7c3aed; color:#fff; border:none; border-radius:9px; padding:10px 18px; font-weight:600; font-size:14px; cursor:pointer; }
+  .muted { color:#6b7280; font-size:12px; }
+  .coupon { display:inline-block; font-family:ui-monospace,Menlo,monospace; background:#f3f4f6; border:1px solid #e5e7eb; border-radius:6px; padding:3px 8px; margin:3px; font-size:13px; letter-spacing:.5px; }
+  .coupon.win { background:#fef9c3; border-color:#fde047; font-weight:700; }
+  .badge { display:inline-block; border-radius:999px; padding:2px 9px; font-size:11px; font-weight:600; }
+  .b-open { background:#dcfce7; color:#166534; }
+  .b-closed { background:#f3f4f6; color:#6b7280; }
+  .b-bumper { background:#ede9fe; color:#5b21b6; }
+  .row { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }
+  a.back { color:#6d28d9; text-decoration:none; font-size:14px; }
+</style></head>
+<body>
+<!--NAV-->
+<div class="wrap">
+  <div class="row"><h1>🎫 IRD Bill Prizes</h1><div style="display:flex;align-items:center;gap:10px"><span data-fresh="ird" class="muted">Updated —</span><button onclick="refreshOne('ird',this)" title="Refresh prize draws" style="background:#eef2ff;color:#4338ca;border:none;border-radius:8px;padding:7px 11px;cursor:pointer;font-weight:600;font-size:14px">↻</button><a class="back" href="/">← Dashboard</a></div></div>
+  <div class="sub">Winning coupon numbers from Nepal's electronic bill lottery (बिल आदान-प्रदान). Enter the 12-digit prize coupon from your bill to check if it won — and claim before the deadline. Source: <a href="https://prize.ird.gov.np" target="_blank" rel="noopener">prize.ird.gov.np</a>.</div>
+
+  <div class="card check">
+    <div style="font-weight:700;margin-bottom:8px">🔍 Check your coupon</div>
+    <input id="coupon-in" inputmode="numeric" placeholder="e.g. 007315254493" autocomplete="off">
+    <button onclick="checkCoupon()">Check</button>
+    <div id="coupon-result" style="margin-top:10px"></div>
+  </div>
+
+  <div id="draws"><div class="muted">Loading draws…</div></div>
+</div>
+<script>
+/*MD_JS*/
+let DRAWS=[];
+const digits=s=>String(s||'').replace(/\D/g,'');
+function fmtDate(iso){ if(!iso) return ''; try{ return new Date(iso).toLocaleDateString([], {year:'numeric',month:'short',day:'numeric'}); }catch(e){ return String(iso).slice(0,10); } }
+function daysLeft(iso){ if(!iso) return null; const ms=new Date(iso)-new Date(); return Math.ceil(ms/86400000); }
+function checkCoupon(){
+  const q=digits(document.getElementById('coupon-in').value);
+  const out=document.getElementById('coupon-result');
+  if(q.length<6){ out.innerHTML='<span class="muted">Enter your full coupon number.</span>'; return; }
+  let hit=null;
+  for(const d of DRAWS){ for(const w of (d.winners||[])){ if(digits(w.coupon)===q || digits(w.official_id)===q){ hit={d,w}; break; } } if(hit) break; }
+  if(hit){
+    const d=hit.d, dl=daysLeft(d.claim_deadline);
+    const open=d.claim_open && (dl===null||dl>=0);
+    out.innerHTML='<div style="background:#dcfce7;border:1px solid #86efac;border-radius:10px;padding:12px 14px">'
+      +'<div style="font-weight:800;color:#166534;font-size:16px">🎉 Winner! '+esc(d.category_en||'Prize')+' — rank '+(hit.w.rank||'?')+'</div>'
+      +'<div class="muted" style="margin-top:4px">'+esc(d.title_en||'')+'</div>'
+      +'<div style="margin-top:6px">Claim by <b>'+fmtDate(d.claim_deadline)+'</b> '+(open?('<span class="badge b-open">'+(dl!=null?dl+' days left':'open')+'</span>'):'<span class="badge b-closed">claim window closed</span>')+'</div>'
+      +'<div class="muted" style="margin-top:6px">Claim at your tax office / via prize.ird.gov.np with the original bill.</div></div>';
+  } else {
+    out.innerHTML='<div style="background:#f9fafb;border:1px solid #e5e7eb;border-radius:10px;padding:12px 14px"><b>Not a winner</b> in the currently listed draws. New draws are added each period — check back, or verify on <a href="https://prize.ird.gov.np" target="_blank" rel="noopener">prize.ird.gov.np</a>.</div>';
+  }
+}
+function drawCard(d){
+  const isBumper=/bumper/i.test(d.category_en||'');
+  const dl=daysLeft(d.claim_deadline);
+  const open=d.claim_open && (dl===null||dl>=0);
+  const coupons=(d.winners||[]).map(w=>'<span class="coupon" data-c="'+digits(w.coupon)+'" title="rank '+(w.rank||'')+'">'+esc(w.coupon||'')+'</span>').join('');
+  return '<div class="card">'
+    +'<div class="row"><div><span class="badge '+(isBumper?'b-bumper':'b-open')+'">'+esc(d.category_en||'Prize')+'</span> <b>'+esc(d.title_en||'')+'</b><div class="muted" style="margin-top:2px">'+esc(d.title_ne||'')+'</div></div>'
+    +'<div style="text-align:right"><div class="muted">'+(d.from?fmtDate(d.from):'')+' – '+(d.to?fmtDate(d.to):'')+'</div>'
+    +'<div style="margin-top:3px">'+(open?('<span class="badge b-open">claim open'+(dl!=null?' · '+dl+'d left':'')+'</span>'):'<span class="badge b-closed">claim closed</span>')+'</div></div></div>'
+    +'<div class="muted" style="margin:8px 0 4px">'+(d.winner_count||0)+' winning coupon(s) · published '+fmtDate(d.published_at)+' · claim by '+fmtDate(d.claim_deadline)+(d.fiscal_year?(' · FY '+esc(d.fiscal_year)):'')+'</div>'
+    +'<div>'+coupons+'</div></div>';
+}
+async function load(){
+  try{
+    const r=await (await fetch('/api/ird-prizes')).json();
+    DRAWS=r.draws||[];
+    const el=document.getElementById('draws');
+    if(!DRAWS.length){ el.innerHTML='<div class="card muted">No prize draws ingested yet — press ↻ to fetch.</div>'; return; }
+    el.innerHTML='<h2 style="font-size:16px;margin:6px 0 8px">Latest draws</h2>'+DRAWS.map(drawCard).join('');
+  }catch(e){ document.getElementById('draws').innerHTML='<div class="card muted">Could not load prize draws.</div>'; }
+}
+document.getElementById('coupon-in').addEventListener('keydown',e=>{ if(e.key==='Enter') checkCoupon(); });
+load();
+</script>
+</body></html>
+"##.replace("<!--NAV-->", &nav_bar("ird")).replace("/*MD_JS*/", MD_JS))
 }
 
 pub async fn refresh_all_handler(State(state): State<AppState>) -> impl IntoResponse {

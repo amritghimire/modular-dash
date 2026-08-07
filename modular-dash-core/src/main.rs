@@ -204,6 +204,19 @@ async fn main() -> Result<()> {
         }
     }
 
+    // IRD bill-lottery prizes: fetch on startup, then refresh every 6 hours (new draws are
+    // published per period; the API is cheap and civic).
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(21600));
+            loop {
+                tick.tick().await;
+                handlers::fetch_ird_prizes(&state.database_pool).await;
+            }
+        });
+    }
+
     // Ingest the parliament roster once if the table is empty (members serve 5 years).
     {
         let state = state.clone();
@@ -271,6 +284,9 @@ async fn main() -> Result<()> {
         .route("/api/nepse/session-analyze", get(session_analyze_handler))
         .route("/api/nepse/session-transcript", get(session_transcript_handler))
         .route("/parliament", get(parliament_page_handler))
+        .route("/ird-prizes", get(ird_prizes_page_handler))
+        .route("/api/ird-prizes", get(ird_prizes_json_handler))
+        .route("/api/ird-prizes/widget", get(ird_widget_handler))
         .route("/api/parliament/members", get(parliament_members_handler))
         .route("/api/parliament/members/refresh", post(parliament_members_refresh_handler))
         .route("/api/parliament/sessions", get(parliament_sessions_handler))
