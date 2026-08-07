@@ -5600,6 +5600,7 @@ pub async fn ird_prizes_page_handler(State(_state): State<AppState>) -> impl Int
 <script>
 /*MD_JS*/
 let DRAWS=[];
+const esc=s=>String(s==null?'':s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 const digits=s=>String(s||'').replace(/\D/g,'');
 function fmtDate(iso){ if(!iso) return ''; try{ return new Date(iso).toLocaleDateString([], {year:'numeric',month:'short',day:'numeric'}); }catch(e){ return String(iso).slice(0,10); } }
 function daysLeft(iso){ if(!iso) return null; const ms=new Date(iso)-new Date(); return Math.ceil(ms/86400000); }
