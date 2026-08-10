@@ -440,11 +440,11 @@
             document.getElementById('hold-count').textContent = holds.length;
             document.getElementById('tx-body').innerHTML = txns.length ? txns.map((t, i) =>
                 `<tr style="border-bottom:1px solid #f0f0f0;">
-                    <td style="padding:4px 6px;">${t.date || '—'}</td>
-                    <td style="padding:4px 6px; text-transform:capitalize;">${t.kind}</td>
-                    <td style="padding:4px 6px; font-weight:600;">${t.symbol}</td>
-                    <td style="padding:4px 6px; text-align:right;">${t.quantity}</td>
-                    <td style="padding:4px 6px; text-align:right;">${t.price || '—'}</td>
+                    <td style="padding:4px 6px;">${esc(t.date) || '—'}</td>
+                    <td style="padding:4px 6px; text-transform:capitalize;">${esc(t.kind)}</td>
+                    <td style="padding:4px 6px; font-weight:600;">${esc(t.symbol)}</td>
+                    <td style="padding:4px 6px; text-align:right;">${esc(t.quantity)}</td>
+                    <td style="padding:4px 6px; text-align:right;">${esc(t.price) || '—'}</td>
                     <td style="padding:4px 6px; text-align:right;">
                         <button class="tx-del" data-i="${i}" style="color:#dc2626; background:none; border:none; cursor:pointer;">✕</button>
                     </td>
@@ -452,9 +452,9 @@
                 : `<tr><td colspan="6" style="padding:10px 6px; color:#6b7280;">No transactions yet — record one above or import a CSV.</td></tr>`;
             document.getElementById('hold-body').innerHTML = holds.length ? holds.map(h =>
                 `<tr style="border-bottom:1px solid #f0f0f0;">
-                    <td style="padding:4px 6px; font-weight:600;">${h.symbol}</td>
-                    <td style="padding:4px 6px; text-align:right;">${h.quantity}</td>
-                    <td style="padding:4px 6px; text-align:right;">${(h.purchase_price).toFixed(2)}</td>
+                    <td style="padding:4px 6px; font-weight:600;">${esc(h.symbol)}</td>
+                    <td style="padding:4px 6px; text-align:right;">${esc(h.quantity)}</td>
+                    <td style="padding:4px 6px; text-align:right;">${(Number(h.purchase_price)||0).toFixed(2)}</td>
                 </tr>`).join('')
                 : `<tr><td colspan="3" style="padding:10px 6px; color:#6b7280;">No holdings yet — record a buy above or import a CSV.</td></tr>`;
             document.querySelectorAll('.tx-del').forEach(b =>
@@ -603,7 +603,7 @@
             try {
                 const r = await fetch('/api/weather/location');
                 const d = await r.json();
-                document.getElementById('wx-current').innerHTML = 'Current: <b>' + (d.label || 'Kathmandu') + '</b>';
+                document.getElementById('wx-current').innerHTML = 'Current: <b>' + esc(d.label || 'Kathmandu') + '</b>';
             } catch (e) {}
         }
         document.getElementById('wx-save').addEventListener('click', async () => {
@@ -641,9 +641,9 @@
                     ? '<span style="color:#b45309;font-weight:700;">🔔 REACHED</span>'
                     : '<span style="color:#6b7280;">watching</span>';
                 return `<tr style="border-bottom:1px solid #f0f0f0;">
-                    <td style="padding:4px 6px;font-weight:600;">${a.symbol}</td>
-                    <td style="padding:4px 6px;">${a.condition}</td>
-                    <td style="padding:4px 6px;text-align:right;">${a.target}</td>
+                    <td style="padding:4px 6px;font-weight:600;">${esc(a.symbol)}</td>
+                    <td style="padding:4px 6px;">${esc(a.condition)}</td>
+                    <td style="padding:4px 6px;text-align:right;">${esc(a.target)}</td>
                     <td style="padding:4px 6px;text-align:right;">${price}</td>
                     <td style="padding:4px 6px;">${status}</td>
                     <td style="padding:4px 6px;text-align:right;"><button class="al-del" data-id="${a.id}" style="color:#dc2626;background:none;border:none;cursor:pointer;">✕</button></td>

@@ -30,6 +30,25 @@ const SCRAPE_INTERVAL: Duration = Duration::from_secs(20 * 60);
 const WINDOW: &str = "3 days";
 /// Cap on embedding calls per scrape so a first run can't hammer Ollama forever.
 const EMBED_CAP: i64 = 500;
+/// Max bytes we read from any single feed/page — a hostile or misbehaving upstream
+/// (or a redirect to a huge body) can't OOM the process. Feeds are tens of KB.
+const MAX_FEED_BYTES: usize = 8 * 1024 * 1024;
+
+/// Read a response body but abort once it exceeds `max` bytes. Request timeouts
+/// bound time, not size, so we stream and cap the accumulation ourselves.
+async fn read_capped(resp: reqwest::Response, max: usize) -> Result<Vec<u8>> {
+    use futures::StreamExt;
+    let mut stream = resp.bytes_stream();
+    let mut buf = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        if buf.len() + chunk.len() > max {
+            anyhow::bail!("upstream response exceeded {max} bytes");
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
 
 struct Item {
     source_key: &'static str,
@@ -103,15 +122,24 @@ impl NewsPlugin {
         if feed.key == "bills" {
             return Self::fetch_bills(client, feed).await;
         }
-        let bytes = client.get(feed.url).send().await?.bytes().await?;
+        let bytes = read_capped(client.get(feed.url).send().await?, MAX_FEED_BYTES).await?;
         // parse builds and drops the (non-Send) feed model within this sync
         // block, returning owned Items — safe across later awaits.
         let parsed = parser::parse(&bytes[..])?;
         let mut items = Vec::new();
         for e in parsed.entries {
             let title = e.title.map(|t| clean(&t.content)).unwrap_or_default();
-            let links: Vec<String> =
-                e.links.into_iter().map(|l| l.href).filter(|h| !h.is_empty()).collect();
+            // Only accept http(s) links — a feed offering a `javascript:` (or other
+            // scheme) href would otherwise land in an anchor and run on click.
+            let links: Vec<String> = e
+                .links
+                .into_iter()
+                .map(|l| l.href)
+                .filter(|h| {
+                    let h = h.trim().to_ascii_lowercase();
+                    h.starts_with("http://") || h.starts_with("https://")
+                })
+                .collect();
             let summary_raw = e.summary.as_ref().map(|s| s.content.clone()).unwrap_or_default();
             // Comments/discussion link: HN exposes it via <comments> (surfaced as a
             // link) or inside the description CDATA. Only HN produces these.
@@ -149,7 +177,8 @@ impl NewsPlugin {
     /// `billfeedback/` link is a registered bill; we pull its title (cell containing
     /// "विधेयक"), ministry ("मन्त्रालय"), and registration date (BS `YYYY-MM-DD`).
     async fn fetch_bills(client: &reqwest::Client, feed: &'static Feed) -> Result<Vec<Item>> {
-        let html = client.get(feed.url).send().await?.text().await?;
+        let raw = read_capped(client.get(feed.url).send().await?, MAX_FEED_BYTES).await?;
+        let html = String::from_utf8_lossy(&raw);
         let mut items = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for row in html.split("<tr").skip(1) {

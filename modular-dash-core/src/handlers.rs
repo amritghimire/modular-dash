@@ -1975,8 +1975,16 @@ pub async fn news_list_handler(
     };
     // Drop parliament rows that point at the channel's recycled live-feed id (their title is
     // stale — it was captured on an earlier sitting; the video now streams a different one).
-    let blocked_live = parliament_live_ids(&state.database_pool).await;
-    let is_blocked = |sk: &str, url: &str| sk == "parliament" && blocked_live.iter().any(|id| url.contains(id.as_str()));
+    // Hide only the *currently-live* broadcast (it's surfaced via the live embed).
+    // Concluded sittings are valid archives — even ones we watched live — so we no
+    // longer suppress every id we've ever seen live (that hid real past sessions).
+    let blocked_live: Option<String> = match read_parliament_live(&state.database_pool).await {
+        Some((true, lv, _)) => Some(lv),
+        _ => None,
+    };
+    let is_blocked = |sk: &str, url: &str| {
+        sk == "parliament" && blocked_live.as_deref().map(|id| url.contains(id)).unwrap_or(false)
+    };
 
     let items: Result<Vec<serde_json::Value>, sqlx::Error> = if let Some(term) = &search {
         // Keyword search over headline + excerpt. Server-side so it spans every
@@ -2711,9 +2719,8 @@ pub async fn add_income_handler(
         .unwrap_or("USD Income")
         .to_string();
 
-    let user_id = income_data.get("user_id")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(1) as i32;
+    // Single-user app: never trust a client-supplied user_id.
+    let user_id = 1i32;
 
     let received_date = income_data.get("received_date")
         .and_then(|v| v.as_str())
@@ -2799,9 +2806,7 @@ pub async fn record_conversion_handler(
         .unwrap_or("USD to NPR Conversion")
         .to_string();
 
-    let user_id = conversion_data.get("user_id")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(1) as i32;
+    let user_id = 1i32;
 
     let conversion_date = conversion_data.get("conversion_date")
         .and_then(|v| v.as_str())
@@ -2851,11 +2856,9 @@ pub async fn record_conversion_handler(
 pub async fn delete_entry_handler(
     State(state): State<AppState>,
     Path((entry_id,)): Path<(i32,)>,
-    Json(delete_data): Json<serde_json::Value>,
+    Json(_delete_data): Json<serde_json::Value>,
 ) -> Response {
-    let user_id = delete_data.get("user_id")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(1) as i32;
+    let user_id = 1i32;
 
     match sqlx::query!(
         "DELETE FROM currency_flow_entries WHERE id = $1 AND user_id = $2",
@@ -2902,9 +2905,7 @@ pub async fn update_entry_handler(
         .unwrap_or("USD Income")
         .to_string();
 
-    let user_id = update_data.get("user_id")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(1) as i32;
+    let user_id = 1i32;
 
     let entry_date = update_data.get("entry_date")
         .and_then(|v| v.as_str())
@@ -3027,10 +3028,17 @@ pub struct WatchlistBody {
     pub tickers: String,
 }
 
+/// Normalize a stock symbol to the safe NEPSE form: uppercase ASCII alphanumerics
+/// only, length-capped. Blocks HTML/argv injection via crafted symbols (e.g. a
+/// leading `-` that `mih` would read as a flag, or `<img onerror=…>` in a CSV).
+fn sanitize_symbol(s: &str) -> String {
+    s.trim().to_uppercase().chars().filter(|c| c.is_ascii_alphanumeric()).take(20).collect()
+}
+
 fn parse_watchlist_tickers(raw: &str) -> Vec<String> {
     let mut seen = std::collections::BTreeSet::new();
     raw.split(',')
-        .map(|s| s.trim().to_uppercase())
+        .map(|s| sanitize_symbol(s))
         .filter(|s| !s.is_empty())
         .filter(|s| seen.insert(s.clone()))
         .collect()
@@ -3056,7 +3064,7 @@ async fn read_nepse_watchlist(pool: &sqlx::PgPool) -> Vec<String> {
     std::env::var("NEPSE_WATCHLIST")
         .unwrap_or_default()
         .split(',')
-        .map(|s| s.trim().to_uppercase())
+        .map(|s| sanitize_symbol(s))
         .filter(|s| !s.is_empty())
         .collect()
 }
@@ -3238,11 +3246,60 @@ fn txn_cash_delta(t: &Transaction) -> f64 {
     }
 }
 
-async fn apply_cash_delta(pool: &sqlx::PgPool, delta: f64) {
-    if delta != 0.0 {
-        let cur = read_cash(pool).await;
-        let _ = save_cash(pool, cur + delta).await;
-    }
+/// Atomically mutate the ledger and adjust cash in a single DB transaction.
+///
+/// Reads the current transactions under a `FOR UPDATE` row lock, lets `mutate`
+/// change the vec and return the cash delta, then writes both the ledger and the
+/// new cash and commits. Locking (transactions row, then cash row, always in that
+/// order) serializes concurrent add/delete requests so neither a trade nor its
+/// matching cash movement can be lost. Returns the new (transactions, cash).
+async fn mutate_ledger<F>(pool: &sqlx::PgPool, mutate: F) -> Result<(Vec<Transaction>, f64), sqlx::Error>
+where
+    F: FnOnce(&mut Vec<Transaction>) -> f64,
+{
+    use sqlx::Row;
+    let mut tx = pool.begin().await?;
+
+    let txns_val: Option<serde_json::Value> = sqlx::query(
+        "SELECT value FROM user_preferences WHERE user_id = 1 AND key = 'nepse_transactions' FOR UPDATE",
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .map(|r| r.get("value"));
+    let mut txns: Vec<Transaction> =
+        txns_val.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+
+    let delta = mutate(&mut txns);
+
+    let cash_val: Option<serde_json::Value> = sqlx::query(
+        "SELECT value FROM user_preferences WHERE user_id = 1 AND key = 'nepse_cash' FOR UPDATE",
+    )
+    .fetch_optional(&mut *tx)
+    .await?
+    .map(|r| r.get("value"));
+    let cur_cash = cash_val
+        .and_then(|v| v.as_f64().or_else(|| v.get("cash").and_then(|x| x.as_f64())))
+        .unwrap_or(0.0);
+    let new_cash = (cur_cash + delta).max(0.0);
+
+    let tv = serde_json::to_value(&txns).unwrap_or_else(|_| json!([]));
+    sqlx::query(
+        "INSERT INTO user_preferences (user_id, key, value) VALUES (1, 'nepse_transactions', $1)
+         ON CONFLICT (user_id, key) DO UPDATE SET value = $1, updated_at = NOW()",
+    )
+    .bind(&tv)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO user_preferences (user_id, key, value) VALUES (1, 'nepse_cash', $1)
+         ON CONFLICT (user_id, key) DO UPDATE SET value = $1, updated_at = NOW()",
+    )
+    .bind(json!(new_cash))
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok((txns, new_cash))
 }
 
 /// Format a number with thousands separators and no decimals (e.g. 189900 → "189,900").
@@ -3300,7 +3357,7 @@ fn parse_portfolio_csv(text: &str) -> Vec<PortfolioHolding> {
         if f.len() <= si.max(qi).max(ci) {
             continue;
         }
-        let symbol = f[si].trim().to_uppercase();
+        let symbol = sanitize_symbol(f[si]);
         let (Some(q), Some(c)) = (parse_num(f[qi]), parse_num(f[ci])) else {
             continue;
         };
@@ -3340,7 +3397,7 @@ fn parse_transactions_csv(text: &str) -> Vec<Transaction> {
         if f.len() <= si.max(ti).max(qi).max(pi) {
             continue;
         }
-        let symbol = f[si].trim().to_uppercase();
+        let symbol = sanitize_symbol(f[si]);
         let ttype = f[ti].trim().to_lowercase();
         let subtype = yi.and_then(|i| f.get(i)).map(|s| s.trim().to_lowercase()).unwrap_or_default();
         let (Some(q), Some(p)) = (parse_num(f[qi]), parse_num(f[pi])) else {
@@ -3475,7 +3532,7 @@ pub async fn add_transaction_handler(
     Json(t): Json<Transaction>,
 ) -> impl IntoResponse {
     let kind = t.kind.to_lowercase();
-    let sym = t.symbol.trim().to_uppercase();
+    let sym = sanitize_symbol(&t.symbol);
     if !matches!(kind.as_str(), "buy" | "sell" | "bonus") || sym.is_empty() || t.quantity <= 0.0 {
         return (
             axum::http::StatusCode::BAD_REQUEST,
@@ -3484,22 +3541,20 @@ pub async fn add_transaction_handler(
             .into_response();
     }
     let price = if kind == "bonus" { 0.0 } else { t.price };
-    let mut txns = read_transactions(&state.database_pool).await;
     let new_txn = Transaction { kind, symbol: sym, quantity: t.quantity, price, date: t.date };
-    let delta = txn_cash_delta(&new_txn);
-    txns.push(new_txn);
     invalidate_portfolio_cache(&state.database_pool).await;
-    match save_transactions(&state.database_pool, &txns).await {
-        Ok(_) => {
-            apply_cash_delta(&state.database_pool, delta).await;
-            let cash = read_cash(&state.database_pool).await;
-            Json(json!({"ok": true, "transactions": txns, "holdings": derive_holdings(&txns), "cash": cash})).into_response()
+    match mutate_ledger(&state.database_pool, move |txns| {
+        let delta = txn_cash_delta(&new_txn);
+        txns.push(new_txn);
+        delta
+    })
+    .await
+    {
+        Ok((txns, cash)) => Json(json!({"ok": true, "transactions": txns, "holdings": derive_holdings(&txns), "cash": cash})).into_response(),
+        Err(e) => {
+            error!("add_transaction failed: {}", e);
+            (axum::http::StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok": false, "error": "could not save transaction"}))).into_response()
         }
-        Err(e) => (
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"ok": false, "error": e.to_string()})),
-        )
-            .into_response(),
     }
 }
 
@@ -3507,25 +3562,24 @@ pub async fn delete_transaction_handler(
     State(state): State<AppState>,
     Path(index): Path<usize>,
 ) -> impl IntoResponse {
-    let mut txns = read_transactions(&state.database_pool).await;
-    // Deleting a transaction reverses whatever cash effect it had.
-    let mut delta = 0.0;
-    if index < txns.len() {
-        delta = -txn_cash_delta(&txns[index]);
-        txns.remove(index);
-    }
     invalidate_portfolio_cache(&state.database_pool).await;
-    match save_transactions(&state.database_pool, &txns).await {
-        Ok(_) => {
-            apply_cash_delta(&state.database_pool, delta).await;
-            let cash = read_cash(&state.database_pool).await;
-            Json(json!({"ok": true, "transactions": txns, "holdings": derive_holdings(&txns), "cash": cash})).into_response()
+    // Deleting a transaction reverses whatever cash effect it had.
+    match mutate_ledger(&state.database_pool, move |txns| {
+        if index < txns.len() {
+            let delta = -txn_cash_delta(&txns[index]);
+            txns.remove(index);
+            delta
+        } else {
+            0.0
         }
-        Err(e) => (
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"ok": false, "error": e.to_string()})),
-        )
-            .into_response(),
+    })
+    .await
+    {
+        Ok((txns, cash)) => Json(json!({"ok": true, "transactions": txns, "holdings": derive_holdings(&txns), "cash": cash})).into_response(),
+        Err(e) => {
+            error!("delete_transaction failed: {}", e);
+            (axum::http::StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok": false, "error": "could not delete transaction"}))).into_response()
+        }
     }
 }
 
@@ -3647,41 +3701,10 @@ pub async fn refresh_parliament_live(pool: &sqlx::PgPool) {
     .bind(val)
     .execute(pool)
     .await;
-    // The channel reuses ONE video id for its daily live broadcast (its title changes to
-    // whatever is on air), so an archived-session row that captured that id is invalid.
-    // Remember every live id we see so those rows can be filtered out of the sessions list.
-    if live && !vid.is_empty() {
-        remember_parliament_live_id(pool, &vid).await;
-    }
-}
-
-/// Read the accumulated set of known live-feed video ids (recycled daily-broadcast ids).
-async fn parliament_live_ids(pool: &sqlx::PgPool) -> std::collections::HashSet<String> {
-    use sqlx::Row;
-    let mut set = std::collections::HashSet::new();
-    if let Ok(Some(row)) = sqlx::query("SELECT value FROM user_preferences WHERE user_id=$1 AND key=$2")
-        .bind(1i32).bind("parliament_live_ids").fetch_optional(pool).await
-    {
-        let v: serde_json::Value = row.get("value");
-        if let Some(arr) = v.as_array() {
-            for x in arr { if let Some(s) = x.as_str() { set.insert(s.to_string()); } }
-        }
-    }
-    set
-}
-
-/// Add a video id to the persistent live-feed blocklist.
-async fn remember_parliament_live_id(pool: &sqlx::PgPool, vid: &str) {
-    let mut set = parliament_live_ids(pool).await;
-    if !set.insert(vid.to_string()) {
-        return; // already known
-    }
-    let arr: Vec<String> = set.into_iter().collect();
-    let _ = sqlx::query(
-        "INSERT INTO user_preferences (user_id, key, value) VALUES ($1,$2,$3)
-         ON CONFLICT (user_id, key) DO UPDATE SET value=$3, updated_at=NOW()",
-    )
-    .bind(1i32).bind("parliament_live_ids").bind(json!(arr)).execute(pool).await;
+    // Note: we intentionally do NOT accumulate a blocklist of every live id here.
+    // Concluded sittings archive under the id they streamed live on, so blocklisting
+    // past live ids wrongly hid real sessions. Only the *current* live id is filtered
+    // (see parliament_sessions_handler / news is_blocked), and only while it is live.
 }
 
 fn parliament_live_block(video_id: &str, title: &str) -> String {
@@ -3875,9 +3898,27 @@ async function loadFreshness(){
   }catch(e){}
 }
 document.addEventListener('DOMContentLoaded', loadFreshness); if(document.readyState!=='loading') loadFreshness();
+// Scrub LLM/markdown-produced HTML before it hits innerHTML. The model is told it may
+// emit raw HTML, and some of its input is untrusted scraped text (news/bills/captions),
+// so a prompt-injection could smuggle <img onerror>/<svg onload>/<script>. Parsing into
+// an inert <template> runs nothing; we then drop script-y elements, every on* handler,
+// and javascript:/data: URLs, keeping the intended formatting (tables, spans, svg).
+function sanitizeHtml(html){
+  const tpl = document.createElement('template');
+  tpl.innerHTML = String(html==null?'':html);
+  tpl.content.querySelectorAll('*').forEach(function(el){
+    if(/^(script|iframe|object|embed|link|meta|base|form|input|button)$/i.test(el.tagName)){ el.remove(); return; }
+    Array.prototype.slice.call(el.attributes).forEach(function(a){
+      const n=a.name.toLowerCase(), v=(a.value||'').replace(/\s+/g,'').toLowerCase();
+      if(n.startsWith('on')) el.removeAttribute(a.name);
+      else if((n==='href'||n==='src'||n==='xlink:href'||n==='formaction') && (v.indexOf('javascript:')===0||v.indexOf('data:')===0)) el.removeAttribute(a.name);
+    });
+  });
+  return tpl.innerHTML;
+}
 function mdToHtml(s){
   // LLM output may embed raw HTML (tables, colored spans, inline SVG charts) — it is
-  // rendered as-is. Prose still gets light markdown (bold/italic/links/lists/headers).
+  // rendered as-is (after sanitizeHtml). Prose still gets light markdown.
   const inline = t => String(t)
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,'<a href="$2" target="_blank" rel="noopener">$1</a>')
     .replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>')
@@ -3908,7 +3949,7 @@ function mdToHtml(s){
     html+='<div style="margin:3px 0">'+inline(line)+'</div>';
   }
   closeList();
-  return html;
+  return sanitizeHtml(html);
 }
 "#;
 
@@ -6492,13 +6533,28 @@ load();
 "##.replace("<!--NAV-->", &nav_bar("ird")).replace("/*MD_JS*/", MD_JS))
 }
 
+/// One full refresh at a time — repeated POSTs (held button / script) otherwise pile
+/// up concurrent ~1-min scrapes that race the `DELETE`/re-INSERT of MIH_PRICES.
+static REFRESH_ALL_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub async fn refresh_all_handler(State(state): State<AppState>) -> impl IntoResponse {
+    use std::sync::atomic::Ordering;
+    // Claim the slot; if one is already running, don't spawn another.
+    if REFRESH_ALL_RUNNING.swap(true, Ordering::SeqCst) {
+        return Json(json!({ "ok": true, "started": false, "already_running": true }));
+    }
     // The full refresh takes ~1 min (the news re-scrape + embedding dominates), so run
     // it in the background and return at once — the page reloads after a short delay to
     // pick up the fast, page-critical data first (EOD, portfolio, parliament).
     let pool = state.database_pool.clone();
     let pm = state.plugin_manager.clone();
     tokio::spawn(async move {
+        // Release the slot however this task exits (including a panic unwind).
+        struct Guard;
+        impl Drop for Guard {
+            fn drop(&mut self) { REFRESH_ALL_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst); }
+        }
+        let _guard = Guard;
         invalidate_portfolio_cache(&pool).await;
         let _ = sqlx::query("DELETE FROM historical_data WHERE source = 'MIH_PRICES'")
             .execute(&pool)
@@ -6596,7 +6652,7 @@ pub async fn add_alert_handler(
     State(state): State<AppState>,
     Json(n): Json<NewAlert>,
 ) -> impl IntoResponse {
-    let sym = n.symbol.trim().to_uppercase();
+    let sym = sanitize_symbol(&n.symbol);
     if sym.is_empty() || n.target <= 0.0 {
         return (
             axum::http::StatusCode::BAD_REQUEST,
@@ -7277,7 +7333,11 @@ fn parse_vtt(content: &str) -> String {
 
 /// Fetch a YouTube video's captions (auto or uploaded, Nepali preferred) via yt-dlp and
 /// return the de-rolled transcript. Blocking — run under spawn_blocking.
-fn fetch_youtube_captions(id: &str, url: &str) -> Result<String, String> {
+fn fetch_youtube_captions(id: &str, _url: &str) -> Result<String, String> {
+    // Reconstruct a canonical YouTube URL from the already-validated id rather than
+    // handing the raw user-supplied URL to yt-dlp — that URL could point at an
+    // internal host or a non-YouTube extractor (SSRF). `id` is [A-Za-z0-9_-]{6,}.
+    let canonical = format!("https://www.youtube.com/watch?v={id}");
     let dir = std::env::temp_dir().join(format!("sess-{id}"));
     let _ = std::fs::create_dir_all(&dir);
     let out_tmpl = dir.join("s.%(ext)s");
@@ -7295,7 +7355,7 @@ fn fetch_youtube_captions(id: &str, url: &str) -> Result<String, String> {
             "-o",
         ])
         .arg(&out_tmpl)
-        .arg(url)
+        .arg(&canonical)
         .output();
     let output = match output {
         Ok(o) => o,
@@ -7608,9 +7668,13 @@ fn strip_ministerial_title(s: &str) -> String {
     }
     let lc = s.to_lowercase();
     if let Some(p) = lc.rfind("minister") {
-        let rest = s["minister".len() + p..].trim();
-        if rest.chars().filter(|c| c.is_alphabetic()).count() >= 3 {
-            return rest.to_string();
+        // `p` indexes `lc`; `to_lowercase()` can change byte length, so the same
+        // offset may not be a char boundary in `s`. `get(..)` returns None rather
+        // than panicking on a misaligned slice (e.g. a caption name with Turkish İ).
+        if let Some(rest) = s.get("minister".len() + p..).map(str::trim) {
+            if rest.chars().filter(|c| c.is_alphabetic()).count() >= 3 {
+                return rest.to_string();
+            }
         }
     }
     s.to_string()
@@ -8377,10 +8441,12 @@ pub async fn parliament_sessions_handler(State(state): State<AppState>) -> impl 
          WHERE n.source_key='parliament' AND n.is_primary=TRUE
          ORDER BY COALESCE(n.published_at, n.first_seen_at) DESC LIMIT 60",
     ).fetch_all(&state.database_pool).await.unwrap_or_default();
-    // The channel's recycled live-feed id (and any we've seen live) isn't a real archived
-    // session — its content changes daily — so drop those rows as invalid.
-    let mut blocked = parliament_live_ids(&state.database_pool).await;
-    if let Some((_, lv, _)) = read_parliament_live(&state.database_pool).await { blocked.insert(lv); }
+    // Block only the broadcast that is live right now (it's shown via the embed above).
+    // A concluded sitting is a valid archive and stays in the list even if we saw it live.
+    let mut blocked: std::collections::HashSet<String> = std::collections::HashSet::new();
+    if let Some((true, lv, _)) = read_parliament_live(&state.database_pool).await {
+        blocked.insert(lv);
+    }
     let items: Vec<serde_json::Value> = rows.iter().filter_map(|r| {
         let url: String = r.get("url");
         if !(url.contains("youtube") || url.contains("youtu.be")) { return None; }
@@ -9919,17 +9985,32 @@ pub async fn nepse_lookup_handler(
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
     let kind = params.get("kind").map(String::as_str).unwrap_or("");
-    let arg = params.get("arg").map(String::as_str).unwrap_or("");
+    let arg = sanitize_lookup_arg(params.get("arg").map(String::as_str).unwrap_or(""));
     let deep = params.get("deep").map(|v| v == "1" || v == "true").unwrap_or(false);
     let no_loss = params.get("noloss").map(|v| v == "1" || v == "true").unwrap_or(false);
     let refresh = params.get("refresh").map(|v| v == "1" || v == "true").unwrap_or(false);
-    Html(lookup_cached(&state.database_pool, kind, arg, deep, no_loss, refresh).await)
+    Html(lookup_cached(&state.database_pool, kind, &arg, deep, no_loss, refresh).await)
 }
 
 // ── background lookup jobs (non-blocking UI with progress) ─────────────────────
 struct LookupJob {
     done: bool,
     html: Option<String>,
+    key: String,
+    created: std::time::Instant,
+}
+
+/// Lookup `arg` (ticker or sector name) reaches the `mih` binary as a positional
+/// argument, so restrict it to alphanumerics + spaces — this drops a leading `-`
+/// (which mih's arg parser would read as a flag) and any shell-ish characters.
+fn sanitize_lookup_arg(s: &str) -> String {
+    s.trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == ' ')
+        .take(40)
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 fn lookup_jobs() -> &'static std::sync::Mutex<std::collections::HashMap<String, LookupJob>> {
@@ -9945,7 +10026,7 @@ pub async fn nepse_lookup_start_handler(
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
     let kind = params.get("kind").map(String::as_str).unwrap_or("").to_string();
-    let arg = params.get("arg").map(String::as_str).unwrap_or("").to_string();
+    let arg = sanitize_lookup_arg(params.get("arg").map(String::as_str).unwrap_or(""));
     let deep = params.get("deep").map(|v| v == "1" || v == "true").unwrap_or(false);
     let no_loss = params.get("noloss").map(|v| v == "1" || v == "true").unwrap_or(false);
     let refresh = params.get("refresh").map(|v| v == "1" || v == "true").unwrap_or(false);
@@ -9973,11 +10054,22 @@ pub async fn nepse_lookup_start_handler(
         (false, 1usize)
     };
 
-    let job_id = uuid::Uuid::new_v4().to_string();
-    lookup_jobs()
-        .lock()
-        .unwrap()
-        .insert(job_id.clone(), LookupJob { done: false, html: None });
+    let job_id = {
+        // Poison-safe lock; recover the guard rather than panicking the whole endpoint.
+        let mut m = lookup_jobs().lock().unwrap_or_else(|e| e.into_inner());
+        // Expire finished-and-collected or long-abandoned jobs so the map can't grow
+        // without bound when clients start lookups and never poll them to completion.
+        m.retain(|_, j| j.created.elapsed() < std::time::Duration::from_secs(600));
+        // Dedup: if an identical lookup is already running, reuse it instead of
+        // spawning another mih subprocess.
+        if let Some((id, _)) = m.iter().find(|(_, j)| !j.done && j.key == key) {
+            let id = id.clone();
+            return Json(json!({ "done": false, "job_id": id, "slow": slow, "holdings": holdings }));
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        m.insert(id.clone(), LookupJob { done: false, html: None, key: key.clone(), created: std::time::Instant::now() });
+        id
+    };
 
     let pool = state.database_pool.clone();
     let jid = job_id.clone();
@@ -9999,7 +10091,7 @@ pub async fn nepse_lookup_status_handler(
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
     let id = params.get("job").cloned().unwrap_or_default();
-    let mut m = lookup_jobs().lock().unwrap();
+    let mut m = lookup_jobs().lock().unwrap_or_else(|e| e.into_inner());
     match m.get(&id) {
         Some(j) if j.done => {
             let html = j.html.clone();
