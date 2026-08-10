@@ -420,39 +420,6 @@ impl ForexPlugin {
         }
     }
 
-    /// Get fallback demo rates for development
-    fn get_fallback_rates(&self) -> Vec<ForexRate> {
-        vec![
-            ForexRate {
-                currency: "USD".to_string(),
-                buy_rate: Decimal::from_str_exact("133.15").unwrap(),
-                sell_rate: Decimal::from_str_exact("133.75").unwrap(),
-                last_updated: Utc::now(),
-                date: Utc::now().date_naive(),
-                change_percentage: Some(Decimal::from_str_exact("0.15").unwrap()),
-                trend: RateTrend::Up,
-            },
-            ForexRate {
-                currency: "EUR".to_string(),
-                buy_rate: Decimal::from_str_exact("144.25").unwrap(),
-                sell_rate: Decimal::from_str_exact("145.10").unwrap(),
-                last_updated: Utc::now(),
-                date: Utc::now().date_naive(),
-                change_percentage: Some(Decimal::from_str_exact("-0.25").unwrap()),
-                trend: RateTrend::Down,
-            },
-            ForexRate {
-                currency: "GBP".to_string(),
-                buy_rate: Decimal::from_str_exact("168.45").unwrap(),
-                sell_rate: Decimal::from_str_exact("169.55").unwrap(),
-                last_updated: Utc::now(),
-                date: Utc::now().date_naive(),
-                change_percentage: Some(Decimal::from_str_exact("0.05").unwrap()),
-                trend: RateTrend::Stable,
-            },
-        ]
-    }
-
     /// Check rate targets and trigger alerts
     async fn check_rate_targets(&self, current_rates: &[ForexRate]) -> Result<Vec<DashboardEvent>> {
         let mut events = Vec::new();

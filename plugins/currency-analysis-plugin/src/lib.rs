@@ -6,7 +6,6 @@ use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use sqlx::types::BigDecimal;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::str::FromStr;
 use tracing::{info, warn};
 
@@ -80,16 +79,12 @@ pub struct ConversionRecommendation {
 /// Currency Analysis Plugin
 pub struct CurrencyAnalysisPlugin {
     context: Option<PluginContext>,
-    cached_entries: HashMap<i32, CurrencyFlowEntry>,
-    last_analysis: Option<DateTime<Utc>>,
 }
 
 impl CurrencyAnalysisPlugin {
     pub fn new() -> Self {
         Self {
             context: None,
-            cached_entries: HashMap::new(),
-            last_analysis: None,
         }
     }
 
@@ -247,42 +242,6 @@ impl CurrencyAnalysisPlugin {
 
             info!("Updated currency flow entry {}", entry_id);
             Ok(())
-        } else {
-            Err(anyhow::anyhow!("Plugin not initialized"))
-        }
-    }
-
-    /// Get historical forex rate for a specific date
-    async fn get_historical_rate(&self, date: chrono::NaiveDate) -> Result<Decimal> {
-        if let Some(context) = &self.context {
-            // Try to get rate from historical_data table
-            if let Ok(Some(rate_data)) = sqlx::query_scalar::<_, Option<serde_json::Value>>(
-                "SELECT value FROM historical_data
-                 WHERE source = 'Nepal Rastra Bank'
-                 AND data_type = 'USD'
-                 AND DATE(timestamp) = $1
-                 ORDER BY timestamp DESC LIMIT 1"
-            )
-            .bind(date)
-            .fetch_optional(&context.database_pool)
-            .await {
-                if let Some(rate_data) = rate_data {
-                    if let Ok(forex_rate) = serde_json::from_value::<serde_json::Value>(rate_data) {
-                        if let Some(buy_rate_str) = forex_rate.get("buy_rate") {
-                            if let Ok(rate) = buy_rate_str.as_str()
-                                .unwrap_or("0")
-                                .replace(",", ".")
-                                .parse::<Decimal>() {
-                                return Ok(rate);
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Fallback to nearest available rate
-            warn!("No historical rate found for {}, using nearest available", date);
-            self.get_nearest_historical_rate(date).await
         } else {
             Err(anyhow::anyhow!("Plugin not initialized"))
         }

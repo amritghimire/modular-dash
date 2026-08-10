@@ -70,7 +70,9 @@ pub const SOURCES: &[Source] = &[
     Source { key: "pokhara", name_en: "Pokhara Metropolitan City", name_np: "पोखरा महानगरपालिका", url: "https://pokharamun.gov.np/news-notices", base: "https://pokharamun.gov.np", adapter: Adapter::PokharaDrupal },
 ];
 
-/// Look up a source by key.
+/// Look up a source by key. Used by the adapter parse tests (and kept as a
+/// public helper for symmetry with the other source lists).
+#[allow(dead_code)]
 pub fn source_by_key(key: &str) -> Option<&'static Source> {
     SOURCES.iter().find(|s| s.key == key)
 }
