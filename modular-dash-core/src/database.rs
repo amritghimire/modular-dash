@@ -344,6 +344,28 @@ async fn create_plugin_tables(pool: &PgPool) -> Result<()> {
         )
     "#).execute(pool).await?;
 
+    // ── TV show tracker (episodate) ── user-curated list of series with a
+    // per-show "watched through" pointer; episodes_json caches the episode list
+    // (with GMT air_date) so the countdown can be recomputed without re-fetching.
+    sqlx::query(r#"
+        CREATE TABLE IF NOT EXISTS tv_tracked_shows (
+            id                   SERIAL PRIMARY KEY,
+            user_id              INTEGER NOT NULL DEFAULT 1,
+            show_id              INTEGER NOT NULL,
+            name                 TEXT NOT NULL,
+            permalink            TEXT NOT NULL DEFAULT '',
+            image                TEXT NULL,
+            network              TEXT NULL,
+            status               TEXT NULL,
+            last_watched_season  INTEGER NULL,
+            last_watched_episode INTEGER NULL,
+            episodes_json        JSONB NULL,
+            refreshed_at         TIMESTAMP WITH TIME ZONE NULL,
+            added_at             TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+            UNIQUE (user_id, show_id)
+        )
+    "#).execute(pool).await?;
+
     info!("Plugin tables created successfully");
     Ok(())
 }

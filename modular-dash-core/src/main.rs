@@ -245,6 +245,7 @@ async fn main() -> Result<()> {
         .route("/currency-analysis", get(currency_analysis_page_handler))
         .route("/gov-notices", get(gov_notices_page_handler))
         .route("/news", get(news_page_handler))
+        .route("/shows", get(tv_shows_page_handler))
         .route("/nepse", get(nepse_page_handler))
         .route("/health", get(health_handler))
 
@@ -330,6 +331,14 @@ async fn main() -> Result<()> {
         .route("/api/news/ask", post(news_ask_handler))
         .route("/api/news/seen", post(news_seen_handler))
         .route("/api/news/read", post(news_read_handler))
+        .route("/api/news/read-all", post(news_read_all_handler))
+
+        .route("/api/shows", get(tv_shows_list_handler))
+        .route("/api/shows/widget", get(tv_shows_widget_handler))
+        .route("/api/shows/search", get(tv_search_handler))
+        .route("/api/shows/track", post(tv_track_handler))
+        .route("/api/shows/viewed", post(tv_viewed_handler))
+        .route("/api/shows/untrack", post(tv_untrack_handler))
 
         .route("/api/plugins/currency-analysis", get(currency_analysis_handler))
         .route("/api/plugins/currency-analysis/income", post(add_income_handler))

@@ -9,108 +9,132 @@
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', sans-serif;
-            background: linear-gradient(135deg, #7c3aed 0%, #6d28d9 100%);
+            background: #f3f4f6;
             min-height: 100vh;
-            padding: 20px;
-            color: #333;
+            color: #1f2937;
         }
         .header {
-            text-align: center;
-            margin-bottom: 40px;
-            color: white;
-            text-shadow: 0 2px 4px rgba(0,0,0,0.3);
+            max-width: 900px;
+            margin: 24px auto 10px;
+            padding: 0 20px;
+            display: flex;
+            align-items: flex-end;
+            justify-content: space-between;
+            gap: 16px;
+            flex-wrap: wrap;
         }
-        .header h1 {
-            font-size: 2rem;
-            margin-bottom: 8px;
-            font-weight: 700;
-        }
-        .settings-container {
-            max-width: 800px;
-            margin: 0 auto;
-            background: rgba(255, 255, 255, 0.95);
-            border-radius: 16px;
-            padding: 30px;
-            backdrop-filter: blur(10px);
-            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.1);
-        }
+        .header h1 { font-size: 24px; font-weight: 800; color: #111827; }
+        .header p { color: #6b7280; font-size: 14px; margin-top: 3px; }
+        .back-link { text-decoration: none; color: #374151; background: #fff; border: 1px solid #e5e7eb; padding: 8px 14px; border-radius: 8px; font-weight: 600; font-size: 14px; }
+        .back-link:hover { background: #f9fafb; }
+        .settings-container { max-width: 900px; margin: 0 auto 48px; padding: 0 20px; }
+        /* Each section is a self-contained card, matching the dashboard's widgets. */
         .section {
-            margin-bottom: 30px;
-            padding-bottom: 20px;
-            border-bottom: 1px solid #e2e8f0;
-        }
-        .section:last-child {
-            border-bottom: none;
+            background: #fff;
+            border: 1px solid #eef0f3;
+            border-radius: 14px;
+            padding: 20px 22px;
+            margin-bottom: 16px;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.06);
         }
         .section h3 {
-            color: #1a202c;
-            margin-bottom: 15px;
-            font-size: 1.2rem;
+            color: #111827;
+            margin-bottom: 6px;
+            font-size: 16px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
         }
-        .form-group {
-            margin-bottom: 15px;
-        }
+        .section > p { color: #6b7280; font-size: 13px; margin-bottom: 14px; line-height: 1.5; }
+        .section h4 { font-size: 13px; color: #374151; font-weight: 700; }
+        .form-group { margin-bottom: 14px; }
         .form-group label {
             display: block;
-            margin-bottom: 5px;
+            margin-bottom: 6px;
             color: #4a5568;
-            font-weight: 500;
+            font-weight: 600;
+            font-size: 13px;
         }
-        .form-group input {
-            width: 100%;
-            max-width: 300px;
-            padding: 10px;
+        input[type=text], input[type=number], input[type=password], input[type=date], select, textarea {
+            font-family: inherit;
+            padding: 10px 12px;
             border: 1px solid #d1d5db;
             border-radius: 8px;
-            font-size: 1rem;
+            font-size: 14px;
+            background: #fff;
+            color: #1f2937;
         }
-        .form-group input:focus {
+        .form-group input { width: 100%; max-width: 340px; }
+        input:focus, select:focus, textarea:focus {
             outline: none;
             border-color: #7c3aed;
-            box-shadow: 0 0 0 3px rgba(124, 58, 237, 0.1);
+            box-shadow: 0 0 0 3px rgba(124, 58, 237, 0.12);
         }
         .button-group {
             display: flex;
             gap: 10px;
-            margin-top: 20px;
+            margin-top: 16px;
+            flex-wrap: wrap;
         }
         .btn {
-            padding: 10px 20px;
+            padding: 10px 18px;
             border: none;
             border-radius: 8px;
             cursor: pointer;
-            font-size: 1rem;
-            transition: all 0.2s ease;
+            font-size: 14px;
+            font-weight: 600;
+            transition: all 0.15s ease;
         }
-        .btn-primary {
-            background: #7c3aed;
-            color: white;
-        }
-        .btn-primary:hover {
-            background: #6d28d9;
-        }
-        .btn-secondary {
-            background: #6b7280;
-            color: white;
-        }
-        .btn-secondary:hover {
-            background: #4b5563;
-        }
+        .btn-primary { background: #7c3aed; color: white; }
+        .btn-primary:hover { background: #6d28d9; }
+        .btn-secondary { background: #eef2ff; color: #4338ca; }
+        .btn-secondary:hover { background: #e0e7ff; }
+        table { width: 100%; border-collapse: collapse; }
+        code { background: #f3f4f6; padding: 1px 5px; border-radius: 4px; font-size: 12px; color: #6d28d9; }
         .success-message {
-            background: #10b981;
-            color: white;
-            padding: 10px 15px;
+            background: #ecfdf5;
+            color: #065f46;
+            border: 1px solid #a7f3d0;
+            padding: 10px 14px;
             border-radius: 8px;
-            margin-bottom: 20px;
+            margin-bottom: 16px;
             display: none;
+            font-weight: 600;
+            font-size: 13px;
         }
+        @media (max-width: 640px) { .form-group input { max-width: 100%; } }
+        /* Collapsible section cards (secondary settings start folded). */
+        details.section > summary { list-style: none; cursor: pointer; font-size: 16px; font-weight: 700; color: #111827; display: flex; align-items: center; gap: 8px; }
+        details.section > summary::-webkit-details-marker { display: none; }
+        details.section > summary::after { content: "▸"; margin-left: auto; color: #9ca3af; font-size: 13px; }
+        details.section[open] > summary::after { content: "▾"; }
+        details.section > summary + * { margin-top: 14px; }
+        /* Inline "bulk import" fold inside the portfolio card. */
+        .subfold { border: 1px dashed #d8d5ec; border-radius: 10px; padding: 8px 12px; margin: 12px 0; }
+        .subfold > summary { list-style: none; cursor: pointer; font-weight: 600; font-size: 13px; color: #6d28d9; }
+        .subfold > summary::-webkit-details-marker { display: none; }
+        .subfold > summary::before { content: "▸ "; }
+        .subfold[open] > summary::before { content: "▾ "; }
+        .link-row { display: flex; align-items: center; gap: 10px; margin: 14px 0 4px; flex-wrap: wrap; }
+        /* Modal for the long transactions table. */
+        .modal-overlay { display: none; position: fixed; inset: 0; background: rgba(17,24,39,.55); z-index: 100; padding: 40px 16px; overflow-y: auto; }
+        .modal-overlay.open { display: block; }
+        .modal { background: #fff; border-radius: 14px; max-width: 720px; margin: 0 auto; padding: 20px 22px; box-shadow: 0 24px 64px rgba(0,0,0,.35); }
+        .modal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+        .modal-head h3 { font-size: 16px; margin: 0; }
+        .modal-close { background: #f3f4f6; border: none; border-radius: 8px; width: 34px; height: 34px; cursor: pointer; font-size: 16px; color: #374151; }
+        .modal-close:hover { background: #e5e7eb; }
+        .modal-body { max-height: 62vh; overflow-y: auto; }
     </style>
 </head>
 <body>
 <!--NAV-->
     <div class="header">
-        <h1>⚙️ Settings</h1>
-        <p>Configure your dashboard preferences</p>
+        <div>
+            <h1>⚙️ Settings</h1>
+            <p>Configure your dashboard preferences</p>
+        </div>
+        <a class="back-link" href="/">← Dashboard</a>
     </div>
 
     <div class="settings-container">
@@ -125,28 +149,31 @@
                 automatically and used by the NEPSE portfolio / trim / rebalance analysis.
             </p>
 
-            <h4 style="margin:10px 0 6px;">Import CSV (replaces the ledger with buys)</h4>
-            <p style="color:#6b7280; font-size:12px; margin-bottom:6px;">
-                Columns like <code>symbol, balance_quantity, purchase_price</code> (extra columns ignored).
-            </p>
-            <textarea id="pf-csv" rows="5" style="width:100%; box-sizing:border-box; font-size:12px;"
-                      placeholder="symbol,balance_quantity,purchase_price&#10;NABIL,100,500"></textarea>
-            <div class="button-group">
-                <button type="button" id="pf-replace" class="btn btn-primary">Import CSV (replace all)</button>
-            </div>
+            <details class="subfold">
+                <summary>Bulk import (CSV)</summary>
+                <h4 style="margin:10px 0 6px;">Import CSV (replaces the ledger with buys)</h4>
+                <p style="color:#6b7280; font-size:12px; margin-bottom:6px;">
+                    Columns like <code>symbol, balance_quantity, purchase_price</code> (extra columns ignored).
+                </p>
+                <textarea id="pf-csv" rows="5" style="width:100%; box-sizing:border-box; font-size:12px;"
+                          placeholder="symbol,balance_quantity,purchase_price&#10;NABIL,100,500"></textarea>
+                <div class="button-group">
+                    <button type="button" id="pf-replace" class="btn btn-primary">Import CSV (replace all)</button>
+                </div>
 
-            <h4 style="margin:16px 0 6px;">Import transaction history (replace all)</h4>
-            <p style="color:#6b7280; font-size:12px; margin-bottom:6px;">
-                Full ledger with buys, sells &amp; corporate actions. Columns:
-                <code>symbol,transaction_type,date,quantity,price,type,include_dp_charge</code>
-                (<code>transaction_type</code>=buy/sell, <code>type</code>=ipo/secondary/bonus/right).
-                Holdings and average cost are re-derived across the whole history.
-            </p>
-            <textarea id="tx-csv" rows="6" style="width:100%; box-sizing:border-box; font-size:12px;"
-                      placeholder="symbol,transaction_type,date,quantity,price,type,include_dp_charge&#10;EBL,buy,2025-07-27 19:21:56,500,748,secondary,Y&#10;MBL,sell,2026-07-27 13:56:55,400,263.9,secondary,Y"></textarea>
-            <div class="button-group">
-                <button type="button" id="tx-replace" class="btn btn-primary">Import transactions (replace all)</button>
-            </div>
+                <h4 style="margin:16px 0 6px;">Import transaction history (replace all)</h4>
+                <p style="color:#6b7280; font-size:12px; margin-bottom:6px;">
+                    Full ledger with buys, sells &amp; corporate actions. Columns:
+                    <code>symbol,transaction_type,date,quantity,price,type,include_dp_charge</code>
+                    (<code>transaction_type</code>=buy/sell, <code>type</code>=ipo/secondary/bonus/right).
+                    Holdings and average cost are re-derived across the whole history.
+                </p>
+                <textarea id="tx-csv" rows="6" style="width:100%; box-sizing:border-box; font-size:12px;"
+                          placeholder="symbol,transaction_type,date,quantity,price,type,include_dp_charge&#10;EBL,buy,2025-07-27 19:21:56,500,748,secondary,Y&#10;MBL,sell,2026-07-27 13:56:55,400,263.9,secondary,Y"></textarea>
+                <div class="button-group">
+                    <button type="button" id="tx-replace" class="btn btn-primary">Import transactions (replace all)</button>
+                </div>
+            </details>
 
             <h4 style="margin:16px 0 6px;">Record a transaction</h4>
             <div class="form-group" style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
@@ -162,15 +189,9 @@
                 <button type="button" id="tx-add" class="btn btn-secondary">Record</button>
             </div>
 
-            <h4 style="margin:16px 0 6px;">Transactions (<span id="tx-count">0</span>)</h4>
-            <table style="width:100%; border-collapse:collapse; font-size:12px;">
-                <thead><tr style="text-align:left; color:#6b7280; border-bottom:1px solid #e5e7eb;">
-                    <th style="padding:4px 6px;">Date</th><th style="padding:4px 6px;">Type</th>
-                    <th style="padding:4px 6px;">Symbol</th><th style="padding:4px 6px; text-align:right;">Qty</th>
-                    <th style="padding:4px 6px; text-align:right;">Price</th><th></th>
-                </tr></thead>
-                <tbody id="tx-body"></tbody>
-            </table>
+            <div class="link-row">
+                <button type="button" class="btn btn-secondary" onclick="document.getElementById('tx-modal').classList.add('open')">📋 View all transactions (<span id="tx-count">0</span>)</button>
+            </div>
 
             <h4 style="margin:16px 0 6px;">Derived holdings (<span id="hold-count">0</span>)</h4>
             <table style="width:100%; border-collapse:collapse; font-size:12px;">
@@ -207,8 +228,8 @@
             <div id="ai-model-msg" style="color:#6b7280; font-size:12px; margin-top:6px;"></div>
         </div>
 
-        <div class="section" style="margin-top: 20px;">
-            <h3>🐙 GitHub</h3>
+        <details class="section">
+            <summary>🐙 GitHub</summary>
             <p style="color: #6b7280; margin-bottom: 15px;">
                 A personal access token (scopes: <code>repo</code>, <code>notifications</code>) powers the GitHub
                 dashboard widget — PRs awaiting your review and your open PRs. Stored in your dashboard database;
@@ -222,10 +243,10 @@
                 <button type="button" id="gh-clear" class="btn btn-secondary">Disconnect</button>
             </div>
             <div id="gh-msg" style="color:#6b7280; font-size:12px; margin-top:6px;"></div>
-        </div>
+        </details>
 
-        <div class="section" style="margin-top: 20px;">
-            <h3>🌤️ Weather Location</h3>
+        <details class="section">
+            <summary>🌤️ Weather Location</summary>
             <p style="color: #6b7280; margin-bottom: 15px;">
                 City for the weather &amp; air-quality widget. Defaults to Kathmandu. Type a city name;
                 it's resolved to coordinates automatically.
@@ -238,7 +259,7 @@
                 <button type="button" id="wx-reset" class="btn btn-secondary">Reset to Kathmandu</button>
             </div>
             <div id="wx-msg" style="color:#6b7280; font-size:12px; margin-top:6px;"></div>
-        </div>
+        </details>
 
         <form id="settings-form">
             <div class="section">
@@ -283,8 +304,8 @@
             <div id="watchlist-success" class="success-message">Watchlist saved.</div>
         </div>
 
-        <div class="section" style="margin-top: 20px;">
-            <h3>🔔 Price Alerts</h3>
+        <details class="section">
+            <summary>🔔 Price Alerts</summary>
             <p style="color: #6b7280; margin-bottom: 15px;">
                 Alert when a stock crosses a price. Reached alerts appear on the NEPSE page and as a
                 live toast on the dashboard. (Prices come from your holdings; non-held tickers show “—” until held.)
@@ -307,8 +328,32 @@
                 <tbody id="al-body"></tbody>
             </table>
             <div id="al-success" class="success-message">Alerts updated.</div>
-        </div>
+        </details>
     </div>
+
+    <!-- Transactions modal (the ledger can be hundreds of rows — kept out of the flow). -->
+    <div class="modal-overlay" id="tx-modal" onclick="if(event.target===this)this.classList.remove('open')">
+      <div class="modal">
+        <div class="modal-head">
+          <h3>📋 All transactions</h3>
+          <button type="button" class="modal-close" onclick="document.getElementById('tx-modal').classList.remove('open')">✕</button>
+        </div>
+        <div class="modal-body">
+          <table style="width:100%; border-collapse:collapse; font-size:12px;">
+            <thead><tr style="text-align:left; color:#6b7280; border-bottom:1px solid #e5e7eb;">
+                <th style="padding:4px 6px;">Date</th><th style="padding:4px 6px;">Type</th>
+                <th style="padding:4px 6px;">Symbol</th><th style="padding:4px 6px; text-align:right;">Qty</th>
+                <th style="padding:4px 6px; text-align:right;">Price</th><th></th>
+            </tr></thead>
+            <tbody id="tx-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+    <script>
+      // Close the transactions modal on Escape.
+      document.addEventListener('keydown', e => { if (e.key === 'Escape') document.getElementById('tx-modal').classList.remove('open'); });
+    </script>
 
     <script>
         function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}

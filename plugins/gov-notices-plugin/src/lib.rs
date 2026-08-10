@@ -210,7 +210,10 @@ impl GovNoticesPlugin {
         }
 
         let mut items = String::new();
-        for r in &rows {
+        // Show only the most recent few on the compact dashboard widget; the full
+        // list lives on /gov-notices. (The query fetches a few extra so the "View
+        // all" affordance is always meaningful.)
+        for r in rows.iter().take(5) {
             let date = r
                 .ad_date
                 .map(|d| d.format("%Y-%m-%d").to_string())

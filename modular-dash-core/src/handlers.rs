@@ -11,7 +11,6 @@ use axum::{
 use serde::Deserialize;
 use chrono;
 use reqwest;
-use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use serde_json::json;
 use tracing::{error, info, warn};
@@ -332,18 +331,6 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
             <div id="glance" class="glance-row"><span style="color:#9ca3af">Loading…</span></div>
         </div>
 
-        <!-- 1. Daily Brief (collapsible; state remembered) -->
-        <div class="widget full-width" id="brief-widget">
-            <h2>
-                <span class="title-content" id="brief-toggle" style="cursor:pointer" title="Collapse / expand">📋 Daily Brief <span id="brief-chevron" style="opacity:.5; font-size:.8em;">▾</span></span>
-                <button id="brief-gen" onclick="generateBrief()" class="settings-button" style="color:#374151; border-color:#e5e7eb; background:#f3f4f6;">✨ Generate</button>
-            </h2>
-            <div id="brief-body">
-                <div id="brief-note" style="color:#6b7280; font-size:13px; margin:2px 0 10px;">A cross-domain synthesis of today's news, government notices, parliament bills, markets, forex &amp; gold — and what it means for you.</div>
-                <div id="brief-result" style="line-height:1.6; color:#1f2937;"></div>
-            </div>
-        </div>
-
         <!-- 1b. Your day: Nepali date + weather (ambient, auto-fetched) -->
         <div class="widget" id="patro-widget">
             <h2><span class="title-content">📅 Today in Nepal</span></h2>
@@ -358,8 +345,8 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
             </div>
         </div>
 
-        <!-- 2. Parliament LIVE banner (shows only when a session is streaming) -->
-        <div hx-get="/api/nepse/parliament-live" hx-trigger="load, every 120s" style="grid-column:1/-1"></div>
+        <!-- 2. Parliament LIVE banner (shows only when a session is actually streaming) -->
+        <div hx-get="/api/nepse/parliament-live?live_only=1" hx-trigger="load, every 120s" style="grid-column:1/-1"></div>
 
         <!-- 3. NEPSE Market Pulse → detail page -->
         <div class="widget full-width" id="nepse-widget">
@@ -377,14 +364,6 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
             </div>
         </div>
 
-        <!-- 4b. GitHub developer cockpit (auto via GITHUB_TOKEN) -->
-        <div class="widget full-width" id="github-widget">
-            <h2><span class="title-content">🐙 GitHub</span><button class="widget-refresh" onclick="refreshWidget('github-widget',null)" title="Refresh GitHub">↻</button></h2>
-            <div hx-get="/api/github" hx-trigger="load, refresh, every 600s">
-                <div class="loading">Loading GitHub…</div>
-            </div>
-        </div>
-
         <!-- 5. News → detail page -->
         <div class="widget full-width" id="news-widget">
             <h2><a class="title-content" href="/news" title="Open all news">📰 News at a Glance <span style="opacity:.4">›</span></a><button class="widget-refresh" onclick="refreshWidget('news-widget','news')" title="Refresh news">↻</button></h2>
@@ -398,6 +377,22 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
             <h2><a class="title-content" href="/gov-notices" title="Open all government notices">📢 Government Notices <span style="opacity:.4">›</span></a></h2>
             <div hx-get="/api/plugins/gov-notices/widget" hx-trigger="load, refresh, every 3600s">
                 <div class="loading">Loading government notices...</div>
+            </div>
+        </div>
+
+        <!-- 6-github. GitHub developer cockpit (auto via GITHUB_TOKEN) -->
+        <div class="widget full-width" id="github-widget">
+            <h2><span class="title-content">🐙 GitHub</span><button class="widget-refresh" onclick="refreshWidget('github-widget',null)" title="Refresh GitHub">↻</button></h2>
+            <div hx-get="/api/github" hx-trigger="load, refresh, every 600s">
+                <div class="loading">Loading GitHub…</div>
+            </div>
+        </div>
+
+        <!-- 6a. Upcoming TV episodes → tracker page -->
+        <div class="widget" id="tv-widget">
+            <h2><a class="title-content" href="/shows" title="Open TV tracker">📺 Upcoming Episodes <span style="opacity:.4">›</span></a><button class="widget-refresh" onclick="refreshWidget('tv-widget')" title="Refresh">↻</button></h2>
+            <div hx-get="/api/shows/widget" hx-trigger="load, refresh, every 3600s">
+                <div class="loading">Loading upcoming episodes…</div>
             </div>
         </div>
 
@@ -428,6 +423,18 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
             <h2><a class="title-content" href="/currency-analysis" title="Open currency analysis">📊 Currency Analysis <span style="opacity:.4">›</span></a></h2>
             <div hx-get="/api/plugins/currency-analysis/widget" hx-trigger="load, refresh, every 3600s">
                 <div class="loading">Loading currency analysis...</div>
+            </div>
+        </div>
+
+        <!-- 10. Daily Brief (moved to the bottom; collapsible, state remembered) -->
+        <div class="widget full-width" id="brief-widget">
+            <h2>
+                <span class="title-content" id="brief-toggle" style="cursor:pointer" title="Collapse / expand">📋 Daily Brief <span id="brief-chevron" style="opacity:.5; font-size:.8em;">▾</span></span>
+                <button id="brief-gen" onclick="generateBrief()" class="settings-button" style="color:#374151; border-color:#e5e7eb; background:#f3f4f6;">✨ Generate</button>
+            </h2>
+            <div id="brief-body">
+                <div id="brief-note" style="color:#6b7280; font-size:13px; margin:2px 0 10px;">A cross-domain synthesis of today's news, government notices, parliament bills, markets, forex &amp; gold — and what it means for you.</div>
+                <div id="brief-result" style="line-height:1.6; color:#1f2937;"></div>
             </div>
         </div>
     </div>
@@ -632,9 +639,17 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
                 if (p.pl != null) { const c = p.pl >= 0 ? '#059669' : '#dc2626'; plHtml = '<span style="color:' + c + '">' + (p.pl >= 0 ? '▲ +' : '▼ −') + 'Rs ' + num(Math.abs(p.pl)) + '</span>'; }
                 if (p.pl_pct != null) plSub = (p.pl_pct >= 0 ? '+' : '') + p.pl_pct.toFixed(2) + '%';
                 const valHtml = (p.value != null) ? ('Rs ' + num(p.value)) : '—';
+                // Today's gain (change vs previous close) shown under the value, like the index tile.
+                let daySub = '';
+                if (p.daily_gain != null) {
+                    const neg = p.daily_gain < 0;
+                    const c = neg ? '#dc2626' : '#059669';
+                    const pctTxt = (p.daily_pct != null) ? ' (' + (p.daily_pct >= 0 ? '+' : '') + p.daily_pct.toFixed(2) + '%)' : '';
+                    daySub = '<span style="color:' + c + '">' + (neg ? '▼ −' : '▲ +') + 'Rs ' + num(Math.abs(p.daily_gain)) + pctTxt + '</span>';
+                }
                 let html = '';
                 html += tile('📈 NEPSE index', idxVal, '/nepse', idxSub);
-                html += '<a class="glance-tile" href="/nepse"><div class="gl-label">💼 Portfolio value <button class="glance-upd" title="Update NEPSE value now" onclick="event.preventDefault();event.stopPropagation();refreshOne(\'nepse\',this)">↻</button></div><div class="gl-val">' + valHtml + '</div></a>';
+                html += '<a class="glance-tile" href="/nepse"><div class="gl-label">💼 Portfolio value <button class="glance-upd" title="Update NEPSE value now" onclick="event.preventDefault();event.stopPropagation();refreshOne(\'nepse\',this)">↻</button></div><div class="gl-val">' + valHtml + '</div>' + (daySub ? '<div class="gl-sub">' + daySub + '</div>' : '') + '</a>';
                 html += tile('📊 Profit / loss', plHtml, '/nepse', plSub);
                 html += tile('📰 New news', g.new_news || 0, '/news', 'since last visit');
                 html += tile('📢 New notices', g.new_notices || 0, '/gov-notices', 'since last visit');
@@ -1718,11 +1733,11 @@ pub async fn gov_notices_page_handler(State(_state): State<AppState>) -> impl In
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; }
         body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f3f4f6; color: #1f2937; }
-        .topbar { display: flex; align-items: center; justify-content: space-between; padding: 16px 24px; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,0.1); position: sticky; top: 0; z-index: 10; }
+        .topbar { display: flex; align-items: center; justify-content: space-between; padding: 16px max(24px, calc((100% - 1200px) / 2 + 24px)); background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
         .topbar h1 { font-size: 20px; font-weight: 700; }
         .back-link { text-decoration: none; color: #374151; background: #f3f4f6; padding: 8px 14px; border-radius: 8px; font-weight: 500; font-size: 14px; }
         .layout { display: grid; grid-template-columns: 260px 1fr; gap: 20px; max-width: 1200px; margin: 20px auto; padding: 0 20px; }
-        .sidebar { background: #fff; border-radius: 12px; padding: 12px; align-self: start; position: sticky; top: 84px; max-height: calc(100vh - 104px); overflow-y: auto; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+        .sidebar { background: #fff; border-radius: 12px; padding: 12px; align-self: start; position: sticky; top: 64px; max-height: calc(100vh - 84px); overflow-y: auto; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
         .sidebar h3 { font-size: 12px; text-transform: uppercase; color: #6b7280; letter-spacing: .05em; padding: 8px; }
         .filter { display: block; width: 100%; text-align: left; border: none; background: none; padding: 8px 10px; border-radius: 8px; cursor: pointer; font-size: 13px; color: #374151; }
         .filter:hover { background: #f3f4f6; }
@@ -1739,7 +1754,7 @@ pub async fn gov_notices_page_handler(State(_state): State<AppState>) -> impl In
         .new { background: #dc2626; color: #fff; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 4px; margin-right: 8px; vertical-align: middle; }
         .state { text-align: center; padding: 48px; color: #6b7280; }
         .daygroup { margin-bottom: 6px; }
-        .daygroup > summary { cursor: pointer; font-weight: 700; color: #374151; padding: 10px 12px; border-bottom: 2px solid #e5e7eb; list-style: none; position: sticky; top: 56px; background: #fff; z-index: 5; box-shadow: 0 2px 4px rgba(0,0,0,0.05); }
+        .daygroup > summary { cursor: pointer; font-weight: 700; color: #374151; padding: 10px 12px; border-bottom: 2px solid #e5e7eb; list-style: none; position: sticky; top: 44px; background: #fff; z-index: 5; box-shadow: 0 2px 4px rgba(0,0,0,0.05); }
         .daygroup > summary::-webkit-details-marker { display: none; }
         .daygroup > summary::before { content: '▸ '; color: #6b7280; }
         .daygroup[open] > summary::before { content: '▾ '; }
@@ -1926,6 +1941,8 @@ pub struct NewsQuery {
     source: Option<String>,
     limit: Option<i64>,
     offset: Option<i64>,
+    /// Free-text keyword; matched against headline + excerpt (case-insensitive).
+    q: Option<String>,
 }
 
 /// JSON list of deduplicated news stories (primaries), each with its
@@ -1939,6 +1956,7 @@ pub async fn news_list_handler(
     let limit = q.limit.unwrap_or(100).clamp(1, 500);
     let offset = q.offset.unwrap_or(0).max(0);
     let source = q.source.filter(|s| !s.is_empty() && s != "all");
+    let search = q.q.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
 
     // Bill codes that already have a cached AI analysis, so the UI can show
     // "View analysis (cached)" instead of re-prompting. `bill_analysis_<code>` keys.
@@ -1960,7 +1978,56 @@ pub async fn news_list_handler(
     let blocked_live = parliament_live_ids(&state.database_pool).await;
     let is_blocked = |sk: &str, url: &str| sk == "parliament" && blocked_live.iter().any(|id| url.contains(id.as_str()));
 
-    let items: Result<Vec<serde_json::Value>, sqlx::Error> = if let Some(s) = &source {
+    let items: Result<Vec<serde_json::Value>, sqlx::Error> = if let Some(term) = &search {
+        // Keyword search over headline + excerpt. Server-side so it spans every
+        // stored story, not just the loaded page, and composes with the source
+        // filter. Runtime query (not the `query!` macro) so it needs no sqlx
+        // offline-cache entry; ILIKE gives case-insensitive substring matching.
+        use sqlx::Row;
+        let pattern = format!("%{}%", term.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+        let mut sql = String::from(
+            "SELECT source_key, source_name, title, url, published_at, first_seen_at, excerpt, also_sources, comments_url,
+                    (first_seen_at > $1) AS is_new, (read_at IS NOT NULL) AS is_read
+             FROM news_items
+             WHERE is_primary = TRUE AND (title ILIKE $2 OR excerpt ILIKE $2)",
+        );
+        if source.is_some() {
+            sql.push_str(" AND source_key = $3");
+        }
+        sql.push_str(&format!(
+            " ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT {limit} OFFSET {offset}"
+        ));
+        let mut query = sqlx::query(&sql).bind(since).bind(&pattern);
+        if let Some(s) = &source {
+            query = query.bind(s);
+        }
+        query
+            .fetch_all(&state.database_pool)
+            .await
+            .map(|rows| rows.into_iter()
+                .filter(|r| !is_blocked(&r.get::<String, _>("source_key"), &r.get::<String, _>("url")))
+                .map(|r| {
+                    let source_key: String = r.get("source_key");
+                    let url: String = r.get("url");
+                    let published_at: Option<chrono::DateTime<chrono::Utc>> = r.get("published_at");
+                    let first_seen_at: chrono::DateTime<chrono::Utc> = r.get("first_seen_at");
+                    json!({
+                        "source_key": source_key,
+                        "source_name": r.get::<String, _>("source_name"),
+                        "title": r.get::<String, _>("title"),
+                        "url": url,
+                        "date": published_at.map(|d| d.format("%b %d, %H:%M").to_string()),
+                        "day": published_at.unwrap_or(first_seen_at).format("%Y-%m-%d").to_string(),
+                        "excerpt": r.get::<Option<String>, _>("excerpt"),
+                        "also": r.get::<Option<serde_json::Value>, _>("also_sources"),
+                        "comments": r.get::<Option<String>, _>("comments_url"),
+                        "analyzed": source_key == "bills" && analyzed_codes.contains(&bill_code(&url)),
+                        "is_new": r.get::<bool, _>("is_new"),
+                        "is_read": r.get::<bool, _>("is_read"),
+                    })
+                })
+                .collect())
+    } else if let Some(s) = &source {
         sqlx::query!(
             r#"SELECT source_key, source_name, title, url, published_at, first_seen_at, excerpt, also_sources, comments_url,
                       (first_seen_at > $1) AS "is_new!", (read_at IS NOT NULL) AS "is_read!"
@@ -2060,6 +2127,34 @@ pub async fn news_read_handler(
     }
 }
 
+/// Mark every unread news story as read, so only genuinely new items surface as
+/// unread on the next visit. Also advances the NEW baseline. Runtime query — no
+/// sqlx offline-cache entry needed.
+pub async fn news_read_all_handler(State(state): State<AppState>) -> Response {
+    let res = sqlx::query("UPDATE news_items SET read_at = NOW() WHERE read_at IS NULL")
+        .execute(&state.database_pool)
+        .await;
+    let updated = match res {
+        Ok(r) => r.rows_affected(),
+        Err(e) => {
+            error!("Failed to mark all news read: {}", e);
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response();
+        }
+    };
+    // Reset the NEW baseline too, so the "New" filter/badges also clear.
+    let now = chrono::Utc::now().to_rfc3339();
+    let _ = sqlx::query!(
+        "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = NOW()",
+        1i32,
+        "news_last_seen",
+        json!(now)
+    )
+    .execute(&state.database_pool)
+    .await;
+    Json(json!({ "success": true, "updated": updated })).into_response()
+}
+
 /// Advance the NEW baseline for news.
 pub async fn news_seen_handler(State(state): State<AppState>) -> Response {
     let now = chrono::Utc::now().to_rfc3339();
@@ -2093,20 +2188,37 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; }
         body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f3f4f6; color: #1f2937; }
-        .topbar { display: flex; align-items: center; justify-content: space-between; padding: 16px 24px; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,0.1); position: sticky; top: 0; z-index: 10; }
+        .topbar { display: flex; align-items: center; justify-content: space-between; padding: 16px max(24px, calc((100% - 1200px) / 2 + 24px)); background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
         .topbar h1 { font-size: 20px; font-weight: 700; }
         .back-link { text-decoration: none; color: #374151; background: #f3f4f6; padding: 8px 14px; border-radius: 8px; font-weight: 500; font-size: 14px; }
         .layout { display: grid; grid-template-columns: 240px 1fr; gap: 20px; max-width: 1200px; margin: 20px auto; padding: 0 20px; }
-        .sidebar { background: #fff; border-radius: 12px; padding: 12px; align-self: start; position: sticky; top: 84px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+        .sidebar { background: #fff; border-radius: 12px; padding: 12px; align-self: start; position: sticky; top: 64px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
         .sidebar h3 { font-size: 12px; text-transform: uppercase; color: #6b7280; letter-spacing: .05em; padding: 8px; }
         .filter { display: block; width: 100%; text-align: left; border: none; background: none; padding: 8px 10px; border-radius: 8px; cursor: pointer; font-size: 13px; color: #374151; }
         .filter:hover { background: #f3f4f6; }
         .filter.active { background: #7c3aed; color: #fff; font-weight: 600; }
         .main { background: #fff; border-radius: 12px; padding: 6px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); min-height: 300px; }
+        .news-toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 12px 20px; background: #fff; border-bottom: 1px solid #e5e7eb; }
+        .news-toolbar input { padding: 9px 12px; border: 1px solid #d1d5db; border-radius: 8px; font-size: 14px; }
+        #news-search { flex: 1 1 220px; min-width: 160px; }
+        #news-ask-q { flex: 2 1 320px; min-width: 200px; }
+        .tb-btn { padding: 9px 16px; border: none; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 13px; white-space: nowrap; }
+        .tb-primary { background: #7c3aed; color: #fff; }
+        .tb-primary:hover { background: #6d28d9; }
+        .tb-soft { background: #ede9fe; color: #6d28d9; }
+        .tb-soft:hover { background: #ddd6fe; }
+        .tb-ghost { background: #f3f4f6; color: #374151; border: 1px solid #e5e7eb; }
+        .tb-ghost:hover { background: #e5e7eb; }
+        .tb-sep { width: 1px; align-self: stretch; background: #e5e7eb; margin: 2px 4px; }
+        .tb-panel { margin: 10px 20px; padding: 11px 13px; background: #faf5ff; border: 1px solid #e9d5ff; border-radius: 8px; white-space: pre-wrap; line-height: 1.55; color: #1f2937; }
+        @media (max-width: 640px) { .tb-sep { display: none; } .news-toolbar input { flex-basis: 100%; } }
         .newsfilter { display: flex; gap: 6px; padding: 10px 0 12px; }
         .nf { background: #fff; border: 1px solid #e5e7eb; border-radius: 999px; padding: 6px 14px; font-size: 13px; font-weight: 600; color: #374151; cursor: pointer; }
         .nf:hover { background: #f3f4f6; }
         .nf.active { background: #7c3aed; color: #fff; border-color: #7c3aed; }
+        .nf-markall { margin-left: auto; color: #6d28d9; border-color: #ddd6fe; background: #f5f3ff; }
+        .nf-markall:hover { background: #ede9fe; }
+        .nf-markall:disabled { opacity: .6; cursor: default; }
         .story { display: block; padding: 14px 16px; border-bottom: 1px solid #f3f4f6; color: inherit; }
         .story:hover { background: #f9fafb; }
         .story.read { background: #eceff3; }
@@ -2124,7 +2236,7 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
         .comments:hover { text-decoration: underline; }
         .date { margin-left: auto; }
         .daygroup { margin-bottom: 10px; }
-        .daygroup > summary { cursor: pointer; font-weight: 700; color: #374151; padding: 10px 8px; border-bottom: 2px solid #e5e7eb; list-style: none; position: sticky; top: 56px; background: #fff; z-index: 5; box-shadow: 0 2px 4px rgba(0,0,0,0.05); }
+        .daygroup > summary { cursor: pointer; font-weight: 700; color: #374151; padding: 10px 8px; border-bottom: 2px solid #e5e7eb; list-style: none; position: sticky; top: 44px; background: #fff; z-index: 5; box-shadow: 0 2px 4px rgba(0,0,0,0.05); }
         .daygroup > summary::-webkit-details-marker { display: none; }
         .daygroup > summary::before { content: '▸ '; color: #6b7280; }
         .daygroup[open] > summary::before { content: '▾ '; }
@@ -2153,16 +2265,16 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
             <a class="back-link" href="/">← Dashboard</a>
         </div>
     </div>
-    <div style="padding:10px 20px; background:#fff; border-bottom:1px solid #e5e7eb; display:flex; gap:8px; align-items:center;">
-        <input id="news-ask-q" placeholder="Ask about the news… e.g. What are today's main themes?" style="flex:1; padding:9px 11px; border:1px solid #d1d5db; border-radius:8px; font-size:14px;">
-        <button id="news-ask-btn" style="padding:9px 18px; background:#7c3aed; color:#fff; border:none; border-radius:8px; cursor:pointer; font-weight:600;">Ask</button>
+    <div class="news-toolbar">
+        <input id="news-search" type="search" placeholder="🔍 Search headlines &amp; excerpts…" title="Filter the list by keyword (instant)">
+        <input id="news-ask-q" placeholder="💬 Ask about the news… e.g. today's main themes?" title="Ask the AI a question about recent headlines">
+        <button id="news-ask-btn" class="tb-btn tb-primary">Ask</button>
+        <span class="tb-sep"></span>
+        <button id="news-sum-btn" class="tb-btn tb-soft">✨ AI summary</button>
+        <button id="news-sum-refresh" class="tb-btn tb-ghost" title="Regenerate summary">↻</button>
     </div>
-    <div id="news-ask-ans" style="display:none; margin:10px 20px; padding:10px 12px; background:#faf5ff; border:1px solid #e9d5ff; border-radius:8px; white-space:pre-wrap; line-height:1.5; color:#1f2937;"></div>
-    <div style="margin:10px 20px; display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-        <button id="news-sum-btn" style="padding:8px 14px; background:#7c3aed; color:#fff; border:none; border-radius:8px; cursor:pointer; font-weight:600; font-size:13px;">✨ AI summary &amp; sentiment</button>
-        <button id="news-sum-refresh" style="padding:8px 12px; background:#f3f4f6; color:#374151; border:1px solid #e5e7eb; border-radius:8px; cursor:pointer; font-weight:600; font-size:13px;" title="Regenerate">↻ refresh</button>
-    </div>
-    <div id="news-sum-result" style="display:none; margin:10px 20px; padding:12px 14px; background:#faf5ff; border:1px solid #e9d5ff; border-radius:8px; line-height:1.6; color:#1f2937;"></div>
+    <div id="news-ask-ans" class="tb-panel" style="display:none;"></div>
+    <div id="news-sum-result" class="tb-panel" style="display:none;"></div>
     <div id="parliament-live" style="margin:10px 20px"></div>
     <div class="layout">
         <aside class="sidebar" id="sidebar"><h3>Sources</h3></aside>
@@ -2170,7 +2282,7 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
     </div>
     <script>
         /*MD_JS*/
-        let ALL = [], SOURCES = [], active = 'all', readFilter = 'all', offset = 0, hasMore = false;
+        let ALL = [], SOURCES = [], active = 'all', readFilter = 'all', offset = 0, hasMore = false, searchQ = '';
         const PAGE = 100;
         async function askNews() {
             const q = document.getElementById('news-ask-q').value.trim();
@@ -2190,6 +2302,21 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
         }
         document.getElementById('news-ask-btn').addEventListener('click', askNews);
         document.getElementById('news-ask-q').addEventListener('keydown', e => { if (e.key === 'Enter') askNews(); });
+
+        // Keyword search: filter the story list server-side (spans all stored news,
+        // not just the loaded page). Debounced so typing doesn't fire a request per key.
+        let searchTimer = null;
+        function runSearch() {
+            document.getElementById('main').innerHTML = '<div class="state">' + (searchQ ? ('Searching “' + esc(searchQ) + '”…') : 'Loading…') + '</div>';
+            fetchPage(true);
+        }
+        document.getElementById('news-search').addEventListener('input', e => {
+            const v = e.target.value.trim();
+            if (v === searchQ) return;
+            searchQ = v;
+            clearTimeout(searchTimer);
+            searchTimer = setTimeout(runSearch, 300);
+        });
 
         async function loadNewsSummary(refresh){
             const out = document.getElementById('news-sum-result');
@@ -2211,7 +2338,7 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
         document.getElementById('news-sum-refresh').addEventListener('click', () => loadNewsSummary(true));
         async function loadParliamentLive() {
             try {
-                const r = await fetch('/api/nepse/parliament-live');
+                const r = await fetch('/api/nepse/parliament-live?live_only=1');
                 document.getElementById('parliament-live').innerHTML = await r.text();
             } catch (e) { /* ignore */ }
         }
@@ -2287,11 +2414,13 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
                 '<button class="nf ' + (readFilter==='all'?'active':'') + '" data-f="all">All</button>' +
                 '<button class="nf ' + (readFilter==='unread'?'active':'') + '" data-f="unread">Unread' + (unreadN ? ' (' + unreadN + ')' : '') + '</button>' +
                 '<button class="nf ' + (readFilter==='new'?'active':'') + '" data-f="new">New' + (newN ? ' (' + newN + ')' : '') + '</button>' +
+                '<button class="nf nf-markall" id="mark-all-read" title="Mark every story read so only new items show as unread next time">✓ Mark all read</button>' +
                 '</div>';
             const items = ALL.filter(matchesReadFilter);
             const main = document.getElementById('main');
             if (!items.length) {
-                main.innerHTML = bar + '<div class="state">' + (ALL.length ? ('No ' + readFilter + ' news.') : 'No news.') + '</div>';
+                const empty = ALL.length ? ('No ' + readFilter + ' news.') : (searchQ ? ('No news matching “' + esc(searchQ) + '”.') : 'No news.');
+                main.innerHTML = bar + '<div class="state">' + empty + '</div>';
                 wireFilter();
                 return;
             }
@@ -2316,12 +2445,29 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
             if (lm) lm.onclick = () => { lm.textContent = 'Loading…'; lm.disabled = true; fetchPage(false); };
         }
         function wireFilter() {
-            document.querySelectorAll('.nf').forEach(b => b.onclick = () => { readFilter = b.dataset.f; renderList(); });
+            document.querySelectorAll('.nf[data-f]').forEach(b => b.onclick = () => { readFilter = b.dataset.f; renderList(); });
+            const mar = document.getElementById('mark-all-read');
+            if (mar) mar.onclick = markAllRead;
+        }
+
+        async function markAllRead() {
+            const btn = document.getElementById('mark-all-read');
+            if (btn) { btn.disabled = true; btn.textContent = 'Marking…'; }
+            try {
+                await fetch('/api/news/read-all', { method: 'POST' });
+                // Reflect it locally so the list + Unread/New counts update immediately;
+                // items beyond the loaded page are already marked read server-side.
+                ALL.forEach(n => { n.is_read = true; n.is_new = false; });
+                renderList(); // rebuilds the bar with a fresh (enabled) button
+            } catch (e) {
+                if (btn) { btn.disabled = false; btn.textContent = '✓ Mark all read'; }
+            }
         }
 
         async function fetchPage(reset) {
             if (reset) { offset = 0; ALL = []; }
-            const base = active === 'all' ? '' : ('&source=' + encodeURIComponent(active));
+            let base = active === 'all' ? '' : ('&source=' + encodeURIComponent(active));
+            if (searchQ) base += '&q=' + encodeURIComponent(searchQ);
             try {
                 const res = await fetch('/api/news?limit=' + PAGE + '&offset=' + offset + base);
                 const d = await res.json();
@@ -3577,17 +3723,30 @@ fn parliament_recent_block(video_id: &str, title: &str) -> String {
 
 /// HTML for the parliament banner: the live player while on air, else a "most recent sitting"
 /// card so today's just-concluded sitting is still reachable. Empty only if never polled.
-async fn parliament_live_html(pool: &sqlx::PgPool) -> String {
+async fn parliament_live_html(pool: &sqlx::PgPool, live_only: bool) -> String {
     match read_parliament_live(pool).await {
         Some((true, vid, title)) => parliament_live_block(&vid, &title),
-        Some((false, vid, title)) => parliament_recent_block(&vid, &title),
-        None => String::new(),
+        // The "most recent sitting" card is useful on the /news & /nepse pages, but
+        // it clutters the dashboard between sittings — there it's suppressed
+        // (live_only) so the banner only appears while a session is actually on air.
+        Some((false, vid, title)) if !live_only => parliament_recent_block(&vid, &title),
+        _ => String::new(),
     }
 }
 
+#[derive(Deserialize)]
+pub struct ParliamentLiveQuery {
+    /// When present, render only a genuinely-live session (used by the dashboard).
+    #[serde(default)]
+    live_only: Option<String>,
+}
+
 /// hx-get endpoint for the live banner (dashboard + /news poll this).
-pub async fn parliament_live_handler(State(state): State<AppState>) -> impl IntoResponse {
-    Html(parliament_live_html(&state.database_pool).await)
+pub async fn parliament_live_handler(
+    State(state): State<AppState>,
+    Query(q): Query<ParliamentLiveQuery>,
+) -> impl IntoResponse {
+    Html(parliament_live_html(&state.database_pool, q.live_only.is_some()).await)
 }
 
 async fn read_news_section(pool: &sqlx::PgPool) -> String {
@@ -3614,7 +3773,7 @@ async fn read_news_section(pool: &sqlx::PgPool) -> String {
             esc_html(&source),
         ));
     }
-    let live = parliament_live_html(pool).await;
+    let live = parliament_live_html(pool, false).await;
     format!(
         r#"{live}<section class="np-block"><h2>📰 Market news &amp; chatter <span class="np-ts">(sentiment)</span></h2>
         <p class="np-note">Themes attracting discussion. Treat these as <b>ideas to investigate, not evidence to buy</b> — social/news sentiment must be confirmed by actual market behavior, and rumors verified independently.</p>
@@ -4309,11 +4468,698 @@ fn xirr(txns: &[Transaction], market_value: f64, today: chrono::NaiveDate) -> Op
 /// (Portfolio value · Invested/XIRR · Investment return · Daily gain).
 /// Shared top navigation bar rendered on every page. `active` is one of
 /// "home" | "nepse" | "news" | "gov" | "settings"; it highlights the current tab.
+// ───────────────────────── TV show tracker (episodate) ─────────────────────────
+
+#[derive(serde::Deserialize, serde::Serialize, Clone)]
+struct EpisodateEpisode {
+    season: i32,
+    episode: i32,
+    #[serde(default)]
+    name: String,
+    /// "YYYY-MM-DD HH:MM:SS" in GMT (per episodate docs).
+    #[serde(default)]
+    air_date: String,
+}
+
+#[derive(serde::Deserialize)]
+struct EpisodateShow {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    permalink: String,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    image_thumbnail_path: Option<String>,
+    #[serde(default)]
+    network: Option<String>,
+    #[serde(default)]
+    episodes: Vec<EpisodateEpisode>,
+}
+
+#[derive(serde::Deserialize)]
+struct EpisodateDetailsResp {
+    #[serde(rename = "tvShow")]
+    tv_show: EpisodateShow,
+}
+
+#[derive(serde::Deserialize)]
+struct EpisodateSearchShow {
+    id: i32,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    permalink: String,
+    #[serde(default)]
+    network: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    start_date: Option<String>,
+    #[serde(default)]
+    image_thumbnail_path: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct EpisodateSearchResp {
+    #[serde(default)]
+    tv_shows: Vec<EpisodateSearchShow>,
+}
+
+fn tv_http() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .user_agent("ModularDash/1.0 (personal dashboard)")
+        .build()
+        .unwrap_or_default()
+}
+
+async fn episodate_search(q: &str) -> Result<Vec<EpisodateSearchShow>, String> {
+    let resp = tv_http()
+        .get("https://www.episodate.com/api/search")
+        .query(&[("q", q), ("page", "1")])
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let data: EpisodateSearchResp = resp.json().await.map_err(|e| e.to_string())?;
+    Ok(data.tv_shows)
+}
+
+async fn episodate_details(id: i32) -> Result<EpisodateShow, String> {
+    let resp = tv_http()
+        .get("https://www.episodate.com/api/show-details")
+        .query(&[("q", id.to_string())])
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let data: EpisodateDetailsResp = resp.json().await.map_err(|e| e.to_string())?;
+    Ok(data.tv_show)
+}
+
+/// Parse an episodate air_date ("YYYY-MM-DD HH:MM:SS", GMT) into a UTC instant.
+fn parse_air(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    chrono::NaiveDateTime::parse_from_str(s.trim(), "%Y-%m-%d %H:%M:%S")
+        .ok()
+        .map(|nd| chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(nd, chrono::Utc))
+}
+
+/// Latest episode whose air_date is already in the past — used to default a newly
+/// tracked show's watch pointer to "caught up to now" so it shows a countdown.
+fn latest_aired(episodes: &[EpisodateEpisode], now: chrono::DateTime<chrono::Utc>) -> Option<(i32, i32)> {
+    let mut eps: Vec<&EpisodateEpisode> = episodes.iter().collect();
+    eps.sort_by_key(|e| (e.season, e.episode));
+    eps.into_iter()
+        .filter(|e| parse_air(&e.air_date).map(|d| d <= now).unwrap_or(false))
+        .last()
+        .map(|e| (e.season, e.episode))
+}
+
+/// The next episode after the watch pointer, plus whether the user is caught up
+/// (nothing left to watch, but the show has episode data).
+fn compute_next(
+    episodes: &[EpisodateEpisode],
+    lws: Option<i32>,
+    lwe: Option<i32>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> (Option<serde_json::Value>, bool) {
+    let mut eps: Vec<&EpisodateEpisode> = episodes.iter().collect();
+    eps.sort_by_key(|e| (e.season, e.episode));
+    let pos = match (lws, lwe) {
+        (Some(s), Some(e)) => Some((s, e)),
+        _ => None,
+    };
+    let next = eps.into_iter().find(|e| match pos {
+        Some(p) => (e.season, e.episode) > p,
+        None => true,
+    });
+    match next {
+        Some(e) => {
+            let air = parse_air(&e.air_date);
+            let aired = air.map(|d| d <= now).unwrap_or(false);
+            (
+                Some(json!({
+                    "season": e.season,
+                    "episode": e.episode,
+                    "name": e.name,
+                    "air": air.map(|d| d.to_rfc3339()),
+                    "aired": aired,
+                })),
+                false,
+            )
+        }
+        None => (None, !episodes.is_empty()),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct TvSearchQuery {
+    q: Option<String>,
+}
+
+/// Proxy episodate's search so the browser doesn't call it directly.
+pub async fn tv_search_handler(Query(q): Query<TvSearchQuery>) -> Response {
+    let term = q.q.unwrap_or_default();
+    let term = term.trim();
+    if term.is_empty() {
+        return Json(json!({ "success": true, "results": [] })).into_response();
+    }
+    match episodate_search(term).await {
+        Ok(list) => {
+            let results: Vec<serde_json::Value> = list
+                .into_iter()
+                .map(|s| {
+                    json!({
+                        "id": s.id,
+                        "name": s.name,
+                        "permalink": s.permalink,
+                        "network": s.network,
+                        "status": s.status,
+                        "year": s.start_date.and_then(|d| d.get(0..4).map(str::to_string)),
+                        "image": s.image_thumbnail_path,
+                    })
+                })
+                .collect();
+            Json(json!({ "success": true, "results": results })).into_response()
+        }
+        Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "success": false, "error": e }))).into_response(),
+    }
+}
+
+/// Tracked shows with their computed next episode + countdown. Refreshes each
+/// show's episode cache from episodate when older than 6h.
+pub async fn tv_shows_list_handler(State(state): State<AppState>) -> Response {
+    use sqlx::Row;
+    let rows = match sqlx::query(
+        "SELECT show_id, name, permalink, image, network, status, last_watched_season,
+                last_watched_episode, episodes_json, refreshed_at
+         FROM tv_tracked_shows WHERE user_id = 1 ORDER BY added_at ASC",
+    )
+    .fetch_all(&state.database_pool)
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            error!("tv list query failed: {}", e);
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response();
+        }
+    };
+
+    let now = chrono::Utc::now();
+    let mut out = Vec::new();
+    for row in rows {
+        let show_id: i32 = row.get("show_id");
+        let name: String = row.get("name");
+        let permalink: String = row.get("permalink");
+        let mut image: Option<String> = row.get("image");
+        let network: Option<String> = row.get("network");
+        let mut status: Option<String> = row.get("status");
+        let lws: Option<i32> = row.get("last_watched_season");
+        let lwe: Option<i32> = row.get("last_watched_episode");
+        let episodes_val: Option<serde_json::Value> = row.get("episodes_json");
+        let refreshed_at: Option<chrono::DateTime<chrono::Utc>> = row.get("refreshed_at");
+
+        let stale = refreshed_at.map(|t| now - t > chrono::Duration::hours(6)).unwrap_or(true);
+        let mut fresh: Option<Vec<EpisodateEpisode>> = None;
+        if stale {
+            if let Ok(show) = episodate_details(show_id).await {
+                if let Some(img) = show.image_thumbnail_path.clone() { image = Some(img); }
+                if let Some(st) = show.status.clone() { status = Some(st); }
+                let ev = serde_json::to_value(&show.episodes).unwrap_or_else(|_| json!([]));
+                let _ = sqlx::query(
+                    "UPDATE tv_tracked_shows SET episodes_json = $2, status = $3, image = $4, refreshed_at = NOW()
+                     WHERE user_id = 1 AND show_id = $1",
+                )
+                .bind(show_id)
+                .bind(ev)
+                .bind(&status)
+                .bind(&image)
+                .execute(&state.database_pool)
+                .await;
+                fresh = Some(show.episodes);
+            }
+        }
+        let episodes: Vec<EpisodateEpisode> = fresh.unwrap_or_else(|| {
+            episodes_val.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
+        });
+
+        let (next, caught_up) = compute_next(&episodes, lws, lwe, now);
+        out.push(json!({
+            "show_id": show_id,
+            "name": name,
+            "permalink": permalink,
+            "image": image,
+            "network": network,
+            "status": status,
+            "last_watched": lws.zip(lwe).map(|(s, e)| json!({ "season": s, "episode": e })),
+            "next": next,
+            "caught_up": caught_up,
+        }));
+    }
+    Json(json!({ "success": true, "shows": out })).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct TvTrackBody {
+    show_id: i32,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    permalink: String,
+    #[serde(default)]
+    image: Option<String>,
+    #[serde(default)]
+    network: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+}
+
+/// Track a show. Seeds the episode cache and defaults the watch pointer to the
+/// latest aired episode, so the tracker opens on a countdown to the *next* one.
+pub async fn tv_track_handler(State(state): State<AppState>, Json(b): Json<TvTrackBody>) -> Response {
+    let now = chrono::Utc::now();
+    let mut name = b.name;
+    let mut permalink = b.permalink;
+    let mut image = b.image;
+    let mut network = b.network;
+    let mut status = b.status;
+    let mut episodes_val = json!([]);
+    let mut lws: Option<i32> = None;
+    let mut lwe: Option<i32> = None;
+
+    if let Ok(show) = episodate_details(b.show_id).await {
+        if !show.name.is_empty() { name = show.name.clone(); }
+        if !show.permalink.is_empty() { permalink = show.permalink.clone(); }
+        if let Some(img) = show.image_thumbnail_path.clone() { image = Some(img); }
+        if let Some(nw) = show.network.clone() { network = Some(nw); }
+        if let Some(st) = show.status.clone() { status = Some(st); }
+        if let Some((s, e)) = latest_aired(&show.episodes, now) {
+            lws = Some(s);
+            lwe = Some(e);
+        }
+        episodes_val = serde_json::to_value(&show.episodes).unwrap_or_else(|_| json!([]));
+    }
+
+    let res = sqlx::query(
+        "INSERT INTO tv_tracked_shows
+            (user_id, show_id, name, permalink, image, network, status,
+             last_watched_season, last_watched_episode, episodes_json, refreshed_at)
+         VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
+         ON CONFLICT (user_id, show_id) DO NOTHING",
+    )
+    .bind(b.show_id)
+    .bind(&name)
+    .bind(&permalink)
+    .bind(&image)
+    .bind(&network)
+    .bind(&status)
+    .bind(lws)
+    .bind(lwe)
+    .bind(episodes_val)
+    .execute(&state.database_pool)
+    .await;
+
+    match res {
+        Ok(_) => Json(json!({ "success": true })).into_response(),
+        Err(e) => {
+            error!("tv track failed: {}", e);
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response()
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct TvShowIdBody {
+    show_id: i32,
+}
+
+/// Mark the current next-to-watch episode as viewed, advancing the pointer so the
+/// following episode's countdown surfaces.
+pub async fn tv_viewed_handler(State(state): State<AppState>, Json(b): Json<TvShowIdBody>) -> Response {
+    use sqlx::Row;
+    let row = match sqlx::query(
+        "SELECT last_watched_season, last_watched_episode, episodes_json
+         FROM tv_tracked_shows WHERE user_id = 1 AND show_id = $1",
+    )
+    .bind(b.show_id)
+    .fetch_optional(&state.database_pool)
+    .await
+    {
+        Ok(Some(r)) => r,
+        Ok(None) => return Json(json!({ "success": false, "error": "not tracked" })).into_response(),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    };
+    let lws: Option<i32> = row.get("last_watched_season");
+    let lwe: Option<i32> = row.get("last_watched_episode");
+    let episodes: Vec<EpisodateEpisode> = row
+        .get::<Option<serde_json::Value>, _>("episodes_json")
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+
+    let mut eps: Vec<&EpisodateEpisode> = episodes.iter().collect();
+    eps.sort_by_key(|e| (e.season, e.episode));
+    let pos = match (lws, lwe) {
+        (Some(s), Some(e)) => Some((s, e)),
+        _ => None,
+    };
+    if let Some(next) = eps.into_iter().find(|e| match pos {
+        Some(p) => (e.season, e.episode) > p,
+        None => true,
+    }) {
+        let _ = sqlx::query(
+            "UPDATE tv_tracked_shows SET last_watched_season = $2, last_watched_episode = $3
+             WHERE user_id = 1 AND show_id = $1",
+        )
+        .bind(b.show_id)
+        .bind(next.season)
+        .bind(next.episode)
+        .execute(&state.database_pool)
+        .await;
+    }
+    Json(json!({ "success": true })).into_response()
+}
+
+/// Stop tracking a show.
+pub async fn tv_untrack_handler(State(state): State<AppState>, Json(b): Json<TvShowIdBody>) -> Response {
+    let res = sqlx::query("DELETE FROM tv_tracked_shows WHERE user_id = 1 AND show_id = $1")
+        .bind(b.show_id)
+        .execute(&state.database_pool)
+        .await;
+    match res {
+        Ok(_) => Json(json!({ "success": true })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
+}
+
+/// Full "TV Shows" page: add shows via search, then a grid of countdown cards.
+pub async fn tv_shows_page_handler() -> impl IntoResponse {
+    Html(TV_PAGE_HTML.replace("<!--NAV-->", &nav_bar("tv")))
+}
+
+/// Compact dashboard widget: the soonest upcoming episodes across tracked shows,
+/// with an "airs today" highlight. Reads the cached episode lists only (no
+/// episodate calls) so the dashboard stays fast; the /shows page keeps them fresh.
+pub async fn tv_shows_widget_handler(State(state): State<AppState>) -> impl IntoResponse {
+    use sqlx::Row;
+    let rows = sqlx::query(
+        "SELECT name, image, last_watched_season, last_watched_episode, episodes_json
+         FROM tv_tracked_shows WHERE user_id = 1",
+    )
+    .fetch_all(&state.database_pool)
+    .await
+    .unwrap_or_default();
+
+    let total = rows.len();
+    let now = chrono::Utc::now();
+    let npt = chrono::FixedOffset::east_opt(5 * 3600 + 45 * 60).unwrap();
+    let today = now.with_timezone(&npt).date_naive();
+
+    // (air, aired, show_name, code, ep_name, image)
+    let mut items: Vec<(chrono::DateTime<chrono::Utc>, bool, String, String, String, Option<String>)> = Vec::new();
+    for row in &rows {
+        let name: String = row.get("name");
+        let image: Option<String> = row.get("image");
+        let lws: Option<i32> = row.get("last_watched_season");
+        let lwe: Option<i32> = row.get("last_watched_episode");
+        let episodes: Vec<EpisodateEpisode> = row
+            .get::<Option<serde_json::Value>, _>("episodes_json")
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        let (next, _) = compute_next(&episodes, lws, lwe, now);
+        let Some(n) = next else { continue };
+        let air_s = n.get("air").and_then(|v| v.as_str()).unwrap_or("");
+        let Some(air) = chrono::DateTime::parse_from_rfc3339(air_s).ok().map(|d| d.with_timezone(&chrono::Utc)) else { continue };
+        let season = n.get("season").and_then(|v| v.as_i64()).unwrap_or(0);
+        let episode = n.get("episode").and_then(|v| v.as_i64()).unwrap_or(0);
+        let ep_name = n.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        items.push((air, air <= now, name, format!("S{season:02}E{episode:02}"), ep_name, image));
+    }
+    // Soonest first — already-aired ("available now") episodes sort to the top.
+    items.sort_by_key(|x| x.0);
+
+    if items.is_empty() {
+        let msg = if total == 0 {
+            r#"No shows tracked yet. <a href="/shows" style="color:#7c3aed;font-weight:600;">Add shows →</a>"#.to_string()
+        } else {
+            format!(r#"✅ All {total} shows caught up — nothing scheduled. <a href="/shows" style="color:#7c3aed;font-weight:600;">Manage →</a>"#)
+        };
+        return Html(format!(r#"<div class="loading" style="padding:14px 4px">{msg}</div>"#));
+    }
+
+    let shown = items.len().min(6);
+    let mut lis = String::new();
+    for (air, aired, name, code, ep_name, image) in items.iter().take(shown) {
+        let air_npt = air.with_timezone(&npt);
+        let air_day = air_npt.date_naive();
+        let (label, cls) = if *aired {
+            ("▶ Now".to_string(), "tvw-now")
+        } else if air_day == today {
+            (format!("📅 Today {}", air_npt.format("%H:%M")), "tvw-today")
+        } else if air_day == today.succ_opt().unwrap_or(today) {
+            ("Tomorrow".to_string(), "tvw-soon")
+        } else {
+            let days = (air_day - today).num_days().max(0);
+            (format!("in {days}d"), "tvw-later")
+        };
+        let ep = if ep_name.is_empty() { code.clone() } else { format!("{code} · {ep_name}") };
+        let img = image.clone().unwrap_or_default();
+        lis.push_str(&format!(
+            r#"<div class="tvw-item {cls}">
+                <img src="{img}" onerror="this.style.visibility='hidden'">
+                <div class="tvw-info"><div class="tvw-nm">{name}</div><div class="tvw-ep">{ep}</div></div>
+                <span class="tvw-cd {cls}">{label}</span>
+            </div>"#,
+            cls = cls,
+            img = esc_html(&img),
+            name = esc_html(name),
+            ep = esc_html(&ep),
+            label = esc_html(&label),
+        ));
+    }
+    let more = if items.len() > shown {
+        format!(r#"<a class="tvw-all" href="/shows">+{} more →</a>"#, items.len() - shown)
+    } else {
+        r#"<a class="tvw-all" href="/shows">Manage shows →</a>"#.to_string()
+    };
+
+    Html(format!(
+        r#"<div class="tvw-list">{lis}</div>{more}
+        <style>
+        .tvw-list {{ display:flex; flex-direction:column; }}
+        .tvw-item {{ display:flex; align-items:center; gap:10px; padding:8px 4px; border-bottom:1px solid #f0f0f0; }}
+        .tvw-item img {{ width:34px; height:48px; object-fit:cover; border-radius:4px; background:#e5e7eb; flex:none; }}
+        .tvw-info {{ flex:1; min-width:0; }}
+        .tvw-nm {{ font-weight:600; font-size:13.5px; color:#1f2937; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
+        .tvw-ep {{ font-size:12px; color:#6b7280; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
+        .tvw-cd {{ font-size:11px; font-weight:700; padding:3px 9px; border-radius:999px; white-space:nowrap; flex:none; }}
+        .tvw-cd.tvw-now {{ background:#dcfce7; color:#166534; }}
+        .tvw-cd.tvw-today {{ background:#fef3c7; color:#92400e; }}
+        .tvw-cd.tvw-soon {{ background:#ede9fe; color:#6d28d9; }}
+        .tvw-cd.tvw-later {{ background:#f3f4f6; color:#6b7280; }}
+        .tvw-item.tvw-today, .tvw-item.tvw-now {{ background:#fffbeb22; }}
+        .tvw-all {{ display:inline-block; margin-top:10px; font-size:13px; font-weight:600; color:#7c3aed; text-decoration:none; }}
+        </style>"#,
+    ))
+}
+
+const TV_PAGE_HTML: &str = r##"
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TV Shows</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f3f4f6; color: #1f2937; }
+        .topbar { display: flex; align-items: center; justify-content: space-between; padding: 16px max(24px, calc((100% - 1200px) / 2 + 24px)); background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+        .topbar h1 { font-size: 20px; font-weight: 700; }
+        .back-link { text-decoration: none; color: #374151; background: #f3f4f6; padding: 8px 14px; border-radius: 8px; font-weight: 500; font-size: 14px; }
+        .wrap { max-width: 1200px; margin: 20px auto; padding: 0 20px; }
+        .searchbox { position: relative; margin-bottom: 20px; }
+        .searchbox input { width: 100%; padding: 12px 14px; border: 1px solid #d1d5db; border-radius: 10px; font-size: 15px; background: #fff; }
+        .results { position: absolute; left: 0; right: 0; top: 52px; background: #fff; border: 1px solid #e5e7eb; border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,0.12); max-height: 420px; overflow-y: auto; z-index: 20; }
+        .results:empty { display: none; }
+        .res { display: flex; gap: 12px; align-items: center; padding: 10px 12px; border-bottom: 1px solid #f3f4f6; }
+        .res:hover { background: #f9fafb; }
+        .res img { width: 44px; height: 62px; object-fit: cover; border-radius: 4px; background: #e5e7eb; flex: none; }
+        .res .info { flex: 1; min-width: 0; }
+        .res .nm { font-weight: 600; font-size: 14px; }
+        .res .sub { font-size: 12px; color: #6b7280; }
+        .res button { padding: 7px 12px; background: #7c3aed; color: #fff; border: none; border-radius: 8px; font-weight: 600; font-size: 13px; cursor: pointer; white-space: nowrap; }
+        .res button:disabled { opacity: .6; cursor: default; }
+        .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; }
+        .card { background: #fff; border-radius: 12px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); overflow: hidden; display: flex; flex-direction: column; }
+        .card .top { display: flex; gap: 12px; padding: 14px; }
+        .card img { width: 70px; height: 100px; object-fit: cover; border-radius: 6px; background: #e5e7eb; flex: none; }
+        .card .meta { flex: 1; min-width: 0; }
+        .card .nm { font-weight: 700; font-size: 16px; line-height: 1.25; margin-bottom: 3px; }
+        .card .net { font-size: 12px; color: #6b7280; }
+        .badge { display: inline-block; font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 4px; margin-top: 6px; }
+        .b-run { background: #dcfce7; color: #166534; }
+        .b-end { background: #f3f4f6; color: #6b7280; }
+        .next { font-size: 13px; color: #374151; margin-top: 8px; }
+        .next b { color: #6d28d9; }
+        .cd { margin: 10px 14px 0; padding: 12px; border-radius: 10px; text-align: center; background: #f5f3ff; }
+        .cd .time { font-size: 22px; font-weight: 800; color: #6d28d9; font-variant-numeric: tabular-nums; letter-spacing: .5px; }
+        .cd .lbl { font-size: 11px; color: #7c3aed; text-transform: uppercase; letter-spacing: .06em; margin-top: 2px; }
+        .cd.ready { background: #ecfdf5; }
+        .cd.ready .time { font-size: 15px; color: #059669; }
+        .cd.done { background: #f9fafb; }
+        .cd.done .time { font-size: 15px; color: #6b7280; }
+        .actions { display: flex; gap: 8px; padding: 12px 14px; margin-top: auto; }
+        .actions button { flex: 1; padding: 9px; border: none; border-radius: 8px; font-weight: 600; font-size: 13px; cursor: pointer; }
+        .viewed { background: #7c3aed; color: #fff; }
+        .viewed:disabled { background: #ede9fe; color: #a78bda; cursor: default; }
+        .remove { background: #fef2f2; color: #b91c1c; flex: none !important; padding: 9px 12px; }
+        .remove:hover { background: #fee2e2; }
+        .state { text-align: center; padding: 48px; color: #6b7280; }
+    </style>
+</head>
+<body>
+<!--NAV-->
+    <div class="topbar">
+        <h1>📺 TV Show Tracker</h1>
+        <a class="back-link" href="/">← Dashboard</a>
+    </div>
+    <div class="wrap">
+        <div class="searchbox">
+            <input id="q" type="search" placeholder="🔍 Add a show — search by name (e.g. Ted Lasso)…" autocomplete="off">
+            <div class="results" id="results"></div>
+        </div>
+        <div class="grid" id="grid"><div class="state">Loading your shows…</div></div>
+    </div>
+    <script>
+        const esc = s => (s || '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+        const FALLBACK = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="70" height="100"><rect width="70" height="100" fill="#e5e7eb"/><text x="35" y="54" font-size="28" text-anchor="middle" fill="#9ca3af">📺</text></svg>');
+        let SHOWS = [];
+
+        // ---- Search / add ----
+        const qEl = document.getElementById('q'), resEl = document.getElementById('results');
+        let sTimer = null;
+        qEl.addEventListener('input', () => { clearTimeout(sTimer); sTimer = setTimeout(runSearch, 300); });
+        document.addEventListener('click', e => { if (!e.target.closest('.searchbox')) resEl.innerHTML = ''; });
+
+        async function runSearch() {
+            const q = qEl.value.trim();
+            if (!q) { resEl.innerHTML = ''; return; }
+            try {
+                const r = await fetch('/api/shows/search?q=' + encodeURIComponent(q));
+                const d = await r.json();
+                const items = (d.results || []).slice(0, 12);
+                if (!items.length) { resEl.innerHTML = '<div class="res"><div class="info"><div class="sub">No matches.</div></div></div>'; return; }
+                resEl.innerHTML = items.map(s => {
+                    const tracked = SHOWS.some(x => x.show_id === s.id);
+                    const sub = [s.network, s.year, s.status].filter(Boolean).join(' · ');
+                    return '<div class="res">' +
+                        '<img src="' + esc(s.image || FALLBACK) + '" onerror="this.src=\'' + FALLBACK + '\'">' +
+                        '<div class="info"><div class="nm">' + esc(s.name) + '</div><div class="sub">' + esc(sub) + '</div></div>' +
+                        '<button data-id="' + s.id + "\" onclick='addShow(" + JSON.stringify(s).replace(/'/g, "&#39;") + ")' " + (tracked ? 'disabled' : '') + '>' + (tracked ? '✓ Added' : '＋ Track') + '</button>' +
+                        '</div>';
+                }).join('');
+            } catch (e) { resEl.innerHTML = '<div class="res"><div class="info"><div class="sub">Search failed.</div></div></div>'; }
+        }
+
+        async function addShow(s) {
+            try {
+                await fetch('/api/shows/track', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ show_id: s.id, name: s.name, permalink: s.permalink, image: s.image, network: s.network, status: s.status }) });
+                resEl.innerHTML = ''; qEl.value = '';
+                await loadShows();
+            } catch (e) {}
+        }
+
+        async function markViewed(id) {
+            await fetch('/api/shows/viewed', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ show_id: id }) });
+            await loadShows();
+        }
+        async function removeShow(id) {
+            if (!confirm('Stop tracking this show?')) return;
+            await fetch('/api/shows/untrack', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ show_id: id }) });
+            await loadShows();
+        }
+
+        // ---- Render ----
+        function badge(status) {
+            if (!status) return '';
+            const running = /run|return|premier/i.test(status);
+            return '<span class="badge ' + (running ? 'b-run' : 'b-end') + '">' + esc(status) + '</span>';
+        }
+        function epLabel(n) {
+            const code = 'S' + String(n.season).padStart(2, '0') + 'E' + String(n.episode).padStart(2, '0');
+            return code + (n.name ? ' · ' + esc(n.name) : '');
+        }
+        function cardHtml(s) {
+            const n = s.next;
+            let cd, actions;
+            if (!n) {
+                const msg = s.caught_up ? (/(end|cancel)/i.test(s.status || '') ? '🏁 Series ended — all caught up' : '✅ All caught up — awaiting next episode') : '❔ No episode data';
+                cd = '<div class="cd done"><div class="time">' + msg + '</div></div>';
+                actions = '';
+            } else {
+                cd = '<div class="cd" data-air="' + esc(n.air || '') + '"><div class="time">—</div><div class="lbl">until ' + epLabel(n) + '</div></div>';
+                actions = '<button class="viewed" onclick="markViewed(' + s.show_id + ')">✓ Mark viewed</button>';
+            }
+            const lw = s.last_watched ? '<div class="next">Watched through <b>S' + String(s.last_watched.season).padStart(2,'0') + 'E' + String(s.last_watched.episode).padStart(2,'0') + '</b></div>' : '<div class="next">Not started yet</div>';
+            return '<div class="card" data-id="' + s.show_id + '">' +
+                '<div class="top"><img src="' + esc(s.image || FALLBACK) + '" onerror="this.src=\'' + FALLBACK + '\'">' +
+                '<div class="meta"><div class="nm">' + esc(s.name) + '</div><div class="net">' + esc(s.network || '') + '</div>' + badge(s.status) + lw + '</div></div>' +
+                cd +
+                '<div class="actions">' + actions + '<button class="remove" onclick="removeShow(' + s.show_id + ')">🗑</button></div>' +
+                '</div>';
+        }
+
+        async function loadShows() {
+            try {
+                const r = await fetch('/api/shows');
+                const d = await r.json();
+                SHOWS = d.shows || [];
+            } catch (e) { document.getElementById('grid').innerHTML = '<div class="state">Failed to load.</div>'; return; }
+            const grid = document.getElementById('grid');
+            grid.innerHTML = SHOWS.length ? SHOWS.map(cardHtml).join('') : '<div class="state">No shows tracked yet. Search above to add one. 📺</div>';
+            tick();
+        }
+
+        // ---- Live countdown ----
+        function fmt(ms) {
+            const s = Math.floor(ms / 1000);
+            const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+            if (d > 0) return d + 'd ' + h + 'h ' + m + 'm';
+            if (h > 0) return h + 'h ' + m + 'm ' + String(sec).padStart(2, '0') + 's';
+            return m + 'm ' + String(sec).padStart(2, '0') + 's';
+        }
+        function tick() {
+            const now = Date.now();
+            document.querySelectorAll('.cd[data-air]').forEach(cd => {
+                const air = cd.getAttribute('data-air');
+                if (!air) return;
+                const t = new Date(air).getTime();
+                const timeEl = cd.querySelector('.time');
+                if (isNaN(t)) { timeEl.textContent = 'TBA'; return; }
+                const diff = t - now;
+                if (diff > 0) { cd.classList.remove('ready'); timeEl.textContent = fmt(diff); }
+                else {
+                    if (!cd.classList.contains('ready')) {
+                        cd.classList.add('ready');
+                        const lbl = cd.querySelector('.lbl');
+                        timeEl.textContent = '▶ Available now!';
+                        if (lbl) lbl.textContent = lbl.textContent.replace('until ', '');
+                    }
+                }
+            });
+        }
+        setInterval(tick, 1000);
+        loadShows();
+    </script>
+</body>
+</html>
+"##;
+
 fn nav_bar(active: &str) -> String {
     let items = [
         ("/", "home", "Dashboard"),
         ("/nepse", "nepse", "NEPSE"),
         ("/news", "news", "News"),
+        ("/shows", "tv", "TV Shows"),
         ("/gov-notices", "gov", "Gov Notices"),
         ("/parliament", "parliament", "Parliament"),
         ("/ird-prizes", "ird", "IRD Prizes"),
@@ -4328,7 +5174,7 @@ fn nav_bar(active: &str) -> String {
         .collect();
     format!(
         r#"<nav class="mdnav" aria-label="Primary"><div class="mdnav-in">{links}</div></nav><style>
-.mdnav{{background:#111827;}}
+.mdnav{{background:#111827;position:sticky;top:0;z-index:50;}}
 .mdnav-in{{max-width:1200px;margin:0 auto;display:flex;gap:2px;padding:0 24px;flex-wrap:wrap;}}
 .mdnav-a{{color:#cbd5e1;text-decoration:none;font:600 13px -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;padding:12px 14px;border-bottom:2px solid transparent;}}
 .mdnav-a:hover{{color:#fff;background:rgba(255,255,255,.05);}}
@@ -5094,7 +5940,7 @@ fn render_patro() -> String {
     let npt = FixedOffset::east_opt(5 * 3600 + 45 * 60).unwrap();
     let now = Utc::now().with_timezone(&npt);
     let today = now.date_naive();
-    let ad_str = now.format("%A, %b %d, %Y").to_string();
+    let ad_str = now.format("%b %d, %Y").to_string();
     let Some((y, m, d)) = news_plugin::ad_to_bs(today) else {
         return format!(r#"<div style="color:#6b7280">Nepali date unavailable for {ad_str}.</div>"#);
     };
@@ -5114,7 +5960,8 @@ fn render_patro() -> String {
             today_fest.join(", ")
         )
     };
-    let upcoming: String = NEPAL_FESTIVALS
+    // Compact inline "next festivals" line instead of a multi-row list.
+    let upcoming_items: Vec<String> = NEPAL_FESTIVALS
         .iter()
         .filter_map(|(dt, name)| {
             let fd = chrono::NaiveDate::parse_from_str(dt, "%Y-%m-%d").ok()?;
@@ -5122,22 +5969,17 @@ fn render_patro() -> String {
             if days <= 0 {
                 return None;
             }
-            let when = if days == 1 {
-                "tomorrow".to_string()
-            } else {
-                format!("in {days} days")
-            };
-            Some(format!(
-                r#"<div style="display:flex;justify-content:space-between;gap:10px;padding:4px 0;border-top:1px solid #f3f4f6;font-size:13px"><span>{name}</span><span style="color:#6b7280;white-space:nowrap">{when}</span></div>"#
-            ))
+            let when = if days == 1 { "tomorrow".to_string() } else { format!("in {days}d") };
+            Some(format!(r#"<b>{name}</b> <span style="color:#9ca3af">{when}</span>"#))
         })
-        .take(4)
+        .take(2)
         .collect();
-    let upcoming_html = if upcoming.is_empty() {
+    let upcoming_html = if upcoming_items.is_empty() {
         String::new()
     } else {
         format!(
-            r#"<div style="margin-top:12px"><div style="font-size:12px;color:#6b7280;text-transform:uppercase;letter-spacing:.04em;margin-bottom:2px">Upcoming festivals</div>{upcoming}</div>"#
+            r#"<div style="margin-top:8px;font-size:13px;color:#374151">🎉 {}</div>"#,
+            upcoming_items.join(" &nbsp;·&nbsp; ")
         )
     };
     // Full chronological list of every festival this Nepali year (past ones dimmed).
@@ -5168,19 +6010,19 @@ fn render_patro() -> String {
         None => String::new(),
     };
     format!(
-        r#"<div style="display:flex;align-items:center;gap:16px">
-          <div style="background:#7c3aed;color:#fff;border-radius:14px;padding:10px 16px;text-align:center;min-width:64px">
-            <div style="font-size:30px;font-weight:800;line-height:1">{d}</div>
-            <div style="font-size:12px;opacity:.9">{month}</div>
+        r#"<div style="display:flex;align-items:center;gap:12px">
+          <div style="background:#7c3aed;color:#fff;border-radius:10px;padding:6px 11px;text-align:center;min-width:50px">
+            <div style="font-size:22px;font-weight:800;line-height:1">{d}</div>
+            <div style="font-size:10px;opacity:.9;margin-top:1px">{month}</div>
           </div>
-          <div>
-            <div style="font-size:20px;font-weight:800;color:#111827">{month} {d}, {y} <span style="color:#6b7280;font-weight:600;font-size:14px">BS</span></div>
-            <div style="color:#6b7280;font-size:13px">{wd} · {ad_str} AD</div>
+          <div style="line-height:1.3">
+            <div style="font-size:16px;font-weight:800;color:#111827">{month} {d}, {y} <span style="color:#6b7280;font-weight:600;font-size:12px">BS</span></div>
+            <div style="color:#6b7280;font-size:12px">{wd} · {ad_str}</div>
           </div>
         </div>
         {today_html}
         {fest_html}
-        <div style="margin-top:10px;color:#6b7280;font-size:11px">Bikram Sambat · Asia/Kathmandu{ny_note}</div>"#,
+        <div style="margin-top:8px;color:#9ca3af;font-size:11px">Bikram Sambat{ny_note}</div>"#,
     )
 }
 
@@ -6722,11 +7564,6 @@ fn name_tokens(s: &str) -> Vec<String> {
         .filter(|t| !DROP.contains(&t.as_str()) && t.chars().count() >= 2)
         .map(|t| fold_np(&t))
         .collect()
-}
-
-/// Compact folded key (kept for callers that want a single string).
-fn normalize_mp_name(s: &str) -> String {
-    name_tokens(s).join("")
 }
 
 /// Levenshtein distance over chars (small tokens only).
@@ -8391,7 +9228,7 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
 <title>NEPSE — Full Analysis</title>
 <style>
   body {{ font-family: -apple-system, Segoe UI, Roboto, sans-serif; margin:0; background:#f3f4f6; color:#1f2937; }}
-  .np-top {{ background:#fff; color:#111827; border-bottom:1px solid #e5e7eb; padding:14px 24px; display:flex; align-items:center; gap:14px; box-shadow:0 1px 3px rgba(0,0,0,.05); }}
+  .np-top {{ background:#fff; color:#111827; padding:16px max(24px, calc((100% - 1200px) / 2 + 24px)); display:flex; align-items:center; gap:14px; box-shadow:0 1px 3px rgba(0,0,0,.1); }}
   .np-top h1 {{ font-size:18px; margin:0; }}
   .np-top a {{ color:#6d28d9; text-decoration:none; font-size:14px; }}
   .np-refresh-all {{ margin-left:auto; background:#7c3aed; color:#fff; border:none; border-radius:8px; padding:8px 14px; cursor:pointer; font-weight:600; font-size:13px; }}
@@ -8430,6 +9267,11 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
   .np-ev ul {{ margin:4px 0 0; padding-left:18px; color:#6b7280; font-size:12px; }}
   .np-details {{ margin-top:12px; }}
   .np-details summary {{ cursor:pointer; font-weight:600; color:#7c3aed; }}
+  .np-cqbox {{ margin:6px 0 12px; border:1px solid #ede9fe; border-radius:8px; background:#faf8ff; padding:2px 12px; }}
+  .np-cqbox > summary.np-cqbox-sum {{ cursor:pointer; font-weight:700; color:#6d28d9; padding:10px 0; list-style:none; }}
+  .np-cqbox > summary.np-cqbox-sum::-webkit-details-marker {{ display:none; }}
+  .np-cqbox > summary.np-cqbox-sum::before {{ content:"\25B8  "; }}
+  .np-cqbox[open] > summary.np-cqbox-sum::before {{ content:"\25BE  "; }}
   .np-qa {{ display:flex; gap:8px; padding:5px 0; border-bottom:1px solid #f0f0f0; }}
   .np-dot {{ flex:0 0 auto; width:14px; height:14px; border-radius:50%; margin-top:3px; color:#fff; font:700 10px/14px sans-serif; text-align:center; }}
   .np-good {{ background:#16a34a; }} .np-good::before {{ content:'✓'; }} .np-info {{ background:#6b7280; }} .np-info::before {{ content:'·'; }} .np-warnc {{ background:#dc2626; }} .np-warnc::before {{ content:'!'; }}
@@ -8519,6 +9361,11 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
   {nav}
   <div class="np-top"><h1>📈 NEPSE — Full Analysis</h1><span data-fresh="nepse" style="margin-left:auto;font-size:12px;color:#9ca3af">Updated —</span><button onclick="refreshOne('nepse',this)" title="Refresh NEPSE data only" style="background:#e5e7eb;color:#374151;border:none;border-radius:8px;padding:8px 12px;cursor:pointer;font-weight:600;font-size:14px">↻</button><button id="refresh-all" class="np-refresh-all" style="margin-left:0" title="Refresh all data">🔄 Refresh all</button></div>
   <div class="np-container">
+    <!-- Lead with today's market read (index + badges + collapsed 9-question analysis). -->
+    {body}
+    <!-- Price alerts (hidden until one triggers) sit high so they're seen. -->
+    <section class="np-block" id="alerts-block" style="display:none;"><h2>🔔 Alerts</h2><div id="alerts-list"></div></section>
+    <!-- Primary interactive tools. -->
     <div class="np-lookup">
       <form id="lk-form">
         <div class="np-lookup-row">
@@ -8542,14 +9389,6 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
       </form>
       <div id="lk-result" style="margin-top:12px;"></div>
     </div>
-    <section class="np-block" id="brief-block"><h2>📋 Daily Brief</h2>
-      <p class="np-note">A cross-domain synthesis — connects today's <b>news, government notices &amp; parliament bills</b> to <b>your holdings</b> and the market (NEPSE, forex, gold).</p>
-      <div class="np-summary-bar">
-        <button type="button" id="brief-btn" class="np-aibtn">✨ Generate today's brief</button>
-        <button type="button" id="brief-refresh" class="np-aibtn np-aibtn-ghost" title="Regenerate">↻ refresh</button>
-      </div>
-      <div id="brief-result" class="np-summary"></div>
-    </section>
     <section class="np-block"><h2>💬 Ask MIH</h2>
       <p class="np-note">Ask about the market or your portfolio — answered by the LLM using MIH's live context.</p>
       <form id="ask-form" class="np-ask-form">
@@ -8558,8 +9397,10 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
       </form>
       <div id="ask-answer" class="np-summary"></div>
     </section>
-    <section class="np-block" id="alerts-block" style="display:none;"><h2>🔔 Alerts</h2><div id="alerts-list"></div></section>
+    <!-- Your portfolio cluster. -->
     <section class="np-block"><h2>📊 Portfolio performance</h2><div id="metrics-wrap">{metrics}</div></section>
+    {portfolio}
+    {actions}
     <section class="np-block" id="alloc-block"><h2>🥧 Portfolio allocation</h2>
       <div id="alloc-body"><p class="np-note">Loading allocation…</p></div></section>
     <section class="np-block" id="sector-block"><h2>🏦 Sector allocation</h2>
@@ -8568,12 +9409,20 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
       <div id="fund-body"><p class="np-note">Loading fundamentals…</p></div></section>
     <section class="np-block" id="index-chart-block"><h2>📉 NEPSE Index — history</h2>
       <div id="index-chart"><p class="np-note">Loading chart…</p></div></section>
+    <!-- Context. -->
+    {news}
+    <!-- Data entry sits near the bottom. -->
     {cash_card}
     {txn_form}
-    {portfolio}
-    {actions}
-    {news}
-    {body}
+    <!-- Daily Brief last — heavy AI synthesis, not needed at first glance. -->
+    <section class="np-block" id="brief-block"><h2>📋 Daily Brief</h2>
+      <p class="np-note">A cross-domain synthesis — connects today's <b>news, government notices &amp; parliament bills</b> to <b>your holdings</b> and the market (NEPSE, forex, gold).</p>
+      <div class="np-summary-bar">
+        <button type="button" id="brief-btn" class="np-aibtn">✨ Generate today's brief</button>
+        <button type="button" id="brief-refresh" class="np-aibtn np-aibtn-ghost" title="Regenerate">↻ refresh</button>
+      </div>
+      <div id="brief-result" class="np-summary"></div>
+    </section>
   </div>
   <script>
     {MD_JS}

@@ -736,9 +736,12 @@ fn render_pulse(
     // Primary flow = the compressed core questions. Fall back to the old
     // exec/findings layout only if MIH emitted no core questions.
     let body = if !core.is_empty() {
+        // Collapsed by default so the widget's first glance stays the index +
+        // badges; expand to read the 9-question market breakdown.
         format!(
-            r#"<div class="np-cqflow">{}</div>"#,
-            render_core_questions(&core)
+            r#"<details class="np-cqbox"><summary class="np-cqbox-sum">🔎 Full market read <span class="np-cqbox-n">({n} questions)</span></summary><div class="np-cqflow">{body}</div></details>"#,
+            n = core.len(),
+            body = render_core_questions(&core),
         )
     } else {
         format!(
@@ -769,6 +772,12 @@ fn render_pulse(
 .np-badge .np-blabel {{ font-size:10px; text-transform:uppercase; letter-spacing:.04em; opacity:.9; }}
 .np-badge .np-bval {{ font-size:15px; font-weight:700; }}
 .np-cqflow {{ margin-top:4px; }}
+.np-cqbox {{ margin-top:6px; border:1px solid #ede9fe; border-radius:8px; background:#faf8ff; padding:2px 12px; }}
+.np-cqbox > summary.np-cqbox-sum {{ cursor:pointer; font-weight:700; color:#6d28d9; padding:9px 0; list-style:none; }}
+.np-cqbox > summary.np-cqbox-sum::-webkit-details-marker {{ display:none; }}
+.np-cqbox > summary.np-cqbox-sum::before {{ content:"\25B8  "; }}
+.np-cqbox[open] > summary.np-cqbox-sum::before {{ content:"\25BE  "; }}
+.np-cqbox-n {{ font-weight:500; color:#8b5cf6; }}
 .np-cq {{ border-bottom:1px solid #eef0f3; }}
 .np-cq > summary.np-cq-q {{ cursor:pointer; font-weight:700; color:#111827; padding:9px 0; list-style:none; }}
 .np-cq > summary.np-cq-q::-webkit-details-marker {{ display:none; }}
@@ -971,7 +980,11 @@ pub fn render_full_report(r: &IntelligenceReport, prev: Option<&IntelligenceRepo
         s.push_str(&section("Recommended next actions", &r.recommended_next_actions));
         s
     } else {
-        format!(r#"<div class="np-sec">{core_html}</div>{next_html}"#)
+        // The 9-answer market read, collapsed by default so the page stays scannable —
+        // the header (index + confidence badges) already gives the at-a-glance state.
+        format!(
+            r#"<details class="np-cqbox"><summary class="np-cqbox-sum">🔎 The 9-question market read</summary><div class="np-sec">{core_html}</div></details>{next_html}"#
+        )
     };
 
     format!(

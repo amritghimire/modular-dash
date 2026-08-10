@@ -1,8 +1,5 @@
 //! WebSocket handler for real-time dashboard updates
 
-use std::collections::HashMap;
-use std::sync::Arc;
-
 use axum::{
     extract::{State, WebSocketUpgrade},
     response::Response,
@@ -10,60 +7,11 @@ use axum::{
 use axum::extract::ws::{Message, WebSocket};
 use futures::{sink::SinkExt, stream::StreamExt};
 use serde_json::json;
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::mpsc;
 use tokio::time::{interval, Duration};
 use tracing::{error, info, warn};
 
 use crate::AppState;
-
-/// WebSocket connection manager
-pub struct WebSocketManager {
-    connections: Arc<RwLock<HashMap<String, mpsc::UnboundedSender<String>>>>,
-}
-
-impl WebSocketManager {
-    pub fn new() -> Self {
-        Self {
-            connections: Arc::new(RwLock::new(HashMap::new())),
-        }
-    }
-
-    /// Add a new WebSocket connection
-    pub async fn add_connection(&self, id: String, sender: mpsc::UnboundedSender<String>) {
-        self.connections.write().await.insert(id, sender);
-    }
-
-    /// Remove a WebSocket connection
-    pub async fn remove_connection(&self, id: &str) {
-        self.connections.write().await.remove(id);
-    }
-
-    /// Broadcast message to all connected clients
-    pub async fn broadcast(&self, message: &str) {
-        let connections = self.connections.read().await;
-        let mut disconnected = Vec::new();
-
-        for (id, sender) in connections.iter() {
-            if let Err(_) = sender.send(message.to_string()) {
-                disconnected.push(id.clone());
-            }
-        }
-
-        // Clean up disconnected clients
-        if !disconnected.is_empty() {
-            drop(connections);
-            let mut connections = self.connections.write().await;
-            for id in disconnected {
-                connections.remove(&id);
-            }
-        }
-    }
-
-    /// Get connection count
-    pub async fn connection_count(&self) -> usize {
-        self.connections.read().await.len()
-    }
-}
 
 /// WebSocket upgrade handler
 pub async fn websocket_handler(
