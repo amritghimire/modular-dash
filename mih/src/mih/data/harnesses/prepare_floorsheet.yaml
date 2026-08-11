@@ -1,0 +1,11 @@
+command: prepare_floorsheet
+required_inputs:
+  - floorsheet_snapshot
+questions:
+  - id: money_flow
+    prompt: Is money flowing in (accumulation) or out (distribution)?
+    evaluator: money_flow
+    affects:
+      - opportunity_confidence
+      - things_to_monitor
+    group: Money flow

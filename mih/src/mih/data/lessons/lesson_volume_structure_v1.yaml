@@ -1,0 +1,13 @@
+# Course L10 — relative volume (today vs 20-session average). This finally lets the
+# tool distinguish "highest volume" from "unusual volume" for a stock. Activity is
+# still not accumulation (that needs floorsheet — see mapping.md). Enriches prepare_stock.
+lesson_id: lesson_volume_structure_v1
+applies_to:
+  - prepare_stock
+adds_questions:
+  - id: unusual_volume
+    prompt: Is today's volume unusual for this stock (vs its 20-session average)?
+    evaluator: unusual_volume
+    affects:
+      - opportunity_confidence
+    group: Volume & structure

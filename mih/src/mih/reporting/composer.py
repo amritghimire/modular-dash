@@ -21,6 +21,7 @@ def compose_report(
     data_warnings: list[str],
     core_questions: list[CoreQuestion] | None = None,
     holdings: list[dict] | None = None,
+    sector_momentum: list[dict] | None = None,
 ) -> IntelligenceReport:
     return IntelligenceReport(
         command=command,
@@ -38,4 +39,5 @@ def compose_report(
         data_warnings=data_warnings,
         core_questions=core_questions or [],
         holdings=holdings or [],
+        sector_momentum=sector_momentum or [],
     )

@@ -113,6 +113,48 @@ class NepalstockProvider:
             warnings=warnings,
         )
 
+    def fetch_security_quote(self, symbol: str) -> FetchResult:
+        """Last traded price for a single scrip, via its security detail.
+
+        NEPSE's live-market and price/volume feeds only publish scrips that
+        traded in the session, so a thinly-traded holding is absent from them.
+        Its company detail still carries the last traded price and previous
+        close, which lets us value the holding at its last close instead of
+        blanking it.
+        """
+        fetched_at = datetime.now(timezone.utc).isoformat()
+        symbol = symbol.strip().upper()
+        warnings: list[str] = []
+        row: dict[str, Any] = {}
+        try:
+            details = self._client.getCompanyDetails(symbol)
+            dto = details.get("securityDailyTradeDto", {}) if isinstance(details, dict) else {}
+            ltp = _as_float(dto.get("lastTradedPrice"))
+            previous_close = _as_float(dto.get("previousClose"))
+            pct_change = _as_float(dto.get("percentageChange"))
+            if pct_change is None and ltp is not None and previous_close and previous_close > 0:
+                pct_change = ((ltp - previous_close) / previous_close) * 100.0
+            if ltp is not None and ltp > 0:
+                row = {
+                    "symbol": symbol,
+                    "last_traded_price": ltp,
+                    "previous_close": previous_close,
+                    "percentage_change": pct_change,
+                    "total_trade_quantity": _as_float(dto.get("totalTradeQuantity")) or 0.0,
+                }
+        except Exception as exc:
+            warnings.append(f"security detail for {symbol} failed ({exc})")
+        if not row:
+            warnings.append(f"no last price available for {symbol}")
+        return FetchResult(
+            data=row,
+            provider=self.name,
+            dataset="security_quote",
+            fetched_at=fetched_at,
+            is_partial=not row,
+            warnings=warnings,
+        )
+
     def fetch_sector_indices(self) -> FetchResult:
         fetched_at = datetime.now(timezone.utc).isoformat()
         warnings: list[str] = []
@@ -241,6 +283,100 @@ class NepalstockProvider:
             dataset="sector_constituents",
             fetched_at=fetched_at,
             is_partial=not mapping,
+            warnings=warnings,
+        )
+
+    # Canonical sector label -> the nepse client's per-sector daily-graph method.
+    _SECTOR_HISTORY = [
+        ("Commercial Banks", "getDailyBankSubindexGraph"),
+        ("Development Banks", "getDailyDevelopmentBankSubindexGraph"),
+        ("Finance", "getDailyFinanceSubindexGraph"),
+        ("Hotels And Tourism", "getDailyHotelTourismSubindexGraph"),
+        ("Hydropower", "getDailyHydroSubindexGraph"),
+        ("Investment", "getDailyInvestmentSubindexGraph"),
+        ("Life Insurance", "getDailyLifeInsuranceSubindexGraph"),
+        ("Manufacturing And Processing", "getDailyManufacturingSubindexGraph"),
+        ("Microfinance", "getDailyMicrofinanceSubindexGraph"),
+        ("Mutual Fund", "getDailyMutualfundSubindexGraph"),
+        ("Non Life Insurance", "getDailyNonLifeInsuranceSubindexGraph"),
+        ("Others", "getDailyOthersSubindexGraph"),
+        ("Trading", "getDailyTradingSubindexGraph"),
+    ]
+
+    def fetch_sector_index_history(self) -> FetchResult:
+        """Per-sector sub-index close history (for rotation-over-time). Each sector is
+        a separate endpoint; failures degrade per-sector rather than failing the set."""
+        fetched_at = datetime.now(timezone.utc).isoformat()
+        warnings: list[str] = []
+        out: dict[str, list[dict[str, Any]]] = {}
+        for label, method in self._SECTOR_HISTORY:
+            fn = getattr(self._client, method, None)
+            if fn is None:
+                continue
+            try:
+                rows = fn()
+            except Exception as exc:  # noqa: BLE001 - one bad sector shouldn't kill the rest
+                warnings.append(f"{label} history failed ({exc})")
+                continue
+            series: list[dict[str, Any]] = []
+            if isinstance(rows, list):
+                for item in rows:
+                    if isinstance(item, (list, tuple)) and len(item) >= 2:
+                        close = _as_float(item[1])
+                        if close is not None:
+                            series.append({"date": str(item[0]), "close": close})
+            if series:
+                out[label] = series[-40:]  # last ~40 sessions is enough for 5/20-day momentum
+        if not out:
+            warnings.append("no sector index history returned from Nepalstock")
+        return FetchResult(
+            data=out,
+            provider=self.name,
+            dataset="sector_index_history",
+            fetched_at=fetched_at,
+            is_partial=not out,
+            warnings=warnings,
+        )
+
+    def fetch_floorsheet(self) -> FetchResult:
+        """Whole-market floorsheet (every executed trade with buyer/seller broker).
+
+        The per-symbol endpoint (getFloorSheetOf) is unreliable in this API build,
+        so we pull the full sheet and let the normalizer filter by symbol. The
+        client paginates internally and returns the complete list.
+        """
+        fetched_at = datetime.now(timezone.utc).isoformat()
+        warnings: list[str] = []
+        rows: list[dict[str, Any]] = []
+        try:
+            raw = self._client.getFloorSheet()
+            if isinstance(raw, list):
+                for r in raw:
+                    if not isinstance(r, dict):
+                        continue
+                    sym = str(r.get("stockSymbol") or "").strip().upper()
+                    if not sym:
+                        continue
+                    rows.append(
+                        {
+                            "symbol": sym,
+                            "buyer": str(r.get("buyerBrokerName") or r.get("buyerMemberId") or "").strip(),
+                            "seller": str(r.get("sellerBrokerName") or r.get("sellerMemberId") or "").strip(),
+                            "quantity": _as_float(r.get("contractQuantity")) or 0.0,
+                            "amount": _as_float(r.get("contractAmount")) or 0.0,
+                            "business_date": str(r.get("businessDate") or ""),
+                        }
+                    )
+        except Exception as exc:  # noqa: BLE001 - degrade rather than crash
+            warnings.append(f"floorsheet endpoint failed ({exc})")
+        if not rows:
+            warnings.append("no floorsheet rows returned from Nepalstock")
+        return FetchResult(
+            data=rows,
+            provider=self.name,
+            dataset="floorsheet",
+            fetched_at=fetched_at,
+            is_partial=not rows,
             warnings=warnings,
         )
 

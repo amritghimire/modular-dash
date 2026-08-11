@@ -1,0 +1,15 @@
+command: prepare_opportunities
+required_inputs:
+  - market_snapshot
+questions:
+  - id: market_favorable
+    prompt: Is the broad market favorable for taking on new research risk?
+    evaluator: market_favorable
+    affects:
+      - market_confidence
+      - capital_deployment
+  - id: deployment_posture
+    prompt: Does today's environment support acting on scan candidates?
+    evaluator: deployment_posture
+    affects:
+      - capital_deployment

@@ -56,6 +56,23 @@ For a "sell these → redeploy here" rebalancing plan:
 mih prepare rebalance --json
 ```
 
+To scan the whole market for confluence candidates (research shortlist, not buys):
+
+```bash
+mih prepare opportunities --json
+```
+
+For a market + portfolio risk rollup:
+
+```bash
+mih prepare risk --json
+```
+
+Also available: `mih prepare eow --json` (weekly) and `mih prepare eom --json` (monthly),
+which reuse the eod harness. Findings can be tagged `core:` (rolls up into an EOD/EOW core
+question) and `group:` (page display bucket); a `not assessed` (`info`) answer means the data
+isn't wired yet, not a risk.
+
 For a handoff prompt the human can paste into another agent session:
 
 ```bash

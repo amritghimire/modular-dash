@@ -77,6 +77,8 @@ def apply_lessons(
                     prompt=prompt,
                     evaluator=evaluator,
                     affects=[str(a) for a in raw.get("affects", [])],
+                    core=(str(raw["core"]) if raw.get("core") else None),
+                    group=(str(raw["group"]) if raw.get("group") else None),
                 )
             )
             seen_ids.add(qid)

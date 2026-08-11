@@ -4,6 +4,7 @@ from mih.config import load_settings
 from mih.harness.evaluator import evaluate_harness
 from mih.harness.registry import HarnessRegistry
 from mih.models import IntelligenceReport
+from mih.normalize.floorsheet import normalize_floorsheet
 from mih.normalize.market import normalize_market_snapshot
 from mih.normalize.stock import normalize_stock_snapshot
 from mih.reporting.composer import compose_report
@@ -37,18 +38,26 @@ def prepare_stock(symbol: str, router, registry: HarnessRegistry) -> Intelligenc
         history_result=router.fetch_stock_history(symbol, days=365),
         profile_result=router.fetch_company_profile(symbol),
     )
+    index_history_result = router.fetch_index_history()
+    index_history = index_history_result.data if isinstance(index_history_result.data, list) else []
+    floorsheet_result = router.fetch_floorsheet()
+    floorsheet_rows = floorsheet_result.data if isinstance(floorsheet_result.data, list) else []
+    floorsheet_snapshot = normalize_floorsheet(floorsheet_rows, symbol)
     harness = registry.load("prepare_stock")
     question_results = evaluate_harness(
         harness,
         {
             "market_snapshot": market_snapshot,
             "stock_snapshot": stock_snapshot,
+            "index_history": index_history,
+            "floorsheet_snapshot": floorsheet_snapshot,
             "scoring_config": config,
         },
     )
     data_warnings = [
         *market_snapshot.quality.warnings,
         *stock_snapshot.quality.warnings,
+        *floorsheet_result.warnings,
         *registry.load_warnings,
     ]
     confidence = derive_confidence(question_results, data_warnings=data_warnings)

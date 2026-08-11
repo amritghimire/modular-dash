@@ -1,0 +1,13 @@
+# Course L17 — Mark Minervini trend template (stacked 50/150/200-day MAs and price
+# within 25% of the 52-week high, ≥30% above the 52-week low). A "pass" is a ticket
+# to analyse a Stage-2 leader, not a buy. Enriches prepare_stock.
+lesson_id: lesson_minervini_v1
+applies_to:
+  - prepare_stock
+adds_questions:
+  - id: trend_template
+    prompt: Does the stock pass the Minervini trend template?
+    evaluator: trend_template
+    affects:
+      - opportunity_confidence
+    group: Position trading (Minervini)

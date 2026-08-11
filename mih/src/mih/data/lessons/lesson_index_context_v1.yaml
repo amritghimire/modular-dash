@@ -1,0 +1,14 @@
+# Course L1/L2 — place today's index move against the 5/20-session trend so a
+# single green/red day isn't read in isolation. Append-only; enriches prepare_eod
+# (and prepare_eow, which loads the same harness).
+lesson_id: lesson_index_context_v1
+applies_to:
+  - prepare_eod
+adds_questions:
+  - id: index_context
+    prompt: How does today's move sit against the recent (5/20-session) trend?
+    evaluator: index_context
+    affects:
+      - market_confidence
+    core: what_happened
+    group: Market context

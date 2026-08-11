@@ -1,10 +1,55 @@
 from __future__ import annotations
 
+from statistics import mean
 from typing import Any, Callable
 
-from mih.models import MarketSnapshot, QuestionResult, StockSnapshot
+from mih.models import FloorsheetSnapshot, MarketSnapshot, QuestionResult, StockSnapshot
 
 from .registry import HarnessDefinition
+
+
+def _ema_series(values: list[float], period: int) -> list[float | None]:
+    """Exponential moving average series, aligned to ``values`` (None until seeded)."""
+    if len(values) < period:
+        return [None] * len(values)
+    k = 2.0 / (period + 1)
+    out: list[float | None] = [None] * len(values)
+    seed = sum(values[:period]) / period
+    out[period - 1] = seed
+    e = seed
+    for i in range(period, len(values)):
+        e = values[i] * k + e * (1 - k)
+        out[i] = e
+    return out
+
+
+def _macd(closes: list[float]) -> tuple[float, float, float] | None:
+    """Return (macd, signal, histogram) using the standard 12/26/9 settings."""
+    if len(closes) < 35:
+        return None
+    e12 = _ema_series(closes, 12)
+    e26 = _ema_series(closes, 26)
+    macd_line = [
+        (a - b) if (a is not None and b is not None) else None for a, b in zip(e12, e26, strict=False)
+    ]
+    valid = [m for m in macd_line if m is not None]
+    if len(valid) < 9:
+        return None
+    signal = _ema_series(valid, 9)
+    macd_now, sig_now = valid[-1], signal[-1]
+    if sig_now is None:
+        return None
+    return (macd_now, sig_now, macd_now - sig_now)
+
+
+def _index_closes(history: Any) -> list[float]:
+    if not isinstance(history, list):
+        return []
+    pts = sorted(
+        [p for p in history if isinstance(p, dict) and p.get("close") is not None],
+        key=lambda p: str(p.get("date", "")),
+    )
+    return [float(p["close"]) for p in pts]
 
 
 def _market_health(inputs: dict[str, Any]) -> tuple[str, str, str]:
@@ -139,6 +184,11 @@ def _sector_weakness(inputs: dict[str, Any]) -> tuple[str, str, str]:
 
 
 def _sector_rotation(inputs: dict[str, Any]) -> tuple[str, str, str]:
+    # Preferred: multi-session sub-index history gives genuine rotation-over-time (L6).
+    summary = inputs.get("rotation_summary")
+    if summary:
+        return ("rotation" if summary.startswith("Leadership rotated") else "steady", summary, "info")
+    # Fallback (single session only): dispersion, which is NOT rotation.
     sectors = inputs.get("sector_snapshots") or []
     ranked = [s for s in sectors if s.per_change is not None]
     if len(ranked) < 2:
@@ -357,7 +407,195 @@ def _why_now(inputs: dict[str, Any]) -> tuple[str, str, str]:
     return ("watch_only", "The setup looks more appropriate for monitoring than immediate thesis building.", "info")
 
 
+# --- Lesson-driven evaluators (course L8–L18). Each degrades to "info" (no
+# confidence penalty) when the data it needs is absent, per the not-assessed rule. ---
+
+
+def _index_context(inputs: dict[str, Any]) -> tuple[str, str, str]:
+    """L1/L2 — place today's move against the 5/20-session trend."""
+    ctx = inputs.get("index_context")
+    if not ctx:
+        return ("unknown", "No multi-session index history to place today in context.", "info")
+    d5, d20 = ctx.get("d5"), ctx.get("d20")
+    if d20 is None:
+        return ("limited", "Only a short index history is available; medium-term context is thin.", "info")
+    if d20 > 0 and (d5 or 0) > 0:
+        return ("uptrend", f"Index is higher over 5 ({d5:+.2f}%) and 20 sessions ({d20:+.2f}%) — today extends an uptrend.", "good")
+    if d20 < 0 and (d5 or 0) < 0:
+        return ("downtrend", f"Index is lower over 5 ({d5:+.2f}%) and 20 sessions ({d20:+.2f}%) — today sits in a downtrend.", "warn")
+    return ("mixed", f"5-session {(d5 or 0):+.2f}% vs 20-session {d20:+.2f}% — the trend is not one-directional.", "info")
+
+
+def _unusual_volume(inputs: dict[str, Any]) -> tuple[str, str, str]:
+    """L10 — today's volume vs the 20-session average (relative volume)."""
+    stock: StockSnapshot | None = inputs.get("stock_snapshot")
+    if stock is None or len(stock.candles) < 21:
+        return ("unknown", "Not enough history to judge whether volume is unusual (need ~20 sessions).", "info")
+    today = stock.candles[-1].volume
+    base = mean(p.volume for p in stock.candles[-21:-1])
+    if base <= 0:
+        return ("unknown", "No usable volume baseline.", "info")
+    rvol = today / base
+    if rvol >= 2.0:
+        return ("unusual", f"Volume is {rvol:.1f}× the 20-session average — genuinely unusual activity.", "good")
+    if rvol >= 1.3:
+        return ("elevated", f"Volume is {rvol:.1f}× the 20-session average — above normal.", "info")
+    return ("normal", f"Volume is {rvol:.1f}× the 20-session average — nothing unusual. Activity ≠ accumulation.", "info")
+
+
+def _macd_signal(inputs: dict[str, Any]) -> tuple[str, str, str]:
+    """L9 — MACD (12/26/9) momentum cross."""
+    stock: StockSnapshot | None = inputs.get("stock_snapshot")
+    if stock is None:
+        return ("unknown", "No stock data for MACD.", "info")
+    m = _macd([p.close for p in stock.candles])
+    if m is None:
+        return ("unknown", "Not enough history to compute MACD (need ~35 sessions).", "info")
+    macd_now, sig_now, hist = m
+    if hist > 0 and macd_now > sig_now:
+        return ("bullish", f"MACD is above its signal (histogram {hist:+.2f}) — momentum is improving.", "good")
+    if hist < 0 and macd_now < sig_now:
+        return ("bearish", f"MACD is below its signal (histogram {hist:+.2f}) — momentum is fading.", "info")
+    return ("neutral", "MACD is near its signal — momentum is indecisive.", "info")
+
+
+def _stage_analysis(inputs: dict[str, Any]) -> tuple[str, str, str]:
+    """L11 — Weinstein stage from price vs the 200-day line + trend."""
+    stock: StockSnapshot | None = inputs.get("stock_snapshot")
+    if stock is None or stock.price is None or stock.sma_200 is None:
+        return ("unknown", "Need ~200 sessions of history to locate the market stage.", "info")
+    above = stock.price > stock.sma_200
+    if above and stock.trend == "uptrend":
+        return ("stage_2", "Above the 200-day line in an uptrend — Stage 2 (advancing); the only stage to buy.", "good")
+    if not above and stock.trend == "downtrend":
+        return ("stage_4", "Below the 200-day line in a downtrend — Stage 4 (declining); avoid.", "warn")
+    if above:
+        return ("stage_1_2", "Above the 200-day line but trend undecided — basing / early Stage 2.", "info")
+    return ("stage_3_4", "Below the 200-day line — distribution/decline risk (Stage 3/4).", "info")
+
+
+def _relative_strength(inputs: dict[str, Any]) -> tuple[str, str, str]:
+    """L12 — stock return vs the index over the recent window (persistent RS bar)."""
+    stock: StockSnapshot | None = inputs.get("stock_snapshot")
+    idx = _index_closes(inputs.get("index_history"))
+    if stock is None:
+        return ("unknown", "No stock data for relative strength.", "info")
+    sc = [p.close for p in stock.candles]
+    n = min(len(sc), len(idx), 60)
+    if n < 20:
+        return ("unknown", "Not enough overlapping history to establish relative strength (need ~20+ sessions).", "info")
+    s_ret = sc[-1] / sc[-n] - 1.0
+    i_ret = idx[-1] / idx[-n] - 1.0
+    rs = s_ret - i_ret
+    if rs >= 0.05:
+        return ("outperforming", f"Up {s_ret * 100:+.1f}% vs index {i_ret * 100:+.1f}% over ~{n} sessions — leading (persistent RS).", "good")
+    if rs <= -0.05:
+        return ("lagging", f"Up {s_ret * 100:+.1f}% vs index {i_ret * 100:+.1f}% over ~{n} sessions — lagging the market.", "info")
+    return ("in_line", f"Tracking the index over ~{n} sessions ({s_ret * 100:+.1f}% vs {i_ret * 100:+.1f}%).", "info")
+
+
+def _trend_template(inputs: dict[str, Any]) -> tuple[str, str, str]:
+    """L17 — Minervini trend template (stacked MAs + within 25% of 52-week high)."""
+    s: StockSnapshot | None = inputs.get("stock_snapshot")
+    if s is None or None in (s.price, s.sma_50, s.sma_150, s.sma_200, s.high_52w, s.low_52w):
+        return ("unknown", "Need ~200 sessions of history for the trend template.", "info")
+    price, s50, s150, s200, hi, lo = s.price, s.sma_50, s.sma_150, s.sma_200, s.high_52w, s.low_52w
+    checks = {
+        "price > 150 & 200 MA": price > s150 and price > s200,
+        "150 MA > 200 MA": s150 > s200,
+        "MAs stacked (50>150>200)": s50 > s150 > s200,
+        "within 25% of 52w high": price >= hi * 0.75,
+        "≥30% above 52w low": price >= lo * 1.30,
+    }
+    passed = sum(1 for v in checks.values() if v)
+    if passed == len(checks):
+        return ("pass", "Meets the Minervini trend template (stacked MAs, near 52-week highs) — a Stage-2 leader.", "good")
+    if passed >= 3:
+        failed = [k for k, v in checks.items() if not v]
+        return ("partial", f"Meets {passed}/{len(checks)} trend-template criteria; still failing: {', '.join(failed)}.", "info")
+    return ("fail", f"Meets only {passed}/{len(checks)} trend-template criteria — not a leader by this test.", "info")
+
+
+def _new_high(inputs: dict[str, Any]) -> tuple[str, str, str]:
+    """L18 (N) — proximity to the 52-week high."""
+    s: StockSnapshot | None = inputs.get("stock_snapshot")
+    if s is None or s.price is None or not s.high_52w:
+        return ("unknown", "No 52-week high available to judge new-high proximity.", "info")
+    prox = s.price / s.high_52w
+    if prox >= 0.98:
+        return ("at_highs", "Trading at/near its 52-week high — the 'N' (new high) condition is met.", "good")
+    if prox >= 0.85:
+        return ("near_highs", f"Within {(1 - prox) * 100:.0f}% of the 52-week high.", "info")
+    return ("below", f"{(1 - prox) * 100:.0f}% below the 52-week high — not a new-high breakout candidate.", "info")
+
+
+def _canslim_earnings(inputs: dict[str, Any]) -> tuple[str, str, str]:
+    """L18 (C/A) — earnings quality from fundamentals."""
+    s: StockSnapshot | None = inputs.get("stock_snapshot")
+    f = (s.fundamentals if s else None) or {}
+    eps = f.get("eps")
+    growth = f.get("eps_growth") or f.get("earnings_growth")
+    if eps is None:
+        return ("unknown", "No earnings data for the C/A (current/annual earnings) letters.", "info")
+    if eps <= 0:
+        return ("weak", f"EPS {eps:.2f} — no earnings power; fails CAN SLIM's earnings test.", "warn")
+    if growth is not None:
+        if growth >= 25:
+            return ("strong", f"EPS {eps:.2f} with ~{growth:.0f}% growth — strong C/A.", "good")
+        return ("modest", f"EPS {eps:.2f} with ~{growth:.0f}% growth — earnings positive but growth is modest.", "info")
+    return ("profitable", f"EPS {eps:.2f} (growth not available) — profitable; confirm the growth trend manually.", "info")
+
+
+def _canslim_market(inputs: dict[str, Any]) -> tuple[str, str, str]:
+    """L18 (M) — market direction is a veto, not one vote of seven."""
+    market: MarketSnapshot | None = inputs.get("market_snapshot")
+    if market is None:
+        return ("unknown", "No market read for the 'M' (market direction) letter.", "info")
+    if market.breadth_label == "broad advance":
+        return ("confirmed", "Market direction (M) is supportive — a general uptrend backs new buys.", "good")
+    if market.breadth_label == "broad selloff":
+        return ("avoid", "Market direction (M) is weak — CAN SLIM says do not start new buys in a downtrend.", "warn")
+    return ("mixed", "Market direction (M) is mixed — be selective; M is a veto on new risk.", "info")
+
+
+def _money_flow(inputs: dict[str, Any]) -> tuple[str, str, str]:
+    """L15/L16 — accumulation vs distribution from the floorsheet (who is buying)."""
+    fs: FloorsheetSnapshot | None = inputs.get("floorsheet_snapshot")
+    if fs is None or fs.total_trades == 0:
+        return ("unknown", "No floorsheet data available to read money flow.", "info")
+    if fs.accumulation_label == "accumulation":
+        who = fs.top_buyers[0][0] if fs.top_buyers else "a few brokers"
+        return ("accumulation", f"Net buying is concentrated ({fs.top_buyer_share_pct:.0f}% of turnover, led by {who}) — looks like accumulation. A broker is not the beneficial owner; confirm across sessions.", "good")
+    if fs.accumulation_label == "distribution":
+        who = fs.top_sellers[0][0] if fs.top_sellers else "a few brokers"
+        return ("distribution", f"Net selling is concentrated (led by {who}) — looks like distribution.", "warn")
+    if fs.accumulation_label == "balanced":
+        return ("balanced", "Buying and selling are spread broadly across brokers — no clear accumulation or distribution.", "info")
+    return ("unknown", "Floorsheet present but inconclusive.", "info")
+
+
+def _canslim_institutional(inputs: dict[str, Any]) -> tuple[str, str, str]:
+    """L18 (I) — institutional sponsorship proxied by concentrated broker buying."""
+    fs: FloorsheetSnapshot | None = inputs.get("floorsheet_snapshot")
+    if fs is None or fs.total_trades == 0:
+        return ("unknown", "No floorsheet — CAN SLIM 'I' (institutional sponsorship) is not assessable.", "info")
+    if fs.accumulation_label == "accumulation" and fs.top_buyer_share_pct >= 10.0:
+        return ("present", f"Buying concentrated in a few brokers ({fs.top_buyer_share_pct:.0f}% of turnover) — a proxy for institutional / large-player sponsorship. (Broker ≠ owner.)", "good")
+    return ("unclear", "No concentrated large-player buying stands out in the floorsheet.", "info")
+
+
 EVALUATORS: dict[str, Callable[[dict[str, Any]], tuple[str, str, str]]] = {
+    "index_context": _index_context,
+    "money_flow": _money_flow,
+    "canslim_institutional": _canslim_institutional,
+    "unusual_volume": _unusual_volume,
+    "macd_signal": _macd_signal,
+    "stage_analysis": _stage_analysis,
+    "relative_strength": _relative_strength,
+    "trend_template": _trend_template,
+    "new_high": _new_high,
+    "canslim_earnings": _canslim_earnings,
+    "canslim_market": _canslim_market,
     "market_health": _market_health,
     "market_regime": _market_regime,
     "participation": _participation,
@@ -404,6 +642,8 @@ def evaluate_harness(harness: HarnessDefinition, inputs: dict[str, Any]) -> list
                 rationale=rationale,
                 severity=severity,
                 affects=list(question.affects),
+                core=question.core,
+                group=question.group,
             )
         )
     return results

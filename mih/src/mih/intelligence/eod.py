@@ -5,6 +5,7 @@ from mih.harness.evaluator import evaluate_harness
 from mih.harness.registry import HarnessRegistry
 from mih.models import IntelligenceReport
 from mih.normalize.market import normalize_market_snapshot
+from mih.normalize.rotation import sector_rotation
 from mih.normalize.sector import (
     build_sector_index,
     normalize_sector_snapshots,
@@ -40,7 +41,9 @@ def _format_index(snapshot) -> str | None:
     return line
 
 
-def prepare_eod(router, registry: HarnessRegistry) -> IntelligenceReport:
+def prepare_eod(
+    router, registry: HarnessRegistry, *, command: str = "prepare_eod", timeframe: str = "today"
+) -> IntelligenceReport:
     config = load_scoring_config(load_settings())
     market_result = router.fetch_market_quotes()
     snapshot = normalize_market_snapshot(market_result, config)
@@ -54,15 +57,17 @@ def prepare_eod(router, registry: HarnessRegistry) -> IntelligenceReport:
         snapshot.index_name = str(idx["name"])
 
     history_result = router.fetch_index_history()
-    context_line = format_context(
-        snapshot.index_pct_change,
-        market_context(history_result.data if isinstance(history_result.data, list) else []),
-    )
+    index_ctx = market_context(history_result.data if isinstance(history_result.data, list) else [])
+    context_line = format_context(snapshot.index_pct_change, index_ctx)
 
     constituents_result = router.fetch_sector_constituents()
     tag_quotes_with_sectors(snapshot.quotes, build_sector_index(constituents_result))
     indices_result = router.fetch_sector_indices()
     sector_snapshots = normalize_sector_snapshots(indices_result, snapshot.quotes)
+
+    sector_history_result = router.fetch_sector_index_history()
+    sector_history = sector_history_result.data if isinstance(sector_history_result.data, dict) else {}
+    sector_rows, rotation_summary = sector_rotation(sector_history)
 
     harness = registry.load("prepare_eod")
     question_results = evaluate_harness(
@@ -70,6 +75,9 @@ def prepare_eod(router, registry: HarnessRegistry) -> IntelligenceReport:
         {
             "market_snapshot": snapshot,
             "sector_snapshots": sector_snapshots,
+            "index_context": index_ctx,
+            "sector_momentum": sector_rows,
+            "rotation_summary": rotation_summary,
             "scoring_config": config,
         },
     )
@@ -85,6 +93,7 @@ def prepare_eod(router, registry: HarnessRegistry) -> IntelligenceReport:
         + list(indices_result.warnings)
         + list(index_result.warnings)
         + list(history_result.warnings)
+        + list(sector_history_result.warnings)
         + list(validation_warnings)
         + list(registry.load_warnings)
     )
@@ -123,13 +132,13 @@ def prepare_eod(router, registry: HarnessRegistry) -> IntelligenceReport:
         next_actions=next_actions,
         confidence=confidence,
         index_line=index_line,
-        timeframe="today",
+        timeframe=timeframe,
         reliable=reliable,
         context_line=context_line,
         confluence_ranked=conf_ranked,
     )
     return compose_report(
-        command="prepare_eod",
+        command=command,
         subject=None,
         executive_summary=executive_summary,
         key_findings=key_findings,
@@ -147,5 +156,13 @@ def prepare_eod(router, registry: HarnessRegistry) -> IntelligenceReport:
         question_results=question_results,
         data_warnings=data_warnings,
         core_questions=core_questions,
+        sector_momentum=sector_rows,
     )
+
+
+def prepare_eom(router, registry: HarnessRegistry) -> IntelligenceReport:
+    """Month-end read — the same 9 core questions with a monthly lens. Reuses the
+    EOD pipeline (the 20-session context ≈ a month) until per-day monthly
+    aggregation exists."""
+    return prepare_eod(router, registry, command="prepare_eom", timeframe="this month")
 

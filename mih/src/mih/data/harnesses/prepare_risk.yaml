@@ -1,0 +1,27 @@
+command: prepare_risk
+required_inputs:
+  - market_snapshot
+  - portfolio_snapshot
+questions:
+  - id: market_health
+    prompt: Is the broad market a tailwind or a headwind for risk right now?
+    evaluator: market_health
+    affects:
+      - market_confidence
+      - risk_level
+  - id: portfolio_concentration
+    prompt: Am I overexposed to any one sector?
+    evaluator: portfolio_concentration
+    affects:
+      - risk_level
+      - capital_deployment
+  - id: portfolio_position_size
+    prompt: Is any single holding an oversized position?
+    evaluator: portfolio_position_size
+    affects:
+      - risk_level
+  - id: portfolio_drawdown
+    prompt: How much unrealized drawdown is the book carrying?
+    evaluator: portfolio_drawdown
+    affects:
+      - risk_level

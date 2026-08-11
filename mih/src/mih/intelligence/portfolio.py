@@ -14,6 +14,21 @@ from mih.scoring.confidence import derive_confidence
 from mih.scoring.config import load_scoring_config
 
 
+def _last_close(router, symbol: str) -> tuple[float, float | None] | None:
+    """Last traded price + day change for a scrip missing from the live feed.
+
+    Returns None when even the security detail has no usable price (e.g. never
+    traded, or the lookup failed), so the caller leaves the holding unpriced.
+    """
+    row = router.fetch_security_quote(symbol).data
+    if not isinstance(row, dict):
+        return None
+    price = row.get("last_traded_price")
+    if not price or price <= 0:
+        return None
+    return price, row.get("percentage_change")
+
+
 def _classify(price: float, closes: list[float]) -> tuple[str, str]:
     """Return (action, note) from a holding's own price structure."""
     if len(closes) < 60:
@@ -37,13 +52,42 @@ def prepare_portfolio(
     by = {q.symbol: q for q in market.quotes}
 
     data_warnings = list(market.quality.warnings)
-    sector_val: dict[str, float] = defaultdict(float)
+
+    # 1) Price each holding from the live feed, where the scrip traded this session.
     for h in holdings:
+        h.sector = sec_map.get(h.symbol, "Fund/Other")
         q = by.get(h.symbol)
         if q is not None:
             h.price = q.last_traded_price
             h.percentage_change = q.percentage_change
-        h.sector = sec_map.get(h.symbol, "Fund/Other")
+
+    # 2) Scrips that did not trade this session are absent from the live feed.
+    #    Fall back to each one's last close (flagged stale) so the holding is
+    #    valued at its real price instead of silently defaulting to cost.
+    stale: list[str] = []
+    unpriced: list[str] = []
+    for h in holdings:
+        if h.price is not None:
+            continue
+        quote = _last_close(router, h.symbol)
+        if quote is not None:
+            h.price, h.percentage_change = quote
+            h.stale_price = True
+            stale.append(h.symbol)
+        else:
+            unpriced.append(h.symbol)
+    if stale:
+        data_warnings.append(
+            "Priced at last close (did not trade this session): " + ", ".join(sorted(stale)) + "."
+        )
+    if unpriced:
+        data_warnings.append(
+            "No price available — valued at cost: " + ", ".join(sorted(unpriced)) + "."
+        )
+
+    # 3) Sector allocation (now on resolved prices) + optional structural tags.
+    sector_val: dict[str, float] = defaultdict(float)
+    for h in holdings:
         sector_val[h.sector] += h.value
         if deep:
             hist = router.fetch_stock_history(h.symbol, days=400)
@@ -88,6 +132,7 @@ def prepare_portfolio(
             "pl": h.pl,
             "pl_pct": h.pl_pct,
             "percentage_change": h.percentage_change,
+            "stale": h.stale_price,
             "action": h.action,
             "note": h.note,
         }

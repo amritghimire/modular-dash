@@ -163,3 +163,16 @@ New questions therefore need a matching evaluator in `src/mih/harness/evaluator.
 Adding a question changes the report's Harness Findings and can shift confidence via
 its severity, so enrichment is observable without editing any command path.
 
+A question may also carry two optional fields: `core:` routes its finding into an
+EOD/EOW core question (e.g. `core: was_it_healthy`), and `group:` sets its display
+bucket on the NEPSE page (e.g. `group: Technicals`). By convention an evaluator returns
+`info` (neutral — **no** confidence penalty) when the data it needs is absent: that is
+"not assessed", never a false `warn`.
+
+Course lessons shipped in `data/lessons/`: index context (L1/L2), volume/RVOL (L10),
+indicators/MACD (L9), stage analysis (L11), relative strength (L12), Minervini trend
+template (L17), CAN SLIM (L18), **money flow / broker accumulation (L15–L16, via the
+floorsheet)**, plus the earlier fundamentals and sector-rotation lessons. Topics still
+awaiting a source/engine (mutual-fund NAV, backtesting, sentiment) are deliberately left
+unanswered — see `docs/USAGE.md`.
+

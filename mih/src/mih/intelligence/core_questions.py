@@ -29,6 +29,17 @@ def _rationales(question_results: list[QuestionResult], ids: list[str]) -> list[
     return out
 
 
+def _by_core(question_results: list[QuestionResult], core_id: str) -> list[str]:
+    """Rationales for any lesson question that declared `core: <core_id>` — lets a
+    new lesson route its finding into the right core question without editing the
+    hardcoded id-lists above."""
+    return [
+        f"{q.prompt} → {q.answer}: {q.rationale}"
+        for q in question_results
+        if getattr(q, "core", None) == core_id
+    ]
+
+
 def _flags_str(flags: dict) -> str:
     ticked = [k for k, v in flags.items() if v]
     return ", ".join(ticked) if ticked else "no confirming dimensions"
@@ -242,4 +253,8 @@ def build_eod_core_questions(
         + list(next_actions),
     )
 
-    return [q1, q2, q3, q4, q5, q6, q7, q8, q9]
+    cqs = [q1, q2, q3, q4, q5, q6, q7, q8, q9]
+    # Route any lesson question tagged `core: <id>` into the matching core question.
+    for cq in cqs:
+        cq.supporting.extend(_by_core(question_results, cq.id))
+    return cqs

@@ -41,6 +41,14 @@ class ProviderRouter:
                 warnings=[f"live market-quote source unavailable ({exc}); market breadth is degraded"],
             )
 
+    def fetch_security_quote(self, symbol: str) -> FetchResult:
+        try:
+            return self._primary().fetch_security_quote(symbol)
+        except Exception as exc:  # noqa: BLE001 - degrade rather than crash the command
+            return self._degraded(
+                "security_quote", {}, f"per-security quote for {symbol} unavailable ({exc})"
+            )
+
     def _primary_name(self) -> str:
         return self.demo.name if self.settings.provider_mode == "demo" else NepalstockProvider.name
 
@@ -84,6 +92,22 @@ class ProviderRouter:
         except Exception as exc:  # noqa: BLE001 - degrade rather than crash the command
             return self._degraded(
                 "index_history", [], f"index history source unavailable ({exc}); multi-horizon context omitted"
+            )
+
+    def fetch_sector_index_history(self) -> FetchResult:
+        try:
+            return self._primary().fetch_sector_index_history()
+        except Exception as exc:  # noqa: BLE001 - degrade rather than crash the command
+            return self._degraded(
+                "sector_index_history", {}, f"sector history source unavailable ({exc}); rotation-over-time omitted"
+            )
+
+    def fetch_floorsheet(self) -> FetchResult:
+        try:
+            return self._primary().fetch_floorsheet()
+        except Exception as exc:  # noqa: BLE001 - degrade rather than crash the command
+            return self._degraded(
+                "floorsheet", [], f"floorsheet source unavailable ({exc}); money flow omitted"
             )
 
     def fetch_stock_history(self, symbol: str, days: int = 365) -> FetchResult:

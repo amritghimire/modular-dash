@@ -1,0 +1,22 @@
+# Course L15–L16 — money flow from the floorsheet (who is buying/selling), now that
+# a floorsheet source is wired (getFloorSheet). This finally lets "activity" cross into
+# "accumulation/distribution" — the step the earlier lessons deferred. It also fills
+# CAN SLIM's I (institutional sponsorship), proxied by concentrated broker buying.
+# Broker ≠ beneficial owner, so these are evidence, not proof. Enriches prepare_stock.
+lesson_id: lesson_money_flow_v1
+applies_to:
+  - prepare_stock
+adds_questions:
+  - id: money_flow
+    prompt: Is money flowing in (accumulation) or out (distribution)?
+    evaluator: money_flow
+    affects:
+      - opportunity_confidence
+      - things_to_monitor
+    group: Money flow
+  - id: canslim_institutional
+    prompt: "CAN SLIM I: is there institutional / large-player sponsorship?"
+    evaluator: canslim_institutional
+    affects:
+      - opportunity_confidence
+    group: CAN SLIM

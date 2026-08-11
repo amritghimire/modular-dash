@@ -77,7 +77,8 @@ def prepare_eow(router, registry: HarnessRegistry) -> IntelligenceReport:
     history_result = router.fetch_index_history()
     history = history_result.data if isinstance(history_result.data, list) else []
     weekly = _weekly_stats(history)
-    context_line = format_context(snapshot.index_pct_change, market_context(history))
+    index_ctx = market_context(history)
+    context_line = format_context(snapshot.index_pct_change, index_ctx)
 
     constituents_result = router.fetch_sector_constituents()
     tag_quotes_with_sectors(snapshot.quotes, build_sector_index(constituents_result))
@@ -87,7 +88,12 @@ def prepare_eow(router, registry: HarnessRegistry) -> IntelligenceReport:
     harness = registry.load("prepare_eod")  # same 9 questions apply weekly
     question_results = evaluate_harness(
         harness,
-        {"market_snapshot": snapshot, "sector_snapshots": sector_snapshots, "scoring_config": config},
+        {
+            "market_snapshot": snapshot,
+            "sector_snapshots": sector_snapshots,
+            "index_context": index_ctx,
+            "scoring_config": config,
+        },
     )
 
     gainers, losers = top_movers(snapshot)

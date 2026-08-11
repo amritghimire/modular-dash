@@ -1,0 +1,28 @@
+# Course L18 — CAN SLIM, the letters answerable from current data: C/A (earnings),
+# N (new high), M (market direction, a veto). L (leader) is covered by the relative
+# strength lesson; I (institutional sponsorship) is a documented data gap — it needs
+# floorsheet/broker data (see mapping.md), so it is intentionally omitted, not faked.
+lesson_id: lesson_canslim_v1
+applies_to:
+  - prepare_stock
+adds_questions:
+  - id: canslim_earnings
+    prompt: "CAN SLIM C/A: are current and annual earnings strong?"
+    evaluator: canslim_earnings
+    affects:
+      - opportunity_confidence
+      - risk_level
+    group: CAN SLIM
+  - id: new_high
+    prompt: "CAN SLIM N: is the stock at/near a 52-week high?"
+    evaluator: new_high
+    affects:
+      - opportunity_confidence
+    group: CAN SLIM
+  - id: canslim_market
+    prompt: "CAN SLIM M: is market direction supportive of new buys?"
+    evaluator: canslim_market
+    affects:
+      - market_confidence
+      - capital_deployment
+    group: CAN SLIM

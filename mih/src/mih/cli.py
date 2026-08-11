@@ -8,10 +8,13 @@ from mih.agent.skill import read_skill
 from mih.config import load_settings
 from mih.connectors.router import ProviderRouter
 from mih.harness.registry import HarnessRegistry
-from mih.intelligence.eod import prepare_eod
+from mih.intelligence.eod import prepare_eod, prepare_eom
 from mih.intelligence.eow import prepare_eow
+from mih.intelligence.floorsheet import prepare_floorsheet
+from mih.intelligence.opportunities import prepare_opportunities
 from mih.intelligence.portfolio import prepare_portfolio
 from mih.intelligence.rebalance import prepare_rebalance
+from mih.intelligence.risk import prepare_risk
 from mih.intelligence.sector import prepare_sector
 from mih.intelligence.stock import prepare_stock
 from mih.intelligence.thesis import prepare_thesis
@@ -50,6 +53,20 @@ def _build_parser() -> argparse.ArgumentParser:
 
     market = prepare_sub.add_parser("market")
     market.add_argument("--json", action="store_true")
+
+    eom = prepare_sub.add_parser("eom")
+    eom.add_argument("--json", action="store_true")
+
+    opportunities = prepare_sub.add_parser("opportunities")
+    opportunities.add_argument("--json", action="store_true")
+
+    risk = prepare_sub.add_parser("risk")
+    risk.add_argument("--file", default=None, help="portfolio CSV (default: <data_dir>/portfolio.csv)")
+    risk.add_argument("--json", action="store_true")
+
+    floorsheet = prepare_sub.add_parser("floorsheet")
+    floorsheet.add_argument("symbol", nargs="?", default=None, help="ticker (omit for whole-market money flow)")
+    floorsheet.add_argument("--json", action="store_true")
 
     stock = prepare_sub.add_parser("stock")
     stock.add_argument("ticker")
@@ -110,6 +127,15 @@ def main() -> None:
         report = prepare_eod(router, registry)
     elif args.prepare_command == "eow":
         report = prepare_eow(router, registry)
+    elif args.prepare_command == "eom":
+        report = prepare_eom(router, registry)
+    elif args.prepare_command == "opportunities":
+        report = prepare_opportunities(router, registry)
+    elif args.prepare_command == "floorsheet":
+        report = prepare_floorsheet(router, registry, symbol=args.symbol)
+    elif args.prepare_command == "risk":
+        path = args.file or (settings.data_dir / "portfolio.csv")
+        report = prepare_risk(load_portfolio(path), router, registry)
     elif args.prepare_command == "stock":
         report = prepare_stock(args.ticker, router, registry)
     elif args.prepare_command == "sector":

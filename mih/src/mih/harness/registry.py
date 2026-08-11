@@ -13,6 +13,8 @@ class HarnessQuestion:
     prompt: str
     evaluator: str
     affects: list[str] = field(default_factory=list)
+    core: str | None = None
+    group: str | None = None
 
 
 @dataclass
@@ -38,6 +40,8 @@ class HarnessRegistry:
                 prompt=str(item["prompt"]),
                 evaluator=str(item["evaluator"]),
                 affects=[str(a) for a in item.get("affects", [])],
+                core=(str(item["core"]) if item.get("core") else None),
+                group=(str(item["group"]) if item.get("group") else None),
             )
             for item in payload.get("questions", [])
         ]

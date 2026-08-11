@@ -211,7 +211,13 @@ adds_questions:
     evaluator: my_new_question      # must exist in harness/evaluator.py
     affects:
       - opportunity_confidence       # which confidence dimension it moves
+    core: was_it_healthy             # optional: route into an EOD/EOW core question
+    group: Technicals                # optional: display bucket on the NEPSE page
 ```
+
+Severity convention: return `good` (confirming) or `warn` (genuine risk / deterioration).
+Return **`info` when data is simply absent** ("not assessed") — `info` is neutral and never
+dings confidence, so an unlearned/ungathered signal doesn't masquerade as a risk.
 
 Steps:
 1. Add an evaluator function in `src/mih/harness/evaluator.py` and register it in
@@ -241,6 +247,31 @@ Scoring thresholds (breadth %, volume, RSI) are also data — edit
   price/history cross-check.
 - MIH never silently fakes data — anything missing or degraded shows up under
   **Data Warnings** and lowers confidence.
+
+### Data coverage & what's still missing
+
+**Floorsheet / money flow (L15–L16) is now wired** — `getFloorSheet()` → `FloorsheetSnapshot`
+→ accumulation/distribution from broker net-buying concentration, on `prepare stock` and the
+new `prepare floorsheet` command; it also fills CAN SLIM's `I` (institutional, proxied by broker
+concentration). Broker ≠ beneficial owner, so these read as evidence, not proof.
+
+Still reachable from the **sources we already use** (methods we don't call yet):
+
+| Lesson → capability | Reachable via |
+|---|---|
+| Sector rotation *over time* (L6) | `getDaily<Sector>SubindexGraph()` history (≈605 sessions) |
+| Seasonality (L11) / backtest raw data | `getDailyScripPriceGraph` or Merolagani chart with a longer range |
+| CAN SLIM `S` (float / shares) | `getCompanyDetails(symbol)` / `getSecurityList` |
+| Corporate actions + earnings history (L4/L5) | Merolagani `CompanyDetail.aspx` (bonus already parsed; financials tab needs parsing) |
+
+Genuinely **not yet available** (need a new source / engine), so their questions stay
+"not assessed" at neutral (`info`) severity:
+
+| Lesson(s) | Needs |
+|-----------|-------|
+| Mutual funds / SIP (L7) | a fund **NAV** feed (fund houses / SEBON / ShareSansar) |
+| Strategy / backtesting (L19–L20) | a backtest engine |
+| News/announcement catalysts; social sentiment | a disclosures feed / social source |
 
 ---
 
@@ -282,7 +313,12 @@ mih prepare market [--json]          # alias of eod
 mih prepare stock <TICKER> [--json]
 mih prepare sector <NAME> [--json]
 mih prepare thesis <TICKER> [--budget N] [--json]
+mih prepare opportunities [--json]   # confluence scan of the whole market (L13)
+mih prepare floorsheet [SYMBOL] [--json]  # money flow / accumulation (L15–L16)
+mih prepare eow [--json]             # weekly lens
+mih prepare eom [--json]             # monthly lens (reuses the eod harness)
 mih prepare portfolio [--file CSV] [--deep] [--json]
+mih prepare risk [--file CSV] [--json]   # market + portfolio risk rollup (L20)
 mih prepare trim [--file CSV] [--json]
 mih prepare rebalance [--file CSV] [--json]
 mih agent handoff eod

@@ -1,0 +1,12 @@
+# Course L9 — MACD (12/26/9) momentum, complementing the SMA20/50 + RSI14 the
+# stock harness already reads. Indicators confirm, they don't predict. Enriches prepare_stock.
+lesson_id: lesson_indicators_v1
+applies_to:
+  - prepare_stock
+adds_questions:
+  - id: macd_signal
+    prompt: What is MACD (12/26/9) momentum saying?
+    evaluator: macd_signal
+    affects:
+      - opportunity_confidence
+    group: Technicals

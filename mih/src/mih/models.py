@@ -72,6 +72,13 @@ class StockSnapshot:
     company_profile: dict[str, Any] = field(default_factory=dict)
     fundamentals: dict[str, Any] = field(default_factory=dict)
     corporate_actions: list[dict[str, Any]] = field(default_factory=list)
+    # Long-horizon references computed from the full history (candles above are
+    # truncated for payload size). Enable stage analysis / Minervini trend template
+    # / new-high checks without re-fetching.
+    sma_150: float | None = None
+    sma_200: float | None = None
+    high_52w: float | None = None
+    low_52w: float | None = None
     provenance: list[Provenance] = field(default_factory=list)
     quality: DataQuality = field(default_factory=lambda: DataQuality("unknown", "partial"))
 
@@ -88,12 +95,33 @@ class SectorSnapshot:
 
 
 @dataclass
+class FloorsheetSnapshot:
+    """Money-flow read derived from a day's floorsheet (per stock or whole market).
+    Since every trade has a buyer and a seller, net-across-brokers is ~0; the signal
+    is in the *concentration* of net buying vs net selling. Broker ≠ beneficial owner."""
+
+    symbol: str = "MARKET"
+    business_date: str = ""
+    total_trades: int = 0
+    total_value: float = 0.0
+    accumulation_label: str = "unknown"  # accumulation | distribution | balanced | unknown
+    top_buyers: list[tuple[str, float]] = field(default_factory=list)  # (broker, net buy value)
+    top_sellers: list[tuple[str, float]] = field(default_factory=list)  # (broker, net sell value, +ve)
+    top_buyer_share_pct: float = 0.0
+    buyers_count: int = 0
+    sellers_count: int = 0
+
+
+@dataclass
 class Holding:
     symbol: str
     quantity: float
     cost_price: float
     price: float | None = None
     percentage_change: float | None = None
+    # True when `price` is a last close carried over from a prior session
+    # because the scrip did not trade this session (absent from the live feed).
+    stale_price: bool = False
     sector: str = "unknown"
     action: str = ""
     note: str = ""
@@ -149,6 +177,11 @@ class QuestionResult:
     rationale: str
     severity: str = "info"
     affects: list[str] = field(default_factory=list)
+    # Optional routing/grouping metadata carried from the harness/lesson question:
+    #   core  -> id of the core question this finding rolls up into (eod/eow)
+    #   group -> display bucket for the page (e.g. "Technicals", "Fundamentals")
+    core: str | None = None
+    group: str | None = None
 
 
 @dataclass
@@ -179,6 +212,7 @@ class IntelligenceReport:
     data_warnings: list[str] = field(default_factory=list)
     core_questions: list[CoreQuestion] = field(default_factory=list)
     holdings: list[dict[str, Any]] = field(default_factory=list)
+    sector_momentum: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

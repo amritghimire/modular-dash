@@ -47,6 +47,18 @@ class DemoProvider:
             fetched_at=self._now(),
         )
 
+    def fetch_security_quote(self, symbol: str) -> FetchResult:
+        # The demo market snapshot already carries every demo symbol, so the
+        # last-close fallback never needs a per-scrip lookup here.
+        return FetchResult(
+            data={},
+            provider=self.name,
+            dataset="security_quote",
+            fetched_at=self._now(),
+            is_partial=True,
+            warnings=[f"demo provider has no security detail for {symbol}"],
+        )
+
     def fetch_sector_indices(self) -> FetchResult:
         return FetchResult(
             data=[
@@ -121,6 +133,45 @@ class DemoProvider:
             dataset="stock_history",
             fetched_at=self._now(),
         )
+
+    def fetch_sector_index_history(self) -> FetchResult:
+        # ~22 sessions per sector, crafted so leadership hands off: Commercial Banks led
+        # early then fades; Hydropower surges late → a Banks→Hydropower rotation.
+        start = datetime.now(timezone.utc).date() - timedelta(days=30)
+
+        def series(base: float, slope_early: float, slope_late: float):
+            vals = []
+            b = base
+            for i in range(22):
+                b += slope_early if i < 16 else slope_late
+                vals.append(round(b, 2))
+            return [{"date": str(start + timedelta(days=i)), "close": v} for i, v in enumerate(vals)]
+
+        data = {
+            "Commercial Banks": series(1400.0, 6.0, -2.0),
+            "Hydropower": series(3600.0, 2.0, 14.0),
+            "Life Insurance": series(12500.0, -3.0, -5.0),
+            "Manufacturing And Processing": series(10900.0, 1.0, 1.0),
+        }
+        return FetchResult(data=data, provider=self.name, dataset="sector_index_history", fetched_at=self._now())
+
+    def fetch_floorsheet(self) -> FetchResult:
+        # A small hand-built sheet: NABIL shows a couple of brokers net-accumulating,
+        # SHIVM shows net distribution — enough to exercise the money-flow evaluators.
+        def t(sym, buyer, seller, qty, rate):
+            return {"symbol": sym, "buyer": buyer, "seller": seller, "quantity": float(qty),
+                    "amount": float(qty * rate), "business_date": "2026-07-26"}
+        data = [
+            t("NABIL", "Kohinoor Sec", "Retail Broker A", 5000, 712),
+            t("NABIL", "Kohinoor Sec", "Retail Broker B", 4000, 712),
+            t("NABIL", "Sumeru Sec", "Retail Broker C", 3000, 711),
+            t("NABIL", "Retail Broker D", "Retail Broker E", 500, 712),
+            t("SHIVM", "Retail Broker A", "Imperial Sec", 6000, 521),
+            t("SHIVM", "Retail Broker B", "Imperial Sec", 4000, 521),
+            t("CHDC", "Alpha Sec", "Beta Sec", 2000, 812),
+            t("CHDC", "Beta Sec", "Alpha Sec", 2000, 812),
+        ]
+        return FetchResult(data=data, provider=self.name, dataset="floorsheet", fetched_at=self._now())
 
     def fetch_company_profile(self, symbol: str) -> FetchResult:
         profiles = {

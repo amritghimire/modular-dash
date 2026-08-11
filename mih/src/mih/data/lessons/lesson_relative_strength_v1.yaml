@@ -1,0 +1,13 @@
+# Course L12 — relative strength: the stock's return vs the NEPSE index over the
+# recent window. One outperforming session is not persistent RS; this measures the
+# medium-term trend. Enriches prepare_stock.
+lesson_id: lesson_relative_strength_v1
+applies_to:
+  - prepare_stock
+adds_questions:
+  - id: relative_strength
+    prompt: Is the stock showing relative strength vs the NEPSE index?
+    evaluator: relative_strength
+    affects:
+      - opportunity_confidence
+    group: Relative strength

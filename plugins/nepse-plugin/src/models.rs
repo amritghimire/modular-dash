@@ -34,6 +34,26 @@ pub struct IntelligenceReport {
     pub core_questions: Vec<CoreQuestion>,
     #[serde(default)]
     pub holdings: Vec<HoldingRow>,
+    /// Per-sector 5/20-session momentum + rotation ranking (EOD/EOW).
+    #[serde(default)]
+    pub sector_momentum: Vec<SectorMomentum>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SectorMomentum {
+    #[serde(default)]
+    pub name: String,
+    pub d1: Option<f64>,
+    pub d5: Option<f64>,
+    pub d20: Option<f64>,
+    #[serde(default)]
+    pub last: f64,
+    #[serde(default)]
+    pub rank_now: i64,
+    #[serde(default)]
+    pub rank_prev: i64,
+    #[serde(default)]
+    pub trend: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -56,6 +76,9 @@ pub struct HoldingRow {
     #[serde(default)]
     pub pl_pct: f64,
     pub percentage_change: Option<f64>,
+    /// Price is a carried-over last close (scrip did not trade this session).
+    #[serde(default)]
+    pub stale: bool,
     #[serde(default)]
     pub action: String,
     #[serde(default)]
@@ -100,4 +123,10 @@ pub struct QuestionResult {
     pub severity: String, // good | info | warn
     #[serde(default)]
     pub affects: Vec<String>,
+    /// Core question this finding rolls up into (eod/eow), if tagged.
+    #[serde(default)]
+    pub core: Option<String>,
+    /// Display bucket for the page (e.g. "Technicals", "CAN SLIM"), if tagged.
+    #[serde(default)]
+    pub group: Option<String>,
 }

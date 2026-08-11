@@ -1,6 +1,7 @@
 import os
 
 from mih.config import load_settings
+from mih.connectors.base import FetchResult
 from mih.connectors.router import ProviderRouter
 from mih.harness.registry import HarnessRegistry
 from mih.intelligence.portfolio import prepare_portfolio
@@ -12,6 +13,20 @@ def _demo():
     os.environ["MIH_PROVIDER_MODE"] = "demo"
     settings = load_settings()
     return ProviderRouter(settings), HarnessRegistry(settings)
+
+
+class _StubRouter(ProviderRouter):
+    """Demo router that also answers a single-scrip last-close lookup, so the
+    live feed can omit a symbol while the fallback still recovers a price."""
+
+    def __init__(self, settings, last_close: dict[str, float]):
+        super().__init__(settings)
+        self._last_close = last_close
+
+    def fetch_security_quote(self, symbol: str) -> FetchResult:
+        price = self._last_close.get(symbol.upper())
+        row = {"symbol": symbol.upper(), "last_traded_price": price} if price else {}
+        return FetchResult(data=row, provider="stub", dataset="security_quote", fetched_at="", is_partial=not row)
 
 
 def test_loader_flexible_columns(tmp_path):
@@ -42,3 +57,33 @@ def test_prepare_portfolio_computes_concentration_and_pl():
     assert any("unrealized" in f for f in report.key_findings)
     # holdings got tagged with live (demo) sector + price
     assert all(h.price is not None for h in holdings)
+
+
+def test_untraded_holding_falls_back_to_last_close():
+    os.environ["MIH_PROVIDER_MODE"] = "demo"
+    settings = load_settings()
+    # NIL is not in the demo live feed; the fallback supplies its last close.
+    router = _StubRouter(settings, last_close={"NIL": 612.0})
+    registry = HarnessRegistry(settings)
+    holdings = [Holding("NABIL", 100, 500.0), Holding("NIL", 10, 600.0)]
+    report = prepare_portfolio(holdings, router, registry)
+
+    nil = next(h for h in holdings if h.symbol == "NIL")
+    assert nil.price == 612.0 and nil.stale_price is True
+    assert nil.value == 6120.0  # last close, not cost
+    assert any("last close" in w for w in report.data_warnings)
+    assert any(h["symbol"] == "NIL" and h["stale"] for h in report.holdings)
+
+
+def test_holding_with_no_price_anywhere_is_valued_at_cost():
+    os.environ["MIH_PROVIDER_MODE"] = "demo"
+    settings = load_settings()
+    router = _StubRouter(settings, last_close={})  # fallback finds nothing
+    registry = HarnessRegistry(settings)
+    holdings = [Holding("NABIL", 100, 500.0), Holding("GHOST", 10, 600.0)]
+    report = prepare_portfolio(holdings, router, registry)
+
+    ghost = next(h for h in holdings if h.symbol == "GHOST")
+    assert ghost.price is None and ghost.stale_price is False
+    assert ghost.value == 6000.0  # cost fallback
+    assert any("valued at cost" in w for w in report.data_warnings)

@@ -42,6 +42,12 @@ def normalize_stock_snapshot(
     closes = [point.close for point in candles]
     sma_20 = mean(closes[-20:]) if len(closes) >= 20 else None
     sma_50 = mean(closes[-50:]) if len(closes) >= 50 else None
+    # Long-horizon refs from the FULL series (candles are truncated below for payload).
+    sma_150 = mean(closes[-150:]) if len(closes) >= 150 else None
+    sma_200 = mean(closes[-200:]) if len(closes) >= 200 else None
+    year = candles[-252:] if candles else []
+    high_52w = max((p.high for p in year), default=None) if year else None
+    low_52w = min((p.low for p in year), default=None) if year else None
     price = closes[-1] if closes else None
     trend = "neutral"
     if price is not None and sma_20 is not None and sma_50 is not None:
@@ -64,6 +70,10 @@ def normalize_stock_snapshot(
         company_profile=dict(profile_result.data or {}),
         fundamentals=fundamentals,
         corporate_actions=[],
+        sma_150=sma_150,
+        sma_200=sma_200,
+        high_52w=high_52w,
+        low_52w=low_52w,
         provenance=[
             Provenance(provider=history_result.provider, dataset=history_result.dataset, fetched_at=history_result.fetched_at, notes=history_result.warnings),
             Provenance(provider=profile_result.provider, dataset=profile_result.dataset, fetched_at=profile_result.fetched_at, notes=profile_result.warnings),

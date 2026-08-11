@@ -1,0 +1,14 @@
+# Course L11 — Weinstein stage from price vs the 200-day line + trend. Only Stage 2
+# is buyable; Stage 4 is avoid. Enriches prepare_stock. (Seasonality/Elliott are a
+# documented data gap — see mapping.md.)
+lesson_id: lesson_stage_v1
+applies_to:
+  - prepare_stock
+adds_questions:
+  - id: stage_analysis
+    prompt: What market stage (Weinstein) is the stock in?
+    evaluator: stage_analysis
+    affects:
+      - opportunity_confidence
+      - risk_level
+    group: Technicals
