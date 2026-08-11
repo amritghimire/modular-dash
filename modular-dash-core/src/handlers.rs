@@ -1976,17 +1976,10 @@ pub async fn news_list_handler(
     };
     // Drop parliament rows that point at the channel's recycled live-feed id (their title is
     // stale — it was captured on an earlier sitting; the video now streams a different one).
-    // Hide only the *currently-live* broadcast (it's surfaced via the live embed).
-    // Concluded sittings are valid archives — even ones we watched live — so we no
-    // longer suppress every id we've ever seen live (that hid real past sessions).
-    let blocked_live: Option<String> = match read_parliament_live(&state.database_pool).await {
-        Some((true, lv, _)) => Some(lv),
-        _ => None,
-    };
-    let is_blocked = |sk: &str, url: &str| {
-        sk == "parliament" && blocked_live.as_deref().map(|id| url.contains(id)).unwrap_or(false)
-    };
-
+    // Note: we do NOT filter the currently-live parliament video out of the news list —
+    // it's a real session (also shown via the /news live embed), and filtering after the
+    // SQL LIMIT would undercount the page and break the "Load more" pagination. The live
+    // filtering lives on the parliament Sessions tab, which doesn't paginate.
     let items: Result<Vec<serde_json::Value>, sqlx::Error> = if let Some(term) = &search {
         // Keyword search over headline + excerpt. Server-side so it spans every
         // stored story, not just the loaded page, and composes with the source
@@ -2014,7 +2007,6 @@ pub async fn news_list_handler(
             .fetch_all(&state.database_pool)
             .await
             .map(|rows| rows.into_iter()
-                .filter(|r| !is_blocked(&r.get::<String, _>("source_key"), &r.get::<String, _>("url")))
                 .map(|r| {
                     let source_key: String = r.get("source_key");
                     let url: String = r.get("url");
@@ -2046,7 +2038,7 @@ pub async fn news_list_handler(
         )
         .fetch_all(&state.database_pool)
         .await
-        .map(|rows| rows.into_iter().filter(|r| !is_blocked(&r.source_key, &r.url)).map(|r| json!({
+        .map(|rows| rows.into_iter().map(|r| json!({
             "source_key": r.source_key,
             "source_name": r.source_name,
             "title": r.title,
@@ -2070,7 +2062,7 @@ pub async fn news_list_handler(
         )
         .fetch_all(&state.database_pool)
         .await
-        .map(|rows| rows.into_iter().filter(|r| !is_blocked(&r.source_key, &r.url)).map(|r| json!({
+        .map(|rows| rows.into_iter().map(|r| json!({
             "source_key": r.source_key,
             "source_name": r.source_name,
             "title": r.title,
@@ -7235,7 +7227,7 @@ fn find_bill_pdf(page: &str) -> Option<String> {
             let href = &rest[..end];
             let low = href.to_lowercase();
             if low.ends_with(".pdf")
-                && href.contains("hr.parliament.gov.np")
+                && (href.contains("hr.parliament.gov.np") || href.contains("na.parliament.gov.np"))
                 && (!require_attach || href.contains("attachments"))
             {
                 return Some(href.to_string());
@@ -7255,7 +7247,8 @@ pub async fn bill_analyze_handler(
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
     let url = params.get("url").map(|s| s.trim().to_string()).unwrap_or_default();
-    if !url.starts_with("https://hr.parliament.gov.np/") {
+    // Accept bills from either house (HoR + National Assembly).
+    if !(url.starts_with("https://hr.parliament.gov.np/") || url.starts_with("https://na.parliament.gov.np/")) {
         return Json(json!({ "error": "Invalid bill URL." })).into_response();
     }
     let refresh = params.get("refresh").map(|v| v == "1" || v == "true").unwrap_or(false);
@@ -8616,11 +8609,14 @@ pub async fn parliament_bills_handler(State(state): State<AppState>) -> impl Int
         };
         let is_new: bool = r.try_get("is_new").unwrap_or(false);
         let pub_at: Option<chrono::DateTime<chrono::Utc>> = r.try_get("published_at").ok();
+        // Skip bills we couldn't date (registered before BS 2080, which the BS↔AD tables
+        // don't cover — they're old/archived). Keeps the list to convertible, sortable bills.
+        let Some(pub_at) = pub_at else { continue };
         let analyzed = analyzed_codes.contains(&code);
         let house_obj = json!({
             "house": house, "house_np": house_np, "code": code, "url": url,
             "analyzed": analyzed, "is_new": is_new,
-            "date": pub_at.map(|d| d.format("%b %d, %Y").to_string()),
+            "date": Some(pub_at.format("%b %d, %Y").to_string()),
         });
         let key = norm(&title);
         if let Some(existing) = map.get_mut(&key) {
@@ -8646,6 +8642,7 @@ pub async fn parliament_bills_handler(State(state): State<AppState>) -> impl Int
             }));
         }
     }
+    // Already ordered newest-first by published_at (all shown bills are dated).
     let bills: Vec<serde_json::Value> = order.iter().filter_map(|k| map.remove(k)).collect();
     let new_count = bills.iter().filter(|b| b.get("is_new").and_then(|v| v.as_bool()).unwrap_or(false)).count() as i64;
     Json(json!({ "bills": bills, "new_count": new_count }))

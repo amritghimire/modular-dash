@@ -195,7 +195,7 @@ impl NewsPlugin {
                 Err(_) => break,
             };
             let html = String::from_utf8_lossy(&raw);
-            let before = items.len();
+            let mut page_rows = 0usize;
             for row in html.split("<tr").skip(1) {
                 let row = row.split("</tr>").next().unwrap_or(row);
             // Key on the bill's own /np/bills/<code> link — present on every row. (The old
@@ -205,6 +205,7 @@ impl NewsPlugin {
             if !seen.insert(link.clone()) {
                 continue;
             }
+            page_rows += 1;
             let cells: Vec<String> = row
                 .split("<td")
                 .skip(1)
@@ -222,6 +223,11 @@ impl NewsPlugin {
             // The National Assembly page writes the date in Devanagari numerals (२०८३-०४-१४);
             // normalize to ASCII so is_bs_date/bs_to_ad work for both houses.
             let date = cells.iter().map(|c| normalize_digits(c)).find(|c| is_bs_date(c)).unwrap_or_default();
+            // Skip bills registered before BS 2080 — the BS↔AD tables don't cover them, so
+            // they can't be dated/sorted, and they're old/archived (mostly on the NA list).
+            if parse_bs_date(&date).map(|(y, _, _)| y < 2080).unwrap_or(false) {
+                continue;
+            }
             let full_title = if ministry.is_empty() { title } else { format!("{title} — {ministry}") };
             // Show the Bikram-Sambat registration date; skip the transient "X दिन बाँकी" countdown.
             let excerpt = if date.is_empty() { None } else { Some(format!("दर्ता मिति: {date} (BS)")) };
@@ -241,8 +247,8 @@ impl NewsPlugin {
                 comments_url: None,
             });
             }
-            if items.len() == before {
-                break; // this page added no new bills — stop paginating
+            if page_rows == 0 {
+                break; // no new bill rows on this page — past the last page, stop paginating
             }
         }
         Ok(items)
