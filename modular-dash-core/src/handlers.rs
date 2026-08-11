@@ -653,6 +653,7 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
                 html += tile('📊 Profit / loss', plHtml, '/nepse', plSub);
                 html += tile('📰 New news', g.new_news || 0, '/news', 'since last visit');
                 html += tile('📢 New notices', g.new_notices || 0, '/gov-notices', 'since last visit');
+                html += tile('🏛 New bills', g.new_bills || 0, '/parliament', 'registered since last visit');
                 el.innerHTML = html;
                 const ts = document.getElementById('glance-upd-ts');
                 if (ts) ts.textContent = 'updated ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -2394,8 +2395,10 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
             const comments = (n.comments && n.comments !== n.url)
                 ? '<a class="comments" href="' + esc(n.comments) + '" target="_blank" rel="noopener">💬 comments</a>'
                 : '';
+            // Bill analysis lives on the Parliament → Bills tab now (status + PDF analysis);
+            // from the news list we just link there instead of duplicating the analyzer.
             const bill = (n.source_key === 'bills')
-                ? '<div class="bill-analyze-wrap"><button class="bill-analyze" data-url="' + esc(n.url) + '" data-cached="' + (n.analyzed ? '1' : '') + '">' + (n.analyzed ? '📄 View analysis (cached)' : '🔍 Analyze bill (AI)') + '</button><div class="bill-analysis"></div></div>'
+                ? '<div class="bill-analyze-wrap"><a class="session-analyze" href="/parliament">🏛 Open in Parliament → Bills ›</a></div>'
                 : '';
             // Route session analysis into the richer /parliament session view (topics, issue
             // clusters, government section, order-paper cross-check) so all analysis is one format.
@@ -4241,6 +4244,7 @@ pub async fn nepse_actions_handler(
 ) -> impl IntoResponse {
     let kind = match params.get("kind").map(String::as_str) {
         Some("rebalance") => "rebalance",
+        Some("opportunities") => "opportunities",
         _ => "trim",
     };
     let refresh = params.get("refresh").map(|v| v == "1" || v == "true").unwrap_or(false);
@@ -4250,11 +4254,16 @@ pub async fn nepse_actions_handler(
             return Json(json!({ "actions": actions, "cached": true, "date": date }));
         }
     }
-    let holdings = read_portfolio(&state.database_pool).await;
-    if holdings.is_empty() {
-        return Json(json!({ "actions": ["No portfolio configured — record transactions in Settings → NEPSE Portfolio."], "cached": false }));
-    }
-    let path = write_temp_portfolio_csv(&holdings);
+    // Opportunities is a market-wide scan (no portfolio needed); trim/rebalance work on holdings.
+    let path = if kind == "opportunities" {
+        None
+    } else {
+        let holdings = read_portfolio(&state.database_pool).await;
+        if holdings.is_empty() {
+            return Json(json!({ "actions": ["No portfolio configured — record transactions in Settings → NEPSE Portfolio."], "cached": false }));
+        }
+        write_temp_portfolio_csv(&holdings)
+    };
     let actions = nepse_plugin::recommended_actions(kind, path.as_deref()).await;
     save_cached_actions(&state.database_pool, kind, &today, &actions).await;
     Json(json!({ "actions": actions, "cached": false, "date": today }))
@@ -4271,7 +4280,12 @@ fn render_actions_list(cached: &Option<(String, Vec<String>)>, kind: &str) -> St
             r#"<li class="loading">Not run yet — click Refresh.</li>"#.to_string(),
         ),
     };
-    let label = if kind == "trim" { "Trim" } else { "Rebalance" };
+    let label = match kind {
+        "trim" => "Trim",
+        "rebalance" => "Rebalance",
+        "opportunities" => "Opportunities",
+        _ => kind,
+    };
     format!(
         r#"<div class="np-actblock"><h4>{label}{date_note} <button class="np-act-refresh" data-kind="{kind}">↻ refresh</button></h4><ul class="np-actions" id="act-{kind}">{items}</ul></div>"#
     )
@@ -4280,10 +4294,12 @@ fn render_actions_list(cached: &Option<(String, Vec<String>)>, kind: &str) -> St
 async fn render_actions_section(pool: &sqlx::PgPool) -> String {
     let trim = read_cached_actions(pool, "trim").await;
     let reb = read_cached_actions(pool, "rebalance").await;
+    let opp = read_cached_actions(pool, "opportunities").await;
     format!(
-        r#"<section class="np-block" id="suggest-block"><h2>💡 AI Suggestions — buy / trim / rebalance <button class="np-aibtn" id="suggest-all" style="margin-left:8px;font-size:12px;padding:5px 11px">✨ Generate all</button></h2>
-        <p class="np-note"><b>Rebalance</b> proposes buys &amp; trims to move your holdings toward sector-balanced target weights; <b>Trim</b> flags overweight or weakening positions to reduce. Each runs a fresh <code>mih</code> analysis over your live portfolio (~1 min). Pair with the market read above &amp; the Daily Brief's news for context.</p>
-        {reb}{trim}</section>"#,
+        r#"<section class="np-block" id="suggest-block"><h2>💡 AI Suggestions — opportunities / buy / trim / rebalance <button class="np-aibtn" id="suggest-all" style="margin-left:8px;font-size:12px;padding:5px 11px">✨ Generate all</button></h2>
+        <p class="np-note"><b>Opportunities</b> scans the whole market for names worth researching (independent of what you hold); <b>Rebalance</b> proposes buys &amp; trims toward sector-balanced target weights; <b>Trim</b> flags overweight or weakening positions to reduce. Each runs a fresh <code>mih</code> analysis (~1 min). Pair with the market read above &amp; the Daily Brief for context.</p>
+        {opp}{reb}{trim}</section>"#,
+        opp = render_actions_list(&opp, "opportunities"),
         trim = render_actions_list(&trim, "trim"),
         reb = render_actions_list(&reb, "rebalance"),
     )
@@ -6315,6 +6331,10 @@ pub async fn glance_handler(State(state): State<AppState>) -> impl IntoResponse 
     let new_notices: i64 = sqlx::query_scalar::<_, i64>(
         "SELECT COUNT(*) FROM government_notices WHERE first_seen_at > $1",
     ).bind(gs).fetch_one(pool).await.unwrap_or(0);
+    let bs = parliament_bills_last_seen(pool).await;
+    let new_bills: i64 = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM news_items WHERE source_key='bills' AND is_primary AND first_seen_at > $1",
+    ).bind(bs).fetch_one(pool).await.unwrap_or(0);
     let portfolio: Option<serde_json::Value> = sqlx::query(
         "SELECT value FROM user_preferences WHERE user_id=1 AND key='nepse_portfolio_summary'",
     ).fetch_optional(pool).await.ok().flatten().map(|r| r.get::<serde_json::Value, _>("value"));
@@ -6328,6 +6348,7 @@ pub async fn glance_handler(State(state): State<AppState>) -> impl IntoResponse 
         "nepse_index": nepse_index,
         "new_news": new_news,
         "new_notices": new_notices,
+        "new_bills": new_bills,
     }))
 }
 
@@ -6861,9 +6882,10 @@ async fn nepse_session_trend(pool: &sqlx::PgPool, n: usize) -> Option<String> {
     ))
 }
 
-/// Assemble the cross-domain context for the Daily Brief: market + portfolio + forex
-/// + gold + government notices + parliament bills + news headlines. The LLM's job is
-/// to connect the unstructured streams (news/notices/bills) to the user's holdings.
+/// Assemble the cross-domain context for the Daily Brief. Pulls MIH's own analysis
+/// modules (EOD core questions, sector rotation, opportunity scan, trim/rebalance) plus
+/// portfolio, forex, gold, government notices, parliament bills and news headlines — all
+/// from cache (no slow mih calls on this path). The LLM ties the streams to the holdings.
 async fn assemble_brief_context(state: &AppState) -> String {
     use sqlx::Row;
     let pool = &state.database_pool;
@@ -6879,17 +6901,60 @@ async fn assemble_brief_context(state: &AppState) -> String {
     }
 
     if let Some(v) = latest_eod_value(pool).await {
-        ctx.push_str("\n## NEPSE market (latest EOD)\n");
+        ctx.push_str("\n## NEPSE market — MIH end-of-day read\n");
         if let Some(s) = v.get("executive_summary").and_then(|x| x.as_str()) {
             ctx.push_str(s);
             ctx.push('\n');
         }
+        // All nine of MIH's core questions (the full market breakdown), not just a few.
         if let Some(cqs) = v.get("core_questions").and_then(|x| x.as_array()) {
-            for cq in cqs.iter().take(4) {
+            for cq in cqs {
                 let q = cq.get("question").and_then(|x| x.as_str()).unwrap_or("");
                 let a = cq.get("answer").and_then(|x| x.as_str()).unwrap_or("");
                 ctx.push_str(&format!("- {q} {a}\n"));
             }
+        }
+        // MIH sector rotation — only the sectors with a real move (skip the flat noise).
+        if let Some(secs) = v.get("sector_momentum").and_then(|x| x.as_array()) {
+            let mut lines: Vec<String> = Vec::new();
+            for s in secs {
+                let name = s.get("name").and_then(|x| x.as_str()).unwrap_or("");
+                let d5 = s.get("d5").and_then(|x| x.as_f64());
+                let trend = s.get("trend").and_then(|x| x.as_str()).unwrap_or("steady");
+                if d5.map(|x| x.abs() > 0.0).unwrap_or(false) || trend != "steady" {
+                    lines.push(format!("- {name}: 5-session {:+.2}% ({trend})", d5.unwrap_or(0.0)));
+                }
+            }
+            if !lines.is_empty() {
+                ctx.push_str("\n### Sector rotation (5-session momentum)\n");
+                ctx.push_str(&lines.join("\n"));
+                ctx.push('\n');
+            }
+        }
+        // Names MIH flagged for deeper research.
+        if let Some(research) = v.get("stocks_requiring_further_analysis").and_then(|x| x.as_array()) {
+            let names: Vec<String> = research.iter().filter_map(|x| x.as_str().map(str::to_string)).collect();
+            if !names.is_empty() {
+                ctx.push_str(&format!("\nMIH flagged for research: {}\n", names.join(", ")));
+            }
+        }
+    }
+
+    // MIH's own action modules (cached from the AI Suggestions section): a market-wide
+    // opportunities scan, plus portfolio trim/rebalance proposals when the user has run them.
+    {
+        let mut blocks: Vec<String> = Vec::new();
+        for (kind, label) in [("opportunities", "Opportunities (market scan)"), ("trim", "Trim candidates"), ("rebalance", "Rebalance proposal")] {
+            if let Some((_, actions)) = read_cached_actions(pool, kind).await {
+                if !actions.is_empty() {
+                    blocks.push(format!("### {label}\n{}", actions.iter().map(|a| format!("- {a}")).collect::<Vec<_>>().join("\n")));
+                }
+            }
+        }
+        if !blocks.is_empty() {
+            ctx.push_str("\n## MIH portfolio & opportunity actions\n");
+            ctx.push_str(&blocks.join("\n"));
+            ctx.push('\n');
         }
     }
 
@@ -7100,9 +7165,10 @@ pub async fn generate_and_cache_brief(state: &AppState) {
         "You are MIH, a Nepal daily-intelligence assistant. Your goal is not just to report \
          the day — it is to present it in a way that ENGAGES the reader and tells a coherent \
          STORY they actually want to read. The reader is a NEPSE investor: design around their \
-         decisions and understanding, not a generic outline. Synthesize the news, government \
-         notices, parliament bills, markets, forex and gold from the context into one narrative. \
-         Use ONLY the context.\n\
+         decisions and understanding, not a generic outline. Synthesize MIH's own analysis — its \
+         end-of-day market read (the core questions + sector rotation) and its opportunity / \
+         trim / rebalance actions — together with the news, government notices, parliament bills, \
+         forex and gold from the context into one narrative. Use ONLY the context.\n\
          Present it as a rich, self-contained HTML fragment (follow OUTPUT FORMAT above). The \
          OPENING must orient the reader in seconds: a one-line headline takeaway for the day, \
          then a compact 'at a glance' metric card/strip of the numbers that matter (NEPSE index \
@@ -7114,8 +7180,13 @@ pub async fn generate_and_cache_brief(state: &AppState) {
          society (3–5 bullets, general-interest — this is the lead, not markets).\n\
          **📈 Markets & your portfolio** — read the NEPSE picture from the MULTI-SESSION trend \
          in the context (last ~5 sessions: index direction, up-days, per-session health), NOT \
-         just today's single session; then how today's news/bills/notices bear on the user's \
-         specific holdings or sectors (cite names); if nothing is clearly relevant, say so plainly.\n\
+         just today's single session; fold in MIH's sector rotation (which sectors lead/lag) when \
+         present; then how today's news/bills/notices bear on the user's specific holdings or \
+         sectors (cite names); if nothing is clearly relevant, say so plainly.\n\
+         **💡 Ideas & actions** — ONLY if the context has MIH's opportunity scan, trim/rebalance \
+         proposals, or flagged research names: surface them here as ideas to investigate, tied to \
+         the market read above. Frame as research leads, never as orders — the decision is the \
+         user's. Skip this section entirely if the context has none of these.\n\
          **🏛 Policy & regulation** — notable bills/notices, for the country and for the user's sectors.\n\
          **🌍 Macro** — forex (USD/NPR), gold/silver, remittance signals.\n\
          **👀 Watch next** — 3 things to watch.\n\n\
@@ -7242,14 +7313,17 @@ pub async fn bill_analyze_handler(
     let prompt = format!(
         "You are MIH, a Nepal legislative + investment analyst. Analyze this parliament bill using \
          ONLY the extracted text below (it may have minor encoding glitches from PDF extraction — \
-         read sensibly, but do NOT invent facts). Reply in Markdown:\n\
+         read sensibly, but do NOT invent facts). Present it as a well-designed HTML fragment \
+         (follow the OUTPUT FORMAT above — use headings, a tight list or small table for the \
+         changes, and callout boxes where they carry the point). Give each section a clear heading:\n\
          **What it is** — the bill and which existing law it amends (1–2 lines).\n\
-         **Key changes** — 3–6 bullets of the substantive changes.\n\
+         **Key changes** — the substantive changes (a compact list or table).\n\
          **उद्देश्य / Objectives** — the stated rationale.\n\
-         **NEPSE impact** — which sectors and listed companies are affected and how; if none clearly, say so.\n\
+         **📈 NEPSE impact** — put this in a spotlight callout box: which sectors and listed \
+         companies are affected and how; if none clearly, say so plainly.\n\
          **Relevance to my holdings** — from this list, name any affected and why: {syms}.\n\
          **Dates / next steps** — any dates in the text.\n\
-         Be concise and specific. This is information, not investment advice.\n\n\
+         Be specific and grounded. This is information, not investment advice.\n\n\
          BILL TEXT\n{text}\n\nANALYSIS:",
         syms = syms.join(", "),
         text = text
@@ -8441,18 +8515,34 @@ pub async fn parliament_sessions_handler(State(state): State<AppState>) -> impl 
          WHERE n.source_key='parliament' AND n.is_primary=TRUE
          ORDER BY COALESCE(n.published_at, n.first_seen_at) DESC LIMIT 60",
     ).fetch_all(&state.database_pool).await.unwrap_or_default();
-    // Block only the broadcast that is live right now (it's shown via the embed above).
-    // A concluded sitting is a valid archive and stays in the list even if we saw it live.
-    let mut blocked: std::collections::HashSet<String> = std::collections::HashSet::new();
-    if let Some((true, lv, _)) = read_parliament_live(&state.database_pool).await {
-        blocked.insert(lv);
-    }
+    // The broadcast that is live right now is shown via the embed above, so hide it here.
+    let live_vid: Option<String> = match read_parliament_live(&state.database_pool).await {
+        Some((true, lv, _)) => Some(lv),
+        _ => None,
+    };
+    let norm = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+    // The channel sometimes posts several videos with the *same* title (a placeholder or
+    // a re-stream of one sitting). Collapse them to one card per title. And if any video
+    // sharing a title is the currently-live one, that whole sitting is the live embed —
+    // drop it from the list entirely.
+    let live_titles: std::collections::HashSet<String> = match &live_vid {
+        Some(lv) => rows
+            .iter()
+            .filter(|r| youtube_video_id(&r.get::<String, _>("url")).as_deref() == Some(lv.as_str()))
+            .map(|r| norm(&r.get::<String, _>("title")))
+            .collect(),
+        None => std::collections::HashSet::new(),
+    };
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let items: Vec<serde_json::Value> = rows.iter().filter_map(|r| {
         let url: String = r.get("url");
         if !(url.contains("youtube") || url.contains("youtu.be")) { return None; }
         let vid = youtube_video_id(&url)?;
-        if blocked.contains(&vid) { return None; }
+        if live_vid.as_deref() == Some(vid.as_str()) { return None; }
         let title: String = r.get("title");
+        let key = norm(&title);
+        if live_titles.contains(&key) { return None; }
+        if !seen.insert(key) { return None; } // rows are newest-first; keep the latest per title
         let pub_at: Option<chrono::DateTime<chrono::Utc>> = r.try_get("published_at").ok();
         Some(json!({
             "video_id": vid, "title": title, "url": url,
@@ -8464,6 +8554,257 @@ pub async fn parliament_sessions_handler(State(state): State<AppState>) -> impl 
         }))
     }).collect();
     Json(json!({ "sessions": items }))
+}
+
+/// Registered bills (scraped as `source_key='bills'` news_items) for the Parliament page's
+/// Bills tab. The scraper stored each as "<title> — <ministry>" with an AD registration date.
+/// When the user last viewed the Bills tab — bills first seen after this are "NEW".
+async fn parliament_bills_last_seen(pool: &sqlx::PgPool) -> chrono::DateTime<chrono::Utc> {
+    use sqlx::Row;
+    let row = sqlx::query("SELECT value FROM user_preferences WHERE user_id = 1 AND key = 'parliament_bills_last_seen'")
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten();
+    row.and_then(|r| r.get::<serde_json::Value, _>("value").as_str().map(str::to_string))
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
+        .map(|d| d.with_timezone(&chrono::Utc))
+        .unwrap_or_else(|| chrono::DateTime::from_timestamp(0, 0).unwrap())
+}
+
+pub async fn parliament_bills_handler(State(state): State<AppState>) -> impl IntoResponse {
+    use sqlx::Row;
+    let since = parliament_bills_last_seen(&state.database_pool).await;
+    // Bill codes that already have a cached AI analysis (`bill_analysis_<code>` prefs).
+    let analyzed_codes: std::collections::HashSet<String> = sqlx::query(
+        "SELECT key FROM user_preferences WHERE user_id = 1 AND key LIKE 'bill_analysis_%'",
+    )
+    .fetch_all(&state.database_pool)
+    .await
+    .unwrap_or_default()
+    .iter()
+    .map(|r| r.get::<String, _>("key").trim_start_matches("bill_analysis_").to_string())
+    .collect();
+    // Bills from BOTH houses (source_key 'bills' = HoR, 'bills_na' = National Assembly).
+    let rows = sqlx::query(
+        "SELECT source_key, title, url, published_at, first_seen_at, (first_seen_at > $1) AS is_new FROM news_items
+         WHERE source_key IN ('bills', 'bills_na') AND is_primary = TRUE
+         ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT 300",
+    )
+    .bind(since)
+    .fetch_all(&state.database_pool)
+    .await
+    .unwrap_or_default();
+    // The same bill can appear in both houses (different codes/urls); merge by normalized
+    // title into one row carrying a `houses` list, so it isn't shown twice.
+    let norm = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut order: Vec<String> = Vec::new();
+    let mut map: std::collections::HashMap<String, serde_json::Value> = std::collections::HashMap::new();
+    for r in &rows {
+        let source_key: String = r.get("source_key");
+        let house = if source_key == "bills_na" { "na" } else { "hr" };
+        let house_np = if house == "na" { "राष्ट्रिय सभा" } else { "प्रतिनिधि सभा" };
+        let url: String = r.get("url");
+        let code: String = url.rsplit('/').next().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+        if code.is_empty() {
+            continue;
+        }
+        let full: String = r.get("title");
+        let (title, ministry) = match full.split_once(" — ") {
+            Some((t, m)) => (t.trim().to_string(), m.trim().to_string()),
+            None => (full.clone(), String::new()),
+        };
+        let is_new: bool = r.try_get("is_new").unwrap_or(false);
+        let pub_at: Option<chrono::DateTime<chrono::Utc>> = r.try_get("published_at").ok();
+        let analyzed = analyzed_codes.contains(&code);
+        let house_obj = json!({
+            "house": house, "house_np": house_np, "code": code, "url": url,
+            "analyzed": analyzed, "is_new": is_new,
+            "date": pub_at.map(|d| d.format("%b %d, %Y").to_string()),
+        });
+        let key = norm(&title);
+        if let Some(existing) = map.get_mut(&key) {
+            if let Some(h) = existing.get_mut("houses").and_then(|h| h.as_array_mut()) {
+                // Skip a duplicate of the same house (defensive).
+                if !h.iter().any(|x| x.get("code").and_then(|c| c.as_str()) == Some(code.as_str())) {
+                    h.push(house_obj);
+                }
+            }
+            if is_new { existing["is_new"] = json!(true); }
+            if analyzed { existing["analyzed"] = json!(true); }
+            if existing.get("ministry").and_then(|m| m.as_str()).unwrap_or("").is_empty() && !ministry.is_empty() {
+                existing["ministry"] = json!(ministry);
+            }
+        } else {
+            order.push(key.clone());
+            map.insert(key, json!({
+                "title": title,
+                "ministry": ministry,
+                "is_new": is_new,
+                "analyzed": analyzed,
+                "houses": [house_obj],
+            }));
+        }
+    }
+    let bills: Vec<serde_json::Value> = order.iter().filter_map(|k| map.remove(k)).collect();
+    let new_count = bills.iter().filter(|b| b.get("is_new").and_then(|v| v.as_bool()).unwrap_or(false)).count() as i64;
+    Json(json!({ "bills": bills, "new_count": new_count }))
+}
+
+/// Advance the Bills "seen" baseline (called when the user opens the Bills tab).
+pub async fn parliament_bills_seen_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let now = chrono::Utc::now().to_rfc3339();
+    let _ = sqlx::query(
+        "INSERT INTO user_preferences (user_id, key, value) VALUES (1, 'parliament_bills_last_seen', $1)
+         ON CONFLICT (user_id, key) DO UPDATE SET value = $1, updated_at = NOW()",
+    )
+    .bind(json!(now))
+    .execute(&state.database_pool)
+    .await;
+    Json(json!({ "success": true }))
+}
+
+/// The 10 lifecycle stages a Federal-Parliament bill passes through, in order, matching the
+/// column headers on the bill's detail page.
+const BILL_STAGES_EN: [&str; 10] = [
+    "Distributed to members",
+    "Tabled in House",
+    "General discussion",
+    "Clause-wise discussion (House)",
+    "Clause-wise discussion (committee)",
+    "Committee report presented",
+    "Passed by House",
+    "Passed/returned by National Assembly",
+    "Re-passed",
+    "Authenticated (enacted)",
+];
+
+/// Strip HTML tags and collapse whitespace out of a cell fragment.
+fn strip_tags(s: &str) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    for c in s.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Text of a table cell, given a segment that starts right after `<td`/`<th` (i.e. still
+/// inside the opening tag). Drops the rest of the opening tag (its attributes, up to the
+/// first `>`) so they don't leak into the value, then strips inner tags. Without this an
+/// empty `<td class="nepal-numeric"></td>` would read as `class="nepal-numeric"`.
+fn cell_text(seg: &str, close: &str) -> String {
+    let inner = seg.split(close).next().unwrap_or(seg);
+    let inner = inner.splitn(2, '>').nth(1).unwrap_or(inner);
+    // Drop BOM / zero-width chars the site sprinkles into some header cells.
+    strip_tags(inner)
+        .chars()
+        .filter(|c| !matches!(*c, '\u{feff}' | '\u{200b}' | '\u{200c}' | '\u{200d}'))
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// Parse a bill detail page's lifecycle table (`.fpn-auth-table-container`): stage headers +
+/// a single row of per-stage dates. The current status is the furthest stage that has a date.
+fn parse_bill_status_json(html: &str, url: &str) -> serde_json::Value {
+    let block = html.split("fpn-auth-table-container").nth(1).unwrap_or("");
+    let table = block.split("</table>").next().unwrap_or("");
+    let thead = table.split("<thead").nth(1).and_then(|s| s.split("</thead>").next()).unwrap_or("");
+    let stages: Vec<String> = thead.split("<th").skip(1).map(|seg| cell_text(seg, "</th>")).collect();
+    let tbody = table.split("<tbody").nth(1).and_then(|s| s.split("</tbody>").next()).unwrap_or("");
+    let firstrow = tbody.split("<tr").nth(1).and_then(|s| s.split("</tr>").next()).unwrap_or("");
+    let dates: Vec<String> = firstrow.split("<td").skip(1).map(|seg| cell_text(seg, "</td>")).collect();
+    let pairs: Vec<serde_json::Value> = stages
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            json!({
+                "name": s.trim(),
+                "en": BILL_STAGES_EN.get(i).copied().unwrap_or(""),
+                "date": dates.get(i).map(|d| d.trim().to_string()).unwrap_or_default(),
+            })
+        })
+        .collect();
+    let last = (0..stages.len().min(dates.len())).rev().find(|&i| !dates[i].trim().is_empty());
+    let (status, status_np, date) = match last {
+        Some(i) => (
+            BILL_STAGES_EN.get(i).copied().unwrap_or("").to_string(),
+            stages.get(i).cloned().unwrap_or_default().trim().to_string(),
+            dates.get(i).cloned().unwrap_or_default().trim().to_string(),
+        ),
+        None => ("Registered".to_string(), "दर्ता".to_string(), String::new()),
+    };
+    let reached = last.map(|i| i + 1).unwrap_or(0);
+    json!({
+        "status": status, "status_np": status_np, "date": date,
+        "reached": reached, "total": stages.len(),
+        "stages": pairs, "url": url,
+    })
+}
+
+#[derive(Deserialize)]
+pub struct BillCodeQuery {
+    code: Option<String>,
+    #[serde(default)]
+    house: Option<String>,
+}
+
+/// Scrape (and cache 6h) a single bill's lifecycle status from its detail page, for the
+/// given house (`hr` = House of Representatives, `na` = National Assembly).
+pub async fn parliament_bill_status_handler(
+    State(state): State<AppState>,
+    Query(q): Query<BillCodeQuery>,
+) -> impl IntoResponse {
+    use sqlx::Row;
+    let code: String = q.code.unwrap_or_default().chars().filter(|c| c.is_ascii_alphanumeric()).take(24).collect();
+    if code.is_empty() {
+        return Json(json!({ "error": "missing bill code" }));
+    }
+    let house = if q.house.as_deref() == Some("na") { "na" } else { "hr" };
+    let base = if house == "na" { "https://na.parliament.gov.np" } else { "https://hr.parliament.gov.np" };
+    // v2: the v1 parser leaked td attributes into empty cells; bump the key so those
+    // stale cached statuses are ignored rather than re-served for 6h.
+    let key = format!("bill_status_v2_{house}_{code}");
+    if let Ok(Some(row)) = sqlx::query(
+        "SELECT value, (updated_at > NOW() - INTERVAL '6 hours') AS fresh
+         FROM user_preferences WHERE user_id = 1 AND key = $1",
+    )
+    .bind(&key)
+    .fetch_optional(&state.database_pool)
+    .await
+    {
+        if row.get::<bool, _>("fresh") {
+            return Json(row.get::<serde_json::Value, _>("value"));
+        }
+    }
+    let url = format!("{base}/np/bills/{code}");
+    // The parliament sites ship a broken TLS chain (same as the bill-analyze / feed fetchers).
+    let client = reqwest::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .user_agent("Mozilla/5.0")
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .unwrap_or_default();
+    let html = match client.get(&url).send().await {
+        Ok(r) => r.text().await.unwrap_or_default(),
+        Err(_) => String::new(),
+    };
+    let val = parse_bill_status_json(&html, &url);
+    let _ = sqlx::query(
+        "INSERT INTO user_preferences (user_id, key, value) VALUES (1, $1, $2)
+         ON CONFLICT (user_id, key) DO UPDATE SET value = $2, updated_at = NOW()",
+    )
+    .bind(&key)
+    .bind(&val)
+    .execute(&state.database_pool)
+    .await;
+    Json(val)
 }
 
 pub async fn parliament_session_analyze_handler(
@@ -8666,6 +9007,7 @@ pub async fn parliament_page_handler(State(_state): State<AppState>) -> impl Int
   <div class="sub">House of Representatives — session analysis &amp; member activity. Civic information; session attributions are best-effort from auto-captions.</div>
   <div class="tabs">
     <button class="tab active" data-tab="sessions">Sessions</button>
+    <button class="tab" data-tab="bills">Bills</button>
     <button class="tab" data-tab="members">Members</button>
   </div>
   <div id="view"><div class="muted">Loading…</div></div>
@@ -8673,7 +9015,11 @@ pub async fn parliament_page_handler(State(_state): State<AppState>) -> impl Int
 <script>
 /*MD_JS*/
 const view = document.getElementById('view');
-let tab = 'sessions';
+let tab = (function(){ try{ return localStorage.getItem('mdParlTab')||'sessions'; }catch(e){ return 'sessions'; } })();
+function badgeBillsTab(n){
+  const b=document.querySelector('.tab[data-tab="bills"]'); if(!b) return;
+  b.innerHTML='Bills'+(n>0?' <span style="background:#dc2626;color:#fff;font-size:10px;font-weight:700;padding:0 6px;border-radius:9px;margin-left:2px;vertical-align:middle">'+n+'</span>':'');
+}
 function esc(s){ return String(s==null?'':s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
 function partyColor(p){ const s=(p||'').toLowerCase();
   if(s.includes('uml')) return '#eab308';                 // yellow — UML
@@ -8690,6 +9036,7 @@ async function route(){
   if(mp) return renderMp(mp);
   if(session) return renderSession(session);
   document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active', t.dataset.tab===tab));
+  if(tab==='bills') return renderBills();
   return tab==='members' ? renderMembers() : renderSessions();
 }
 
@@ -8901,6 +9248,72 @@ async function renderSession(vid){
 }
 
 let MEMBERS=null;
+async function renderBills(){
+  view.innerHTML='<div class="muted">Loading…</div>';
+  let d; try{ d=await (await fetch('/api/parliament/bills')).json(); }catch(e){ view.innerHTML='<div class="card muted">Failed to load bills.</div>'; return; }
+  const bills=d.bills||[];
+  if(!bills.length){ view.innerHTML='<div class="card muted">No registered bills ingested yet — they arrive from the Parliament bills feed.</div>'; return; }
+  view.innerHTML='<div class="muted" style="margin-bottom:8px">Registered bills from both houses (प्रतिनिधि सभा + राष्ट्रिय सभा), merged so a bill in both shows once with each house’s stage. <b>Analyze</b> reads the bill PDF and summarizes what it changes and its NEPSE impact.</div>'
+    + bills.map(b=>{
+        const houses=b.houses||[];
+        const hh=houses.find(h=>h.house==='hr')||houses[0]||{};
+        const enc=encodeURIComponent(hh.url||'');
+        const badge=b.is_new?'<span style="background:#dc2626;color:#fff;font-size:10px;font-weight:700;padding:1px 6px;border-radius:4px;margin-right:6px;vertical-align:middle">NEW</span>':'';
+        const analyzed=b.analyzed;
+        const houseRows=houses.map(h=>
+          '<div style="font-size:12px;margin-top:4px"><span class="chip" style="background:#eef2ff;color:#4338ca">🏛 '+esc(h.house_np)+'</span> '
+          +(h.date?('<span class="muted">दर्ता '+esc(h.date)+'</span> · '):'')
+          +'<span class="bill-status muted" data-code="'+esc(h.code)+'" data-house="'+esc(h.house)+'">checking status…</span></div>'
+        ).join('');
+        return '<div class="card"><div class="row">'
+          +'<div style="flex:1;min-width:0"><div style="font-weight:600">'+badge+esc(b.title)+'</div>'
+          +(b.ministry?'<div class="muted" style="font-size:12px">'+esc(b.ministry)+'</div>':'')
+          +houseRows
+          +'</div>'
+          +'<div style="display:flex;flex-direction:column;gap:6px;align-items:flex-end">'
+          +(hh.url?'<a class="btn ghost" href="'+esc(hh.url)+'" target="_blank" rel="noopener">↗ Read</a>':'')
+          +(hh.url?('<button class="btn'+(analyzed?' ghost':'')+'" onclick="analyzeBill(\''+enc+'\',this)">'+(analyzed?'📄 View analysis':'🔍 Analyze bill (AI)')+'</button>'):'')
+          +'</div></div>'
+          +'<div class="bill-analysis" style="display:none;margin-top:8px;border-top:1px solid #f3f4f6;padding-top:8px;font-size:13.5px;line-height:1.5"></div>'
+          +'</div>';
+      }).join('');
+  // Opening the Bills tab marks them seen and clears the tab's NEW badge.
+  fetch('/api/parliament/bills/seen',{method:'POST'}).catch(()=>{});
+  badgeBillsTab(0);
+  // Lazy-load each (bill, house) lifecycle status (cached server-side) so the list renders instantly.
+  bills.forEach(b=>(b.houses||[]).forEach(async h=>{
+    try{
+      const s=await (await fetch('/api/parliament/bill-status?code='+encodeURIComponent(h.code)+'&house='+encodeURIComponent(h.house))).json();
+      const el=view.querySelector('.bill-status[data-code="'+h.code+'"][data-house="'+h.house+'"]');
+      if(el){
+        const passed=/Authenticated|Passed/.test(s.status||'');
+        const prog=(s.reached&&s.total)?(' · चरण '+s.reached+'/'+s.total):'';
+        const label=s.status_np||'दर्ता';
+        el.innerHTML='<span title="'+esc(s.status||'')+'" style="font-weight:600;color:'+(passed?'#16a34a':'#6d28d9')+'">📌 '+esc(label)+'</span>'+(s.date?(' · '+esc(s.date)):'')+'<span class="muted">'+esc(prog)+'</span>';
+        el.classList.remove('muted');
+      }
+    }catch(e){}
+  }));
+}
+
+async function analyzeBill(encUrl,btn,refresh){
+  const card=btn.closest('.card'); const box=card.querySelector('.bill-analysis');
+  const orig=btn.textContent; btn.disabled=true; btn.textContent=refresh?'↻ Re-analyzing…':'🔍 Analyzing… (reading the PDF)';
+  box.style.display='block'; box.textContent=refresh?'Re-reading the bill PDF…':'Fetching and analyzing the bill PDF…';
+  const ctrl=new AbortController(); const to=setTimeout(()=>ctrl.abort(),120000);
+  try{
+    const r=await fetch('/api/nepse/bill-analyze?url='+encUrl+(refresh?'&refresh=1':''),{signal:ctrl.signal});
+    const d=await r.json();
+    if(d.analysis){
+      const reAnalyze='<a href="#" onclick="analyzeBill(\''+encUrl+'\',this,true);return false" style="color:#6d28d9;font-weight:600">↻ Re-analyze</a>';
+      box.innerHTML=mdToHtml(d.analysis)+'<div style="opacity:.6;font-size:11px;margin-top:6px">'+esc(d.model||'')+(d.cached?' · cached':'')+' · AI summary — verify against the bill text. '+reAnalyze+'</div>';
+      btn.textContent='📄 View analysis'; btn.classList.add('ghost'); btn.disabled=false;
+    }
+    else { box.innerHTML='<span style="color:#991b1b">'+esc(d.error||'Analysis failed.')+'</span>'; btn.disabled=false; btn.textContent=orig; }
+  }catch(err){ box.innerHTML='<span style="color:#991b1b">'+(err.name==='AbortError'?'Timed out — is Ollama running? Try again.':'Analysis failed.')+'</span>'; btn.disabled=false; btn.textContent=orig; }
+  finally{ clearTimeout(to); }
+}
+
 async function renderMembers(){
   view.innerHTML='<div class="muted">Loading members…</div>';
   MEMBERS=await (await fetch('/api/parliament/members')).json();
@@ -8950,8 +9363,10 @@ async function renderMp(id){
   view.innerHTML=html;
 }
 
-document.querySelectorAll('.tab').forEach(t=>t.addEventListener('click',()=>{tab=t.dataset.tab;go({});}));
+document.querySelectorAll('.tab').forEach(t=>t.addEventListener('click',()=>{tab=t.dataset.tab;try{localStorage.setItem('mdParlTab',tab);}catch(e){}go({});}));
 window.addEventListener('popstate',route);
+// Badge the Bills tab with the count of bills new since last visit (renderBills clears it).
+if(tab!=='bills'){ (async()=>{ try{ const d=await (await fetch('/api/parliament/bills')).json(); badgeBillsTab(d.new_count||0); }catch(e){} })(); }
 route();
 </script>
 </body></html>
@@ -9302,9 +9717,9 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
   .np-container {{ max-width:900px; margin:20px auto; padding:0 16px; }}
   .np-lookup {{ background:#fff; border-radius:10px; padding:14px 16px; margin-bottom:18px; box-shadow:0 1px 3px rgba(0,0,0,.08); }}
   .np-lookup select, .np-lookup input[type="text"] {{ padding:9px 11px; border:1px solid #d1d5db; border-radius:8px; font-size:14px; background:#fff; }}
-  .np-lookup-row {{ display:flex; gap:10px; align-items:center; flex-wrap:wrap; }}
-  .np-lookup input[type="text"] {{ flex:1 1 240px; min-width:200px; }}
-  .np-lookup select {{ cursor:pointer; }}
+  .np-lookup-row {{ display:flex; gap:8px; align-items:center; flex-wrap:nowrap; }}
+  .np-lookup input[type="text"] {{ flex:1 1 80px; min-width:0; }}
+  .np-lookup select {{ cursor:pointer; flex:0 0 auto; max-width:120px; }}
   .np-lookup button {{ padding:9px 18px; background:#7c3aed; color:#fff; border:none; border-radius:8px; cursor:pointer; font-weight:600; font-size:14px; }}
   .np-lookup button:hover {{ background:#6d28d9; }}
   .np-lookup-opts {{ display:flex; gap:18px; align-items:center; flex-wrap:wrap; margin-top:10px; }}
@@ -9427,42 +9842,49 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
   {nav}
   <div class="np-top"><h1>📈 NEPSE — Full Analysis</h1><span data-fresh="nepse" style="margin-left:auto;font-size:12px;color:#9ca3af">Updated —</span><button onclick="refreshOne('nepse',this)" title="Refresh NEPSE data only" style="background:#e5e7eb;color:#374151;border:none;border-radius:8px;padding:8px 12px;cursor:pointer;font-weight:600;font-size:14px">↻</button><button id="refresh-all" class="np-refresh-all" style="margin-left:0" title="Refresh all data">🔄 Refresh all</button></div>
   <div class="np-container">
+    <!-- Primary interactive tools, pinned to the top and shown side by side. -->
+    <div class="np-toolsrow" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:18px;align-items:start;margin-bottom:18px;">
+      <div class="np-lookup" style="min-width:0;margin-bottom:0;">
+        <form id="lk-form">
+          <div class="np-lookup-row">
+            <select id="lk-kind">
+              <option value="stock">Stock</option>
+              <option value="sector">Sector</option>
+              <option value="thesis">Thesis</option>
+              <option value="opportunities">Opportunities (scan)</option>
+              <option value="floorsheet">Floorsheet (money flow)</option>
+              <option value="eow">Weekly (EOW)</option>
+              <option value="eom">Monthly (EOM)</option>
+              <option value="portfolio">Portfolio</option>
+              <option value="risk">Risk</option>
+              <option value="trim">Trim</option>
+              <option value="rebalance">Rebalance</option>
+            </select>
+            <input id="lk-arg" type="text" placeholder="ticker or sector (blank for portfolio / trim / rebalance)">
+            <button type="submit">Look up</button>
+          </div>
+          <div class="np-lookup-opts">
+            <label class="np-check"><input type="checkbox" id="lk-deep"> Deep signals <span class="np-hint">(portfolio, slower)</span></label>
+            <label class="np-check"><input type="checkbox" id="lk-noloss"> No loss-taking <span class="np-hint">(trim/rebalance — hold underwater names)</span></label>
+            <label class="np-check"><input type="checkbox" id="lk-refresh"> Refresh <span class="np-hint">(ignore cache)</span></label>
+          </div>
+        </form>
+      </div>
+      <section class="np-block" style="min-width:0;margin-bottom:0;"><h2>💬 Ask MIH</h2>
+        <p class="np-note">Ask about the market or your portfolio — answered by the LLM using MIH's live context.</p>
+        <form id="ask-form" class="np-ask-form">
+          <input type="text" id="ask-q" placeholder="e.g. Which of my holdings look weakest and why? Is the market favorable to add?">
+          <button type="submit">Ask</button>
+        </form>
+      </section>
+    </div>
+    <!-- Lookup / Ask output renders full-width below the compact two-column tools. -->
+    <div id="lk-result"></div>
+    <div id="ask-answer" class="np-summary" style="margin-bottom:18px;"></div>
     <!-- Lead with today's market read (index + badges + collapsed 9-question analysis). -->
     {body}
     <!-- Price alerts (hidden until one triggers) sit high so they're seen. -->
     <section class="np-block" id="alerts-block" style="display:none;"><h2>🔔 Alerts</h2><div id="alerts-list"></div></section>
-    <!-- Primary interactive tools. -->
-    <div class="np-lookup">
-      <form id="lk-form">
-        <div class="np-lookup-row">
-          <select id="lk-kind">
-            <option value="stock">Stock</option>
-            <option value="sector">Sector</option>
-            <option value="thesis">Thesis</option>
-            <option value="eow">Weekly (EOW)</option>
-            <option value="portfolio">Portfolio</option>
-            <option value="trim">Trim</option>
-            <option value="rebalance">Rebalance</option>
-          </select>
-          <input id="lk-arg" type="text" placeholder="ticker or sector (blank for portfolio / trim / rebalance)">
-          <button type="submit">Look up</button>
-        </div>
-        <div class="np-lookup-opts">
-          <label class="np-check"><input type="checkbox" id="lk-deep"> Deep signals <span class="np-hint">(portfolio, slower)</span></label>
-          <label class="np-check"><input type="checkbox" id="lk-noloss"> No loss-taking <span class="np-hint">(trim/rebalance — hold underwater names)</span></label>
-          <label class="np-check"><input type="checkbox" id="lk-refresh"> Refresh <span class="np-hint">(ignore cache)</span></label>
-        </div>
-      </form>
-      <div id="lk-result" style="margin-top:12px;"></div>
-    </div>
-    <section class="np-block"><h2>💬 Ask MIH</h2>
-      <p class="np-note">Ask about the market or your portfolio — answered by the LLM using MIH's live context.</p>
-      <form id="ask-form" class="np-ask-form">
-        <input type="text" id="ask-q" placeholder="e.g. Which of my holdings look weakest and why? Is the market favorable to add?">
-        <button type="submit">Ask</button>
-      </form>
-      <div id="ask-answer" class="np-summary"></div>
-    </section>
     <!-- Your portfolio cluster. -->
     <section class="np-block"><h2>📊 Portfolio performance</h2><div id="metrics-wrap">{metrics}</div></section>
     {portfolio}
@@ -9740,7 +10162,7 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
       }});
     }});
 
-    // "Generate all": run rebalance + trim in one click.
+    // "Generate all": run opportunities + rebalance + trim in one click.
     (function () {{
       const b = document.getElementById('suggest-all');
       if (!b) return;
@@ -9756,7 +10178,7 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
       }};
       b.addEventListener('click', async () => {{
         b.disabled = true; const o = b.textContent; b.textContent = '⏳ Generating…';
-        await run('rebalance'); await run('trim');
+        await run('opportunities'); await run('rebalance'); await run('trim');
         b.disabled = false; b.textContent = o;
       }});
     }})();
@@ -9927,7 +10349,7 @@ async fn cache_put(pool: &sqlx::PgPool, key: &str, html: &str) {
 async fn invalidate_portfolio_cache(pool: &sqlx::PgPool) {
     let _ = sqlx::query(
         "DELETE FROM historical_data WHERE source = 'MIH_LOOKUP'
-         AND (data_type LIKE 'portfolio:%' OR data_type LIKE 'trim:%' OR data_type LIKE 'rebalance:%')",
+         AND (data_type LIKE 'portfolio:%' OR data_type LIKE 'trim:%' OR data_type LIKE 'rebalance:%' OR data_type LIKE 'risk:%')",
     )
     .execute(pool)
     .await;
@@ -9963,7 +10385,7 @@ async fn lookup_cached(
             return html;
         }
     }
-    let html = if matches!(kind, "portfolio" | "trim" | "rebalance") {
+    let html = if matches!(kind, "portfolio" | "trim" | "rebalance" | "risk") {
         let holdings = read_portfolio(pool).await;
         if holdings.is_empty() {
             return r#"<div class="error">No portfolio configured. Record transactions in Settings → NEPSE Portfolio.</div>"#.to_string();
@@ -10047,7 +10469,7 @@ pub async fn nepse_lookup_start_handler(
         }
     }
 
-    let (slow, holdings) = if matches!(kind.as_str(), "portfolio" | "trim" | "rebalance") {
+    let (slow, holdings) = if matches!(kind.as_str(), "portfolio" | "trim" | "rebalance" | "risk") {
         let n = read_portfolio(&state.database_pool).await.len();
         (kind == "trim" || kind == "rebalance" || deep, n)
     } else {

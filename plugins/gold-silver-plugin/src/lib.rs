@@ -261,7 +261,7 @@ impl GoldSilverPlugin {
                 {}
             </div>
             <div class="last-updated">
-                Last updated: {} (FENEGOSIDA) {}
+                Last updated: {} · source: <a href="https://www.fenegosida.org/" target="_blank" rel="noopener">FENEGOSIDA</a> {}
             </div>
             "#,
             self.render_metal_price_item("Gold", gold_price, "gold"),

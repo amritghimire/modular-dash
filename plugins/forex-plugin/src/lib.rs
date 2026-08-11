@@ -704,7 +704,7 @@ impl ForexPlugin {
                 {}
                 {}
                 <div class="last-updated">
-                    Last updated: {} (Nepal Rastra Bank) {}
+                    Last updated: {} · source: <a href="https://www.nrb.org.np/forex/" target="_blank" rel="noopener">Nepal Rastra Bank</a> {}
                 </div>
                 "#,
                 format_rate_clean(rate.buy_rate),

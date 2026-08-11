@@ -24,7 +24,7 @@ use modular_dash_plugins::*;
 mod mih_client;
 mod models;
 
-use models::{CoreQuestion, HoldingRow, IntelligenceReport};
+use models::{CoreQuestion, HoldingRow, IntelligenceReport, QuestionResult};
 
 const SOURCE: &str = "MIH";
 const DATA_TYPE: &str = "eod";
@@ -815,20 +815,163 @@ fn render_pulse(
     )
 }
 
-/// The raw harness question_results as severity-dotted rows (supporting questions).
+/// The raw harness question_results as severity-dotted rows (supporting questions),
+/// grouped by lesson/dimension (`group`), with a "not assessed" chip for absent-data
+/// answers so the discipline is visible rather than looking like a real read.
 fn render_harness(r: &IntelligenceReport) -> String {
-    r.question_results
-        .iter()
-        .map(|q| {
-            format!(
-                r#"<div class="np-qa"><span class="np-dot np-{sev}"></span><span class="np-qtext"><b>{prompt}</b> → {answer}<span class="np-rat">{rationale}</span></span></div>"#,
+    let mut order: Vec<String> = Vec::new();
+    let mut groups: std::collections::HashMap<String, Vec<&QuestionResult>> = std::collections::HashMap::new();
+    for q in &r.question_results {
+        let g = q.group.clone().unwrap_or_else(|| "General".to_string());
+        if !groups.contains_key(&g) {
+            order.push(g.clone());
+        }
+        groups.entry(g).or_default().push(q);
+    }
+    let mut out = String::new();
+    for g in &order {
+        out.push_str(&format!(
+            r#"<div class="np-qgroup" style="margin:10px 0 2px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:#6b7280;">{}</div>"#,
+            html_escape(g)
+        ));
+        for q in &groups[g] {
+            let na = matches!(q.answer.as_str(), "unknown" | "tbd" | "n/a");
+            let chip = if na {
+                r#" <span style="font-size:10px;background:#eef2ff;color:#4f46e5;border-radius:10px;padding:1px 6px;">not assessed</span>"#
+            } else {
+                ""
+            };
+            out.push_str(&format!(
+                r#"<div class="np-qa"><span class="np-dot np-{sev}"></span><span class="np-qtext"><b>{prompt}</b> → {answer}{chip}<span class="np-rat">{rationale}</span></span></div>"#,
                 sev = sev_class(&q.severity),
                 prompt = html_escape(&q.prompt),
                 answer = html_escape(&q.answer),
+                chip = chip,
                 rationale = html_escape(&q.rationale),
+            ));
+        }
+    }
+    out
+}
+
+/// Per-dimension evidence meters (confirming vs caution counts from `affects`).
+fn render_confidence_breakdown(r: &IntelligenceReport) -> String {
+    let dims = [
+        ("Market", "market_confidence"),
+        ("Opportunity", "opportunity_confidence"),
+        ("Risk", "risk_level"),
+        ("Deployment", "capital_deployment"),
+    ];
+    let mut rows = String::new();
+    for (label, key) in dims {
+        let mut good = 0usize;
+        let mut warn = 0usize;
+        for q in &r.question_results {
+            if q.affects.iter().any(|a| a == key) {
+                match q.severity.as_str() {
+                    "good" => good += 1,
+                    "warn" => warn += 1,
+                    _ => {}
+                }
+            }
+        }
+        if good == 0 && warn == 0 {
+            continue;
+        }
+        let total = (good + warn).max(1);
+        let gpc = good * 100 / total;
+        let wpc = 100 - gpc;
+        rows.push_str(&format!(
+            r#"<div style="display:flex;align-items:center;gap:8px;margin:3px 0;font-size:12px;"><span style="width:92px;color:#374151;">{label}</span><span style="flex:1;height:8px;border-radius:5px;background:#eef0f3;overflow:hidden;display:flex;"><span style="width:{gpc}%;background:#16a34a;"></span><span style="width:{wpc}%;background:#dc2626;"></span></span><span style="color:#6b7280;white-space:nowrap;">{good}✓ / {warn}!</span></div>"#,
+            label = label, gpc = gpc, wpc = wpc, good = good, warn = warn,
+        ));
+    }
+    if rows.is_empty() {
+        return String::new();
+    }
+    format!(r#"<div class="np-sec" style="margin-top:10px;"><h4>Evidence by dimension</h4>{rows}</div>"#)
+}
+
+/// Small severity legend.
+fn render_legend() -> String {
+    r#"<div style="display:flex;gap:14px;flex-wrap:wrap;font-size:11px;color:#6b7280;margin:6px 0;"><span><span class="np-dot np-good" style="display:inline-block;vertical-align:middle;"></span> confirming</span><span><span class="np-dot np-info" style="display:inline-block;vertical-align:middle;"></span> neutral / not assessed</span><span><span class="np-dot np-warnc" style="display:inline-block;vertical-align:middle;"></span> risk / caution</span></div>"#.to_string()
+}
+
+/// Sector rotation table (5/20-session momentum + rank change), for EOD/EOW reports.
+fn render_sector_rotation(r: &IntelligenceReport) -> String {
+    if r.sector_momentum.is_empty() {
+        return String::new();
+    }
+    // Detect the "no real data" case: every sector flat 0.00% across all horizons with no
+    // rank change means MIH's per-sector index *history* source returned nothing usable.
+    // We still show the sector list, but say so plainly rather than implying real momentum.
+    let has_signal = r.sector_momentum.iter().any(|s| {
+        s.trend != "steady"
+            || [s.d1, s.d5, s.d20]
+                .iter()
+                .any(|v| v.map(|x| x.abs() > 0.0).unwrap_or(false))
+    });
+    let fmt = |v: Option<f64>| v.map(|x| format!("{x:+.2}%")).unwrap_or_else(|| "—".to_string());
+    let col = |v: Option<f64>| match v {
+        Some(x) if x > 0.0 => "#16a34a",
+        Some(x) if x < 0.0 => "#dc2626",
+        _ => "#6b7280",
+    };
+    let rows: String = r
+        .sector_momentum
+        .iter()
+        .map(|s| {
+            let (arrow, acol) = match s.trend.as_str() {
+                "improving" => ("▲ improving", "#16a34a"),
+                "weakening" => ("▼ weakening", "#dc2626"),
+                _ => ("→ steady", "#6b7280"),
+            };
+            format!(
+                r#"<tr><td class="np-sym">{name}</td><td class="np-num" style="color:{c1}">{d1}</td><td class="np-num" style="color:{c5}">{d5}</td><td class="np-num" style="color:{c20}">{d20}</td><td style="color:{acol}">{arrow}</td></tr>"#,
+                name = html_escape(&s.name),
+                c1 = col(s.d1), d1 = fmt(s.d1),
+                c5 = col(s.d5), d5 = fmt(s.d5),
+                c20 = col(s.d20), d20 = fmt(s.d20),
+                acol = acol, arrow = arrow,
             )
         })
-        .collect()
+        .collect();
+    let note = if has_signal {
+        "Ranked by 5-session momentum; trend = rank change vs ~5 sessions ago. Leadership change is a rotation candidate — it needs confirmation across further sessions."
+    } else {
+        "⚠ Momentum shows 0.00% for every sector because the live sector-index history source returned no usable series right now — this lists the sectors but the rotation figures aren't available yet."
+    };
+    format!(
+        r#"<section class="np-block"><h2>🔁 Sector rotation</h2><div class="np-tablewrap"><table class="np-holdings"><thead><tr><th>Sector</th><th class="np-num">Today</th><th class="np-num">5-session</th><th class="np-num">20-session</th><th>Trend</th></tr></thead><tbody>{rows}</tbody></table></div><p class="np-note">{note}</p></section>"#
+    )
+}
+
+/// "What we can't conclude yet" — absent-data questions plus the known course
+/// data-gaps (floorsheet/funds/seasonality/backtest), so the report is honest
+/// about its limits instead of implying full coverage.
+fn render_discipline_panel(r: &IntelligenceReport) -> String {
+    let mut lis = String::new();
+    let mut shown = 0;
+    for q in &r.question_results {
+        if shown >= 6 {
+            break;
+        }
+        if matches!(q.answer.as_str(), "unknown" | "tbd") {
+            lis.push_str(&format!("<li>{} — {}</li>", html_escape(&q.prompt), html_escape(&q.rationale)));
+            shown += 1;
+        }
+    }
+    for gap in [
+        // Money flow / accumulation is no longer a gap — it's built (course L15–L16):
+        // run it on demand from the Floorsheet (money flow) lookup, so we don't list it here.
+        "Mutual funds / SIP — needs a fund NAV feed (L7).",
+        "Seasonality &amp; backtested strategies — need long history + a backtest engine (L11, L19–L20).",
+    ] {
+        lis.push_str(&format!(r#"<li style="color:#6b7280;">{gap}</li>"#));
+    }
+    format!(
+        r#"<details class="np-sec" style="margin-top:10px;"><summary style="cursor:pointer;font-size:12px;text-transform:uppercase;letter-spacing:.03em;color:#6b7280;font-weight:700;">What we can't conclude yet</summary><ul style="margin:6px 0;padding-left:18px;font-size:12px;line-height:1.4;">{lis}</ul></details>"#
+    )
 }
 
 /// Header (index banner + confidence badges + warnings) shared by pulse and details.
@@ -990,14 +1133,21 @@ pub fn render_full_report(r: &IntelligenceReport, prev: Option<&IntelligenceRepo
     format!(
         r#"<div class="np-wrap">
 {header}
+{breakdown}
 {content}
+{rotation}
+{discipline}
 {holdings_table}
-<details class="np-details"><summary>Details &amp; evidence</summary>{evidence}<h4>Supporting questions ({nq})</h4><div class="np-qalist">{qa}</div></details>
+<details class="np-details"><summary>Details &amp; evidence</summary>{legend}{evidence}<h4>Supporting questions ({nq})</h4><div class="np-qalist">{qa}</div></details>
 <div class="np-foot">MIH · {command}{subject}</div>
 </div>"#,
         header = render_header(r),
+        breakdown = render_confidence_breakdown(r),
         content = content,
+        rotation = render_sector_rotation(r),
+        discipline = render_discipline_panel(r),
         holdings_table = render_holdings_table(&r.holdings),
+        legend = render_legend(),
         evidence = evidence,
         nq = r.question_results.len(),
         qa = render_harness(r),
@@ -1067,12 +1217,24 @@ fn render_holdings_table(holdings: &[HoldingRow]) -> String {
             html_escape(&h.action)
         } else if h.price.is_none() {
             "no live price".to_string()
+        } else if h.stale {
+            "last close (untraded)".to_string()
         } else if h.pl_pct > 0.0 {
             "in profit".to_string()
         } else if h.pl_pct < 0.0 {
             "in loss".to_string()
         } else {
             "flat".to_string()
+        };
+        // A stale price is a carried-over last close, not a live quote — mark it
+        // so the value/P&L isn't read as today's.
+        let ltp = if h.stale && h.price.is_some() {
+            format!(
+                r#"<span title="last close — did not trade this session">{}*</span>"#,
+                fmt_opt(h.price)
+            )
+        } else {
+            fmt_opt(h.price)
         };
         // Surface the deep structural reason under the signal, when present.
         let note = if h.note.is_empty() {
@@ -1087,7 +1249,7 @@ fn render_holdings_table(holdings: &[HoldingRow]) -> String {
             qty = h.quantity,
             wt = h.weight_pct,
             cost = h.cost_price,
-            ltp = fmt_opt(h.price),
+            ltp = ltp,
             plc = plc,
             plpct = h.pl_pct,
             pl = group(h.pl),
@@ -1096,10 +1258,16 @@ fn render_holdings_table(holdings: &[HoldingRow]) -> String {
             note = note,
         ));
     }
+    let footnote = if holdings.iter().any(|h| h.stale && h.price.is_some()) {
+        r#"<p class="np-note-sm">* last close — scrip did not trade this session; valued at its previous close.</p>"#
+    } else {
+        ""
+    };
     format!(
-        r#"<div class="np-sec"><h4>Holdings ({n})</h4><div class="np-tablewrap"><table class="np-holdings"><thead><tr><th>Symbol</th><th>Sector</th><th>Qty</th><th>Weight</th><th>Cost</th><th>LTP</th><th>P/L&nbsp;%</th><th>P/L</th><th>Today</th><th>Signal</th></tr></thead><tbody>{rows}</tbody></table></div></div>"#,
+        r#"<div class="np-sec"><h4>Holdings ({n})</h4><div class="np-tablewrap"><table class="np-holdings"><thead><tr><th>Symbol</th><th>Sector</th><th>Qty</th><th>Weight</th><th>Cost</th><th>LTP</th><th>P/L&nbsp;%</th><th>P/L</th><th>Today</th><th>Signal</th></tr></thead><tbody>{rows}</tbody></table></div>{footnote}</div>"#,
         n = holdings.len(),
         rows = rows,
+        footnote = footnote,
     )
 }
 
@@ -1164,7 +1332,16 @@ pub async fn recommended_actions(kind: &str, portfolio_csv: Option<&str>) -> Vec
     args.push("--json".into());
     let argv: Vec<&str> = args.iter().map(String::as_str).collect();
     match mih_client::run_mih(&argv, &mode).await {
-        Ok(report) => report.recommended_next_actions,
+        // The opportunities scan fills `opportunities`; trim/rebalance fill
+        // `recommended_next_actions`. Fall back to the other if the expected one is empty.
+        Ok(report) => {
+            let (primary, fallback) = if kind == "opportunities" {
+                (report.opportunities, report.recommended_next_actions)
+            } else {
+                (report.recommended_next_actions, report.opportunities)
+            };
+            if !primary.is_empty() { primary } else { fallback }
+        }
         Err(e) => vec![format!("Unable to run {kind}: {e}")],
     }
 }
@@ -1333,8 +1510,16 @@ pub async fn lookup_fragment(
             }
             v
         }
-        "eod" | "eow" => vec!["prepare".into(), kind.into(), "--json".into()],
-        "portfolio" | "trim" | "rebalance" => {
+        "eod" | "eow" | "eom" | "opportunities" => vec!["prepare".into(), kind.into(), "--json".into()],
+        "floorsheet" => {
+            let mut v = vec!["prepare".into(), "floorsheet".into()];
+            if !arg.is_empty() {
+                v.push(arg.to_uppercase());
+            }
+            v.push("--json".into());
+            v
+        }
+        "portfolio" | "trim" | "rebalance" | "risk" => {
             let mut a = vec!["prepare".to_string(), kind.to_string()];
             if let Some(path) = portfolio_csv {
                 a.push("--file".into());
@@ -1607,6 +1792,26 @@ mod tests {
         std::env::remove_var("NEPSE_WATCHLIST");
         assert!(watchlist().is_empty());
         assert_eq!(stock_data_type("NABIL"), "stock:NABIL");
+    }
+
+    #[test]
+    fn stale_holding_marked_as_last_close() {
+        let holdings: Vec<HoldingRow> = serde_json::from_str(
+            r#"[
+                {"symbol":"PRVU","price":189.0,"pl_pct":5.0},
+                {"symbol":"NIL","price":612.0,"stale":true,"pl_pct":2.0},
+                {"symbol":"GHOST","price":null,"pl_pct":0.0}
+            ]"#,
+        )
+        .expect("holdings fixture should deserialize");
+        let html = render_holdings_table(&holdings);
+        // Stale scrip: price shown with a marker + "last close" signal.
+        assert!(html.contains("612.00*"));
+        assert!(html.contains("last close (untraded)"));
+        // Live scrip: plain price, no marker.
+        assert!(html.contains("189.00<"));
+        // No price anywhere: still flagged as such.
+        assert!(html.contains("no live price"));
     }
 
     #[test]

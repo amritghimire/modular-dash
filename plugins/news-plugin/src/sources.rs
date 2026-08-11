@@ -16,8 +16,10 @@ pub const FEEDS: &[Feed] = &[
     Feed { key: "ratopati", name: "Ratopati", url: "https://ratopati.com/feed" },
     Feed { key: "shilapatra", name: "Shilapatra", url: "https://shilapatra.com/feed" },
     Feed { key: "parliament", name: "Parliament (HoR)", url: "https://www.youtube.com/feeds/videos.xml?channel_id=UCXzCi3nCbsp_8lmWLoaOnfA" },
-    // HTML page (not RSS) — scraped specially in fetch_bills. Registered bills open for feedback.
-    Feed { key: "bills", name: "Parliament Bills", url: "https://hr.parliament.gov.np/np/bills?type=reg&ref=BILL" },
+    // HTML pages (not RSS) — scraped specially in fetch_bills. Registered bills, one feed per
+    // house of Federal Parliament (House of Representatives + National Assembly).
+    Feed { key: "bills", name: "Parliament Bills (HoR)", url: "https://hr.parliament.gov.np/np/bills?type=reg&ref=BILL" },
+    Feed { key: "bills_na", name: "Parliament Bills (NA)", url: "https://na.parliament.gov.np/np/bills?type=reg&ref=BILL" },
     Feed { key: "techpana", name: "Tech Pana", url: "https://www.techpana.com/feed" },
     Feed { key: "hackernews", name: "Hacker News", url: "https://news.ycombinator.com/rss" },
     Feed { key: "bbc_world", name: "BBC World", url: "https://feeds.bbci.co.uk/news/world/rss.xml" },

@@ -118,8 +118,8 @@ impl NewsPlugin {
     }
 
     async fn fetch_feed(client: &reqwest::Client, feed: &'static Feed) -> Result<Vec<Item>> {
-        // The parliament bills page is HTML, not a feed — scrape it directly.
-        if feed.key == "bills" {
+        // The parliament bills pages are HTML, not feeds — scrape them directly (both houses).
+        if feed.key == "bills" || feed.key == "bills_na" {
             return Self::fetch_bills(client, feed).await;
         }
         let bytes = read_capped(client.get(feed.url).send().await?, MAX_FEED_BYTES).await?;
@@ -177,15 +177,31 @@ impl NewsPlugin {
     /// `billfeedback/` link is a registered bill; we pull its title (cell containing
     /// "विधेयक"), ministry ("मन्त्रालय"), and registration date (BS `YYYY-MM-DD`).
     async fn fetch_bills(client: &reqwest::Client, feed: &'static Feed) -> Result<Vec<Item>> {
-        let raw = read_capped(client.get(feed.url).send().await?, MAX_FEED_BYTES).await?;
-        let html = String::from_utf8_lossy(&raw);
         let mut items = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        for row in html.split("<tr").skip(1) {
-            let row = row.split("</tr>").next().unwrap_or(row);
-            let Some(fb_link) = extract_href(row, "billfeedback/") else { continue };
-            // The bill's own page uses the same code under /np/bills/<code>.
-            let link = fb_link.replace("/billfeedback/", "/bills/");
+        // The bills list is paginated (`&page=2`, …). Walk pages until one adds no new
+        // bills (or a small cap), so older registered bills aren't dropped.
+        for page in 1..=8u32 {
+            let url = if page == 1 {
+                feed.url.to_string()
+            } else {
+                format!("{}&page={}", feed.url, page)
+            };
+            let raw = match client.get(&url).send().await {
+                Ok(resp) => match read_capped(resp, MAX_FEED_BYTES).await {
+                    Ok(b) => b,
+                    Err(_) => break,
+                },
+                Err(_) => break,
+            };
+            let html = String::from_utf8_lossy(&raw);
+            let before = items.len();
+            for row in html.split("<tr").skip(1) {
+                let row = row.split("</tr>").next().unwrap_or(row);
+            // Key on the bill's own /np/bills/<code> link — present on every row. (The old
+            // billfeedback/ link only exists while a bill is open for feedback, so keying on
+            // it dropped every bill already past that stage.)
+            let Some(link) = extract_href(row, "/np/bills/") else { continue };
             if !seen.insert(link.clone()) {
                 continue;
             }
@@ -203,7 +219,9 @@ impl NewsPlugin {
                 .collect();
             let Some(title) = cells.iter().find(|c| c.contains("विधेयक")).cloned() else { continue };
             let ministry = cells.iter().find(|c| c.contains("मन्त्रालय")).cloned().unwrap_or_default();
-            let date = cells.iter().find(|c| is_bs_date(c)).cloned().unwrap_or_default();
+            // The National Assembly page writes the date in Devanagari numerals (२०८३-०४-१४);
+            // normalize to ASCII so is_bs_date/bs_to_ad work for both houses.
+            let date = cells.iter().map(|c| normalize_digits(c)).find(|c| is_bs_date(c)).unwrap_or_default();
             let full_title = if ministry.is_empty() { title } else { format!("{title} — {ministry}") };
             // Show the Bikram-Sambat registration date; skip the transient "X दिन बाँकी" countdown.
             let excerpt = if date.is_empty() { None } else { Some(format!("दर्ता मिति: {date} (BS)")) };
@@ -222,6 +240,10 @@ impl NewsPlugin {
                 published_at,
                 comments_url: None,
             });
+            }
+            if items.len() == before {
+                break; // this page added no new bills — stop paginating
+            }
         }
         Ok(items)
     }
@@ -255,9 +277,16 @@ impl NewsPlugin {
 
     async fn upsert(pool: &PgPool, it: &Item) -> Result<()> {
         sqlx::query(
+            // Refresh title/excerpt/published_at on re-scrape: feeds are the source of
+            // truth and an outlet (notably the parliament channel) can retitle/re-date a
+            // video under the same id. Freezing these left stale rows (e.g. a sitting
+            // stuck under an old date/title, hiding the corrected one).
             "INSERT INTO news_items (source_key, source_name, title, url, excerpt, published_at, comments_url)
              VALUES ($1, $2, $3, $4, $5, $6, $7)
              ON CONFLICT (url) DO UPDATE SET scraped_at = NOW(),
+                 title = EXCLUDED.title,
+                 excerpt = EXCLUDED.excerpt,
+                 published_at = EXCLUDED.published_at,
                  comments_url = COALESCE(EXCLUDED.comments_url, news_items.comments_url)",
         )
         .bind(it.source_key)
@@ -278,7 +307,7 @@ impl NewsPlugin {
     async fn embed_missing(&self, pool: &PgPool) {
         let rows = sqlx::query(&format!(
             "SELECT id, title FROM news_items
-             WHERE embedding IS NULL AND source_key NOT IN ('parliament', 'bills')
+             WHERE embedding IS NULL AND source_key NOT IN ('parliament', 'bills', 'bills_na')
                AND first_seen_at > NOW() - INTERVAL '{WINDOW}'
              ORDER BY id DESC LIMIT {EMBED_CAP}"
         ))
@@ -633,6 +662,17 @@ fn extract_href(row: &str, needle: &str) -> Option<String> {
     let end = rest.find('"')?;
     let url = rest[..end].trim().to_string();
     if url.is_empty() { None } else { Some(url) }
+}
+
+/// Map Devanagari digits (०–९) to ASCII (0–9); other chars pass through. The NA bills
+/// page renders dates in Devanagari numerals, HR in ASCII.
+fn normalize_digits(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '०'..='९' => char::from_digit(c as u32 - '०' as u32, 10).unwrap_or(c),
+            _ => c,
+        })
+        .collect()
 }
 
 fn parse_bs_date(s: &str) -> Option<(i32, u32, u32)> {
