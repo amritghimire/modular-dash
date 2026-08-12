@@ -21,7 +21,7 @@ use modular_dash_plugins::*;
 mod ollama;
 mod sources;
 
-pub use sources::{feed_by_key, Feed, FEEDS};
+pub use sources::{feed_by_key, Feed, EXTRA_FEED_URLS, FEEDS};
 
 const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
     AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
@@ -122,7 +122,27 @@ impl NewsPlugin {
         if feed.key == "bills" || feed.key == "bills_na" {
             return Self::fetch_bills(client, feed).await;
         }
-        let bytes = read_capped(client.get(feed.url).send().await?, MAX_FEED_BYTES).await?;
+        // eKantipur has no RSS feed — scrape its server-rendered homepage.
+        if feed.key == "ekantipur" {
+            return Self::fetch_ekantipur(client, feed).await;
+        }
+        let mut items = Self::fetch_rss(client, feed, feed.url).await?;
+        // Merge any additional feeds this outlet publishes under the same source
+        // (e.g. Online Khabar's /content/news/feed). Overlapping stories dedupe on
+        // upsert via ON CONFLICT (url); a failing extra feed doesn't sink the primary.
+        for (key, url) in EXTRA_FEED_URLS.iter().filter(|(k, _)| *k == feed.key) {
+            match Self::fetch_rss(client, feed, url).await {
+                Ok(mut extra) => items.append(&mut extra),
+                Err(e) => warn!("news: extra feed '{}' for {} failed: {}", url, key, e),
+            }
+        }
+        Ok(items)
+    }
+
+    /// Fetch and parse a single RSS/Atom URL into `Item`s tagged with `feed`'s
+    /// source key/name (the URL may differ from `feed.url` for merged extra feeds).
+    async fn fetch_rss(client: &reqwest::Client, feed: &'static Feed, url: &str) -> Result<Vec<Item>> {
+        let bytes = read_capped(client.get(url).send().await?, MAX_FEED_BYTES).await?;
         // parse builds and drops the (non-Send) feed model within this sync
         // block, returning owned Items — safe across later awaits.
         let parsed = parser::parse(&bytes[..])?;
@@ -250,6 +270,50 @@ impl NewsPlugin {
             if page_rows == 0 {
                 break; // no new bill rows on this page — past the last page, stop paginating
             }
+        }
+        Ok(items)
+    }
+
+    /// Scrape eKantipur's server-rendered homepage. It has no RSS feed, but the HTML
+    /// carries article links as `<a href="https://ekantipur.com/<section>/YYYY/MM/DD/<slug>.html">
+    /// <nepali title></a>`. The same article appears twice (headline + image link); we keep the
+    /// one whose anchor text is the title. The AD date lives in the URL path, so we date items
+    /// off that rather than scrape time.
+    async fn fetch_ekantipur(client: &reqwest::Client, feed: &'static Feed) -> Result<Vec<Item>> {
+        let raw = read_capped(client.get(feed.url).send().await?, MAX_FEED_BYTES).await?;
+        let html = String::from_utf8_lossy(&raw);
+        let mut items = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for seg in html.split("<a ").skip(1) {
+            // href from this anchor's opening tag only (not any markup after </a>).
+            let open_tag = seg.split('>').next().unwrap_or("");
+            let Some(hpos) = open_tag.find("href=\"") else { continue };
+            let Some(url) = open_tag[hpos + 6..].split('"').next() else { continue };
+            let Some((y, m, d)) = ekantipur_article_date(url) else { continue };
+            if seen.contains(url) {
+                continue;
+            }
+            // Anchor text: from this tag's closing '>' up to </a>. Image-only links have
+            // no text — skip without marking seen so a later titled duplicate still lands.
+            let inner = seg.splitn(2, '>').nth(1).unwrap_or("");
+            let inner = inner.split("</a>").next().unwrap_or("");
+            let title = strip_html(inner);
+            if title.is_empty() {
+                continue;
+            }
+            seen.insert(url.to_string());
+            let published_at = chrono::NaiveDate::from_ymd_opt(y, m, d)
+                .and_then(|nd| nd.and_hms_opt(0, 0, 0))
+                .map(|ndt| chrono::DateTime::<Utc>::from_naive_utc_and_offset(ndt, Utc));
+            items.push(Item {
+                source_key: feed.key,
+                source_name: feed.name,
+                title,
+                url: url.to_string(),
+                excerpt: None,
+                published_at,
+                comments_url: None,
+            });
         }
         Ok(items)
     }
@@ -670,6 +734,28 @@ fn extract_href(row: &str, needle: &str) -> Option<String> {
     if url.is_empty() { None } else { Some(url) }
 }
 
+/// Validate an eKantipur article URL and pull its AD date. Links look like
+/// `https://ekantipur.com/<section>/YYYY/MM/DD/<slug>.html`; the date segment lets us
+/// date the story off the URL. Returns `(year, month, day)` or `None` for non-articles.
+fn ekantipur_article_date(url: &str) -> Option<(i32, u32, u32)> {
+    let path = url.strip_prefix("https://ekantipur.com/").or_else(|| url.strip_prefix("http://ekantipur.com/"))?;
+    if !path.ends_with(".html") {
+        return None;
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    // [<section>, YYYY, MM, DD, <slug>.html] — need at least these five segments.
+    if parts.len() < 5 {
+        return None;
+    }
+    let y: i32 = parts[1].parse().ok().filter(|_| parts[1].len() == 4)?;
+    let m: u32 = parts[2].parse().ok().filter(|_| parts[2].len() == 2)?;
+    let d: u32 = parts[3].parse().ok().filter(|_| parts[3].len() == 2)?;
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    Some((y, m, d))
+}
+
 /// Map Devanagari digits (०–९) to ASCII (0–9); other chars pass through. The NA bills
 /// page renders dates in Devanagari numerals, HR in ASCII.
 fn normalize_digits(s: &str) -> String {
@@ -785,6 +871,22 @@ fn is_bs_date(s: &str) -> bool {
 #[cfg(test)]
 mod bs_tests {
     use super::*;
+    #[test]
+    fn ekantipur_dates() {
+        assert_eq!(
+            ekantipur_article_date("https://ekantipur.com/politics/2026/08/11/oli-and-dahals-5-point-directive-03-25.html"),
+            Some((2026, 8, 11))
+        );
+        assert_eq!(
+            ekantipur_article_date("https://ekantipur.com/gandaki-pradesh/2026/08/11/only-empty-cylinders-32-33.html"),
+            Some((2026, 8, 11))
+        );
+        // Non-articles: homepage, section pages, and anything not ending in .html.
+        assert_eq!(ekantipur_article_date("https://ekantipur.com/"), None);
+        assert_eq!(ekantipur_article_date("https://ekantipur.com/politics"), None);
+        assert_eq!(ekantipur_article_date("https://www.onlinekhabar.com/2026/08/11/x.html"), None);
+    }
+
     #[test]
     fn bs_to_ad_anchors() {
         let d = |y, m, dd| chrono::NaiveDate::from_ymd_opt(y, m, dd).unwrap();

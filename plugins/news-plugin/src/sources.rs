@@ -12,6 +12,9 @@ pub const FEEDS: &[Feed] = &[
     Feed { key: "gorkhapatra", name: "Gorkhapatra", url: "https://gorkhapatraonline.com/rss" },
     Feed { key: "setopati", name: "Setopati", url: "https://www.setopati.com/feed" },
     Feed { key: "onlinekhabar", name: "Online Khabar", url: "https://www.onlinekhabar.com/feed" },
+    // eKantipur has no RSS feed — its homepage is server-rendered with article links,
+    // scraped specially in fetch_ekantipur (like the bills pages).
+    Feed { key: "ekantipur", name: "eKantipur", url: "https://ekantipur.com/" },
     Feed { key: "sidhakura", name: "Sidhakura", url: "https://www.sidhakura.com/feed" },
     Feed { key: "ratopati", name: "Ratopati", url: "https://ratopati.com/feed" },
     Feed { key: "shilapatra", name: "Shilapatra", url: "https://shilapatra.com/feed" },
@@ -26,6 +29,14 @@ pub const FEEDS: &[Feed] = &[
     Feed { key: "guardian_world", name: "The Guardian", url: "https://www.theguardian.com/international/rss" },
     Feed { key: "guardian_tech", name: "Guardian Tech", url: "https://www.theguardian.com/uk/technology/rss" },
     Feed { key: "macrumors", name: "MacRumors", url: "https://feeds.macrumors.com/MacRumors-All" },
+];
+
+/// Additional RSS URLs merged into a primary feed, keyed by its `source_key`. Some
+/// outlets split their output across several feeds — Online Khabar's main `/feed`
+/// omits stories that only appear on its `/content/news/feed`. Items from these are
+/// stored under the same source_key/name; overlap is deduped on upsert (ON CONFLICT url).
+pub const EXTRA_FEED_URLS: &[(&str, &str)] = &[
+    ("onlinekhabar", "https://www.onlinekhabar.com/content/news/feed"),
 ];
 
 pub fn feed_by_key(key: &str) -> Option<&'static Feed> {

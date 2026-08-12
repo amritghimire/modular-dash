@@ -2228,6 +2228,7 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
         .story .title a { color: #1f2937; text-decoration: none; }
         .story .title a:hover { text-decoration: underline; }
         .story .excerpt { font-size: 13px; color: #4b5563; margin-bottom: 6px; line-height: 1.45; }
+        .story mark { background: #fde68a; color: inherit; padding: 0 1px; border-radius: 3px; }
         .story .meta { display: flex; gap: 12px; font-size: 12px; color: #6b7280; flex-wrap: wrap; align-items: center; }
         .source { font-weight: 600; color: #7c3aed; }
         .also { font-style: italic; }
@@ -2346,6 +2347,17 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
         loadParliamentLive();
         setInterval(loadParliamentLive, 120000);
         const esc = (s) => (s || '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+        // Escape text, then wrap the active search term in <mark>. We match on the
+        // escaped string with the escaped term so entities (e.g. & -> &amp;) line up,
+        // matching the server's literal-substring ILIKE. No search term -> plain esc.
+        function hl(s) {
+            const e = esc(s);
+            if (!searchQ) return e;
+            const q = esc(searchQ).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            if (!q) return e;
+            try { return e.replace(new RegExp(q, 'gi'), m => '<mark>' + m + '</mark>'); }
+            catch (_) { return e; }
+        }
 
         function markRead(url) {
             fetch('/api/news/read', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) }).catch(() => {});
@@ -2383,7 +2395,7 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
             const alsoLinks = (n.also && n.also.length)
                 ? '<span class="also">also on ' + n.also.map(a => '<a class="alsolink" href="' + esc(a.url) + '" target="_blank" rel="noopener">' + esc(a.name) + '</a>').join(', ') + '</span>'
                 : '';
-            const excerpt = n.excerpt ? '<div class="excerpt">' + esc(n.excerpt) + '</div>' : '';
+            const excerpt = n.excerpt ? '<div class="excerpt">' + hl(n.excerpt) + '</div>' : '';
             const comments = (n.comments && n.comments !== n.url)
                 ? '<a class="comments" href="' + esc(n.comments) + '" target="_blank" rel="noopener">💬 comments</a>'
                 : '';
@@ -2399,7 +2411,7 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
                 ? '<div class="bill-analyze-wrap"><a class="session-analyze" href="/parliament?session=' + svid + '">🔍 Analyze session (AI) ›</a></div>'
                 : '';
             return '<div class="' + cls + '" data-url="' + esc(n.url) + '">' +
-                '<div class="title"><a href="' + esc(n.url) + '" target="_blank" rel="noopener">' + badge + esc(n.title) + '</a></div>' + excerpt +
+                '<div class="title"><a href="' + esc(n.url) + '" target="_blank" rel="noopener">' + badge + hl(n.title) + '</a></div>' + excerpt +
                 '<div class="meta"><span class="source">' + esc(n.source_name) + '</span>' + comments + alsoLinks + '<span class="date">' + esc(n.date || '') + '</span></div>' + bill + session +
                 '</div>';
         }

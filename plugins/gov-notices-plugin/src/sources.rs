@@ -50,6 +50,7 @@ pub const SOURCES: &[Source] = &[
     Source { key: "moald", name_en: "Ministry of Agriculture & Livestock Development", name_np: "कृषि तथा पशुपन्छी विकास मन्त्रालय", url: "https://moald.gov.np/category/highlights-content/", base: "https://moald.gov.np", adapter: Adapter::SharedCms },
     Source { key: "moics", name_en: "Ministry of Industry, Commerce & Supplies", name_np: "उद्योग, वाणिज्य तथा आपूर्ति मन्त्रालय", url: "https://moics.gov.np/category/highlights-content/", base: "https://moics.gov.np", adapter: Adapter::SharedCms },
     Source { key: "moless", name_en: "Ministry of Labour, Employment & Social Security", name_np: "श्रम, रोजगार तथा सामाजिक सुरक्षा मन्त्रालय", url: "https://www.moless.gov.np/category/highlights-content/", base: "https://www.moless.gov.np", adapter: Adapter::SharedCms },
+    Source { key: "mosti", name_en: "Ministry of Science, Technology & Innovation", name_np: "विज्ञान, प्रविधि तथा नवप्रवर्तन मन्त्रालय", url: "https://www.mosti.gov.np/category/highlights-content/", base: "https://www.mosti.gov.np", adapter: Adapter::SharedCms },
 
     // ---- Outliers -----------------------------------------------------------
     Source { key: "moha", name_en: "Ministry of Home Affairs", name_np: "गृह मन्त्रालय", url: "https://www.moha.gov.np/archive", base: "https://www.moha.gov.np", adapter: Adapter::MohaArchive },
