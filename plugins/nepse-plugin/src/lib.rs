@@ -902,15 +902,15 @@ fn render_sector_rotation(r: &IntelligenceReport) -> String {
     if r.sector_momentum.is_empty() {
         return String::new();
     }
-    // Detect the "no real data" case: every sector flat 0.00% across all horizons with no
-    // rank change means MIH's per-sector index *history* source returned nothing usable.
-    // We still show the sector list, but say so plainly rather than implying real momentum.
     let has_signal = r.sector_momentum.iter().any(|s| {
-        s.trend != "steady"
+        matches!(s.trend.as_str(), "improving" | "weakening")
             || [s.d1, s.d5, s.d20]
                 .iter()
                 .any(|v| v.map(|x| x.abs() > 0.0).unwrap_or(false))
     });
+    if !has_signal {
+        return String::new();
+    }
     let fmt = |v: Option<f64>| v.map(|x| format!("{x:+.2}%")).unwrap_or_else(|| "—".to_string());
     let col = |v: Option<f64>| match v {
         Some(x) if x > 0.0 => "#16a34a",
@@ -936,11 +936,7 @@ fn render_sector_rotation(r: &IntelligenceReport) -> String {
             )
         })
         .collect();
-    let note = if has_signal {
-        "Ranked by 5-session momentum; trend = rank change vs ~5 sessions ago. Leadership change is a rotation candidate — it needs confirmation across further sessions."
-    } else {
-        "⚠ Momentum shows 0.00% for every sector because the live sector-index history source returned no usable series right now — this lists the sectors but the rotation figures aren't available yet."
-    };
+    let note = "Ranked by 5-session momentum; trend = rank change vs ~5 sessions ago. Leadership change is a rotation candidate — it needs confirmation across further sessions.";
     format!(
         r#"<section class="np-block"><h2>🔁 Sector rotation</h2><div class="np-tablewrap"><table class="np-holdings"><thead><tr><th>Sector</th><th class="np-num">Today</th><th class="np-num">5-session</th><th class="np-num">20-session</th><th>Trend</th></tr></thead><tbody>{rows}</tbody></table></div><p class="np-note">{note}</p></section>"#
     )
@@ -1753,6 +1749,35 @@ mod tests {
         assert!(html.contains("What happened"));
         assert!(html.contains("What should I monitor next?"));
         assert!(html.contains("market stance"));
+    }
+
+    #[test]
+    fn hides_sector_rotation_when_all_rows_are_flat() {
+        let mut r = fixture();
+        r.sector_momentum = serde_json::from_str(
+            r#"[
+                {"name":"Commercial Banks","d1":0.0,"d5":0.0,"d20":0.0,"trend":"steady"},
+                {"name":"Hydropower","d1":0.0,"d5":0.0,"d20":0.0,"trend":"steady"}
+            ]"#,
+        )
+        .expect("sector rows should deserialize");
+
+        assert!(render_sector_rotation(&r).is_empty());
+    }
+
+    #[test]
+    fn renders_sector_rotation_when_a_row_has_momentum() {
+        let mut r = fixture();
+        r.sector_momentum = serde_json::from_str(
+            r#"[
+                {"name":"Commercial Banks","d1":0.2,"d5":1.4,"d20":2.8,"trend":"improving"}
+            ]"#,
+        )
+        .expect("sector row should deserialize");
+
+        let html = render_sector_rotation(&r);
+        assert!(html.contains("Sector rotation"));
+        assert!(html.contains("+1.40%"));
     }
 
     #[test]

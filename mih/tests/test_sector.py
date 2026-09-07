@@ -2,6 +2,7 @@ import os
 
 from mih.config import load_settings
 from mih.connectors.base import FetchResult
+from mih.connectors.nepalstock import NepalstockProvider, _daily_graph_closes
 from mih.connectors.router import ProviderRouter
 from mih.harness.registry import HarnessRegistry
 from mih.intelligence.eod import prepare_eod
@@ -73,3 +74,31 @@ def test_prepare_sector_demo():
         "sector_vs_market",
         "sector_leadership",
     }
+
+
+def test_daily_graph_points_collapse_to_one_close_per_date():
+    rows = [
+        [1_788_118_200_000, 1_500.0],
+        [1_788_121_800_000, 1_502.0],
+        [1_788_207_000_000, 1_510.0],
+    ]
+
+    assert _daily_graph_closes(rows, 40) == [
+        {"date": "2026-08-30", "close": 1502.0},
+        {"date": "2026-08-31", "close": 1510.0},
+    ]
+
+
+def test_sector_history_does_not_treat_intraday_points_as_sessions():
+    class Client:
+        def __getattr__(self, name):
+            if name.startswith("getDaily"):
+                return lambda: [[1_788_118_200_000 + offset, 1_500.0] for offset in range(25)]
+            raise AttributeError(name)
+
+    provider = object.__new__(NepalstockProvider)
+    provider._client = Client()
+
+    result = provider.fetch_sector_index_history()
+
+    assert all(len(series) == 1 for series in result.data.values())

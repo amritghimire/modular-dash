@@ -18,6 +18,48 @@ def _as_float(value: Any) -> float | None:
         return None
 
 
+def _graph_date(value: Any) -> str:
+    """Return one calendar date for an index graph timestamp."""
+    try:
+        timestamp = float(value)
+        if timestamp > 10_000_000_000:
+            timestamp /= 1000.0
+        return datetime.fromtimestamp(timestamp, timezone.utc).date().isoformat()
+    except (TypeError, ValueError, OverflowError, OSError):
+        text = str(value or "").strip()
+        return text[:10] if len(text) >= 10 else text
+
+
+def _daily_graph_closes(rows: Any, limit: int) -> list[dict[str, Any]]:
+    """Collapse intraday graph points to the last close for each date."""
+    daily: dict[str, float] = {}
+    if not isinstance(rows, list):
+        return []
+    for item in rows:
+        raw_date: Any = None
+        raw_close: Any = None
+        if isinstance(item, (list, tuple)) and len(item) >= 2:
+            raw_date, raw_close = item[0], item[1]
+        elif isinstance(item, dict):
+            raw_date = (
+                item.get("businessDate")
+                or item.get("date")
+                or item.get("time")
+                or item.get("timestamp")
+            )
+            raw_close = (
+                item.get("close")
+                or item.get("value")
+                or item.get("indexValue")
+                or item.get("index")
+            )
+        date = _graph_date(raw_date)
+        close = _as_float(raw_close)
+        if date and close is not None:
+            daily[date] = close
+    return [{"date": date, "close": close} for date, close in list(daily.items())[-limit:]]
+
+
 class NepalstockProvider:
     name = "nepalstock"
 
@@ -234,23 +276,12 @@ class NepalstockProvider:
     def fetch_index_history(self) -> FetchResult:
         fetched_at = datetime.now(timezone.utc).isoformat()
         warnings: list[str] = []
-        series: list[dict[str, Any]] = []
+        rows: Any = []
         try:
             rows = self._client.getDailyNepseIndexGraph()
-            if isinstance(rows, list):
-                for item in rows:
-                    if isinstance(item, (list, tuple)) and len(item) >= 2:
-                        close = _as_float(item[1])
-                        if close is not None:
-                            series.append({"date": str(item[0]), "close": close})
-                    elif isinstance(item, dict):
-                        close = _as_float(item.get("close") or item.get("value") or item.get("index"))
-                        if close is not None:
-                            series.append({"date": str(item.get("date") or item.get("time") or ""), "close": close})
         except Exception as exc:
             warnings.append(f"index history endpoint failed ({exc})")
-        # Keep the most recent ~22 sessions for multi-horizon context.
-        series = series[-22:]
+        series = _daily_graph_closes(rows, 22)
         if not series:
             warnings.append("no NEPSE index history returned from Nepalstock")
         return FetchResult(
@@ -318,15 +349,9 @@ class NepalstockProvider:
             except Exception as exc:  # noqa: BLE001 - one bad sector shouldn't kill the rest
                 warnings.append(f"{label} history failed ({exc})")
                 continue
-            series: list[dict[str, Any]] = []
-            if isinstance(rows, list):
-                for item in rows:
-                    if isinstance(item, (list, tuple)) and len(item) >= 2:
-                        close = _as_float(item[1])
-                        if close is not None:
-                            series.append({"date": str(item[0]), "close": close})
+            series = _daily_graph_closes(rows, 40)
             if series:
-                out[label] = series[-40:]  # last ~40 sessions is enough for 5/20-day momentum
+                out[label] = series
         if not out:
             warnings.append("no sector index history returned from Nepalstock")
         return FetchResult(
