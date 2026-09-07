@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, FixedOffset, TimeZone, Utc};
 use feed_rs::parser;
 use futures::future::join_all;
 use sqlx::PgPool;
@@ -57,9 +57,23 @@ struct Item {
     url: String,
     excerpt: Option<String>,
     published_at: Option<DateTime<Utc>>,
+    /// The source supplied a date but no clock time. Keep the first collection
+    /// time instead of replacing it on every scrape.
+    published_time_is_estimated: bool,
     /// Discussion/comments link separate from the article (Hacker News puts this
     /// in <comments>; other feeds usually have none).
     comments_url: Option<String>,
+}
+
+fn date_at_collection_time(
+    date: chrono::NaiveDate,
+    collected_at: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    let npt = FixedOffset::east_opt(5 * 3600 + 45 * 60)?;
+    let local_time = collected_at.with_timezone(&npt).time();
+    npt.from_local_datetime(&date.and_time(local_time))
+        .single()
+        .map(|value| value.with_timezone(&Utc))
 }
 
 /// Pull a Hacker News discussion URL out of a chunk of HTML/text — HN carries it
@@ -187,6 +201,7 @@ impl NewsPlugin {
                 url,
                 excerpt,
                 published_at: e.published.or(e.updated),
+                published_time_is_estimated: false,
                 comments_url,
             });
         }
@@ -197,6 +212,7 @@ impl NewsPlugin {
     /// `billfeedback/` link is a registered bill; we pull its title (cell containing
     /// "विधेयक"), ministry ("मन्त्रालय"), and registration date (BS `YYYY-MM-DD`).
     async fn fetch_bills(client: &reqwest::Client, feed: &'static Feed) -> Result<Vec<Item>> {
+        let collected_at = Utc::now();
         let mut items = Vec::new();
         let mut seen = std::collections::HashSet::new();
         // The bills list is paginated (`&page=2`, …). Walk pages until one adds no new
@@ -255,8 +271,7 @@ impl NewsPlugin {
             // real date instead of scrape time.
             let published_at = parse_bs_date(&date)
                 .and_then(|(y, m, d)| bs_to_ad(y, m, d))
-                .and_then(|nd| nd.and_hms_opt(0, 0, 0))
-                .map(|ndt| chrono::DateTime::<Utc>::from_naive_utc_and_offset(ndt, Utc));
+                .and_then(|date| date_at_collection_time(date, collected_at));
             items.push(Item {
                 source_key: feed.key,
                 source_name: feed.name,
@@ -264,6 +279,7 @@ impl NewsPlugin {
                 url: link,
                 excerpt,
                 published_at,
+                published_time_is_estimated: true,
                 comments_url: None,
             });
             }
@@ -280,6 +296,7 @@ impl NewsPlugin {
     /// one whose anchor text is the title. The AD date lives in the URL path, so we date items
     /// off that rather than scrape time.
     async fn fetch_ekantipur(client: &reqwest::Client, feed: &'static Feed) -> Result<Vec<Item>> {
+        let collected_at = Utc::now();
         let raw = read_capped(client.get(feed.url).send().await?, MAX_FEED_BYTES).await?;
         let html = String::from_utf8_lossy(&raw);
         let mut items = Vec::new();
@@ -303,8 +320,7 @@ impl NewsPlugin {
             }
             seen.insert(url.to_string());
             let published_at = chrono::NaiveDate::from_ymd_opt(y, m, d)
-                .and_then(|nd| nd.and_hms_opt(0, 0, 0))
-                .map(|ndt| chrono::DateTime::<Utc>::from_naive_utc_and_offset(ndt, Utc));
+                .and_then(|date| date_at_collection_time(date, collected_at));
             items.push(Item {
                 source_key: feed.key,
                 source_name: feed.name,
@@ -312,6 +328,7 @@ impl NewsPlugin {
                 url: url.to_string(),
                 excerpt: None,
                 published_at,
+                published_time_is_estimated: true,
                 comments_url: None,
             });
         }
@@ -356,7 +373,14 @@ impl NewsPlugin {
              ON CONFLICT (url) DO UPDATE SET scraped_at = NOW(),
                  title = EXCLUDED.title,
                  excerpt = EXCLUDED.excerpt,
-                 published_at = EXCLUDED.published_at,
+                 published_at = CASE
+                     WHEN $8 AND news_items.published_at = date_trunc('day', news_items.published_at)
+                     THEN (((news_items.published_at AT TIME ZONE 'UTC')::date
+                           + (news_items.first_seen_at AT TIME ZONE 'Asia/Kathmandu')::time)
+                           AT TIME ZONE 'Asia/Kathmandu')
+                     WHEN $8 THEN COALESCE(news_items.published_at, EXCLUDED.published_at)
+                     ELSE EXCLUDED.published_at
+                 END,
                  comments_url = COALESCE(EXCLUDED.comments_url, news_items.comments_url)",
         )
         .bind(it.source_key)
@@ -366,6 +390,7 @@ impl NewsPlugin {
         .bind(&it.excerpt)
         .bind(it.published_at)
         .bind(&it.comments_url)
+        .bind(it.published_time_is_estimated)
         .execute(pool)
         .await?;
         Ok(())
@@ -885,6 +910,19 @@ mod bs_tests {
         assert_eq!(ekantipur_article_date("https://ekantipur.com/"), None);
         assert_eq!(ekantipur_article_date("https://ekantipur.com/politics"), None);
         assert_eq!(ekantipur_article_date("https://www.onlinekhabar.com/2026/08/11/x.html"), None);
+    }
+
+    #[test]
+    fn date_only_sources_keep_the_collection_time_in_nepal() {
+        let collected_at = Utc.with_ymd_and_hms(2026, 9, 7, 3, 15, 42).single().unwrap();
+        let source_date = chrono::NaiveDate::from_ymd_opt(2026, 9, 6).unwrap();
+
+        let published_at = date_at_collection_time(source_date, collected_at).unwrap();
+        let npt = FixedOffset::east_opt(5 * 3600 + 45 * 60).unwrap();
+        let local = published_at.with_timezone(&npt);
+
+        assert_eq!(local.date_naive(), source_date);
+        assert_eq!(local.time(), chrono::NaiveTime::from_hms_opt(9, 0, 42).unwrap());
     }
 
     #[test]

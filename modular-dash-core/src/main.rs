@@ -145,7 +145,8 @@ async fn main() -> Result<()> {
                 info!("daily brief scheduled in {}s (next 20:00 NPT)", wait.as_secs());
                 tokio::time::sleep(wait).await;
                 info!("running scheduled 8 PM daily brief");
-                handlers::generate_and_cache_brief(&state).await;
+                handlers::generate_and_cache_brief(&state, handlers::BriefFocus::Home).await;
+                handlers::generate_and_cache_brief(&state, handlers::BriefFocus::Nepse).await;
             }
         });
     }
@@ -331,9 +332,11 @@ async fn main() -> Result<()> {
         .route("/api/gov-notices/read", post(gov_notices_read_handler))
 
         .route("/api/news", get(news_list_handler))
+        .route("/api/news/topics", get(news_topics_handler))
         .route("/api/news/ask", post(news_ask_handler))
         .route("/api/news/seen", post(news_seen_handler))
         .route("/api/news/read", post(news_read_handler))
+        .route("/api/news/read-topic", post(news_read_topic_handler))
         .route("/api/news/read-all", post(news_read_all_handler))
 
         .route("/api/shows", get(tv_shows_list_handler))

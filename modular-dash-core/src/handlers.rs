@@ -433,7 +433,7 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
                 <button id="brief-gen" onclick="generateBrief()" class="settings-button" style="color:#374151; border-color:#e5e7eb; background:#f3f4f6;">✨ Generate</button>
             </h2>
             <div id="brief-body">
-                <div id="brief-note" style="color:#6b7280; font-size:13px; margin:2px 0 10px;">A cross-domain synthesis of today's news, government notices, parliament bills, markets, forex &amp; gold — and what it means for you.</div>
+                <div id="brief-note" style="color:#6b7280; font-size:13px; margin:2px 0 10px;">Today's leading news, with a short NEPSE and portfolio read. Open <a href="/nepse">NEPSE</a> for the detailed market brief.</div>
                 <div id="brief-result" style="line-height:1.6; color:#1f2937;"></div>
             </div>
         </div>
@@ -691,6 +691,14 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
         // so a browser refresh never cancels it and never blanks the brief: while a new one
         // is being generated the previous brief stays visible under a "generating" banner.
         let briefPoll = null, lastBrief = null;
+        function briefAttemptHtml(attempt, generating) {
+            if (generating || !attempt || !attempt.status || attempt.status === 'generating') return '';
+            const when = attempt.at ? ' · ' + esc(attempt.at) : '';
+            if (attempt.status === 'failed') {
+                return '<div style="background:#fee2e2;color:#991b1b;border-radius:8px;padding:8px 12px;font-size:12px;margin-bottom:10px"><b>Last attempt failed</b>' + when + '<br>' + esc(attempt.error || 'Unknown error') + '</div>';
+            }
+            return '<div style="color:#166534;font-size:12px;margin-bottom:8px">✓ Last attempt succeeded' + when + '</div>';
+        }
         function renderBrief(d, secs) {
             if (d.brief) lastBrief = d;
             const out = document.getElementById('brief-result');
@@ -699,6 +707,7 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
             if (gen) {
                 html += '<div style="background:#ede9fe;color:#5b21b6;border-radius:8px;padding:8px 12px;font-size:13px;margin-bottom:10px">✨ Generating today’s brief…' + (secs != null ? ' ' + secs + 's' : '') + ' <span style="opacity:.7">(runs in the background — safe to navigate away)</span></div>';
             }
+            html += briefAttemptHtml(d.last_attempt, gen);
             if (d.brief) {
                 const meta = (d.at ? 'Generated ' + d.at : '') + (d.model ? (d.at ? ' · ' : '') + d.model : '');
                 if (d.stale && !gen) {
@@ -720,7 +729,7 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
             briefPoll = setInterval(async () => {
                 tries++;
                 try {
-                    const d = await (await fetch('/api/nepse/brief')).json();
+                    const d = await (await fetch('/api/nepse/brief?view=home')).json();
                     if (!d.generating) { clearInterval(briefPoll); briefPoll = null; renderBrief(d); if (b) b.disabled = false; return; }
                     renderBrief(d, tries * 4); // still generating — keep old brief + progress
                 } catch (e) {}
@@ -729,7 +738,7 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
         }
         async function peekBrief() {
             try {
-                const d = await (await fetch('/api/nepse/brief')).json();
+                const d = await (await fetch('/api/nepse/brief?view=home')).json();
                 renderBrief(d);
                 if (d.generating) startBriefPoll(); // a regen is in flight (e.g. from before a refresh)
             } catch (e) { renderBrief({}); }
@@ -737,7 +746,7 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
         async function generateBrief() {
             // Immediate feedback; keep the previous brief visible under the banner.
             renderBrief(Object.assign({}, lastBrief || {}, { generating: true }), 0);
-            try { await fetch('/api/nepse/brief?refresh=1'); } catch (e) {}
+            try { await fetch('/api/nepse/brief?view=home&refresh=1'); } catch (e) {}
             startBriefPoll();
         }
         peekBrief();
@@ -1942,6 +1951,10 @@ pub struct NewsQuery {
     source: Option<String>,
     limit: Option<i64>,
     offset: Option<i64>,
+    /// Read-state filter. Accepted values: all, unread, new.
+    status: Option<String>,
+    /// Stable NEW baseline kept by the page after it advances the stored value.
+    since: Option<String>,
     /// Free-text keyword; matched against headline + excerpt (case-insensitive).
     q: Option<String>,
 }
@@ -1952,12 +1965,21 @@ pub async fn news_list_handler(
     State(state): State<AppState>,
     Query(q): Query<NewsQuery>,
 ) -> Response {
-    let since = news_last_seen(&state.database_pool).await;
+    let stored_since = news_last_seen(&state.database_pool).await;
+    let since = q.since.as_deref()
+        .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+        .map(|value| value.with_timezone(&chrono::Utc))
+        .unwrap_or(stored_since);
     // Paginated: a page is `limit` items at `offset`; the UI can keep loading more.
     let limit = q.limit.unwrap_or(100).clamp(1, 500);
     let offset = q.offset.unwrap_or(0).max(0);
     let source = q.source.filter(|s| !s.is_empty() && s != "all");
     let search = q.q.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let status = match q.status.as_deref() {
+        Some("unread") => "unread",
+        Some("new") => "new",
+        _ => "all",
+    };
 
     // Bill codes that already have a cached AI analysis, so the UI can show
     // "View analysis (cached)" instead of re-prompting. `bill_analysis_<code>` keys.
@@ -1980,103 +2002,89 @@ pub async fn news_list_handler(
     // it's a real session (also shown via the /news live embed), and filtering after the
     // SQL LIMIT would undercount the page and break the "Load more" pagination. The live
     // filtering lives on the parliament Sessions tab, which doesn't paginate.
-    let items: Result<Vec<serde_json::Value>, sqlx::Error> = if let Some(term) = &search {
-        // Keyword search over headline + excerpt. Server-side so it spans every
-        // stored story, not just the loaded page, and composes with the source
-        // filter. Runtime query (not the `query!` macro) so it needs no sqlx
-        // offline-cache entry; ILIKE gives case-insensitive substring matching.
-        use sqlx::Row;
-        let pattern = format!("%{}%", term.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
-        let mut sql = String::from(
-            "SELECT source_key, source_name, title, url, published_at, first_seen_at, excerpt, also_sources, comments_url,
-                    (first_seen_at > $1) AS is_new, (read_at IS NOT NULL) AS is_read
-             FROM news_items
-             WHERE is_primary = TRUE AND (title ILIKE $2 OR excerpt ILIKE $2)",
-        );
-        if source.is_some() {
-            sql.push_str(" AND source_key = $3");
-        }
-        sql.push_str(&format!(
-            " ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT {limit} OFFSET {offset}"
-        ));
-        let mut query = sqlx::query(&sql).bind(since).bind(&pattern);
-        if let Some(s) = &source {
-            query = query.bind(s);
-        }
-        query
-            .fetch_all(&state.database_pool)
-            .await
-            .map(|rows| rows.into_iter()
-                .map(|r| {
-                    let source_key: String = r.get("source_key");
-                    let url: String = r.get("url");
-                    let published_at: Option<chrono::DateTime<chrono::Utc>> = r.get("published_at");
-                    let first_seen_at: chrono::DateTime<chrono::Utc> = r.get("first_seen_at");
-                    json!({
-                        "source_key": source_key,
-                        "source_name": r.get::<String, _>("source_name"),
-                        "title": r.get::<String, _>("title"),
-                        "url": url,
-                        "date": published_at.map(|d| d.format("%b %d, %H:%M").to_string()),
-                        "day": published_at.unwrap_or(first_seen_at).format("%Y-%m-%d").to_string(),
-                        "excerpt": r.get::<Option<String>, _>("excerpt"),
-                        "also": r.get::<Option<serde_json::Value>, _>("also_sources"),
-                        "comments": r.get::<Option<String>, _>("comments_url"),
-                        "analyzed": source_key == "bills" && analyzed_codes.contains(&bill_code(&url)),
-                        "is_new": r.get::<bool, _>("is_new"),
-                        "is_read": r.get::<bool, _>("is_read"),
-                    })
-                })
-                .collect())
-    } else if let Some(s) = &source {
-        sqlx::query!(
-            r#"SELECT source_key, source_name, title, url, published_at, first_seen_at, excerpt, also_sources, comments_url,
-                      (first_seen_at > $1) AS "is_new!", (read_at IS NOT NULL) AS "is_read!"
-               FROM news_items WHERE is_primary = TRUE AND source_key = $2
-               ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT $3 OFFSET $4"#,
-            since, s, limit, offset
-        )
+    // Build one query so source, search, and read-state filters all run before
+    // pagination. The old client-only read filter could only see the first page.
+    use sqlx::Row;
+    let mut sql = String::from(
+        "SELECT id, source_key, source_name, title, url, published_at, first_seen_at, excerpt, also_sources, comments_url,
+                (first_seen_at > $1) AS is_new, (read_at IS NOT NULL) AS is_read
+         FROM news_items WHERE is_primary = TRUE",
+    );
+    let mut bind_index = 2;
+    let source_bind = source.as_ref().map(|_| { let i = bind_index; bind_index += 1; i });
+    if let Some(i) = source_bind { sql.push_str(&format!(" AND source_key = ${i}")); }
+    let search_pattern = search.as_ref().map(|term| {
+        format!("%{}%", term.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))
+    });
+    let search_bind = search_pattern.as_ref().map(|_| { let i = bind_index; bind_index += 1; i });
+    if let Some(i) = search_bind {
+        sql.push_str(&format!(" AND (title ILIKE ${i} OR COALESCE(excerpt, '') ILIKE ${i})"));
+    }
+    match status {
+        "unread" => sql.push_str(" AND read_at IS NULL"),
+        "new" => sql.push_str(" AND first_seen_at > $1"),
+        _ => {}
+    }
+    let limit_bind = bind_index;
+    let offset_bind = bind_index + 1;
+    sql.push_str(&format!(
+        " ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT ${limit_bind} OFFSET ${offset_bind}"
+    ));
+    let mut query = sqlx::query(&sql).bind(since);
+    if let Some(s) = &source { query = query.bind(s); }
+    if let Some(pattern) = &search_pattern { query = query.bind(pattern); }
+    query = query.bind(limit).bind(offset);
+    let npt = chrono::FixedOffset::east_opt(5 * 3600 + 45 * 60).expect("valid NPT offset");
+    let items: Result<Vec<serde_json::Value>, sqlx::Error> = query
         .fetch_all(&state.database_pool)
         .await
-        .map(|rows| rows.into_iter().map(|r| json!({
-            "source_key": r.source_key,
-            "source_name": r.source_name,
-            "title": r.title,
-            "url": r.url,
-            "date": r.published_at.map(|d| d.format("%b %d, %H:%M").to_string()),
-            "day": r.published_at.unwrap_or(r.first_seen_at).format("%Y-%m-%d").to_string(),
-            "excerpt": r.excerpt,
-            "also": r.also_sources,
-            "comments": r.comments_url,
-            "analyzed": r.source_key == "bills" && analyzed_codes.contains(&bill_code(&r.url)),
-            "is_new": r.is_new,
-            "is_read": r.is_read,
-        })).collect())
-    } else {
-        sqlx::query!(
-            r#"SELECT source_key, source_name, title, url, published_at, first_seen_at, excerpt, also_sources, comments_url,
-                      (first_seen_at > $1) AS "is_new!", (read_at IS NOT NULL) AS "is_read!"
-               FROM news_items WHERE is_primary = TRUE
-               ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT $2 OFFSET $3"#,
-            since, limit, offset
-        )
-        .fetch_all(&state.database_pool)
-        .await
-        .map(|rows| rows.into_iter().map(|r| json!({
-            "source_key": r.source_key,
-            "source_name": r.source_name,
-            "title": r.title,
-            "url": r.url,
-            "date": r.published_at.map(|d| d.format("%b %d, %H:%M").to_string()),
-            "day": r.published_at.unwrap_or(r.first_seen_at).format("%Y-%m-%d").to_string(),
-            "excerpt": r.excerpt,
-            "also": r.also_sources,
-            "comments": r.comments_url,
-            "analyzed": r.source_key == "bills" && analyzed_codes.contains(&bill_code(&r.url)),
-            "is_new": r.is_new,
-            "is_read": r.is_read,
-        })).collect())
-    };
+        .map(|rows| rows.into_iter().map(|r| {
+            let id: i32 = r.get("id");
+            let source_key: String = r.get("source_key");
+            let title: String = r.get("title");
+            let language = news_language(&title).as_str();
+            let url: String = r.get("url");
+            let published_at: Option<chrono::DateTime<chrono::Utc>> = r.get("published_at");
+            let first_seen_at: chrono::DateTime<chrono::Utc> = r.get("first_seen_at");
+            let effective = published_at.unwrap_or(first_seen_at).with_timezone(&npt);
+            json!({
+                "id": id,
+                "source_key": source_key,
+                "source_name": r.get::<String, _>("source_name"),
+                "title": title,
+                "language": language,
+                "url": url,
+                "date": effective.format("%b %d, %H:%M NPT").to_string(),
+                "day": effective.format("%Y-%m-%d").to_string(),
+                "excerpt": r.get::<Option<String>, _>("excerpt"),
+                "also": r.get::<Option<serde_json::Value>, _>("also_sources"),
+                "comments": r.get::<Option<String>, _>("comments_url"),
+                "analyzed": source_key == "bills" && analyzed_codes.contains(&bill_code(&url)),
+                "is_new": r.get::<bool, _>("is_new"),
+                "is_read": r.get::<bool, _>("is_read"),
+            })
+        }).collect());
+
+    // Counts use the active source and search, but not the selected status.
+    let mut count_sql = String::from(
+        "SELECT COUNT(*) AS all_count,
+                COUNT(*) FILTER (WHERE read_at IS NULL) AS unread_count,
+                COUNT(*) FILTER (WHERE first_seen_at > $1) AS new_count
+         FROM news_items WHERE is_primary = TRUE",
+    );
+    if let Some(i) = source_bind { count_sql.push_str(&format!(" AND source_key = ${i}")); }
+    if let Some(i) = search_bind {
+        count_sql.push_str(&format!(" AND (title ILIKE ${i} OR COALESCE(excerpt, '') ILIKE ${i})"));
+    }
+    let mut count_query = sqlx::query(&count_sql).bind(since);
+    if let Some(s) = &source { count_query = count_query.bind(s); }
+    if let Some(pattern) = &search_pattern { count_query = count_query.bind(pattern); }
+    let counts_row = count_query.fetch_optional(&state.database_pool).await.ok().flatten();
+    let result_counts = counts_row.map(|r| json!({
+        "all": r.get::<i64, _>("all_count"),
+        "unread": r.get::<i64, _>("unread_count"),
+        "new": r.get::<i64, _>("new_count"),
+    })).unwrap_or_else(|| json!({ "all": 0, "unread": 0, "new": 0 }));
 
     // True per-source counts (all-time, primaries) so the sidebar lists every source
     // even when its items fall outside the current page — runtime query, no sqlx cache.
@@ -2096,7 +2104,8 @@ pub async fn news_list_handler(
     match items {
         Ok(items) => {
             let has_more = items.len() as i64 >= limit;
-            Json(json!({ "success": true, "sources": sources, "items": items,
+            Json(json!({ "success": true, "sources": sources, "items": items, "counts": result_counts,
+                         "since": since.to_rfc3339(),
                          "offset": offset, "limit": limit, "has_more": has_more })).into_response()
         }
         Err(e) => {
@@ -2126,6 +2135,261 @@ pub async fn news_read_handler(
             (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response()
         }
     }
+}
+
+#[derive(Deserialize)]
+pub struct NewsTopicReadBody {
+    ids: Vec<i32>,
+}
+
+/// Mark the stories shown in one catch-up topic as read.
+pub async fn news_read_topic_handler(
+    State(state): State<AppState>,
+    Json(body): Json<NewsTopicReadBody>,
+) -> Response {
+    let ids: Vec<i32> = body.ids.into_iter().filter(|id| *id > 0).take(500).collect();
+    if ids.is_empty() {
+        return Json(json!({ "success": true, "updated": 0 })).into_response();
+    }
+    match sqlx::query("UPDATE news_items SET read_at = NOW() WHERE id = ANY($1) AND read_at IS NULL")
+        .bind(&ids)
+        .execute(&state.database_pool)
+        .await
+    {
+        Ok(r) => Json(json!({ "success": true, "updated": r.rows_affected() })).into_response(),
+        Err(e) => {
+            error!("Failed to mark news topic read: {}", e);
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response()
+        }
+    }
+}
+
+const NEWS_TOPIC_CACHE_KEY: &str = "news_topic_snapshot_v4";
+const DEFAULT_NEWS_TOPIC_THRESHOLD: f32 = 0.56;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NewsLanguage {
+    Nepali,
+    English,
+}
+
+impl NewsLanguage {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Nepali => "nepali",
+            Self::English => "english",
+        }
+    }
+}
+
+fn news_language(title: &str) -> NewsLanguage {
+    if title.chars().any(|character| ('\u{0900}'..='\u{097f}').contains(&character)) {
+        NewsLanguage::Nepali
+    } else {
+        NewsLanguage::English
+    }
+}
+
+#[derive(Clone, Debug)]
+struct NewsTopicStory {
+    id: i32,
+    title: String,
+    day: String,
+    language: NewsLanguage,
+    embedding: Option<Vec<f32>>,
+}
+
+fn parse_news_embedding(value: Option<serde_json::Value>) -> Option<Vec<f32>> {
+    let values = value?.as_array()?.iter()
+        .map(|item| item.as_f64().map(|number| number as f32))
+        .collect::<Option<Vec<_>>>()?;
+    if values.is_empty() { None } else { Some(values) }
+}
+
+fn news_topic_threshold() -> f32 {
+    std::env::var("NEWS_TOPIC_SIM_THRESHOLD")
+        .ok()
+        .and_then(|value| value.parse::<f32>().ok())
+        .filter(|value| (0.1..=0.95).contains(value))
+        .unwrap_or(DEFAULT_NEWS_TOPIC_THRESHOLD)
+}
+
+async fn news_topic_input(pool: &sqlx::PgPool) -> Vec<NewsTopicStory> {
+    use sqlx::Row;
+    sqlx::query(
+        "SELECT id, title, embedding,
+                (COALESCE(published_at, first_seen_at) AT TIME ZONE 'Asia/Kathmandu')::date::text AS day
+         FROM news_items
+         WHERE is_primary = TRUE
+           AND COALESCE(published_at, first_seen_at) >= NOW() - INTERVAL '7 days'
+         ORDER BY COALESCE(published_at, first_seen_at) DESC
+         LIMIT 200",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default()
+    .into_iter()
+    .map(|r| {
+        let title: String = r.get("title");
+        NewsTopicStory {
+            id: r.get("id"),
+            language: news_language(&title),
+            title,
+            day: r.get("day"),
+            embedding: parse_news_embedding(r.get("embedding")),
+        }
+    })
+    .collect()
+}
+
+fn news_topic_fingerprint(rows: &[NewsTopicStory], threshold: f32) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    threshold.to_bits().hash(&mut hasher);
+    for row in rows {
+        row.id.hash(&mut hasher);
+        row.title.hash(&mut hasher);
+        row.day.hash(&mut hasher);
+        row.language.as_str().hash(&mut hasher);
+        if let Some(embedding) = &row.embedding {
+            embedding.len().hash(&mut hasher);
+            for value in embedding {
+                value.to_bits().hash(&mut hasher);
+            }
+        }
+    }
+    format!("{:016x}", hasher.finish())
+}
+
+async fn read_preference_value(pool: &sqlx::PgPool, key: &str) -> Option<serde_json::Value> {
+    use sqlx::Row;
+    sqlx::query("SELECT value FROM user_preferences WHERE user_id = 1 AND key = $1")
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+        .ok()??
+        .try_get("value")
+        .ok()
+}
+
+async fn save_preference_value(pool: &sqlx::PgPool, key: &str, value: serde_json::Value) {
+    let _ = sqlx::query(
+        "INSERT INTO user_preferences (user_id, key, value) VALUES (1, $1, $2)
+         ON CONFLICT (user_id, key) DO UPDATE SET value = $2, updated_at = NOW()",
+    )
+    .bind(key)
+    .bind(value)
+    .execute(pool)
+    .await;
+}
+
+fn news_topic_cosine(a: &[f32], b: &[f32]) -> f32 {
+    if a.len() != b.len() || a.is_empty() { return 0.0; }
+    let (mut dot, mut aa, mut bb) = (0.0f32, 0.0f32, 0.0f32);
+    for (left, right) in a.iter().zip(b) {
+        dot += left * right;
+        aa += left * left;
+        bb += right * right;
+    }
+    if aa == 0.0 || bb == 0.0 { 0.0 } else { dot / (aa.sqrt() * bb.sqrt()) }
+}
+
+fn short_topic_label(title: &str) -> String {
+    let words: Vec<&str> = title.split_whitespace().take(12).collect();
+    let mut label = words.join(" ");
+    if title.split_whitespace().count() > words.len() { label.push('…'); }
+    label.chars().take(100).collect()
+}
+
+fn build_embedding_topics(rows: &[NewsTopicStory], threshold: f32) -> Vec<serde_json::Value> {
+    struct Cluster {
+        members: Vec<usize>,
+        sum: Vec<f32>,
+        day: String,
+        language: NewsLanguage,
+    }
+
+    let mut clusters: Vec<Cluster> = Vec::new();
+    for (index, story) in rows.iter().enumerate() {
+        let Some(embedding) = story.embedding.as_ref().filter(|value| !value.is_empty()) else { continue };
+        let best = clusters.iter().enumerate()
+            .filter(|(_, cluster)| {
+                cluster.day == story.day
+                    && cluster.language == story.language
+                    && cluster.sum.len() == embedding.len()
+            })
+            .map(|(cluster_index, cluster)| (cluster_index, news_topic_cosine(embedding, &cluster.sum)))
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((cluster_index, _)) = best.filter(|(_, score)| *score >= threshold) {
+            let cluster = &mut clusters[cluster_index];
+            for (total, value) in cluster.sum.iter_mut().zip(embedding) { *total += value; }
+            cluster.members.push(index);
+        } else {
+            clusters.push(Cluster {
+                members: vec![index],
+                sum: embedding.clone(),
+                day: story.day.clone(),
+                language: story.language,
+            });
+        }
+    }
+
+    clusters.retain(|cluster| cluster.members.len() >= 2);
+    clusters.sort_by_key(|cluster| cluster.members[0]);
+    clusters.into_iter().map(|cluster| {
+        let representative = cluster.members.iter().copied()
+            .max_by(|left, right| {
+                let left_score = rows[*left].embedding.as_ref()
+                    .map(|embedding| news_topic_cosine(embedding, &cluster.sum)).unwrap_or(0.0);
+                let right_score = rows[*right].embedding.as_ref()
+                    .map(|embedding| news_topic_cosine(embedding, &cluster.sum)).unwrap_or(0.0);
+                left_score.total_cmp(&right_score)
+            })
+            .unwrap_or(cluster.members[0]);
+        let ids: Vec<i32> = cluster.members.iter().map(|index| rows[*index].id).collect();
+        json!({
+            "label": short_topic_label(&rows[representative].title),
+            "day": cluster.day,
+            "language": cluster.language.as_str(),
+            "story_ids": ids,
+        })
+    }).collect()
+}
+
+/// Group recent stories using embeddings already produced during news ingestion.
+pub async fn news_topics_handler(State(state): State<AppState>) -> Response {
+    let rows = news_topic_input(&state.database_pool).await;
+    let threshold = news_topic_threshold();
+    let fingerprint = news_topic_fingerprint(&rows, threshold);
+    let cached = read_preference_value(&state.database_pool, NEWS_TOPIC_CACHE_KEY).await;
+    let current = cached.as_ref().and_then(|v| v.get("fingerprint")).and_then(|v| v.as_str()) == Some(fingerprint.as_str());
+    let topics = if current {
+        cached.as_ref().and_then(|v| v.get("topics")).cloned().unwrap_or_else(|| json!([]))
+    } else {
+        let topics = build_embedding_topics(&rows, threshold);
+        save_preference_value(&state.database_pool, NEWS_TOPIC_CACHE_KEY, json!({
+            "fingerprint": fingerprint, "generated_at": npt_now_str(), "topics": topics,
+            "threshold": threshold, "strategy": "stored_embeddings"
+        })).await;
+        json!(topics)
+    };
+    let embedded_count = rows.iter().filter(|row| row.embedding.is_some()).count();
+    let error = if rows.len() >= 2 && embedded_count < 2 {
+        Some("No stored news embeddings are available. Check Ollama and OLLAMA_EMBED_MODEL, then refresh news.")
+    } else {
+        None
+    };
+    Json(json!({
+        "success": true,
+        "topics": topics,
+        "generated_at": npt_now_str(),
+        "stale": false,
+        "generating": false,
+        "error": error,
+        "embedded": embedded_count,
+        "total": rows.len(),
+        "threshold": threshold,
+    })).into_response()
 }
 
 /// Mark every unread news story as read, so only genuinely new items surface as
@@ -2220,6 +2484,23 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
         .nf-markall { margin-left: auto; color: #6d28d9; border-color: #ddd6fe; background: #f5f3ff; }
         .nf-markall:hover { background: #ede9fe; }
         .nf-markall:disabled { opacity: .6; cursor: default; }
+        .view-switch { display:flex; gap:4px; padding:4px; background:#f3f4f6; border-radius:9px; margin-right:8px; }
+        .view-switch .nf { border:none; border-radius:7px; background:transparent; }
+        .view-switch .nf.active { background:#fff; color:#5b21b6; box-shadow:0 1px 2px rgba(0,0,0,.08); }
+        .catchup-note { padding:12px 14px; margin-bottom:8px; border-radius:9px; background:#f5f3ff; color:#5b21b6; font-size:13px; }
+        .catchup-note.warn { background:#fffbeb; color:#92400e; }
+        .topicgroup { border:1px solid #e5e7eb; border-radius:10px; margin:0 0 12px; overflow:hidden; }
+        .topicgroup > summary { list-style:none; cursor:pointer; display:flex; align-items:center; gap:8px; padding:12px 14px; background:#f9fafb; }
+        .topicgroup > summary::-webkit-details-marker { display:none; }
+        .topicgroup > summary::before { content:'▸'; color:#7c3aed; font-size:12px; }
+        .topicgroup[open] > summary::before { content:'▾'; }
+        .topic-title { font-weight:750; color:#111827; }
+        .topic-language { border-radius:999px; background:#ede9fe; color:#6d28d9; padding:2px 7px; font-size:10px; font-weight:750; text-transform:uppercase; letter-spacing:.04em; }
+        .topic-meta { color:#6b7280; font-size:12px; font-weight:500; }
+        .topic-read { margin-left:auto; border:1px solid #ddd6fe; background:#fff; color:#6d28d9; border-radius:6px; padding:5px 8px; cursor:pointer; font-size:11px; font-weight:650; }
+        .topic-extra { display:none; }
+        .topicgroup.expanded .topic-extra { display:block; }
+        .topic-more { width:100%; border:0; border-top:1px solid #f3f4f6; background:#faf5ff; color:#6d28d9; padding:9px; cursor:pointer; font-weight:650; }
         .story { display: block; padding: 14px 16px; border-bottom: 1px solid #f3f4f6; color: inherit; }
         .story:hover { background: #f9fafb; }
         .story.read { background: #eceff3; }
@@ -2253,7 +2534,7 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
         .bill-analysis { display: none; margin-top: 8px; padding: 10px 12px; background: #f8fafc; border: 1px solid #e5e7eb; border-radius: 8px; line-height: 1.5; font-size: 13.5px; }
         .new { background: #dc2626; color: #fff; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 4px; margin-right: 8px; vertical-align: middle; }
         .state { text-align: center; padding: 48px; color: #6b7280; }
-        @media (max-width: 760px) { .layout { grid-template-columns: 1fr; } .sidebar { position: static; } .topbar { position: static; } .daygroup > summary { top: 0; } .filter { padding: 12px 10px; } }
+        @media (max-width: 760px) { .layout { grid-template-columns: 1fr; } .sidebar { position: static; } .topbar { position: static; } .daygroup > summary { top: 0; } .filter { padding: 12px 10px; } .newsfilter { flex-wrap:wrap; } .nf-markall { margin-left:0; } .topic-read { font-size:0; } .topic-read::after { content:'✓'; font-size:12px; } }
     </style>
 </head>
 <body>
@@ -2284,7 +2565,8 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
     </div>
     <script>
         /*MD_JS*/
-        let ALL = [], SOURCES = [], active = 'all', readFilter = 'all', offset = 0, hasMore = false, searchQ = '';
+        let ALL = [], SOURCES = [], TOPICS = [], COUNTS = {all:0, unread:0, new:0};
+        let active = 'all', readFilter = 'unread', viewMode = 'topics', offset = 0, hasMore = false, searchQ = '', topicsGenerating = false, topicsError = '', newSince = '';
         const PAGE = 100;
         async function askNews() {
             const q = document.getElementById('news-ask-q').value.trim();
@@ -2416,43 +2698,99 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
                 '</div>';
         }
 
-        function matchesReadFilter(n) {
-            if (readFilter === 'unread') return !n.is_read;
-            if (readFilter === 'new') return !!n.is_new;
-            return true;
-        }
-        function renderList() {
-            // Filter toggle with live counts over the loaded items.
-            const unreadN = ALL.filter(n => !n.is_read).length;
-            const newN = ALL.filter(n => n.is_new).length;
-            const bar = '<div class="newsfilter">' +
-                '<button class="nf ' + (readFilter==='all'?'active':'') + '" data-f="all">All</button>' +
-                '<button class="nf ' + (readFilter==='unread'?'active':'') + '" data-f="unread">Unread' + (unreadN ? ' (' + unreadN + ')' : '') + '</button>' +
-                '<button class="nf ' + (readFilter==='new'?'active':'') + '" data-f="new">New' + (newN ? ' (' + newN + ')' : '') + '</button>' +
-                '<button class="nf nf-markall" id="mark-all-read" title="Mark every story read so only new items show as unread next time">✓ Mark all read</button>' +
+        function filterBar() {
+            return '<div class="newsfilter">' +
+                '<span class="view-switch"><button class="nf ' + (viewMode==='topics'?'active':'') + '" data-view="topics">Catch up</button>' +
+                '<button class="nf ' + (viewMode==='timeline'?'active':'') + '" data-view="timeline">Timeline</button></span>' +
+                '<button class="nf ' + (readFilter==='all'?'active':'') + '" data-f="all">All (' + (COUNTS.all || 0) + ')</button>' +
+                '<button class="nf ' + (readFilter==='unread'?'active':'') + '" data-f="unread">Unread (' + (COUNTS.unread || 0) + ')</button>' +
+                '<button class="nf ' + (readFilter==='new'?'active':'') + '" data-f="new">New (' + (COUNTS.new || 0) + ')</button>' +
+                '<button class="nf nf-markall" id="mark-all-read" title="Mark every story read">✓ Mark all read</button>' +
                 '</div>';
-            const items = ALL.filter(matchesReadFilter);
-            const main = document.getElementById('main');
-            if (!items.length) {
-                const empty = ALL.length ? ('No ' + readFilter + ' news.') : (searchQ ? ('No news matching “' + esc(searchQ) + '”.') : 'No news.');
-                main.innerHTML = bar + '<div class="state">' + empty + '</div>';
-                wireFilter();
-                return;
-            }
-            // Group by day (server returns items already sorted newest-first).
+        }
+
+        function timelineHtml(items) {
             const groups = [], idx = {};
             for (const n of items) {
                 const d = n.day || 'undated';
                 if (idx[d] === undefined) { idx[d] = groups.length; groups.push({ day: d, items: [] }); }
                 groups[idx[d]].items.push(n);
             }
-            let html = bar;
+            let html = '';
             groups.forEach((g, gi) => {
-                const open = gi < 2 ? ' open' : ''; // expand the two most recent days
+                const open = gi < 2 ? ' open' : '';
                 html += '<details class="daygroup"' + open + '><summary>' + esc(fmtDay(g.day)) +
                     ' <span class="daycount">' + g.items.length + '</span></summary>' +
                     g.items.map(storyHtml).join('') + '</details>';
             });
+            return html;
+        }
+
+        function topicGroupHtml(label, items, index, key, language) {
+            const sourceCount = new Set(items.map(n => n.source_name)).size;
+            const days = items.map(n => n.day).filter(Boolean).sort();
+            const range = days.length && days[0] !== days[days.length-1] ? (fmtDay(days[0]) + ' – ' + fmtDay(days[days.length-1])) : (days.length ? fmtDay(days[0]) : '');
+            const ids = items.map(n => n.id).join(',');
+            let stories = '';
+            items.forEach((n, i) => { stories += i < 3 ? storyHtml(n) : '<div class="topic-extra">' + storyHtml(n) + '</div>'; });
+            const more = items.length > 3 ? '<button class="topic-more" data-topic-key="' + key + '">Show ' + (items.length - 3) + ' more</button>' : '';
+            const languageBadge = language ? '<span class="topic-language">' + esc(language) + '</span>' : '';
+            return '<details class="topicgroup" data-topic="' + key + '"' + (index < 3 ? ' open' : '') + '>' +
+                '<summary><span class="topic-title">' + esc(label) + '</span>' + languageBadge + '<span class="topic-meta">' + items.length + ' stories · ' + sourceCount + ' sources' + (range ? ' · ' + esc(range) : '') + '</span>' +
+                '<button class="topic-read" data-topic-ids="' + ids + '" title="Mark this topic read">Mark topic read</button></summary>' + stories + more + '</details>';
+        }
+
+        function catchupHtml(items) {
+            if (!TOPICS.length) {
+                const message = topicsError ? ('Topic grouping is unavailable: ' + topicsError + ' Showing the timeline.') :
+                    (topicsGenerating ? 'Organizing recent stories into topics… Showing the timeline while this runs.' : 'No related topic groups were found. Showing the timeline.');
+                return '<div class="catchup-note ' + (topicsError ? 'warn' : '') + '">' + esc(message) + '</div>' + timelineHtml(items);
+            }
+            const byId = new Map(items.map(n => [n.id, n]));
+            const claimed = new Set(), groups = [];
+            TOPICS.forEach((topic, ti) => {
+                const stories = (topic.story_ids || []).map(id => byId.get(id)).filter(Boolean);
+                stories.forEach(n => claimed.add(n.id));
+                if (stories.length) groups.push({ label: topic.label, language: topic.language, items: stories, original: ti });
+            });
+            groups.sort((a, b) => items.indexOf(a.items[0]) - items.indexOf(b.items[0]));
+            const fallback = new Map();
+            items.filter(n => !claimed.has(n.id)).forEach(n => {
+                const language = n.language === 'nepali' ? 'nepali' : 'english';
+                const day = n.day || 'undated';
+                const key = day + '|' + language;
+                if (!fallback.has(key)) fallback.set(key, { day, language, items: [] });
+                fallback.get(key).items.push(n);
+            });
+            fallback.forEach((group, key) => {
+                const languageName = group.language === 'nepali' ? 'Nepali' : 'English';
+                groups.push({
+                    label: 'More ' + languageName + ' news · ' + fmtDay(group.day),
+                    language: group.language,
+                    items: group.items,
+                    original: 'other-' + key,
+                    fallback: true
+                });
+            });
+            groups.sort((a, b) => items.indexOf(a.items[0]) - items.indexOf(b.items[0]));
+            const topicCount = groups.filter(group => !group.fallback).length;
+            let html = '<div class="catchup-note">' + (COUNTS[readFilter] || 0) + ' ' + readFilter + ' stories' +
+                (topicCount ? ' across ' + topicCount + ' topics' : '') + '. Each topic stays within one day.</div>';
+            groups.forEach((g, i) => { html += topicGroupHtml(g.label, g.items, i, 't' + g.original, g.language); });
+            return html;
+        }
+
+        function renderList() {
+            const bar = filterBar();
+            const items = ALL;
+            const main = document.getElementById('main');
+            if (!items.length) {
+                const empty = searchQ ? ('No news matching “' + esc(searchQ) + '”.') : ('No ' + readFilter + ' news.');
+                main.innerHTML = bar + '<div class="state">' + empty + '</div>';
+                wireFilter();
+                return;
+            }
+            let html = bar + (viewMode === 'topics' ? catchupHtml(items) : timelineHtml(items));
             if (hasMore) html += '<button id="loadmore" class="loadmore">Load more ▾</button>';
             main.innerHTML = html;
             wireFilter();
@@ -2460,9 +2798,26 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
             if (lm) lm.onclick = () => { lm.textContent = 'Loading…'; lm.disabled = true; fetchPage(false); };
         }
         function wireFilter() {
-            document.querySelectorAll('.nf[data-f]').forEach(b => b.onclick = () => { readFilter = b.dataset.f; renderList(); });
+            document.querySelectorAll('.nf[data-f]').forEach(b => b.onclick = () => { readFilter = b.dataset.f; fetchPage(true); });
+            document.querySelectorAll('.nf[data-view]').forEach(b => b.onclick = () => { viewMode = b.dataset.view; renderList(); });
+            document.querySelectorAll('.topic-more').forEach(b => b.onclick = () => {
+                const group = document.querySelector('[data-topic="' + b.dataset.topicKey + '"]');
+                if (group) { group.classList.add('expanded'); b.remove(); }
+            });
+            document.querySelectorAll('.topic-read').forEach(b => b.onclick = e => {
+                e.preventDefault(); e.stopPropagation();
+                markTopicRead((b.dataset.topicIds || '').split(',').map(Number).filter(Boolean), b);
+            });
             const mar = document.getElementById('mark-all-read');
             if (mar) mar.onclick = markAllRead;
+        }
+
+        async function markTopicRead(ids, btn) {
+            btn.disabled = true; btn.textContent = 'Marking…';
+            try {
+                await fetch('/api/news/read-topic', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ids}) });
+                await fetchPage(true);
+            } catch (_) { btn.disabled = false; btn.textContent = 'Mark topic read'; }
         }
 
         async function markAllRead() {
@@ -2470,10 +2825,8 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
             if (btn) { btn.disabled = true; btn.textContent = 'Marking…'; }
             try {
                 await fetch('/api/news/read-all', { method: 'POST' });
-                // Reflect it locally so the list + Unread/New counts update immediately;
-                // items beyond the loaded page are already marked read server-side.
-                ALL.forEach(n => { n.is_read = true; n.is_new = false; });
-                renderList(); // rebuilds the bar with a fresh (enabled) button
+                newSince = new Date().toISOString();
+                await fetchPage(true);
             } catch (e) {
                 if (btn) { btn.disabled = false; btn.textContent = '✓ Mark all read'; }
             }
@@ -2481,12 +2834,20 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
 
         async function fetchPage(reset) {
             if (reset) { offset = 0; ALL = []; }
-            let base = active === 'all' ? '' : ('&source=' + encodeURIComponent(active));
+            let base = '&status=' + encodeURIComponent(readFilter) + (active === 'all' ? '' : ('&source=' + encodeURIComponent(active)));
             if (searchQ) base += '&q=' + encodeURIComponent(searchQ);
+            if (newSince) base += '&since=' + encodeURIComponent(newSince);
             try {
                 const res = await fetch('/api/news?limit=' + PAGE + '&offset=' + offset + base);
                 const d = await res.json();
                 if (d.sources) SOURCES = d.sources;
+                if (d.counts) COUNTS = d.counts;
+                if (!newSince && d.since) newSince = d.since;
+                if (reset && readFilter === 'unread' && (COUNTS.unread || 0) === 0) {
+                    readFilter = 'all';
+                    viewMode = 'timeline';
+                    return fetchPage(true);
+                }
                 const items = d.items || [];
                 ALL = ALL.concat(items);
                 offset += items.length;
@@ -2503,6 +2864,20 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
             renderSidebar();
             document.getElementById('main').innerHTML = '<div class="state">Loading…</div>';
             await fetchPage(true);
+        }
+
+        async function loadTopics() {
+            try {
+                const d = await (await fetch('/api/news/topics')).json();
+                TOPICS = d.topics || [];
+                topicsGenerating = !!d.generating;
+                topicsError = d.error || '';
+                renderList();
+                if (topicsGenerating) setTimeout(loadTopics, 4000);
+            } catch (_) {
+                topicsError = 'Could not load topic groups.';
+                renderList();
+            }
         }
 
         document.getElementById('main').addEventListener('click', function(e) {
@@ -2559,6 +2934,7 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
             });
         })();
         async function load() {
+            loadTopics();
             await selectSource('all');
             fetch('/api/news/seen', { method: 'POST' }).catch(() => {});
         }
@@ -6886,11 +7262,72 @@ async fn nepse_session_trend(pool: &sqlx::PgPool, n: usize) -> Option<String> {
     ))
 }
 
-/// Assemble the cross-domain context for the Daily Brief. Pulls MIH's own analysis
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum BriefFocus {
+    Home,
+    Nepse,
+}
+
+impl BriefFocus {
+    fn log_name(self) -> &'static str {
+        match self {
+            Self::Home => "homepage",
+            Self::Nepse => "nepse",
+        }
+    }
+
+    fn from_query(value: Option<&String>) -> Self {
+        match value.map(String::as_str) {
+            Some("nepse") => Self::Nepse,
+            _ => Self::Home,
+        }
+    }
+
+    fn cache_key(self) -> &'static str {
+        match self {
+            // v6 presents the day's reporting as a flexible news flow instead of
+            // forcing a fixed number of topic clusters.
+            Self::Home => "home_daily_brief_v6",
+            // A new key prevents the old cross-domain brief from appearing as the
+            // detailed NEPSE brief until the user regenerates it.
+            Self::Nepse => "nepse_market_daily_brief_v4",
+        }
+    }
+
+    fn error_key(self) -> &'static str {
+        match self {
+            Self::Home => "home_daily_brief_v6_err",
+            Self::Nepse => "nepse_market_daily_brief_v4_err",
+        }
+    }
+
+    fn generating_key(self) -> &'static str {
+        match self {
+            Self::Home => "home_daily_brief_v6_gen",
+            Self::Nepse => "nepse_market_daily_brief_v4_gen",
+        }
+    }
+
+    fn attempt_key(self) -> &'static str {
+        match self {
+            Self::Home => "home_daily_brief_v6_attempt",
+            Self::Nepse => "nepse_market_daily_brief_v4_attempt",
+        }
+    }
+}
+
+fn nepal_today() -> String {
+    chrono::Utc::now()
+        .with_timezone(&chrono::FixedOffset::east_opt(5 * 3600 + 45 * 60).expect("valid NPT offset"))
+        .format("%Y-%m-%d")
+        .to_string()
+}
+
+/// Assemble the cross-domain context for a Daily Brief. Pulls MIH's own analysis
 /// modules (EOD core questions, sector rotation, opportunity scan, trim/rebalance) plus
 /// portfolio, forex, gold, government notices, parliament bills and news headlines — all
 /// from cache (no slow mih calls on this path). The LLM ties the streams to the holdings.
-async fn assemble_brief_context(state: &AppState) -> String {
+async fn assemble_brief_context(state: &AppState, focus: BriefFocus) -> String {
     use sqlx::Row;
     let pool = &state.database_pool;
     let ds = state.plugin_manager.get_data_store();
@@ -6944,6 +7381,9 @@ async fn assemble_brief_context(state: &AppState) -> String {
         }
     }
 
+    // The detailed NEPSE brief can use the slow-changing action context. The home brief
+    // stays short and news-led, so it only gets a market/portfolio snapshot below.
+    if focus == BriefFocus::Nepse {
     // MIH's own action modules (cached from the AI Suggestions section): a market-wide
     // opportunities scan, plus portfolio trim/rebalance proposals when the user has run them.
     {
@@ -6965,6 +7405,7 @@ async fn assemble_brief_context(state: &AppState) -> String {
     // Multi-session trend so the brief weighs the last ~5 sessions, not just today.
     if let Some(trend) = nepse_session_trend(pool, 5).await {
         ctx.push_str(&trend);
+    }
     }
 
     // Portfolio: headline numbers + holdings (so the LLM can tie news/policy to them).
@@ -6992,6 +7433,7 @@ async fn assemble_brief_context(state: &AppState) -> String {
         ctx.push('\n');
     }
 
+    if focus == BriefFocus::Nepse {
     // Valuation fundamentals (cached) for holdings + watchlist, so the brief can weigh
     // cheap vs rich names. Cache-only — no slow mih calls on the brief path.
     {
@@ -7006,6 +7448,7 @@ async fn assemble_brief_context(state: &AppState) -> String {
             ctx.push_str(&fl.join("\n"));
             ctx.push('\n');
         }
+    }
     }
 
     // Forex + precious metals (macro backdrop). The forex plugin stores under a
@@ -7025,50 +7468,79 @@ async fn assemble_brief_context(state: &AppState) -> String {
 
     // Government notices (policy/regulatory signal).
     if let Ok(rows) = sqlx::query(
-        "SELECT ministry_name, title FROM government_notices ORDER BY ad_date DESC NULLS LAST, id DESC LIMIT 12",
+        "SELECT ministry_name, title, COALESCE(ad_date, (first_seen_at AT TIME ZONE 'Asia/Kathmandu')::date)::text AS notice_date
+         FROM government_notices
+         WHERE COALESCE(ad_date, (first_seen_at AT TIME ZONE 'Asia/Kathmandu')::date) >= ((NOW() AT TIME ZONE 'Asia/Kathmandu')::date - 6)
+         ORDER BY COALESCE(ad_date, (first_seen_at AT TIME ZONE 'Asia/Kathmandu')::date) DESC, id DESC LIMIT 12",
     ).fetch_all(pool).await {
         if !rows.is_empty() {
             ctx.push_str("\n## Recent government notices\n");
             for r in &rows {
                 let m: String = r.get("ministry_name");
                 let t: String = r.get("title");
-                ctx.push_str(&format!("- [{m}] {t}\n"));
+                let d: String = r.get("notice_date");
+                ctx.push_str(&format!("- [{d}; {m}] {t}\n"));
             }
         }
     }
 
     // Parliament bills open for registration/feedback.
     if let Ok(rows) = sqlx::query(
-        "SELECT title FROM news_items WHERE source_key = 'bills' AND is_primary = TRUE
-         ORDER BY published_at DESC NULLS LAST LIMIT 10",
+        "SELECT title, (COALESCE(published_at, first_seen_at) AT TIME ZONE 'Asia/Kathmandu')::date::text AS bill_date
+         FROM news_items WHERE source_key = 'bills' AND is_primary = TRUE
+         AND (COALESCE(published_at, first_seen_at) AT TIME ZONE 'Asia/Kathmandu')::date >= ((NOW() AT TIME ZONE 'Asia/Kathmandu')::date - 6)
+         ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT 10",
     ).fetch_all(pool).await {
         if !rows.is_empty() {
             ctx.push_str("\n## Parliament bills (registered)\n");
             for r in &rows {
                 let t: String = r.get("title");
-                ctx.push_str(&format!("- {t}\n"));
+                let d: String = r.get("bill_date");
+                ctx.push_str(&format!("- [{d}] {t}\n"));
             }
         }
     }
 
-    // General news — include the excerpt so the model has real grounding (titles alone
-    // led it to invent specifics). Each line is attributable to its outlet.
+    // Include one representative report per source in each semantic story group. Repeated
+    // feed entries from one outlet add no useful evidence and would crowd distinct news out
+    // of the context window. The original report/source counts still describe full coverage.
     if let Ok(rows) = sqlx::query(
-        "SELECT source_name, title, COALESCE(excerpt, '') AS excerpt FROM news_items
-         WHERE is_primary = TRUE AND source_key NOT IN ('bills')
-         ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT 18",
+        "WITH today_news AS (
+             SELECT id, cluster_id, source_name, title, url, COALESCE(excerpt, '') AS excerpt,
+                    COALESCE(cluster_id, id) AS grouping_id, published_at, first_seen_at
+             FROM news_items
+             WHERE source_key NOT IN ('bills')
+               AND (COALESCE(published_at, first_seen_at) AT TIME ZONE 'Asia/Kathmandu')::date = (NOW() AT TIME ZONE 'Asia/Kathmandu')::date
+         ), cluster_coverage AS (
+             SELECT grouping_id, COUNT(*) AS report_count, COUNT(DISTINCT source_name) AS source_count
+             FROM today_news GROUP BY grouping_id
+         ), source_representatives AS (
+             SELECT DISTINCT ON (grouping_id, source_name)
+                    grouping_id, source_name, title, url, excerpt, published_at, first_seen_at
+             FROM today_news
+             ORDER BY grouping_id, source_name, COALESCE(published_at, first_seen_at) DESC
+         )
+         SELECT n.grouping_id, n.source_name, n.title, n.url, n.excerpt,
+                c.report_count, c.source_count
+         FROM source_representatives n JOIN cluster_coverage c USING (grouping_id)
+         ORDER BY c.source_count DESC, c.report_count DESC, COALESCE(n.published_at, n.first_seen_at) DESC
+         LIMIT 150",
     ).fetch_all(pool).await {
         if !rows.is_empty() {
-            ctx.push_str("\n## Recent news (outlet — headline — excerpt)\n");
+            ctx.push_str("\n## Today's news (story group — outlet — headline — URL — report coverage — excerpt)\n");
             for r in &rows {
+                let grouping_id: i32 = r.get("grouping_id");
                 let s: String = r.get("source_name");
                 let t: String = r.get("title");
+                let u: String = r.get("url");
+                let report_count: i64 = r.get("report_count");
+                let source_count: i64 = r.get("source_count");
                 let e: String = r.get("excerpt");
-                let e = e.chars().take(220).collect::<String>();
+                let e = e.chars().take(160).collect::<String>();
                 if e.is_empty() {
-                    ctx.push_str(&format!("- [{s}] {t}\n"));
+                    ctx.push_str(&format!("- story group {grouping_id} — [{s}] {t} — {u} — coverage: {report_count} reports from {source_count} sources\n"));
                 } else {
-                    ctx.push_str(&format!("- [{s}] {t} — {e}\n"));
+                    ctx.push_str(&format!("- story group {grouping_id} — [{s}] {t} — {u} — coverage: {report_count} reports from {source_count} sources — {e}\n"));
                 }
             }
         }
@@ -7077,21 +7549,19 @@ async fn assemble_brief_context(state: &AppState) -> String {
     ctx
 }
 
-const BRIEF_GEN_KEY: &str = "nepse_daily_brief_gen";
-
-async fn set_brief_generating(pool: &sqlx::PgPool) {
+async fn set_brief_generating(pool: &sqlx::PgPool, focus: BriefFocus) {
     let _ = sqlx::query(
         "INSERT INTO user_preferences (user_id, key, value) VALUES (1, $1, to_jsonb('generating'::text))
          ON CONFLICT (user_id, key) DO UPDATE SET value = to_jsonb('generating'::text), updated_at = NOW()",
     )
-    .bind(BRIEF_GEN_KEY)
+    .bind(focus.generating_key())
     .execute(pool)
     .await;
 }
 
-async fn clear_brief_generating(pool: &sqlx::PgPool) {
+async fn clear_brief_generating(pool: &sqlx::PgPool, focus: BriefFocus) {
     let _ = sqlx::query("DELETE FROM user_preferences WHERE user_id = 1 AND key = $1")
-        .bind(BRIEF_GEN_KEY)
+        .bind(focus.generating_key())
         .execute(pool)
         .await;
 }
@@ -7099,13 +7569,13 @@ async fn clear_brief_generating(pool: &sqlx::PgPool) {
 /// True if a brief generation is in flight — the marker exists and was set within the
 /// last 10 minutes (so a crashed generation doesn't peg "generating" forever). This is
 /// DB-backed, so it survives a browser refresh: the client resumes polling.
-async fn is_brief_generating(pool: &sqlx::PgPool) -> bool {
+async fn is_brief_generating(pool: &sqlx::PgPool, focus: BriefFocus) -> bool {
     use sqlx::Row;
     sqlx::query(
         "SELECT (updated_at > NOW() - INTERVAL '10 minutes') AS fresh
          FROM user_preferences WHERE user_id = 1 AND key = $1",
     )
-    .bind(BRIEF_GEN_KEY)
+    .bind(focus.generating_key())
     .fetch_optional(pool)
     .await
     .ok()
@@ -7122,49 +7592,78 @@ pub async fn nepse_brief_handler(
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
     let refresh = params.get("refresh").map(|v| v == "1" || v == "true").unwrap_or(false);
-    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
-    let key = "nepse_daily_brief";
+    let focus = BriefFocus::from_query(params.get("view"));
+    let today = nepal_today();
+    let key = focus.cache_key();
+    let error_key = focus.error_key();
+    let last_attempt = read_preference_value(&state.database_pool, focus.attempt_key()).await;
 
     // Peek: return the latest stored brief (never blank if one exists — a brief from a
     // previous day is shown flagged `stale` until today's is generated), whether a
     // regeneration is in flight, a same-day failure reason, or null.
     if !refresh {
-        let generating = is_brief_generating(&state.database_pool).await;
+        let generating = is_brief_generating(&state.database_pool, focus).await;
         if let Some((date, text, model)) = read_cached_summary(&state.database_pool, key).await {
             let at = read_cached_at(&state.database_pool, key).await.unwrap_or_default();
             let stale = date != today;
-            return Json(json!({ "brief": text, "cached": true, "date": date, "model": model, "at": at, "stale": stale, "generating": generating })).into_response();
+            return Json(json!({ "brief": text, "cached": true, "date": date, "model": model, "at": at, "stale": stale, "generating": generating, "last_attempt": last_attempt })).into_response();
         }
-        if let Some((date, msg, _)) = read_cached_summary(&state.database_pool, "nepse_daily_brief_err").await {
+        if let Some((date, msg, _)) = read_cached_summary(&state.database_pool, error_key).await {
             if date == today {
-                return Json(json!({ "brief": null, "error": msg, "generating": generating })).into_response();
+                return Json(json!({ "brief": null, "error": msg, "generating": generating, "last_attempt": last_attempt })).into_response();
             }
         }
-        return Json(json!({ "brief": null, "generating": generating })).into_response();
+        return Json(json!({ "brief": null, "generating": generating, "last_attempt": last_attempt })).into_response();
     }
 
     // Regenerate: generation runs in the BACKGROUND and is tracked in the DB (a
     // `generating` marker), so a browser refresh doesn't cancel it and the client can
     // resume polling. We intentionally KEEP the existing brief visible while the new one
     // is produced, rather than blanking it. Don't start a second run if one is in flight.
-    if is_brief_generating(&state.database_pool).await {
+    if is_brief_generating(&state.database_pool, focus).await {
+        info!(brief = focus.log_name(), "daily brief generation already in progress");
         return Json(json!({ "started": true, "generating": true })).into_response();
     }
-    let _ = sqlx::query("DELETE FROM user_preferences WHERE user_id = 1 AND key = 'nepse_daily_brief_err'")
+    let _ = sqlx::query("DELETE FROM user_preferences WHERE user_id = 1 AND key = $1")
+        .bind(error_key)
         .execute(&state.database_pool)
         .await;
-    set_brief_generating(&state.database_pool).await;
+    set_brief_generating(&state.database_pool, focus).await;
+    save_preference_value(&state.database_pool, focus.attempt_key(), json!({
+        "status": "generating", "at": npt_now_str()
+    })).await;
+    info!(brief = focus.log_name(), "daily brief generation queued");
     let st = state.clone();
     tokio::spawn(async move {
-        generate_and_cache_brief(&st).await;
+        generate_and_cache_brief(&st, focus).await;
     });
     Json(json!({ "started": true, "generating": true })).into_response()
 }
 
 /// Assemble the cross-domain context, run the LLM, and cache today's Daily Brief.
 /// Shared by the on-demand handler and the scheduled 8 PM job.
-pub async fn generate_and_cache_brief(state: &AppState) {
-    let ctx = assemble_brief_context(state).await;
+pub async fn generate_and_cache_brief(state: &AppState, focus: BriefFocus) {
+    let started_at = std::time::Instant::now();
+    set_brief_generating(&state.database_pool, focus).await;
+    save_preference_value(&state.database_pool, focus.attempt_key(), json!({
+        "status": "generating", "at": npt_now_str()
+    })).await;
+    info!(brief = focus.log_name(), "daily brief generation started");
+    info!(brief = focus.log_name(), "daily brief context assembly started");
+    let ctx = assemble_brief_context(state, focus).await;
+    info!(
+        brief = focus.log_name(),
+        context_chars = ctx.chars().count(),
+        elapsed_ms = started_at.elapsed().as_millis(),
+        "daily brief context ready"
+    );
+    let today = nepal_today();
+    let (brief_kind, brief_instructions) = match focus {
+        BriefFocus::Home => ("homepage", "\
+         This is the HOMEPAGE DAILY BRIEF. Write a readable news flow, not an exhaustive headline catalog. Help the reader understand what changed today, which developments matter most, and what remains unresolved. Rank developments by their likely effect on Nepal, the economy, public policy, or the reader's portfolio; whether there was a meaningful new development today; support from independent outlets; and recency. Coverage is evidence of attention, not proof of importance. Do not rank a minor story first only because several outlets repeated it. Start with **Today in brief** and summarize the highest-signal developments so the reader can quickly understand the day. Continue with **News flow**. Organize the important developments into clear themes, and let the amount of reliable news determine the number and depth of themes. For each theme, use a short factual heading, explain what happened, explain why it matters only when the context supports that conclusion, and mention what is new, disputed, or still unknown when relevant. Combine equivalent reports into one development. Place relevant outlet links after the claim they support and preserve supplied URLs exactly. Build coherence through ordering and grouping. Never invent causal connections or imply that developments are related unless the context supports that relationship. Use **Also today** for useful developments that do not need full treatment, and omit it when it adds no value. Use **NEPSE and your portfolio** for a short status read; keep detailed market analysis on the NEPSE page. Use **Policy and regulation** only for notices or bills dated within the supplied seven-day window. Show the supplied date and omit the section when nothing is current. End with **Watch next**. Highlight concrete unresolved events, upcoming decisions, or observable signals worth following. Omit speculative items that cannot be traced to the context. Use clear English while preserving Nepali names and titles. Let the importance and reliability of the available news determine the final length."),
+        BriefFocus::Nepse => ("NEPSE", "\
+         This is the NEPSE PAGE BRIEF. It is the detailed market and portfolio companion to the homepage's news brief. Lead with **📈 Market & portfolio**: explain the multi-session NEPSE trend, sector rotation, portfolio performance, holdings, and relevant MIH ideas/actions when present. Add **🗞 News moving markets** only for today-dated stories that affect markets or the portfolio. Make each news outlet label a clickable link to its exact supplied article URL. Include **🏛 Policy & regulation** only for notices or bills dated in the supplied seven-day window, always show the supplied date, and explain the market or sector relevance. End with **👀 Watch next** with market-specific signals. Do not turn this into a general-news roundup."),
+    };
     let prompt = format!(
         "You are MIH, a Nepal daily-intelligence assistant. Your goal is not just to report \
          the day — it is to present it in a way that ENGAGES the reader and tells a coherent \
@@ -7173,60 +7672,89 @@ pub async fn generate_and_cache_brief(state: &AppState) {
          end-of-day market read (the core questions + sector rotation) and its opportunity / \
          trim / rebalance actions — together with the news, government notices, parliament bills, \
          forex and gold from the context into one narrative. Use ONLY the context.\n\
-         Present it as a rich, self-contained HTML fragment (follow OUTPUT FORMAT above). The \
-         OPENING must orient the reader in seconds: a one-line headline takeaway for the day, \
-         then a compact 'at a glance' metric card/strip of the numbers that matter (NEPSE index \
-         + its 5-session trend as an inline SVG sparkline, portfolio value & P/L, USD/NPR, gold). \
-         From there let the story unfold — reach for charts (inline SVG sparklines/bars), tables, \
-         metric cards and callout boxes wherever they carry the point better than prose, and lead \
-         with what matters or needs attention. Give each of these sections its own clear heading:\n\
-         **🗞 Today at a glance** — the day's biggest developments across politics, economy and \
-         society (3–5 bullets, general-interest — this is the lead, not markets).\n\
-         **📈 Markets & your portfolio** — read the NEPSE picture from the MULTI-SESSION trend \
-         in the context (last ~5 sessions: index direction, up-days, per-session health), NOT \
-         just today's single session; fold in MIH's sector rotation (which sectors lead/lag) when \
-         present; then how today's news/bills/notices bear on the user's specific holdings or \
-         sectors (cite names); if nothing is clearly relevant, say so plainly.\n\
-         **💡 Ideas & actions** — ONLY if the context has MIH's opportunity scan, trim/rebalance \
-         proposals, or flagged research names: surface them here as ideas to investigate, tied to \
-         the market read above. Frame as research leads, never as orders — the decision is the \
-         user's. Skip this section entirely if the context has none of these.\n\
-         **🏛 Policy & regulation** — notable bills/notices, for the country and for the user's sectors.\n\
-         **🌍 Macro** — forex (USD/NPR), gold/silver, remittance signals.\n\
-         **👀 Watch next** — 3 things to watch.\n\n\
+         Present it as a rich, self-contained HTML fragment (follow OUTPUT FORMAT above). Use \
+         compact headings and tight lists rather than a wall of text. The brief date is \
+         {today} in Nepal time. {brief_instructions}\n\n\
          GROUNDING RULES (important):\n\
          - Use ONLY facts explicitly present in the context. Do NOT add names, places, \
          nationalities, casualty details, dates, or claim that statements/press releases were \
          issued unless they appear verbatim. If a headline is vague, keep it vague.\n\
-         - In '🗞 Today at a glance', end each bullet with the outlet in brackets, e.g. [Ratopati], \
-         so every claim is traceable.\n\
+         - Never describe a notice, bill, or policy item as current unless its supplied date is \
+         within the stated seven-day window.\n\
          - Prefer paraphrasing the given headline/excerpt over inferring backstory.\n\
          - Cite specific numbers/names only when they are in the context. Do NOT give blind \
          buy/sell calls or price targets you can't support; the final decision is the user's.\n\n\
-         CONTEXT\n{ctx}\n\nDAILY BRIEF:",
-        ctx = ctx
+         CONTEXT\n{ctx}\n\n{brief_kind} DAILY BRIEF:",
+        ctx = ctx,
+        brief_kind = brief_kind,
+        brief_instructions = brief_instructions,
+        today = today,
     );
     let url = ollama_url();
     let model = resolved_model(&state.database_pool).await;
-    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
-    let result = ollama_generate_to(&url, &model, &prompt, 600).await;
+    let max_tokens = match focus {
+        BriefFocus::Home => 3_200,
+        BriefFocus::Nepse => 900,
+    };
+    info!(
+        brief = focus.log_name(),
+        model = %model,
+        prompt_chars = prompt.chars().count(),
+        max_tokens,
+        elapsed_ms = started_at.elapsed().as_millis(),
+        "daily brief model request started"
+    );
+    let result = ollama_generate_to(&url, &model, &prompt, max_tokens).await;
+    info!(
+        brief = focus.log_name(),
+        elapsed_ms = started_at.elapsed().as_millis(),
+        success = result.is_ok(),
+        "daily brief model request finished"
+    );
     match result {
         Ok(text) => {
-            save_cached_summary(&state.database_pool, "nepse_daily_brief", &today, &text, &model).await;
+            info!(
+                brief = focus.log_name(),
+                output_chars = text.chars().count(),
+                "daily brief cache write started"
+            );
+            save_cached_summary(&state.database_pool, focus.cache_key(), &today, &text, &model).await;
+            save_preference_value(&state.database_pool, focus.attempt_key(), json!({
+                "status": "success", "at": npt_now_str(), "model": model
+            })).await;
             // Clear any prior failure marker on success.
-            let _ = sqlx::query("DELETE FROM user_preferences WHERE user_id = 1 AND key = 'nepse_daily_brief_err'")
+            let _ = sqlx::query("DELETE FROM user_preferences WHERE user_id = 1 AND key = $1")
+                .bind(focus.error_key())
                 .execute(&state.database_pool).await;
-            info!("daily brief generated ({} chars)", text.len());
+            info!(
+                brief = focus.log_name(),
+                output_chars = text.chars().count(),
+                elapsed_ms = started_at.elapsed().as_millis(),
+                "daily brief generation completed"
+            );
         }
         Err(e) => {
-            warn!("daily brief generation failed: {e}");
+            warn!(
+                brief = focus.log_name(),
+                elapsed_ms = started_at.elapsed().as_millis(),
+                error = %e,
+                "daily brief generation failed"
+            );
             // Persist a user-facing reason so the client stops polling and explains what to fix.
             let msg = format!("AI unavailable — is Ollama running with model '{model}'? ({e})");
-            save_cached_summary(&state.database_pool, "nepse_daily_brief_err", &today, &msg, "error").await;
+            save_cached_summary(&state.database_pool, focus.error_key(), &today, &msg, "error").await;
+            save_preference_value(&state.database_pool, focus.attempt_key(), json!({
+                "status": "failed", "at": npt_now_str(), "model": model, "error": msg
+            })).await;
         }
     }
     // Generation done (either way) — clear the in-flight marker so peeks stop reporting it.
-    clear_brief_generating(&state.database_pool).await;
+    clear_brief_generating(&state.database_pool, focus).await;
+    info!(
+        brief = focus.log_name(),
+        elapsed_ms = started_at.elapsed().as_millis(),
+        "daily brief generation marker cleared"
+    );
 }
 
 /// First PDF attachment link on a parliament bill page (the bill's own uploads path).
@@ -9913,7 +10441,7 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
     {txn_form}
     <!-- Daily Brief last — heavy AI synthesis, not needed at first glance. -->
     <section class="np-block" id="brief-block"><h2>📋 Daily Brief</h2>
-      <p class="np-note">A cross-domain synthesis — connects today's <b>news, government notices &amp; parliament bills</b> to <b>your holdings</b> and the market (NEPSE, forex, gold).</p>
+      <p class="np-note">The detailed NEPSE companion to the homepage brief: market trend, sectors, portfolio context, and only the news or policy that can affect them.</p>
       <div class="np-summary-bar">
         <button type="button" id="brief-btn" class="np-aibtn">✨ Generate today's brief</button>
         <button type="button" id="brief-refresh" class="np-aibtn np-aibtn-ghost" title="Regenerate">↻ refresh</button>
@@ -9980,6 +10508,12 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
       const rf = document.getElementById('brief-refresh');
       if (!out || !btn) return;
       let poll = null, lastBrief = null;
+      function attemptHtml(attempt, generating) {{
+        if (generating || !attempt || !attempt.status || attempt.status === 'generating') return '';
+        const when = attempt.at ? ' · ' + esc(attempt.at) : '';
+        if (attempt.status === 'failed') return '<div style="background:#fee2e2;color:#991b1b;border-radius:8px;padding:8px 12px;font-size:12px;margin-bottom:10px"><b>Last attempt failed</b>' + when + '<br>' + esc(attempt.error || 'Unknown error') + '</div>';
+        return '<div style="color:#166534;font-size:12px;margin-bottom:8px">✓ Last attempt succeeded' + when + '</div>';
+      }}
       // Generation runs server-side (DB-tracked), so a browser refresh never cancels it
       // and never blanks the brief — the previous one stays visible under a banner.
       function render(d, secs) {{
@@ -9988,6 +10522,7 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
         const gen = d.generating || secs != null;
         let html = '';
         if (gen) html += '<div style="background:#ede9fe;color:#5b21b6;border-radius:8px;padding:8px 12px;font-size:13px;margin-bottom:10px">✨ Generating today’s brief…' + (secs != null ? ' ' + secs + 's' : '') + ' <span style="opacity:.7">(runs in the background — safe to navigate away)</span></div>';
+        html += attemptHtml(d.last_attempt, gen);
         if (d.brief) {{
           const meta = (d.at ? 'Generated ' + d.at : '') + (d.model ? (d.at ? ' · ' : '') + d.model : '');
           if (d.stale && !gen) html += '<div style="background:#fef3c7;color:#92400e;border-radius:8px;padding:6px 10px;font-size:12px;margin-bottom:8px">⏳ Showing the last brief' + (d.at ? ' (' + d.at + ')' : '') + '. Click ↻ Regenerate for today’s.</div>';
@@ -10004,7 +10539,7 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
         poll = setInterval(async () => {{
           tries++;
           try {{
-            const d = await (await fetch('/api/nepse/brief')).json();
+            const d = await (await fetch('/api/nepse/brief?view=nepse')).json();
             if (!d.generating) {{ clearInterval(poll); poll = null; render(d); btn.disabled = false; rf.disabled = false; return; }}
             render(d, tries * 4);
           }} catch (e) {{}}
@@ -10012,11 +10547,11 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
         }}, 4000);
       }}
       async function peek() {{
-        try {{ const d = await (await fetch('/api/nepse/brief')).json(); render(d); if (d.generating) startPoll(); }} catch (e) {{}}
+        try {{ const d = await (await fetch('/api/nepse/brief?view=nepse')).json(); render(d); if (d.generating) startPoll(); }} catch (e) {{}}
       }}
       async function gen() {{
         render(Object.assign({{}}, lastBrief || {{}}, {{ generating: true }}), 0);
-        try {{ await fetch('/api/nepse/brief?refresh=1'); }} catch (e) {{}}
+        try {{ await fetch('/api/nepse/brief?view=nepse&refresh=1'); }} catch (e) {{}}
         startPoll();
       }}
       btn.addEventListener('click', gen);
@@ -10763,5 +11298,125 @@ pub async fn update_purchase_prices_handler(
                 "error": e.to_string()
             }))).into_response()
         }
+    }
+}
+
+#[cfg(test)]
+mod news_topic_tests {
+    use super::*;
+
+    fn story_on(day: &str, id: i32, title: &str, embedding: Option<Vec<f32>>) -> NewsTopicStory {
+        NewsTopicStory {
+            id,
+            title: title.to_string(),
+            day: day.to_string(),
+            language: news_language(title),
+            embedding,
+        }
+    }
+
+    fn story(id: i32, title: &str, embedding: Option<Vec<f32>>) -> NewsTopicStory {
+        story_on("2026-09-07", id, title, embedding)
+    }
+
+    #[test]
+    fn embedding_topics_group_related_vectors() {
+        let rows = vec![
+            story(1, "Flooding closes roads", Some(vec![1.0, 0.0])),
+            story(2, "Flood response expands", Some(vec![0.98, 0.02])),
+            story(3, "Banks publish earnings", Some(vec![0.0, 1.0])),
+            story(4, "Bank profits rise", Some(vec![0.02, 0.98])),
+        ];
+
+        let topics = build_embedding_topics(&rows, 0.8);
+
+        assert_eq!(topics.len(), 2);
+        assert_eq!(topics[0]["story_ids"], json!([1, 2]));
+        assert_eq!(topics[1]["story_ids"], json!([3, 4]));
+    }
+
+    #[test]
+    fn embedding_topics_leave_singletons_and_missing_vectors_ungrouped() {
+        let rows = vec![
+            story(1, "One embedded story", Some(vec![1.0, 0.0])),
+            story(2, "No embedding", None),
+        ];
+
+        assert!(build_embedding_topics(&rows, 0.8).is_empty());
+    }
+
+    #[test]
+    fn topic_fingerprint_changes_when_embeddings_arrive() {
+        let before = vec![story(1, "Flooding closes roads", None)];
+        let after = vec![story(1, "Flooding closes roads", Some(vec![1.0, 0.0]))];
+
+        assert_ne!(
+            news_topic_fingerprint(&before, 0.46),
+            news_topic_fingerprint(&after, 0.46)
+        );
+    }
+
+    #[test]
+    fn news_language_detects_nepali_and_english_titles() {
+        assert_eq!(news_language("बाढीले सडक बन्द"), NewsLanguage::Nepali);
+        assert_eq!(news_language("Flooding closes roads"), NewsLanguage::English);
+        assert_eq!(news_language("नेपालमा AI सम्बन्धी बहस"), NewsLanguage::Nepali);
+    }
+
+    #[test]
+    fn embedding_topics_never_mix_nepali_and_english() {
+        let rows = vec![
+            story(1, "Flooding closes roads", Some(vec![1.0, 0.0])),
+            story(2, "Flood response expands", Some(vec![0.99, 0.01])),
+            story(3, "बाढीले सडक बन्द", Some(vec![1.0, 0.0])),
+            story(4, "बाढी उद्धार विस्तार", Some(vec![0.99, 0.01])),
+        ];
+
+        let topics = build_embedding_topics(&rows, 0.8);
+
+        assert_eq!(topics.len(), 2);
+        assert_eq!(topics[0]["language"], "english");
+        assert_eq!(topics[0]["story_ids"], json!([1, 2]));
+        assert_eq!(topics[1]["language"], "nepali");
+        assert_eq!(topics[1]["story_ids"], json!([3, 4]));
+    }
+
+    #[test]
+    fn embedding_topics_never_cross_nepal_days() {
+        let rows = vec![
+            story_on("2026-09-07", 1, "Flooding closes roads", Some(vec![1.0, 0.0])),
+            story_on("2026-09-07", 2, "Flood response expands", Some(vec![0.99, 0.01])),
+            story_on("2026-09-06", 3, "Flooding continues", Some(vec![1.0, 0.0])),
+            story_on("2026-09-06", 4, "Flood rescue continues", Some(vec![0.99, 0.01])),
+        ];
+
+        let topics = build_embedding_topics(&rows, 0.8);
+
+        assert_eq!(topics.len(), 2);
+        assert_eq!(topics[0]["day"], "2026-09-07");
+        assert_eq!(topics[0]["story_ids"], json!([1, 2]));
+        assert_eq!(topics[1]["day"], "2026-09-06");
+        assert_eq!(topics[1]["story_ids"], json!([3, 4]));
+    }
+
+    #[test]
+    fn embedding_topics_return_more_than_twelve_valid_groups() {
+        let mut rows = Vec::new();
+        for group in 0..13usize {
+            let mut embedding = vec![0.0; 13];
+            embedding[group] = 1.0;
+            rows.push(story(
+                (group * 2 + 1) as i32,
+                &format!("Topic {group} report A"),
+                Some(embedding.clone()),
+            ));
+            rows.push(story(
+                (group * 2 + 2) as i32,
+                &format!("Topic {group} report B"),
+                Some(embedding),
+            ));
+        }
+
+        assert_eq!(build_embedding_topics(&rows, 0.9).len(), 13);
     }
 }
