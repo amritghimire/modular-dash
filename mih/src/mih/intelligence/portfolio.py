@@ -14,8 +14,9 @@ from mih.scoring.confidence import derive_confidence
 from mih.scoring.config import load_scoring_config
 
 
-def _last_close(router, symbol: str) -> tuple[float, float | None] | None:
-    """Last traded price + day change for a scrip missing from the live feed.
+def _last_close(router, symbol: str) -> tuple[float, float | None, float | None] | None:
+    """Last traded price, day change and previous close for a scrip missing
+    from the live feed.
 
     Returns None when even the security detail has no usable price (e.g. never
     traded, or the lookup failed), so the caller leaves the holding unpriced.
@@ -26,7 +27,7 @@ def _last_close(router, symbol: str) -> tuple[float, float | None] | None:
     price = row.get("last_traded_price")
     if not price or price <= 0:
         return None
-    return price, row.get("percentage_change")
+    return price, row.get("percentage_change"), row.get("previous_close")
 
 
 def _classify(price: float, closes: list[float]) -> tuple[str, str]:
@@ -60,6 +61,7 @@ def prepare_portfolio(
         if q is not None:
             h.price = q.last_traded_price
             h.percentage_change = q.percentage_change
+            h.previous_close = q.previous_close
 
     # 2) Scrips that did not trade this session are absent from the live feed.
     #    Fall back to each one's last close (flagged stale) so the holding is
@@ -71,7 +73,7 @@ def prepare_portfolio(
             continue
         quote = _last_close(router, h.symbol)
         if quote is not None:
-            h.price, h.percentage_change = quote
+            h.price, h.percentage_change, h.previous_close = quote
             h.stale_price = True
             stale.append(h.symbol)
         else:
@@ -132,6 +134,7 @@ def prepare_portfolio(
             "pl": h.pl,
             "pl_pct": h.pl_pct,
             "percentage_change": h.percentage_change,
+            "previous_close": h.previous_close,
             "stale": h.stale_price,
             "action": h.action,
             "note": h.note,

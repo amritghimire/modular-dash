@@ -28,6 +28,11 @@ class Quote:
     previous_close: float | None = None
     percentage_change: float | None = None
     total_trade_quantity: float | None = None
+    # Session detail from the live feed; None on the price/volume fallback.
+    open: float | None = None
+    high: float | None = None
+    low: float | None = None
+    turnover: float | None = None
 
 
 @dataclass
@@ -95,6 +100,56 @@ class SectorSnapshot:
 
 
 @dataclass
+class IndexSnapshot:
+    """One benchmark index (NEPSE, Sensitive, Float, Sensitive Float)."""
+
+    name: str
+    current_value: float | None = None
+    change: float | None = None
+    per_change: float | None = None
+    high: float | None = None
+    low: float | None = None
+    previous_close: float | None = None
+    fifty_two_week_high: float | None = None
+    fifty_two_week_low: float | None = None
+
+
+@dataclass
+class MarketSummary:
+    """Session aggregates from the exchange's market summary."""
+
+    total_turnover: float | None = None
+    total_traded_shares: float | None = None
+    total_transactions: float | None = None
+    total_scrips_traded: float | None = None
+    total_market_cap: float | None = None
+    total_float_market_cap: float | None = None
+
+
+@dataclass
+class MarketPulse:
+    """Exact, AI-free market dashboard payload: every benchmark index, session
+    aggregates, all quotes (with session OHLC/turnover) and sector indices.
+    Rankings (gainers/losers/volume/turnover) are derived by the consumer."""
+
+    command: str
+    generated_at: str
+    session_date: str | None
+    market_open: bool | None
+    indices: list[IndexSnapshot] = field(default_factory=list)
+    summary: MarketSummary = field(default_factory=MarketSummary)
+    quotes: list[Quote] = field(default_factory=list)
+    sectors: list[SectorSnapshot] = field(default_factory=list)
+    advancers: int = 0
+    decliners: int = 0
+    unchanged: int = 0
+    data_warnings: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
 class FloorsheetSnapshot:
     """Money-flow read derived from a day's floorsheet (per stock or whole market).
     Since every trade has a buyer and a seller, net-across-brokers is ~0; the signal
@@ -119,6 +174,7 @@ class Holding:
     cost_price: float
     price: float | None = None
     percentage_change: float | None = None
+    previous_close: float | None = None
     # True when `price` is a last close carried over from a prior session
     # because the scrip did not trade this session (absent from the live feed).
     stale_price: bool = False

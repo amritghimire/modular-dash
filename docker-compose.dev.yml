@@ -20,6 +20,9 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    cpus: "0.5"
+    mem_limit: 512m
+    pids_limit: 64
     networks:
       - modular-dash-dev-network
 
@@ -27,13 +30,15 @@ services:
   redis:
     image: redis:7-alpine
     container_name: modular-dash-cache-dev
-    command: redis-server --appendonly yes
+    command: redis-server --appendonly no --maxmemory 64mb --maxmemory-policy allkeys-lru
     volumes:
       - redis_dev_data:/data
     ports:
       - "6380:6379"  # Different port to avoid conflicts
     networks:
       - modular-dash-dev-network
+    profiles:
+      - cache
 
   # Development Application (for local development)
   # Note: Run the app locally with: cargo run --package modular-dash-core --bin modular-dash
@@ -64,10 +69,16 @@ services:
       # Optional: a GitHub personal access token powers the GitHub cockpit widget
       # (PRs awaiting your review + your open PRs). Set GITHUB_TOKEN in your .env.
       GITHUB_TOKEN: "${GITHUB_TOKEN:-}"
+      DATABASE_POOL_SIZE: "3"
+      NEWS_SCRAPE_INTERVAL: "900"
+      NEWS_EMBED_CAP: "100"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
       - "8087:8080"
+    cpus: "1.0"
+    mem_limit: 768m
+    pids_limit: 128
     depends_on:
       postgres:
         condition: service_healthy

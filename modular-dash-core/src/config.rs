@@ -70,8 +70,7 @@ impl AppConfig {
                     .unwrap_or_else(|_| "8080".to_string())
                     .parse()
                     .unwrap_or(8080),
-                static_dir: std::env::var("STATIC_DIR")
-                    .unwrap_or_else(|_| "./static".to_string()),
+                static_dir: std::env::var("STATIC_DIR").unwrap_or_else(|_| "./static".to_string()),
                 template_dir: std::env::var("TEMPLATE_DIR")
                     .unwrap_or_else(|_| "./templates".to_string()),
             },
@@ -127,8 +126,7 @@ impl AppConfig {
             },
 
             logging: LoggingConfig {
-                level: std::env::var("LOG_LEVEL")
-                    .unwrap_or_else(|_| "info".to_string()),
+                level: std::env::var("LOG_LEVEL").unwrap_or_else(|_| "info".to_string()),
                 file_path: std::env::var("LOG_FILE").ok(),
             },
 
@@ -154,7 +152,7 @@ impl AppConfig {
     /// Get database connection pool size
     pub fn get_database_pool_size(&self) -> u32 {
         std::env::var("DATABASE_POOL_SIZE")
-            .unwrap_or_else(|_| "10".to_string())
+            .unwrap_or_else(|_| "5".to_string())
             .parse()
             .unwrap_or(10)
     }

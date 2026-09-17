@@ -6,13 +6,25 @@ use std::time::Duration;
 
 use tokio::process::Command;
 
-use crate::models::IntelligenceReport;
+use crate::models::{IntelligenceReport, MarketPulse};
 
 const MIH_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Invoke `mih <args> --json` and parse the resulting IntelligenceReport.
 /// `provider_mode` is forwarded as `MIH_PROVIDER_MODE` ("live" or "demo").
 pub async fn run_mih(args: &[&str], provider_mode: &str) -> anyhow::Result<IntelligenceReport> {
+    run_mih_json(args, provider_mode).await
+}
+
+/// Invoke `mih prepare pulse --json` and parse the MarketPulse payload.
+pub async fn run_mih_pulse(provider_mode: &str) -> anyhow::Result<MarketPulse> {
+    run_mih_json(&["prepare", "pulse", "--json"], provider_mode).await
+}
+
+async fn run_mih_json<T: serde::de::DeserializeOwned>(
+    args: &[&str],
+    provider_mode: &str,
+) -> anyhow::Result<T> {
     let mut cmd = Command::new("mih");
     cmd.args(args).env("MIH_PROVIDER_MODE", provider_mode);
 
@@ -40,6 +52,6 @@ pub async fn run_mih(args: &[&str], provider_mode: &str) -> anyhow::Result<Intel
         );
     }
 
-    serde_json::from_slice::<IntelligenceReport>(&output.stdout)
+    serde_json::from_slice::<T>(&output.stdout)
         .map_err(|e| anyhow::anyhow!("failed to parse mih JSON output: {e}"))
 }

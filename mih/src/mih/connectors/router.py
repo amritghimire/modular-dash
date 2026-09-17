@@ -86,6 +86,22 @@ class ProviderRouter:
                 "market_index", {}, f"market index source unavailable ({exc}); headline index omitted"
             )
 
+    def fetch_all_indices(self) -> FetchResult:
+        try:
+            return self._primary().fetch_all_indices()
+        except Exception as exc:  # noqa: BLE001 - degrade rather than crash the command
+            return self._degraded(
+                "all_indices", [], f"benchmark index source unavailable ({exc}); index board omitted"
+            )
+
+    def fetch_market_summary(self) -> FetchResult:
+        try:
+            return self._primary().fetch_market_summary()
+        except Exception as exc:  # noqa: BLE001 - degrade rather than crash the command
+            return self._degraded(
+                "market_summary", {}, f"market summary source unavailable ({exc}); session totals omitted"
+            )
+
     def fetch_index_history(self) -> FetchResult:
         try:
             return self._primary().fetch_index_history()

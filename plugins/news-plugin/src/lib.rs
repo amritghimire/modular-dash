@@ -19,17 +19,18 @@ use tracing::{debug, info, warn};
 use modular_dash_plugins::*;
 
 mod ollama;
+pub mod sections;
 mod sources;
 
-pub use sources::{feed_by_key, Feed, EXTRA_FEED_URLS, FEEDS};
+pub use sources::{feed_by_key, Feed, Homepage, EXTRA_FEED_URLS, FEEDS, HOMEPAGES};
 
 const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
     AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
-const SCRAPE_INTERVAL: Duration = Duration::from_secs(20 * 60);
+/// How often the homepage reloads collected news, without fetching upstream feeds.
+pub const WIDGET_REFRESH_SECONDS: u64 = 60;
 /// Window (in days) we keep embedding + clustering fresh over.
 const WINDOW: &str = "3 days";
 /// Cap on embedding calls per scrape so a first run can't hammer Ollama forever.
-const EMBED_CAP: i64 = 500;
 /// Max bytes we read from any single feed/page — a hostile or misbehaving upstream
 /// (or a redirect to a huge body) can't OOM the process. Feeds are tens of KB.
 const MAX_FEED_BYTES: usize = 8 * 1024 * 1024;
@@ -63,6 +64,10 @@ struct Item {
     /// Discussion/comments link separate from the article (Hacker News puts this
     /// in <comments>; other feeds usually have none).
     comments_url: Option<String>,
+    /// Found by scraping the outlet's homepage rather than its feed. Homepage
+    /// anchors carry no date and sometimes a truncated title, so these never
+    /// overwrite an existing row (the feed stays the source of truth).
+    from_homepage: bool,
 }
 
 fn date_at_collection_time(
@@ -82,7 +87,10 @@ fn date_at_collection_time(
 fn hn_comments_url(s: &str) -> Option<String> {
     const KEY: &str = "news.ycombinator.com/item?id=";
     let i = s.find(KEY)?;
-    let id: String = s[i + KEY.len()..].chars().take_while(|c| c.is_ascii_digit()).collect();
+    let id: String = s[i + KEY.len()..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
     if id.is_empty() {
         return None;
     }
@@ -113,6 +121,31 @@ fn sim_threshold() -> f32 {
         .unwrap_or(ollama::DEFAULT_SIM_THRESHOLD)
 }
 
+fn scrape_interval() -> Duration {
+    let seconds = std::env::var("NEWS_SCRAPE_INTERVAL")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|&value| value >= 60)
+        .unwrap_or(15 * 60);
+    Duration::from_secs(seconds)
+}
+
+fn embed_cap() -> i64 {
+    std::env::var("NEWS_EMBED_CAP")
+        .ok()
+        .and_then(|value| value.parse::<i64>().ok())
+        .filter(|&value| value > 0)
+        .unwrap_or(100)
+}
+
+fn translation_cap() -> i64 {
+    std::env::var("NEWS_TRANSLATION_CAP")
+        .ok()
+        .and_then(|value| value.parse::<i64>().ok())
+        .filter(|&value| value > 0)
+        .unwrap_or(20)
+}
+
 impl NewsPlugin {
     pub fn new() -> Self {
         // Some Nepali news sites have flaky TLS chains; accept invalid certs
@@ -138,9 +171,30 @@ impl NewsPlugin {
         }
         // eKantipur has no RSS feed — scrape its server-rendered homepage.
         if feed.key == "ekantipur" {
-            return Self::fetch_ekantipur(client, feed).await;
+            let mut items = Self::fetch_ekantipur(client, feed, feed.url).await?;
+            match Self::fetch_ekantipur(client, feed, "https://ekantipur.com/breaking").await {
+                Ok(mut breaking) => items.append(&mut breaking),
+                Err(e) => warn!("news: eKantipur breaking page failed: {}", e),
+            }
+            return Ok(items);
         }
-        let mut items = Self::fetch_rss(client, feed, feed.url).await?;
+        if feed.key == "nepal_gov" {
+            return Self::fetch_nepal_gov(client, feed).await;
+        }
+        // A dead feed shouldn't sink the source when we can still scrape its
+        // homepage; sources without a homepage entry keep the old fail-fast path.
+        let has_homepage = HOMEPAGES.iter().any(|h| h.key == feed.key);
+        let mut items = match Self::fetch_rss(client, feed, feed.url).await {
+            Ok(items) => items,
+            Err(e) if has_homepage => {
+                warn!(
+                    "news: feed '{}' failed ({}); falling back to homepage scrape",
+                    feed.key, e
+                );
+                Vec::new()
+            }
+            Err(e) => return Err(e),
+        };
         // Merge any additional feeds this outlet publishes under the same source
         // (e.g. Online Khabar's /content/news/feed). Overlapping stories dedupe on
         // upsert via ON CONFLICT (url); a failing extra feed doesn't sink the primary.
@@ -150,12 +204,40 @@ impl NewsPlugin {
                 Err(e) => warn!("news: extra feed '{}' for {} failed: {}", url, key, e),
             }
         }
+        // Scrape the outlet's homepage for stories the feed omits or lags on.
+        for hp in HOMEPAGES.iter().filter(|h| h.key == feed.key) {
+            match Self::fetch_homepage(client, hp, feed).await {
+                Ok(mut extra) => items.append(&mut extra),
+                Err(e) => warn!(
+                    "news: homepage '{}' for {} failed: {}",
+                    hp.url, feed.key, e
+                ),
+            }
+        }
         Ok(items)
+    }
+
+    /// Scrape an outlet's homepage for article links its RSS feed hasn't (yet)
+    /// published. Anchors matching the source's `is_article` pattern count; the
+    /// anchor text is the title. Stories the feed also carries dedupe on upsert
+    /// (homepage and feed article URLs are identical on every registered site).
+    async fn fetch_homepage(
+        client: &reqwest::Client,
+        hp: &'static Homepage,
+        feed: &'static Feed,
+    ) -> Result<Vec<Item>> {
+        let raw = read_capped(client.get(hp.url).send().await?, MAX_FEED_BYTES).await?;
+        let html = String::from_utf8_lossy(&raw);
+        Ok(parse_homepage_items(&html, hp, feed))
     }
 
     /// Fetch and parse a single RSS/Atom URL into `Item`s tagged with `feed`'s
     /// source key/name (the URL may differ from `feed.url` for merged extra feeds).
-    async fn fetch_rss(client: &reqwest::Client, feed: &'static Feed, url: &str) -> Result<Vec<Item>> {
+    async fn fetch_rss(
+        client: &reqwest::Client,
+        feed: &'static Feed,
+        url: &str,
+    ) -> Result<Vec<Item>> {
         let bytes = read_capped(client.get(url).send().await?, MAX_FEED_BYTES).await?;
         // parse builds and drops the (non-Send) feed model within this sync
         // block, returning owned Items — safe across later awaits.
@@ -174,7 +256,11 @@ impl NewsPlugin {
                     h.starts_with("http://") || h.starts_with("https://")
                 })
                 .collect();
-            let summary_raw = e.summary.as_ref().map(|s| s.content.clone()).unwrap_or_default();
+            let summary_raw = e
+                .summary
+                .as_ref()
+                .map(|s| s.content.clone())
+                .unwrap_or_default();
             // Comments/discussion link: HN exposes it via <comments> (surfaced as a
             // link) or inside the description CDATA. Only HN produces these.
             let comments_url = links
@@ -189,11 +275,20 @@ impl NewsPlugin {
                 .find(|h| Some(*h) != comments_url.as_ref())
                 .cloned()
                 .or_else(|| comments_url.clone());
-            let (Some(url), false) = (url, title.is_empty()) else { continue };
-            let excerpt = e.summary.map(|s| {
-                let t = strip_html(&s.content);
-                if t.chars().count() > 300 { t.chars().take(300).collect::<String>() + "…" } else { t }
-            }).filter(|s| !s.is_empty() && s != "Comments"); // HN description is just a "Comments" link
+            let (Some(url), false) = (url, title.is_empty()) else {
+                continue;
+            };
+            let excerpt = e
+                .summary
+                .map(|s| {
+                    let t = strip_html(&s.content);
+                    if t.chars().count() > 300 {
+                        t.chars().take(300).collect::<String>() + "…"
+                    } else {
+                        t
+                    }
+                })
+                .filter(|s| !s.is_empty() && s != "Comments"); // HN description is just a "Comments" link
             items.push(Item {
                 source_key: feed.key,
                 source_name: feed.name,
@@ -203,6 +298,7 @@ impl NewsPlugin {
                 published_at: e.published.or(e.updated),
                 published_time_is_estimated: false,
                 comments_url,
+                from_homepage: false,
             });
         }
         Ok(items)
@@ -234,54 +330,79 @@ impl NewsPlugin {
             let mut page_rows = 0usize;
             for row in html.split("<tr").skip(1) {
                 let row = row.split("</tr>").next().unwrap_or(row);
-            // Key on the bill's own /np/bills/<code> link — present on every row. (The old
-            // billfeedback/ link only exists while a bill is open for feedback, so keying on
-            // it dropped every bill already past that stage.)
-            let Some(link) = extract_href(row, "/np/bills/") else { continue };
-            if !seen.insert(link.clone()) {
-                continue;
-            }
-            page_rows += 1;
-            let cells: Vec<String> = row
-                .split("<td")
-                .skip(1)
-                .map(|seg| {
-                    let inner = seg.split("</td>").next().unwrap_or(seg);
-                    // Drop the rest of the opening `<td …>` tag (we already ate the `<td`),
-                    // otherwise its attributes leak into the text via strip_html.
-                    let inner = inner.splitn(2, '>').nth(1).unwrap_or(inner);
-                    strip_html(inner)
-                })
-                .filter(|s| !s.is_empty())
-                .collect();
-            let Some(title) = cells.iter().find(|c| c.contains("विधेयक")).cloned() else { continue };
-            let ministry = cells.iter().find(|c| c.contains("मन्त्रालय")).cloned().unwrap_or_default();
-            // The National Assembly page writes the date in Devanagari numerals (२०८३-०४-१४);
-            // normalize to ASCII so is_bs_date/bs_to_ad work for both houses.
-            let date = cells.iter().map(|c| normalize_digits(c)).find(|c| is_bs_date(c)).unwrap_or_default();
-            // Skip bills registered before BS 2080 — the BS↔AD tables don't cover them, so
-            // they can't be dated/sorted, and they're old/archived (mostly on the NA list).
-            if parse_bs_date(&date).map(|(y, _, _)| y < 2080).unwrap_or(false) {
-                continue;
-            }
-            let full_title = if ministry.is_empty() { title } else { format!("{title} — {ministry}") };
-            // Show the Bikram-Sambat registration date; skip the transient "X दिन बाँकी" countdown.
-            let excerpt = if date.is_empty() { None } else { Some(format!("दर्ता मिति: {date} (BS)")) };
-            // Convert the BS registration date to AD so the item sorts/groups by its
-            // real date instead of scrape time.
-            let published_at = parse_bs_date(&date)
-                .and_then(|(y, m, d)| bs_to_ad(y, m, d))
-                .and_then(|date| date_at_collection_time(date, collected_at));
-            items.push(Item {
-                source_key: feed.key,
-                source_name: feed.name,
-                title: full_title,
-                url: link,
-                excerpt,
-                published_at,
-                published_time_is_estimated: true,
-                comments_url: None,
-            });
+                // Key on the bill's own /np/bills/<code> link — present on every row. (The old
+                // billfeedback/ link only exists while a bill is open for feedback, so keying on
+                // it dropped every bill already past that stage.)
+                let Some(link) = extract_href(row, "/np/bills/") else {
+                    continue;
+                };
+                if !seen.insert(link.clone()) {
+                    continue;
+                }
+                page_rows += 1;
+                let cells: Vec<String> = row
+                    .split("<td")
+                    .skip(1)
+                    .map(|seg| {
+                        let inner = seg.split("</td>").next().unwrap_or(seg);
+                        // Drop the rest of the opening `<td …>` tag (we already ate the `<td`),
+                        // otherwise its attributes leak into the text via strip_html.
+                        let inner = inner.splitn(2, '>').nth(1).unwrap_or(inner);
+                        strip_html(inner)
+                    })
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                let Some(title) = cells.iter().find(|c| c.contains("विधेयक")).cloned()
+                else {
+                    continue;
+                };
+                let ministry = cells
+                    .iter()
+                    .find(|c| c.contains("मन्त्रालय"))
+                    .cloned()
+                    .unwrap_or_default();
+                // The National Assembly page writes the date in Devanagari numerals (२०८३-०४-१४);
+                // normalize to ASCII so is_bs_date/bs_to_ad work for both houses.
+                let date = cells
+                    .iter()
+                    .map(|c| normalize_digits(c))
+                    .find(|c| is_bs_date(c))
+                    .unwrap_or_default();
+                // Skip bills registered before BS 2080 — the BS↔AD tables don't cover them, so
+                // they can't be dated/sorted, and they're old/archived (mostly on the NA list).
+                if parse_bs_date(&date)
+                    .map(|(y, _, _)| y < 2080)
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
+                let full_title = if ministry.is_empty() {
+                    title
+                } else {
+                    format!("{title} — {ministry}")
+                };
+                // Show the Bikram-Sambat registration date; skip the transient "X दिन बाँकी" countdown.
+                let excerpt = if date.is_empty() {
+                    None
+                } else {
+                    Some(format!("दर्ता मिति: {date} (BS)"))
+                };
+                // Convert the BS registration date to AD so the item sorts/groups by its
+                // real date instead of scrape time.
+                let published_at = parse_bs_date(&date)
+                    .and_then(|(y, m, d)| bs_to_ad(y, m, d))
+                    .and_then(|date| date_at_collection_time(date, collected_at));
+                items.push(Item {
+                    source_key: feed.key,
+                    source_name: feed.name,
+                    title: full_title,
+                    url: link,
+                    excerpt,
+                    published_at,
+                    published_time_is_estimated: true,
+                    comments_url: None,
+                    from_homepage: false,
+                });
             }
             if page_rows == 0 {
                 break; // no new bill rows on this page — past the last page, stop paginating
@@ -295,18 +416,28 @@ impl NewsPlugin {
     /// <nepali title></a>`. The same article appears twice (headline + image link); we keep the
     /// one whose anchor text is the title. The AD date lives in the URL path, so we date items
     /// off that rather than scrape time.
-    async fn fetch_ekantipur(client: &reqwest::Client, feed: &'static Feed) -> Result<Vec<Item>> {
+    async fn fetch_ekantipur(
+        client: &reqwest::Client,
+        feed: &'static Feed,
+        page_url: &str,
+    ) -> Result<Vec<Item>> {
         let collected_at = Utc::now();
-        let raw = read_capped(client.get(feed.url).send().await?, MAX_FEED_BYTES).await?;
+        let raw = read_capped(client.get(page_url).send().await?, MAX_FEED_BYTES).await?;
         let html = String::from_utf8_lossy(&raw);
         let mut items = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for seg in html.split("<a ").skip(1) {
             // href from this anchor's opening tag only (not any markup after </a>).
             let open_tag = seg.split('>').next().unwrap_or("");
-            let Some(hpos) = open_tag.find("href=\"") else { continue };
-            let Some(url) = open_tag[hpos + 6..].split('"').next() else { continue };
-            let Some((y, m, d)) = ekantipur_article_date(url) else { continue };
+            let Some(hpos) = open_tag.find("href=\"") else {
+                continue;
+            };
+            let Some(url) = open_tag[hpos + 6..].split('"').next() else {
+                continue;
+            };
+            let Some((y, m, d)) = ekantipur_article_date(url) else {
+                continue;
+            };
             if seen.contains(url) {
                 continue;
             }
@@ -330,9 +461,17 @@ impl NewsPlugin {
                 published_at,
                 published_time_is_estimated: true,
                 comments_url: None,
+                from_homepage: false,
             });
         }
         Ok(items)
+    }
+
+    /// Read official live updates from the Government of Nepal portal. The portal
+    /// publishes JSON rather than RSS and renders each update as an anchored card.
+    async fn fetch_nepal_gov(client: &reqwest::Client, feed: &'static Feed) -> Result<Vec<Item>> {
+        let raw = read_capped(client.get(feed.url).send().await?, MAX_FEED_BYTES).await?;
+        parse_nepal_gov_updates(&raw, feed)
     }
 
     async fn scrape_all(&self, pool: &PgPool) {
@@ -356,21 +495,137 @@ impl NewsPlugin {
             }
         }
         info!("news: fetched {} items; embedding + clustering", total);
+        self.translate_missing(pool).await;
         self.embed_missing(pool).await;
         if let Err(e) = self.recluster(pool).await {
             warn!("news: reclustering failed: {}", e);
         }
     }
 
+    /// Translate new items and gradually backfill old ones. Rows are oldest-first so
+    /// the existing archive gets one bounded pass without delaying every scrape.
+    async fn translate_missing(&self, pool: &PgPool) {
+        use sqlx::Row;
+
+        let model = sqlx::query(
+            "SELECT value FROM user_preferences WHERE user_id = 1 AND key = 'nepse_ollama_model'",
+        )
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|row| {
+            row.get::<serde_json::Value, _>("value")
+                .as_str()
+                .map(str::to_string)
+        })
+        .or_else(|| std::env::var("OLLAMA_SUMMARY_MODEL").ok())
+        .unwrap_or_else(|| "minimax-m3:cloud".to_string());
+        let rows = match sqlx::query(
+            "WITH pending AS (
+                 SELECT id, title, excerpt, first_seen_at
+                 FROM news_items
+                 WHERE translated_at IS NULL
+                   AND is_primary = TRUE
+                   AND (title || ' ' || COALESCE(excerpt, '')) ~ '[ऀ-ॿ]'
+             ), selected_recent AS (
+                 SELECT id, title, excerpt, first_seen_at
+                 FROM pending
+                 WHERE first_seen_at > NOW() - INTERVAL '1 day'
+                 ORDER BY first_seen_at DESC, id DESC
+                 LIMIT GREATEST($1 / 4, 1)
+             ), selected_backlog AS (
+                 SELECT p.id, p.title, p.excerpt, p.first_seen_at
+                 FROM pending p
+                 WHERE p.id NOT IN (SELECT id FROM selected_recent)
+                 ORDER BY p.id ASC
+                 LIMIT $1 - GREATEST($1 / 4, 1)
+             )
+             SELECT id, title, excerpt FROM selected_recent
+             UNION ALL
+             SELECT id, title, excerpt FROM selected_backlog",
+        )
+        .bind(translation_cap())
+        .fetch_all(pool)
+        .await
+        {
+            Ok(rows) => rows,
+            Err(error) => {
+                warn!("news: translation query failed: {}", error);
+                return;
+            }
+        };
+
+        let mut done = 0;
+        for row in rows {
+            let id: i32 = row.get("id");
+            let title: String = row.get("title");
+            let excerpt: Option<String> = row.get("excerpt");
+            let Some((translated_title, translated_excerpt)) = self
+                .ollama
+                .translate(&model, &title, excerpt.as_deref())
+                .await
+            else {
+                break;
+            };
+            if sqlx::query(
+                "UPDATE news_items SET translated_title = $2, translated_excerpt = $3, translated_at = NOW() WHERE id = $1",
+            )
+            .bind(id)
+            .bind(translated_title)
+            .bind(translated_excerpt)
+            .execute(pool)
+            .await
+            .is_ok()
+            {
+                done += 1;
+            }
+        }
+        if done > 0 {
+            info!("news: translated {} stories", done);
+        }
+    }
+
     async fn upsert(pool: &PgPool, it: &Item) -> Result<()> {
+        let section = sections::classify(&it.title, it.excerpt.as_deref(), &it.url, it.source_key);
+        let section_label = sections::section_by_key(section)
+            .map(|value| value.label)
+            .unwrap_or("Needs classification");
+        if it.from_homepage {
+            // Homepage anchors are a weaker signal than the feed (no publish date,
+            // sometimes a truncated title), so an existing row — usually from RSS —
+            // is left untouched; the feed pass fills in the real title/date on rows
+            // the homepage found first.
+            sqlx::query(
+                "INSERT INTO news_items (source_key, source_name, title, url, excerpt, published_at, comments_url, section, section_version, section_label)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                 ON CONFLICT (url) DO UPDATE SET scraped_at = NOW()",
+            )
+            .bind(it.source_key)
+            .bind(it.source_name)
+            .bind(&it.title)
+            .bind(&it.url)
+            .bind(&it.excerpt)
+            .bind(it.published_at)
+            .bind(&it.comments_url)
+            .bind(section)
+            .bind(sections::VERSION)
+            .bind(section_label)
+            .execute(pool)
+            .await?;
+            return Ok(());
+        }
         sqlx::query(
             // Refresh title/excerpt/published_at on re-scrape: feeds are the source of
             // truth and an outlet (notably the parliament channel) can retitle/re-date a
             // video under the same id. Freezing these left stale rows (e.g. a sitting
             // stuck under an old date/title, hiding the corrected one).
-            "INSERT INTO news_items (source_key, source_name, title, url, excerpt, published_at, comments_url)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)
+            "INSERT INTO news_items (source_key, source_name, title, url, excerpt, published_at, comments_url, section, section_version, section_label)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $9, $10, $11)
              ON CONFLICT (url) DO UPDATE SET scraped_at = NOW(),
+                 translated_title = CASE WHEN news_items.title IS DISTINCT FROM EXCLUDED.title THEN NULL ELSE news_items.translated_title END,
+                 translated_excerpt = CASE WHEN news_items.excerpt IS DISTINCT FROM EXCLUDED.excerpt THEN NULL ELSE news_items.translated_excerpt END,
+                 translated_at = CASE WHEN news_items.title IS DISTINCT FROM EXCLUDED.title OR news_items.excerpt IS DISTINCT FROM EXCLUDED.excerpt THEN NULL ELSE news_items.translated_at END,
                  title = EXCLUDED.title,
                  excerpt = EXCLUDED.excerpt,
                  published_at = CASE
@@ -381,7 +636,10 @@ impl NewsPlugin {
                      WHEN $8 THEN COALESCE(news_items.published_at, EXCLUDED.published_at)
                      ELSE EXCLUDED.published_at
                  END,
-                 comments_url = COALESCE(EXCLUDED.comments_url, news_items.comments_url)",
+                 comments_url = COALESCE(EXCLUDED.comments_url, news_items.comments_url),
+                 section = CASE WHEN news_items.section_locked THEN news_items.section ELSE EXCLUDED.section END,
+                 section_version = CASE WHEN news_items.section_locked THEN news_items.section_version ELSE EXCLUDED.section_version END,
+                 section_label = CASE WHEN news_items.section_locked THEN news_items.section_label ELSE EXCLUDED.section_label END",
         )
         .bind(it.source_key)
         .bind(it.source_name)
@@ -391,6 +649,9 @@ impl NewsPlugin {
         .bind(it.published_at)
         .bind(&it.comments_url)
         .bind(it.published_time_is_estimated)
+        .bind(section)
+        .bind(sections::VERSION)
+        .bind(section_label)
         .execute(pool)
         .await?;
         Ok(())
@@ -404,13 +665,17 @@ impl NewsPlugin {
             "SELECT id, title FROM news_items
              WHERE embedding IS NULL AND source_key NOT IN ('parliament', 'bills', 'bills_na')
                AND first_seen_at > NOW() - INTERVAL '{WINDOW}'
-             ORDER BY id DESC LIMIT {EMBED_CAP}"
+             ORDER BY id DESC LIMIT {}",
+            embed_cap()
         ))
         .fetch_all(pool)
         .await;
         let rows = match rows {
             Ok(r) => r,
-            Err(e) => { warn!("news: embed query failed: {}", e); return; }
+            Err(e) => {
+                warn!("news: embed query failed: {}", e);
+                return;
+            }
         };
         use sqlx::Row;
         let mut done = 0;
@@ -447,7 +712,8 @@ impl NewsPlugin {
         .await?;
 
         // id -> (source name, article url), used to build the "also on" links.
-        let mut info: std::collections::HashMap<i32, (String, String)> = std::collections::HashMap::new();
+        let mut info: std::collections::HashMap<i32, (String, String)> =
+            std::collections::HashMap::new();
         let mut parsed: Vec<(i32, Option<Vec<f32>>)> = Vec::new();
         for row in &rows {
             let id: i32 = row.get("id");
@@ -461,7 +727,8 @@ impl NewsPlugin {
         let assignments = ollama::cluster(&parsed, self.sim_threshold);
 
         // cluster_id -> member ids
-        let mut members: std::collections::HashMap<i32, Vec<i32>> = std::collections::HashMap::new();
+        let mut members: std::collections::HashMap<i32, Vec<i32>> =
+            std::collections::HashMap::new();
         for (id, cid, _) in &assignments {
             members.entry(*cid).or_default().push(*id);
         }
@@ -474,7 +741,9 @@ impl NewsPlugin {
                 let mut seen = std::collections::BTreeSet::new();
                 let mut list: Vec<serde_json::Value> = Vec::new();
                 for m in members.get(cid).into_iter().flatten() {
-                    if m == id { continue; }
+                    if m == id {
+                        continue;
+                    }
                     if let Some((n, u)) = info.get(m) {
                         if *n != self_name && seen.insert(n.clone()) {
                             list.push(serde_json::json!({ "name": n, "url": u }));
@@ -500,16 +769,17 @@ impl NewsPlugin {
     }
 
     async fn last_seen(pool: &PgPool) -> DateTime<Utc> {
-        let row = sqlx::query!(
+        use sqlx::Row;
+        let row = sqlx::query(
             "SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2",
-            1i32,
-            "news_last_seen"
         )
+        .bind(1i32)
+        .bind("news_last_seen")
         .fetch_optional(pool)
         .await
         .ok()
         .flatten();
-        row.and_then(|r| r.value)
+        row.and_then(|r| r.get::<Option<serde_json::Value>, _>("value"))
             .and_then(|v| v.as_str().map(str::to_string))
             .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
             .map(|d| d.with_timezone(&Utc))
@@ -520,7 +790,7 @@ impl NewsPlugin {
         use sqlx::Row;
         let since = Self::last_seen(pool).await;
         let rows = sqlx::query(
-            "SELECT source_name, title, url, published_at, also_sources, comments_url,
+            "SELECT source_name, title, url, published_at, first_seen_at, also_sources, comments_url,
                     (first_seen_at > $1) AS is_new, (read_at IS NOT NULL) AS is_read
              FROM news_items
              WHERE is_primary = TRUE
@@ -553,8 +823,16 @@ impl NewsPlugin {
                     html_escape(&c)
                 ))
                 .unwrap_or_default();
-            let date = published.map(|d| d.format("%b %d, %H:%M").to_string()).unwrap_or_default();
-            let badge = if is_new { r#"<span class="nw-new">NEW</span>"# } else { "" };
+            let date = published
+                .unwrap_or_else(|| r.get("first_seen_at"))
+                .with_timezone(&FixedOffset::east_opt(5 * 3600 + 45 * 60).unwrap())
+                .format("%b %d, %H:%M NPT")
+                .to_string();
+            let badge = if is_new {
+                r#"<span class="nw-new">NEW</span>"#
+            } else {
+                ""
+            };
             let read_class = if is_read { " nw-read" } else { "" };
             let also_txt = also
                 .as_ref()
@@ -597,7 +875,7 @@ impl NewsPlugin {
                 <button type="button" class="nw-aibtn" onclick="nepseNewsSummary(false)">✨ AI summary &amp; sentiment</button>
                 <button type="button" class="nw-aibtn nw-ghost" onclick="nepseNewsSummary(true)" title="Regenerate">↻</button>
             </div>
-            <div id="nw-ai" class="nw-ai"></div>
+            <div id="nw-ai" class="nw-ai" hx-preserve></div>
             <div class="nw-list">{items}</div>
             <a class="nw-viewall" href="/news">View all news →</a>
             <style>
@@ -654,7 +932,7 @@ impl DashboardPlugin for NewsPlugin {
                 context: None,
             };
             plugin.scrape_all(&pool).await;
-            let mut ticker = tokio::time::interval(SCRAPE_INTERVAL);
+            let mut ticker = tokio::time::interval(scrape_interval());
             ticker.tick().await;
             loop {
                 ticker.tick().await;
@@ -665,7 +943,10 @@ impl DashboardPlugin for NewsPlugin {
         Ok(())
     }
 
-    async fn handle_event(&mut self, _event: DashboardEvent) -> Result<Vec<DashboardEvent>, PluginError> {
+    async fn handle_event(
+        &mut self,
+        _event: DashboardEvent,
+    ) -> Result<Vec<DashboardEvent>, PluginError> {
         Ok(Vec::new())
     }
 
@@ -683,7 +964,7 @@ impl DashboardPlugin for NewsPlugin {
         Ok(WidgetHtml {
             content,
             css_classes: vec!["news-widget".to_string()],
-            refresh_interval: Some(1800),
+            refresh_interval: Some(WIDGET_REFRESH_SECONDS),
         })
     }
 
@@ -714,8 +995,15 @@ impl Default for NewsPlugin {
 /// Parse a JSONB embedding array back into a float vector.
 fn parse_embedding(v: serde_json::Value) -> Option<Vec<f32>> {
     let arr = v.as_array()?;
-    let out: Vec<f32> = arr.iter().filter_map(|x| x.as_f64().map(|f| f as f32)).collect();
-    if out.is_empty() { None } else { Some(out) }
+    let out: Vec<f32> = arr
+        .iter()
+        .filter_map(|x| x.as_f64().map(|f| f as f32))
+        .collect();
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
 }
 
 /// Collapse whitespace.
@@ -738,6 +1026,9 @@ fn strip_html(s: &str) -> String {
     let out = out
         .replace("&nbsp;", " ")
         .replace("&#39;", "'")
+        .replace("&#039;", "'")
+        .replace("&#x27;", "'")
+        .replace("&#8217;", "’")
         .replace("&quot;", "\"")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
@@ -746,7 +1037,10 @@ fn strip_html(s: &str) -> String {
 }
 
 fn html_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 /// Extract the `href="…"` URL that contains `needle` (used to pull a bill's link).
@@ -756,14 +1050,20 @@ fn extract_href(row: &str, needle: &str) -> Option<String> {
     let rest = &row[hstart..];
     let end = rest.find('"')?;
     let url = rest[..end].trim().to_string();
-    if url.is_empty() { None } else { Some(url) }
+    if url.is_empty() {
+        None
+    } else {
+        Some(url)
+    }
 }
 
 /// Validate an eKantipur article URL and pull its AD date. Links look like
 /// `https://ekantipur.com/<section>/YYYY/MM/DD/<slug>.html`; the date segment lets us
 /// date the story off the URL. Returns `(year, month, day)` or `None` for non-articles.
 fn ekantipur_article_date(url: &str) -> Option<(i32, u32, u32)> {
-    let path = url.strip_prefix("https://ekantipur.com/").or_else(|| url.strip_prefix("http://ekantipur.com/"))?;
+    let path = url
+        .strip_prefix("https://ekantipur.com/")
+        .or_else(|| url.strip_prefix("http://ekantipur.com/"))?;
     if !path.ends_with(".html") {
         return None;
     }
@@ -779,6 +1079,108 @@ fn ekantipur_article_date(url: &str) -> Option<(i32, u32, u32)> {
         return None;
     }
     Some((y, m, d))
+}
+
+/// Pull article items out of an outlet's homepage HTML. Mirrors the eKantipur
+/// scraper: walk anchors, keep hrefs the source's `is_article` accepts, use the
+/// anchor text as the title. Query strings/fragments are stripped so tracking
+/// params can't defeat URL dedup against the feed. Image-only anchors (no text)
+/// are skipped without marking the URL seen, so a later titled anchor for the
+/// same article still lands; very short text (icons, "»") is treated the same.
+fn parse_homepage_items(html: &str, hp: &Homepage, feed: &'static Feed) -> Vec<Item> {
+    const MIN_TITLE_CHARS: usize = 8;
+    let mut items = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for seg in html.split("<a ").skip(1) {
+        let open_tag = seg.split('>').next().unwrap_or("");
+        let Some(hpos) = open_tag.find("href=\"") else {
+            continue;
+        };
+        let Some(href) = open_tag[hpos + 6..].split('"').next() else {
+            continue;
+        };
+        let url = href.split(['?', '#']).next().unwrap_or(href).trim();
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            continue;
+        }
+        if !(hp.is_article)(url) || seen.contains(url) {
+            continue;
+        }
+        let inner = seg.split_once('>').map(|(_, rest)| rest).unwrap_or("");
+        let inner = inner.split("</a>").next().unwrap_or("");
+        let title = strip_html(inner);
+        if title.chars().count() < MIN_TITLE_CHARS {
+            continue;
+        }
+        seen.insert(url.to_string());
+        items.push(Item {
+            source_key: feed.key,
+            source_name: feed.name,
+            title,
+            url: url.to_string(),
+            excerpt: None,
+            published_at: None,
+            published_time_is_estimated: true,
+            comments_url: None,
+            from_homepage: true,
+        });
+    }
+    items
+}
+
+fn parse_nepal_gov_updates(raw: &[u8], feed: &'static Feed) -> Result<Vec<Item>> {
+    let body: serde_json::Value = serde_json::from_slice(raw)?;
+    let entries = body
+        .get("items")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| anyhow::anyhow!("Nepal government updates response has no items array"))?;
+    let mut items = Vec::new();
+    for entry in entries {
+        let Some(id) = entry
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|id| !id.is_empty())
+        else {
+            continue;
+        };
+        let Some(title) = entry
+            .get("title")
+            .and_then(serde_json::Value::as_str)
+            .map(clean)
+            .filter(|title| !title.is_empty())
+        else {
+            continue;
+        };
+        let excerpt = entry
+            .get("content")
+            .and_then(serde_json::Value::as_str)
+            .map(strip_html)
+            .filter(|content| !content.is_empty() && content != &title)
+            .map(|content| {
+                if content.chars().count() > 300 {
+                    content.chars().take(300).collect::<String>() + "…"
+                } else {
+                    content
+                }
+            });
+        let published_at = entry
+            .get("createdAt")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+            .map(|value| value.with_timezone(&Utc));
+        items.push(Item {
+            source_key: feed.key,
+            source_name: feed.name,
+            title,
+            url: format!("https://nepal.gov.np/updates#update-{id}"),
+            excerpt,
+            published_at,
+            published_time_is_estimated: false,
+            comments_url: None,
+            from_homepage: false,
+        });
+    }
+    Ok(items)
 }
 
 /// Map Devanagari digits (०–९) to ASCII (0–9); other chars pass through. The NA bills
@@ -820,7 +1222,13 @@ pub const BS_MONTHS: [&str; 12] = [
 ];
 /// Nepali weekday names (Sunday..Saturday), romanized.
 pub const NP_WEEKDAYS: [&str; 7] = [
-    "Aaitabar", "Sombar", "Mangalbar", "Budhabar", "Bihibar", "Shukrabar", "Shanibar",
+    "Aaitabar",
+    "Sombar",
+    "Mangalbar",
+    "Budhabar",
+    "Bihibar",
+    "Shukrabar",
+    "Shanibar",
 ];
 
 /// AD date of Baisakh 1 (Nepali New Year) for a BS year (public wrapper).
@@ -890,7 +1298,8 @@ fn is_bs_date(s: &str) -> bool {
     s.len() == 10
         && s.as_bytes()[4] == b'-'
         && s.as_bytes()[7] == b'-'
-        && s.char_indices().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+        && s.char_indices()
+            .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
 }
 
 #[cfg(test)]
@@ -903,18 +1312,73 @@ mod bs_tests {
             Some((2026, 8, 11))
         );
         assert_eq!(
-            ekantipur_article_date("https://ekantipur.com/gandaki-pradesh/2026/08/11/only-empty-cylinders-32-33.html"),
+            ekantipur_article_date(
+                "https://ekantipur.com/gandaki-pradesh/2026/08/11/only-empty-cylinders-32-33.html"
+            ),
             Some((2026, 8, 11))
         );
         // Non-articles: homepage, section pages, and anything not ending in .html.
         assert_eq!(ekantipur_article_date("https://ekantipur.com/"), None);
-        assert_eq!(ekantipur_article_date("https://ekantipur.com/politics"), None);
-        assert_eq!(ekantipur_article_date("https://www.onlinekhabar.com/2026/08/11/x.html"), None);
+        assert_eq!(
+            ekantipur_article_date("https://ekantipur.com/politics"),
+            None
+        );
+        assert_eq!(
+            ekantipur_article_date("https://www.onlinekhabar.com/2026/08/11/x.html"),
+            None
+        );
+    }
+
+    #[test]
+    fn parses_homepage_articles() {
+        let hp = HOMEPAGES.iter().find(|h| h.key == "setopati").unwrap();
+        let feed = feed_by_key("setopati").unwrap();
+        let html = r#"
+            <a href="https://www.setopati.com/politics/398281" class="main"><img src="x.jpg"></a>
+            <a href="https://www.setopati.com/politics/398281"><h2>प्रधानमन्त्रीले संसदमा सम्बोधन गर्ने</h2></a>
+            <a href="https://www.setopati.com/politics/398281?ref=home">प्रधानमन्त्रीले संसदमा सम्बोधन गर्ने</a>
+            <a href="https://www.setopati.com/share-market">सेयर बजार</a>
+            <a href="javascript:void();">थप हेर्नुहोस् — पूरा सूची</a>
+            <a href="https://www.setopati.com/social/398275">»</a>
+        "#;
+
+        let items = parse_homepage_items(html, hp, feed);
+
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].url, "https://www.setopati.com/politics/398281");
+        assert_eq!(items[0].title, "प्रधानमन्त्रीले संसदमा सम्बोधन गर्ने");
+        assert_eq!(items[0].source_key, "setopati");
+        assert!(items[0].from_homepage);
+        assert!(items[0].published_at.is_none());
+    }
+
+    #[test]
+    fn parses_nepal_government_updates() {
+        let feed = feed_by_key("nepal_gov").unwrap();
+        let raw = br#"{"items":[{"id":"update-1","title":"Official flood update","content":"Relief teams reached the affected area.","createdAt":"2026-09-12T14:17:51.822Z"}]}"#;
+
+        let items = parse_nepal_gov_updates(raw, feed).unwrap();
+
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].source_key, "nepal_gov");
+        assert_eq!(items[0].title, "Official flood update");
+        assert_eq!(items[0].url, "https://nepal.gov.np/updates#update-update-1");
+        assert_eq!(
+            items[0].excerpt.as_deref(),
+            Some("Relief teams reached the affected area.")
+        );
+        assert_eq!(
+            items[0].published_at.unwrap().to_rfc3339(),
+            "2026-09-12T14:17:51.822+00:00"
+        );
     }
 
     #[test]
     fn date_only_sources_keep_the_collection_time_in_nepal() {
-        let collected_at = Utc.with_ymd_and_hms(2026, 9, 7, 3, 15, 42).single().unwrap();
+        let collected_at = Utc
+            .with_ymd_and_hms(2026, 9, 7, 3, 15, 42)
+            .single()
+            .unwrap();
         let source_date = chrono::NaiveDate::from_ymd_opt(2026, 9, 6).unwrap();
 
         let published_at = date_at_collection_time(source_date, collected_at).unwrap();
@@ -922,7 +1386,10 @@ mod bs_tests {
         let local = published_at.with_timezone(&npt);
 
         assert_eq!(local.date_naive(), source_date);
-        assert_eq!(local.time(), chrono::NaiveTime::from_hms_opt(9, 0, 42).unwrap());
+        assert_eq!(
+            local.time(),
+            chrono::NaiveTime::from_hms_opt(9, 0, 42).unwrap()
+        );
     }
 
     #[test]

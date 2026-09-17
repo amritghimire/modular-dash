@@ -13,6 +13,7 @@ from mih.intelligence.eow import prepare_eow
 from mih.intelligence.floorsheet import prepare_floorsheet
 from mih.intelligence.opportunities import prepare_opportunities
 from mih.intelligence.portfolio import prepare_portfolio
+from mih.intelligence.pulse import build_market_pulse
 from mih.intelligence.rebalance import prepare_rebalance
 from mih.intelligence.risk import prepare_risk
 from mih.intelligence.sector import prepare_sector
@@ -56,6 +57,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
     eom = prepare_sub.add_parser("eom")
     eom.add_argument("--json", action="store_true")
+
+    pulse = prepare_sub.add_parser("pulse", help="exact market dashboard payload (always JSON)")
+    pulse.add_argument("--json", action="store_true")
 
     opportunities = prepare_sub.add_parser("opportunities")
     opportunities.add_argument("--json", action="store_true")
@@ -122,6 +126,12 @@ def main() -> None:
 
     router = ProviderRouter(settings)
     registry = HarnessRegistry(settings)
+    if args.prepare_command == "pulse":
+        # Structured dashboard data, not an IntelligenceReport — always JSON.
+        import json
+
+        print(json.dumps(build_market_pulse(router).to_dict()))
+        return
     report = None
     if args.prepare_command in {"eod", "summary", "market"}:
         report = prepare_eod(router, registry)

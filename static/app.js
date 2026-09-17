@@ -13,8 +13,8 @@ document.addEventListener('DOMContentLoaded', function() {
 function initializeWebSocket() {
     let wsConnection = null;
     let reconnectAttempts = 0;
-    const maxReconnectAttempts = 5;
-    const reconnectDelay = 5000; // 5 seconds
+    let reconnectTimer = null;
+    let intentionallyClosed = false;
 
     function connectWebSocket() {
         try {
@@ -42,16 +42,7 @@ function initializeWebSocket() {
                 console.log('WebSocket connection closed');
                 updateConnectionStatus('disconnected');
 
-                if (reconnectAttempts < maxReconnectAttempts) {
-                    setTimeout(() => {
-                        reconnectAttempts++;
-                        console.log(`Attempting to reconnect (${reconnectAttempts}/${maxReconnectAttempts})`);
-                        connectWebSocket();
-                    }, reconnectDelay);
-                } else {
-                    console.error('Max reconnection attempts reached');
-                    updateConnectionStatus('failed');
-                }
+                if (!intentionallyClosed) scheduleReconnect();
             };
 
             wsConnection.onerror = function(error) {
@@ -97,6 +88,21 @@ function initializeWebSocket() {
                 console.log('Unknown WebSocket message type:', data.type);
         }
     }
+
+    function scheduleReconnect() {
+        if (reconnectTimer || document.visibilityState === 'hidden') return;
+        const delay = Math.min(30000, 1000 * Math.pow(2, reconnectAttempts++));
+        reconnectTimer = setTimeout(() => {
+            reconnectTimer = null;
+            connectWebSocket();
+        }, delay);
+    }
+
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && (!wsConnection || wsConnection.readyState !== WebSocket.OPEN)) {
+            scheduleReconnect();
+        }
+    });
 
     // Start WebSocket connection
     connectWebSocket();
@@ -224,6 +230,15 @@ function initializeErrorHandling() {
     window.addEventListener('unhandledrejection', function(e) {
         console.error('Unhandled promise rejection:', e.reason);
         showNotification('An unexpected error occurred.', 'error');
+    });
+
+    document.body.addEventListener('htmx:responseError', function(e) {
+        const detail = e.detail || {};
+        const element = detail.elt;
+        if (element) {
+            element.classList.add('request-failed');
+            setTimeout(() => element.classList.remove('request-failed'), 1800);
+        }
     });
 }
 

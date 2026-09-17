@@ -3,14 +3,14 @@
 //! Scrapes precious metal prices from FENEGOSIDA (Federation of Nepal Gold and Silver Dealers' Association)
 //! and provides price tracking, target alerts, and historical analysis.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 use anyhow::Result;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use chrono_tz::Asia::Katmandu;
-use rust_decimal::{Decimal, prelude::ToPrimitive};
+use rust_decimal::{prelude::ToPrimitive, Decimal};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, error, info, warn};
 
@@ -54,7 +54,7 @@ pub struct MetalPrice {
 struct FenegosidaRate {
     #[serde(rename = "rateType")]
     rate_type: String,
-    #[serde(rename = "todayBaseRatePerGram")]
+    #[serde(rename = "todayBaseRatePerGram", alias = "baseRatePerGram")]
     base_rate: f64,
 }
 
@@ -74,6 +74,13 @@ pub struct FenegosidaPriceData {
     pub tejabi_gold: Option<MetalPrice>,
     pub fetch_timestamp: DateTime<Utc>,
     pub source_url: String,
+}
+
+#[derive(Debug, Clone)]
+struct MetalHistoryPoint {
+    date: String,
+    gold: Option<Decimal>,
+    silver: Option<Decimal>,
 }
 
 /// Price target configuration
@@ -119,7 +126,8 @@ impl GoldSilverPlugin {
         let url = "https://api.fenegosida.org/api/website/v1/Dashboard/today";
         info!("Fetching gold/silver prices from FENEGOSIDA API: {}", url);
 
-        let response = self.client
+        let response = self
+            .client
             .get(url)
             .header("Accept", "application/json")
             .header("Referer", "https://www.fenegosida.org/")
@@ -144,9 +152,9 @@ impl GoldSilverPlugin {
         let fetch_timestamp = Utc::now();
         let price_data = FenegosidaPriceData {
             // "छापावाल सुन" (hallmark gold) is the only gold rate the API exposes.
-            fine_gold: self.build_metal_price(&rates, "सुन", "gold", fetch_timestamp),
+            fine_gold: Self::build_metal_price(&rates, "सुन", "gold", fetch_timestamp),
             // "असली चाँदी" (pure silver).
-            silver: self.build_metal_price(&rates, "चाँदी", "silver", fetch_timestamp),
+            silver: Self::build_metal_price(&rates, "चाँदी", "silver", fetch_timestamp),
             // The API no longer publishes a separate tejabi gold rate.
             tejabi_gold: None,
             fetch_timestamp,
@@ -167,7 +175,6 @@ impl GoldSilverPlugin {
     /// Nepali keyword (`सुन` for gold, `चाँदी` for silver). The API returns both
     /// a per-tola (`तोला`) and per-10g (`ग्राम`) entry for each metal.
     fn build_metal_price(
-        &self,
         rates: &[FenegosidaRate],
         metal_keyword: &str,
         asset_name: &str,
@@ -185,10 +192,13 @@ impl GoldSilverPlugin {
 
         // A per-tola rate is required; derive per-10g from it only as a fallback.
         let price_per_tola = per_tola?;
-        let price_per_10g = per_10g
-            .unwrap_or_else(|| price_per_tola * Decimal::from_str_exact("0.857").unwrap());
+        let price_per_10g =
+            per_10g.unwrap_or_else(|| price_per_tola * Decimal::from_str_exact("0.857").unwrap());
 
-        info!("Parsed {} price: {} per tola, {} per 10g", asset_name, price_per_tola, price_per_10g);
+        info!(
+            "Parsed {} price: {} per tola, {} per 10g",
+            asset_name, price_per_tola, price_per_10g
+        );
 
         Some(MetalPrice {
             asset: asset_name.to_string(),
@@ -200,9 +210,11 @@ impl GoldSilverPlugin {
         })
     }
 
-
     /// Check price targets and trigger alerts
-    async fn check_price_targets(&self, current_prices: &FenegosidaPriceData) -> Result<Vec<DashboardEvent>> {
+    async fn check_price_targets(
+        &self,
+        current_prices: &FenegosidaPriceData,
+    ) -> Result<Vec<DashboardEvent>> {
         let mut events = Vec::new();
 
         for target in &self.price_targets {
@@ -220,7 +232,10 @@ impl GoldSilverPlugin {
                 let target_reached = match target.condition {
                     AlertCondition::Above => price >= target.target_price,
                     AlertCondition::Below => price <= target.target_price,
-                    AlertCondition::Equal => (price - target.target_price).abs() < Decimal::from_str_exact("100").unwrap(),
+                    AlertCondition::Equal => {
+                        (price - target.target_price).abs()
+                            < Decimal::from_str_exact("100").unwrap()
+                    }
                 };
 
                 if target_reached {
@@ -241,12 +256,20 @@ impl GoldSilverPlugin {
 
     /// Generate widget HTML for the dashboard
     pub fn render_price_widget(&self, prices: &FenegosidaPriceData) -> String {
+        self.render_price_widget_with_history(prices, &[])
+    }
+
+    fn render_price_widget_with_history(
+        &self,
+        prices: &FenegosidaPriceData,
+        weekly_data: &[MetalHistoryPoint],
+    ) -> String {
         let gold_price = prices.fine_gold.as_ref();
         let silver_price = prices.silver.as_ref();
 
-        let is_cached = prices.source_url.contains("cached") ||
-                        gold_price.map_or(false, |g| g.source.contains("cached")) ||
-                        silver_price.map_or(false, |s| s.source.contains("cached"));
+        let is_cached = prices.source_url.contains("cached")
+            || gold_price.map_or(false, |g| g.source.contains("cached"))
+            || silver_price.map_or(false, |s| s.source.contains("cached"));
 
         let cache_indicator = if is_cached {
             r#"<span class="cache-indicator" title="Using cached data">[Cached]</span>"#
@@ -260,18 +283,28 @@ impl GoldSilverPlugin {
                 {}
                 {}
             </div>
+            {}
             <div class="last-updated">
                 Last updated: {} · source: <a href="https://www.fenegosida.org/" target="_blank" rel="noopener">FENEGOSIDA</a> {}
             </div>
             "#,
             self.render_metal_price_item("Gold", gold_price, "gold"),
             self.render_metal_price_item("Silver", silver_price, "silver"),
-            prices.fetch_timestamp.with_timezone(&Katmandu).format("%H:%M"),
+            Self::render_weekly_progression(weekly_data),
+            prices
+                .fetch_timestamp
+                .with_timezone(&Katmandu)
+                .format("%H:%M"),
             cache_indicator
         )
     }
 
-    fn render_metal_price_item(&self, metal: &str, price: Option<&MetalPrice>, css_class: &str) -> String {
+    fn render_metal_price_item(
+        &self,
+        metal: &str,
+        price: Option<&MetalPrice>,
+        css_class: &str,
+    ) -> String {
         match price {
             Some(p) => {
                 // Get purchase price from user preferences if available
@@ -311,6 +344,71 @@ impl GoldSilverPlugin {
             ),
         }
     }
+
+    fn render_weekly_progression(weekly_data: &[MetalHistoryPoint]) -> String {
+        let gold = weekly_data
+            .iter()
+            .filter_map(|point| point.gold.map(|price| (point.date.as_str(), price)))
+            .collect::<Vec<_>>();
+        let silver = weekly_data
+            .iter()
+            .filter_map(|point| point.silver.map(|price| (point.date.as_str(), price)))
+            .collect::<Vec<_>>();
+
+        if gold.is_empty() && silver.is_empty() {
+            return String::new();
+        }
+
+        format!(
+            r#"
+            <div class="metal-progression">
+                <div class="metal-progression-title">📈 Week</div>
+                {}
+                {}
+            </div>
+            <style>
+                .metal-progression {{
+                    margin: 8px 0;
+                    padding: 8px;
+                    background: rgba(0,0,0,0.02);
+                    border-radius: 6px;
+                    font-size: 12px;
+                }}
+                .metal-progression-title {{
+                    margin-bottom: 6px;
+                    color: #374151;
+                    font-weight: 600;
+                }}
+                .metal-progression-row + .metal-progression-row {{ margin-top: 8px; }}
+                .metal-progression-header {{
+                    display: flex;
+                    justify-content: space-between;
+                    margin-bottom: 4px;
+                }}
+                .metal-progression-label {{ color: #4b5563; font-weight: 600; }}
+                .metal-progression-range {{ color: #6b7280; font-size: 10px; }}
+                .metal-progression-days {{ display: flex; flex-wrap: wrap; gap: 2px; }}
+                .metal-progression-day {{
+                    display: flex;
+                    min-width: 52px;
+                    padding: 3px 4px;
+                    flex-direction: column;
+                    align-items: center;
+                    gap: 1px;
+                    background: #f8fafc;
+                    border-radius: 3px;
+                    cursor: pointer;
+                    font-size: 10px;
+                }}
+                .metal-progression-day:hover {{ background: #e2e8f0; }}
+                .metal-progression-value {{ color: #1f2937; font-weight: 500; }}
+                .metal-progression-date {{ color: #6b7280; font-size: 8px; }}
+            </style>
+            "#,
+            render_metal_progression_row("Gold", &gold),
+            render_metal_progression_row("Silver", &silver),
+        )
+    }
 }
 
 #[async_trait]
@@ -339,7 +437,10 @@ impl DashboardPlugin for GoldSilverPlugin {
         Ok(())
     }
 
-    async fn handle_event(&mut self, event: DashboardEvent) -> Result<Vec<DashboardEvent>, PluginError> {
+    async fn handle_event(
+        &mut self,
+        event: DashboardEvent,
+    ) -> Result<Vec<DashboardEvent>, PluginError> {
         match event {
             DashboardEvent::UserInteraction { action, data, .. } if action == "update_targets" => {
                 // Handle price target updates
@@ -350,9 +451,11 @@ impl DashboardPlugin for GoldSilverPlugin {
     }
 
     async fn render_widget(&self, _user_id: u32) -> Result<WidgetHtml, PluginError> {
+        let weekly_data = self.get_weekly_historical_data().await;
+
         if let Some(cached_data) = self.get_cached_prices() {
             Ok(WidgetHtml {
-                content: self.render_price_widget(&cached_data),
+                content: self.render_price_widget_with_history(&cached_data, &weekly_data),
                 css_classes: vec!["gold-silver-widget".to_string()],
                 refresh_interval: Some(300), // 5 minutes
             })
@@ -362,8 +465,12 @@ impl DashboardPlugin for GoldSilverPlugin {
                     <div class="precious-metals-widget loading">
                         <div class="loading">Loading precious metal prices...</div>
                     </div>
-                "#.to_string(),
-                css_classes: vec!["gold-silver-widget", "loading"].iter().map(|s| s.to_string()).collect(),
+                "#
+                .to_string(),
+                css_classes: vec!["gold-silver-widget", "loading"]
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect(),
                 refresh_interval: Some(60), // Retry in 1 minute
             })
         }
@@ -400,6 +507,50 @@ impl DashboardPlugin for GoldSilverPlugin {
 }
 
 impl GoldSilverPlugin {
+    async fn get_weekly_historical_data(&self) -> Vec<MetalHistoryPoint> {
+        let Some(context) = &self.context else {
+            return Vec::new();
+        };
+
+        let Ok(records) = sqlx::query_as::<_, (String, serde_json::Value, DateTime<Utc>)>(
+            "SELECT data_type, value, timestamp
+             FROM historical_data
+             WHERE source = $1
+               AND data_type IN ($2, $3)
+               AND timestamp >= (CURRENT_TIMESTAMP - INTERVAL '7 days')
+             ORDER BY timestamp ASC",
+        )
+        .bind("FENEGOSIDA")
+        .bind("price_cache_gold")
+        .bind("price_cache_silver")
+        .fetch_all(&context.database_pool)
+        .await
+        else {
+            return Vec::new();
+        };
+
+        let mut points = BTreeMap::<chrono::NaiveDate, MetalHistoryPoint>::new();
+        for (data_type, value, timestamp) in records {
+            let Some(price) = decimal_from_json(&value["price_per_tola"]) else {
+                continue;
+            };
+            let local_date = timestamp.with_timezone(&Katmandu).date_naive();
+            let point = points.entry(local_date).or_insert(MetalHistoryPoint {
+                date: local_date.format("%m/%d").to_string(),
+                gold: None,
+                silver: None,
+            });
+
+            match data_type.as_str() {
+                "price_cache_gold" => point.gold = Some(price),
+                "price_cache_silver" => point.silver = Some(price),
+                _ => {}
+            }
+        }
+
+        points.into_values().collect()
+    }
+
     /// Save successful prices to database cache
     async fn save_prices_to_cache(&self, price_data: &FenegosidaPriceData) -> Result<()> {
         if let Some(context) = &self.context {
@@ -458,7 +609,7 @@ impl GoldSilverPlugin {
             let gold_cache = sqlx::query_as::<_, (Option<serde_json::Value>, DateTime<Utc>)>(
                 "SELECT value, timestamp FROM historical_data
                  WHERE source = $1 AND data_type = $2
-                 ORDER BY timestamp DESC LIMIT 1"
+                 ORDER BY timestamp DESC LIMIT 1",
             )
             .bind("FENEGOSIDA")
             .bind("price_cache_gold")
@@ -468,7 +619,7 @@ impl GoldSilverPlugin {
             let silver_cache = sqlx::query_as::<_, (Option<serde_json::Value>, DateTime<Utc>)>(
                 "SELECT value, timestamp FROM historical_data
                  WHERE source = $1 AND data_type = $2
-                 ORDER BY timestamp DESC LIMIT 1"
+                 ORDER BY timestamp DESC LIMIT 1",
             )
             .bind("FENEGOSIDA")
             .bind("price_cache_silver")
@@ -486,11 +637,20 @@ impl GoldSilverPlugin {
                     let gold_data: serde_json::Value = gold_value.unwrap_or_default();
                     Some(MetalPrice {
                         asset: "gold".to_string(),
-                        price_per_tola: Decimal::from_str_exact(&gold_data["price_per_tola"].as_str().unwrap_or("0")).unwrap_or_default(),
-                        price_per_10g: Decimal::from_str_exact(&gold_data["price_per_10g"].as_str().unwrap_or("0")).unwrap_or_default(),
+                        price_per_tola: Decimal::from_str_exact(
+                            &gold_data["price_per_tola"].as_str().unwrap_or("0"),
+                        )
+                        .unwrap_or_default(),
+                        price_per_10g: Decimal::from_str_exact(
+                            &gold_data["price_per_10g"].as_str().unwrap_or("0"),
+                        )
+                        .unwrap_or_default(),
                         currency: gold_data["currency"].as_str().unwrap_or("NPR").to_string(),
                         last_updated: latest_timestamp,
-                        source: format!("{} (cached)", gold_data["source"].as_str().unwrap_or("FENEGOSIDA")),
+                        source: format!(
+                            "{} (cached)",
+                            gold_data["source"].as_str().unwrap_or("FENEGOSIDA")
+                        ),
                     })
                 } else {
                     None
@@ -500,11 +660,23 @@ impl GoldSilverPlugin {
                     let silver_data: serde_json::Value = silver_value.unwrap_or_default();
                     Some(MetalPrice {
                         asset: "silver".to_string(),
-                        price_per_tola: Decimal::from_str_exact(&silver_data["price_per_tola"].as_str().unwrap_or("0")).unwrap_or_default(),
-                        price_per_10g: Decimal::from_str_exact(&silver_data["price_per_10g"].as_str().unwrap_or("0")).unwrap_or_default(),
-                        currency: silver_data["currency"].as_str().unwrap_or("NPR").to_string(),
+                        price_per_tola: Decimal::from_str_exact(
+                            &silver_data["price_per_tola"].as_str().unwrap_or("0"),
+                        )
+                        .unwrap_or_default(),
+                        price_per_10g: Decimal::from_str_exact(
+                            &silver_data["price_per_10g"].as_str().unwrap_or("0"),
+                        )
+                        .unwrap_or_default(),
+                        currency: silver_data["currency"]
+                            .as_str()
+                            .unwrap_or("NPR")
+                            .to_string(),
                         last_updated: latest_timestamp,
-                        source: format!("{} (cached)", silver_data["source"].as_str().unwrap_or("FENEGOSIDA")),
+                        source: format!(
+                            "{} (cached)",
+                            silver_data["source"].as_str().unwrap_or("FENEGOSIDA")
+                        ),
                     })
                 } else {
                     None
@@ -532,33 +704,42 @@ impl GoldSilverPlugin {
                 }
                 // Cache prices in memory
                 if let Some(gold) = &price_data.fine_gold {
-                    self.cached_prices.insert("gold".to_string(), PriceData {
-                        asset: gold.asset.clone(),
-                        price: gold.price_per_tola,
-                        currency: gold.currency.clone(),
-                        unit: "per tola".to_string(),
-                        last_updated: gold.last_updated,
-                        source: gold.source.clone(),
-                        metadata: serde_json::to_value(gold).unwrap_or_default(),
-                    });
+                    self.cached_prices.insert(
+                        "gold".to_string(),
+                        PriceData {
+                            asset: gold.asset.clone(),
+                            price: gold.price_per_tola,
+                            currency: gold.currency.clone(),
+                            unit: "per tola".to_string(),
+                            last_updated: gold.last_updated,
+                            source: gold.source.clone(),
+                            metadata: serde_json::to_value(gold).unwrap_or_default(),
+                        },
+                    );
                 }
 
                 if let Some(silver) = &price_data.silver {
-                    self.cached_prices.insert("silver".to_string(), PriceData {
-                        asset: silver.asset.clone(),
-                        price: silver.price_per_tola,
-                        currency: silver.currency.clone(),
-                        unit: "per tola".to_string(),
-                        last_updated: silver.last_updated,
-                        source: silver.source.clone(),
-                        metadata: serde_json::to_value(silver).unwrap_or_default(),
-                    });
+                    self.cached_prices.insert(
+                        "silver".to_string(),
+                        PriceData {
+                            asset: silver.asset.clone(),
+                            price: silver.price_per_tola,
+                            currency: silver.currency.clone(),
+                            unit: "per tola".to_string(),
+                            last_updated: silver.last_updated,
+                            source: silver.source.clone(),
+                            metadata: serde_json::to_value(silver).unwrap_or_default(),
+                        },
+                    );
                 }
 
                 // Store in shared data store
                 if let Some(context) = &self.context {
                     for (asset, price_data) in &self.cached_prices {
-                        context.data_store.set_price_data(asset.clone(), price_data.clone()).await?;
+                        context
+                            .data_store
+                            .set_price_data(asset.clone(), price_data.clone())
+                            .await?;
                     }
                 }
 
@@ -583,33 +764,42 @@ impl GoldSilverPlugin {
 
                         // Update cached prices in memory
                         if let Some(gold) = &cached_data.fine_gold {
-                            self.cached_prices.insert("gold".to_string(), PriceData {
-                                asset: gold.asset.clone(),
-                                price: gold.price_per_tola,
-                                currency: gold.currency.clone(),
-                                unit: "per tola".to_string(),
-                                last_updated: gold.last_updated,
-                                source: gold.source.clone(),
-                                metadata: serde_json::to_value(gold).unwrap_or_default(),
-                            });
+                            self.cached_prices.insert(
+                                "gold".to_string(),
+                                PriceData {
+                                    asset: gold.asset.clone(),
+                                    price: gold.price_per_tola,
+                                    currency: gold.currency.clone(),
+                                    unit: "per tola".to_string(),
+                                    last_updated: gold.last_updated,
+                                    source: gold.source.clone(),
+                                    metadata: serde_json::to_value(gold).unwrap_or_default(),
+                                },
+                            );
                         }
 
                         if let Some(silver) = &cached_data.silver {
-                            self.cached_prices.insert("silver".to_string(), PriceData {
-                                asset: silver.asset.clone(),
-                                price: silver.price_per_tola,
-                                currency: silver.currency.clone(),
-                                unit: "per tola".to_string(),
-                                last_updated: silver.last_updated,
-                                source: silver.source.clone(),
-                                metadata: serde_json::to_value(silver).unwrap_or_default(),
-                            });
+                            self.cached_prices.insert(
+                                "silver".to_string(),
+                                PriceData {
+                                    asset: silver.asset.clone(),
+                                    price: silver.price_per_tola,
+                                    currency: silver.currency.clone(),
+                                    unit: "per tola".to_string(),
+                                    last_updated: silver.last_updated,
+                                    source: silver.source.clone(),
+                                    metadata: serde_json::to_value(silver).unwrap_or_default(),
+                                },
+                            );
                         }
 
                         // Store in shared data store
                         if let Some(context) = &self.context {
                             for (asset, price_data) in &self.cached_prices {
-                                context.data_store.set_price_data(asset.clone(), price_data.clone()).await?;
+                                context
+                                    .data_store
+                                    .set_price_data(asset.clone(), price_data.clone())
+                                    .await?;
                             }
                         }
 
@@ -622,12 +812,18 @@ impl GoldSilverPlugin {
 
                         // Emit error event
                         if let Some(context) = &self.context {
-                            context.event_bus.publish(DashboardEvent::DataFetchError {
-                                plugin: self.name().to_string(),
-                                source: "FENEGOSIDA".to_string(),
-                                error: format!("Fresh fetch failed and no cached data available: {}", e),
-                                timestamp: Utc::now(),
-                            }).await?;
+                            context
+                                .event_bus
+                                .publish(DashboardEvent::DataFetchError {
+                                    plugin: self.name().to_string(),
+                                    source: "FENEGOSIDA".to_string(),
+                                    error: format!(
+                                        "Fresh fetch failed and no cached data available: {}",
+                                        e
+                                    ),
+                                    timestamp: Utc::now(),
+                                })
+                                .await?;
                         }
 
                         Err(e)
@@ -637,12 +833,18 @@ impl GoldSilverPlugin {
 
                         // Emit error event
                         if let Some(context) = &self.context {
-                            context.event_bus.publish(DashboardEvent::DataFetchError {
-                                plugin: self.name().to_string(),
-                                source: "FENEGOSIDA".to_string(),
-                                error: format!("Fresh fetch failed: {}. Cache loading failed: {}", e, cache_err),
-                                timestamp: Utc::now(),
-                            }).await?;
+                            context
+                                .event_bus
+                                .publish(DashboardEvent::DataFetchError {
+                                    plugin: self.name().to_string(),
+                                    source: "FENEGOSIDA".to_string(),
+                                    error: format!(
+                                        "Fresh fetch failed: {}. Cache loading failed: {}",
+                                        e, cache_err
+                                    ),
+                                    timestamp: Utc::now(),
+                                })
+                                .await?;
                         }
 
                         Err(e)
@@ -690,7 +892,10 @@ impl GoldSilverPlugin {
         Ok(())
     }
 
-    async fn handle_target_update(&mut self, _data: serde_json::Value) -> Result<Vec<DashboardEvent>, PluginError> {
+    async fn handle_target_update(
+        &mut self,
+        _data: serde_json::Value,
+    ) -> Result<Vec<DashboardEvent>, PluginError> {
         // Handle price target updates from user interaction
         Ok(Vec::new())
     }
@@ -698,7 +903,9 @@ impl GoldSilverPlugin {
     /// Manually refresh prices (public method for API endpoint)
     pub async fn refresh_prices_now(&mut self) -> Result<(), PluginError> {
         info!("Manual price refresh requested");
-        self.fetch_and_cache_prices().await.map_err(|e| PluginError::Parsing(e.to_string()))
+        self.fetch_and_cache_prices()
+            .await
+            .map_err(|e| PluginError::Parsing(e.to_string()))
     }
 }
 
@@ -720,6 +927,64 @@ fn format_price_clean(price: Decimal) -> String {
     } else {
         price.to_string()
     }
+}
+
+fn decimal_from_json(value: &serde_json::Value) -> Option<Decimal> {
+    value
+        .as_str()
+        .and_then(|value| Decimal::from_str_exact(value).ok())
+        .or_else(|| value.as_f64().and_then(Decimal::from_f64_retain))
+}
+
+fn render_metal_progression_row(metal: &str, history: &[(&str, Decimal)]) -> String {
+    if history.is_empty() {
+        return String::new();
+    }
+
+    let min = history
+        .iter()
+        .map(|(_, price)| *price)
+        .min()
+        .unwrap_or_default();
+    let max = history
+        .iter()
+        .map(|(_, price)| *price)
+        .max()
+        .unwrap_or_default();
+    let mut days = String::new();
+
+    for (index, (date, price)) in history.iter().enumerate() {
+        let arrow = match index.checked_sub(1).map(|previous| history[previous].1) {
+            Some(previous) if *price > previous => "📈",
+            Some(previous) if *price < previous => "📉",
+            _ => "➡️",
+        };
+        days.push_str(&format!(
+            r#"<div class="metal-progression-day" title="{}: ₨{}">
+                <div>{} <span class="metal-progression-value">{}</span></div>
+                <div class="metal-progression-date">{}</div>
+            </div>"#,
+            date,
+            format_price_clean(*price),
+            arrow,
+            format_price_clean(*price),
+            date,
+        ));
+    }
+
+    format!(
+        r#"<div class="metal-progression-row">
+            <div class="metal-progression-header">
+                <span class="metal-progression-label">{}</span>
+                <span class="metal-progression-range">₨{} - ₨{}</span>
+            </div>
+            <div class="metal-progression-days">{}</div>
+        </div>"#,
+        metal,
+        format_price_clean(min),
+        format_price_clean(max),
+        days,
+    )
 }
 
 impl Default for GoldSilverPlugin {
@@ -744,24 +1009,68 @@ mod tests {
         let rates: Vec<FenegosidaRate> = serde_json::from_str(SAMPLE_API_RESPONSE).unwrap();
         assert_eq!(rates.len(), 4);
 
-        let plugin = GoldSilverPlugin::new();
         let now = Utc::now();
 
-        let gold = plugin.build_metal_price(&rates, "सुन", "gold", now).unwrap();
+        let gold = GoldSilverPlugin::build_metal_price(&rates, "सुन", "gold", now).unwrap();
         assert_eq!(gold.price_per_tola, Decimal::from(285500));
         assert_eq!(gold.price_per_10g, Decimal::from(244770));
         assert_eq!(gold.currency, "NPR");
 
-        let silver = plugin.build_metal_price(&rates, "चाँदी", "silver", now).unwrap();
+        let silver = GoldSilverPlugin::build_metal_price(&rates, "चाँदी", "silver", now).unwrap();
         assert_eq!(silver.price_per_tola, Decimal::from(4350));
-        assert_eq!(silver.price_per_10g, Decimal::from_str_exact("3729.5").unwrap());
+        assert_eq!(
+            silver.price_per_10g,
+            Decimal::from_str_exact("3729.5").unwrap()
+        );
     }
 
     #[test]
     fn test_missing_metal_returns_none() {
         let rates: Vec<FenegosidaRate> = serde_json::from_str(SAMPLE_API_RESPONSE).unwrap();
-        let plugin = GoldSilverPlugin::new();
         // Platinum is not in the response.
-        assert!(plugin.build_metal_price(&rates, "प्लेटिनम", "platinum", Utc::now()).is_none());
+        assert!(
+            GoldSilverPlugin::build_metal_price(&rates, "प्लेटिनम", "platinum", Utc::now()).is_none()
+        );
+    }
+
+    #[test]
+    fn test_weekly_progression_renders_both_metals() {
+        let history = vec![
+            MetalHistoryPoint {
+                date: "09/06".to_string(),
+                gold: Some(Decimal::from(300_000)),
+                silver: Some(Decimal::from(4_800)),
+            },
+            MetalHistoryPoint {
+                date: "09/07".to_string(),
+                gold: Some(Decimal::from(304_300)),
+                silver: Some(Decimal::from(4_725)),
+            },
+        ];
+
+        let html = GoldSilverPlugin::render_weekly_progression(&history);
+
+        assert!(html.contains("📈 Week"));
+        assert!(html.contains("₨300,000 - ₨304,300"));
+        assert!(html.contains("₨4,725 - ₨4,800"));
+        assert!(html.contains("📈 <span class=\"metal-progression-value\">304,300"));
+        assert!(html.contains("📉 <span class=\"metal-progression-value\">4,725"));
+    }
+
+    #[test]
+    fn test_weekly_progression_is_hidden_without_history() {
+        assert_eq!(GoldSilverPlugin::render_weekly_progression(&[]), "");
+    }
+
+    #[test]
+    fn test_history_price_accepts_string_and_number_json() {
+        assert_eq!(
+            decimal_from_json(&serde_json::json!("304300.50")),
+            Decimal::from_str_exact("304300.50").ok()
+        );
+        assert_eq!(
+            decimal_from_json(&serde_json::json!(4725)),
+            Some(Decimal::from(4725))
+        );
     }
 }

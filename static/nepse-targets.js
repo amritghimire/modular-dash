@@ -1,0 +1,331 @@
+/* Equity fee estimates. Sources and assumptions are shown in the calculator. */
+(function (root) {
+    'use strict';
+
+    const SLABS = [[50000, 0.0036], [500000, 0.0033], [2000000, 0.0031],
+        [10000000, 0.0027], [Infinity, 0.0024]];
+    const money = value => Math.round((value + Number.EPSILON) * 100) / 100;
+    const valid = value => typeof value === 'number' && Number.isFinite(value);
+    const number = value => String(value).trim() === '' ? NaN : Number(value);
+
+    function fees(amount, includeDp = true) {
+        if (!valid(amount) || amount <= 0) throw new Error('Trade value must be positive.');
+        const rate = SLABS.find(([limit]) => amount <= limit)[1];
+        const broker = money(Math.max(10, amount * rate));
+        const sebon = money(amount * 0.00015);
+        const dp = includeDp ? 25 : 0;
+        return { broker, sebon, dp, total: money(broker + sebon + dp) };
+    }
+
+    // Replay purchase fees alongside the ledger's average cost. A sale removes
+    // its share of those costs; bonus shares spread the same cost over more units.
+    function purchaseCosts(holdings, transactions) {
+        const ledger = new Map();
+        const dpDays = new Set();
+        for (const t of transactions) {
+            const symbol = String(t.symbol).trim().toUpperCase();
+            const kind = String(t.kind).toLowerCase();
+            const q = t.quantity;
+            let entry = ledger.get(symbol);
+            if (!entry) {
+                entry = { quantity: 0, broker: 0, sebon: 0, dp: 0, uncertain: false, invalid: false };
+                ledger.set(symbol, entry);
+            }
+            if (!valid(q) || q <= 0 || !valid(t.price) || t.price < 0) {
+                entry.invalid = true;
+                continue;
+            }
+            if (kind === 'sell') {
+                const remaining = entry.quantity > 0 ? Math.max(0, 1 - q / entry.quantity) : 0;
+                for (const key of ['quantity', 'broker', 'sebon', 'dp']) entry[key] *= remaining;
+            } else if (kind === 'bonus') {
+                entry.quantity += q;
+            } else if (kind === 'buy') {
+                entry.quantity += q;
+                const type = t.acquisition_type || 'secondary';
+                if (!t.acquisition_type || type === 'snapshot') entry.uncertain = true;
+                if (type === 'wacc') {
+                    // Imported WACC already carries buying costs.
+                    continue;
+                }
+                if (type === 'ipo' || type === 'right') continue;
+                if (t.price === 0) { entry.uncertain = true; continue; }
+                const date = /^\d{4}-\d{2}-\d{2}$/.test(t.date || '') ? t.date : '';
+                const dpKey = symbol + ':' + date;
+                const includeDp = t.include_dp_charge !== false && (!date || !dpDays.has(dpKey));
+                const f = fees(money(q * t.price), includeDp);
+                if (includeDp && date) dpDays.add(dpKey);
+                for (const key of ['broker', 'sebon', 'dp']) entry[key] += f[key];
+            }
+        }
+        return holdings.map(h => {
+            let cost = ledger.get(h.symbol);
+            if (!cost || Math.abs(cost.quantity - h.quantity) > 1e-6) {
+                cost = { broker: 0, sebon: 0, dp: 0, uncertain: true };
+                // A legacy snapshot has no individual purchases to reconstruct.
+                if (valid(h.quantity) && valid(h.purchase_price) && h.quantity * h.purchase_price > 0) {
+                    Object.assign(cost, fees(money(h.quantity * h.purchase_price)));
+                }
+            }
+            const buyFees = money(cost.broker + cost.sebon + cost.dp);
+            return { ...h, buyFees, estimatedFees: cost, uncertain: cost.uncertain,
+                invalid: cost.invalid || !valid(h.quantity) || h.quantity <= 0 ||
+                    !valid(h.purchase_price) || h.purchase_price < 0 };
+        });
+    }
+
+    function sale({ quantity, price, investment, taxPercent }) {
+        if (![quantity, price, investment, taxPercent].every(valid) || quantity <= 0 ||
+            price <= 0 || investment < 0 || taxPercent < 0 || taxPercent >= 100) {
+            throw new Error('Enter a positive quantity and price, a valid cost, and tax below 100%.');
+        }
+        const gross = money(quantity * price);
+        if (gross > 1e12 || investment > 1e12) throw new Error('Trade value is too large.');
+        const charges = fees(gross);
+        const taxableGain = Math.max(0, money(gross - charges.total - investment));
+        const tax = money(taxableGain * taxPercent / 100);
+        const totalFees = money(charges.total + tax);
+        const proceeds = money(gross - totalFees);
+        const profit = money(proceeds - investment);
+        return { gross, ...charges, tax, totalFees, proceeds, profit, investment,
+            profitPercent: investment > 0 ? profit / investment * 100 : null };
+    }
+
+    function targetPrice({ quantity, investment, taxPercent, targetPercent }) {
+        if (!valid(targetPercent) || targetPercent < 0 || targetPercent > 10000) {
+            throw new Error('Target profit must be between 0% and 10,000%.');
+        }
+        if (!valid(investment) || investment <= 0) throw new Error('A positive cost is needed for a target percentage.');
+        const desired = investment * targetPercent / 100;
+        const at = ticks => sale({ quantity, price: ticks / 10, investment, taxPercent });
+        let high = Math.max(1, Math.ceil(investment / quantity * 10));
+        while (at(high).profit + 1e-8 < desired) {
+            high *= 2;
+            if (!Number.isSafeInteger(high)) throw new Error('Target price is too large.');
+        }
+        let low = 1;
+        // Net proceeds increase within each slab and jump up as commission falls.
+        while (low < high) {
+            const mid = Math.floor((low + high) / 2);
+            if (at(mid).profit + 1e-8 >= desired) high = mid;
+            else low = mid + 1;
+        }
+        return low / 10;
+    }
+
+    const api = { fees, purchaseCosts, sale, targetPrice };
+    if (typeof module !== 'undefined' && module.exports) module.exports = api;
+    if (!root.document) return;
+
+    function init() {
+        const block = document.getElementById('profit-calculator');
+        if (!block) return;
+        const target = block.querySelector('#profit-target');
+        const basis = block.querySelector('#profit-basis');
+        const tax = block.querySelector('#profit-tax');
+        const results = block.querySelector('#profit-results');
+        const status = block.querySelector('#profit-status');
+        const storageKey = 'nepse-profit-settings-v1';
+        let settings = { target: 10, basis: 'raw', tax: 10, stocks: {} };
+        try {
+            const saved = JSON.parse(localStorage.getItem(storageKey));
+            if (saved && typeof saved === 'object') {
+                if (valid(saved.target) && saved.target >= 0 && saved.target <= 10000) settings.target = saved.target;
+                if (['raw', 'included'].includes(saved.basis)) settings.basis = saved.basis;
+                if (valid(saved.tax) && saved.tax >= 0 && saved.tax < 100) settings.tax = saved.tax;
+                if (saved.stocks && typeof saved.stocks === 'object') settings.stocks = saved.stocks;
+            }
+        } catch (_) { /* Storage can be disabled. Calculations still work. */ }
+        target.value = settings.target;
+        basis.value = settings.basis;
+        tax.value = settings.tax;
+        const fmt = value => value == null ? '—' : value.toLocaleString('en-NP', {
+            minimumFractionDigits: 2, maximumFractionDigits: 2,
+        });
+        const esc = value => String(value).replace(/[&<>"']/g, c => ({
+            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+        })[c]);
+        let rows = [];
+
+        function save() {
+            try { localStorage.setItem(storageKey, JSON.stringify(settings)); }
+            catch (_) { status.textContent = 'Settings could not be saved in this browser.'; }
+        }
+
+        function updateRow(row) {
+            const { h, el } = row;
+            const get = name => el.querySelector('[data-field="' + name + '"]');
+            const out = (name, value) => { el.querySelector('[data-out="' + name + '"]').textContent = value; };
+            const error = el.querySelector('.profit-error');
+            const breakdown = el.querySelector('.profit-breakdown');
+            const quantity = number(get('quantity').value);
+            const ltp = h.ltp;
+            const taxPercent = get('tax').value === '' ? number(tax.value) : number(get('tax').value);
+            const costMode = get('basis').value || basis.value;
+            const extra = get('buy-fees').value === ''
+                ? (costMode === 'raw' ? h.buyFees : 0) : number(get('buy-fees').value);
+            out('buy-estimate', get('buy-fees').value !== '' ? 'Using your buying-fee override for this holding.'
+                : costMode === 'raw' ? 'Estimated buying fees: NPR ' + fmt(h.buyFees)
+                    : 'Buying fees are included in the stored cost.');
+            error.textContent = '';
+            breakdown.hidden = true;
+            for (const name of ['target', 'profit', 'percent']) out(name, '—');
+            out('ltp', ltp == null ? '—' : fmt(ltp));
+            el.classList.remove('profit-above-target', 'profit-below-target');
+            try {
+                if (h.invalid) throw new Error('Correct this holding’s quantity or purchase price in Settings.');
+                if (!valid(quantity) || quantity <= 0 || quantity > h.quantity || !Number.isInteger(quantity)) {
+                    throw new Error('Sell quantity must be a whole number from 1 to ' + Math.floor(h.quantity) + '.');
+                }
+                if (!valid(extra) || extra < 0) throw new Error('Buying fees must be zero or more.');
+                const investment = money((h.purchase_price + extra / h.quantity) * quantity);
+                const args = { quantity, investment, taxPercent };
+                let needed = null;
+                if (investment > 0) {
+                    try {
+                        needed = targetPrice({ ...args, targetPercent: number(target.value) });
+                        out('target', fmt(needed));
+                        const downside = h.purchase_price * (1 - number(target.value) / 100);
+                        if (ltp != null && Number.isFinite(downside)) {
+                            if (ltp > needed) el.classList.add('profit-above-target');
+                            else if (ltp < downside) el.classList.add('profit-below-target');
+                        }
+                    } catch (e) {
+                        if (get('price').value === '') throw e;
+                        error.textContent = e.message;
+                    }
+                }
+                get('price').placeholder = needed == null ? 'Enter price' : fmt(needed).replace(/,/g, '');
+                const price = get('price').value === '' ? needed : number(get('price').value);
+                if (price == null) throw new Error('Cost is zero. Enter a sell price to see profit in NPR; a percentage is undefined.');
+                const s = sale({ ...args, price });
+                out('profit', fmt(s.profit));
+                out('percent', s.profitPercent == null ? '—' : fmt(s.profitPercent) + '%');
+                el.querySelector('[data-out="profit"]').className = s.profit < 0 ? 'profit-loss' : 'profit-gain';
+                out('scenario', get('price').value === '' ? 'At the target sell price' : 'At your sell price');
+                const lines = [
+                    ['Cost of shares sold (including buying fees)', investment],
+                    ['Buying fees added for these shares', money(extra / h.quantity * quantity)],
+                    ['Gross sale value', s.gross], ['Sell broker commission', s.broker],
+                    ['Sell SEBON fee (0.015%)', s.sebon], ['Sell DP charge', s.dp],
+                    ['Capital gains tax (' + taxPercent + '%)', s.tax],
+                    ['Total selling fees and tax', s.totalFees], ['Net sale proceeds', s.proceeds],
+                ];
+                if (costMode === 'raw' && get('buy-fees').value === '') {
+                    lines.splice(2, 0,
+                        ['Estimated buy broker commission (allocated)', money(h.estimatedFees.broker * quantity / h.quantity)],
+                        ['Estimated buy SEBON fee (allocated)', money(h.estimatedFees.sebon * quantity / h.quantity)],
+                        ['Estimated buy DP charges (allocated)', money(h.estimatedFees.dp * quantity / h.quantity)]);
+                }
+                breakdown.innerHTML = lines.map(([label, value]) => '<div><dt>' + esc(label) +
+                    '</dt><dd>NPR ' + fmt(value) + '</dd></div>').join('');
+                breakdown.hidden = false;
+            } catch (e) {
+                error.textContent = e.message;
+                out('scenario', 'Check the inputs');
+                get('price').placeholder = 'Enter price';
+            }
+        }
+
+        function render(holdings) {
+            results.innerHTML = '';
+            rows = [];
+            if (!holdings.length) {
+                status.innerHTML = 'No holdings yet. <a href="/settings">Import your portfolio in Settings</a> or record a buy below.';
+                return;
+            }
+            status.textContent = holdings.length + ' holdings · amounts in NPR · estimates for one sale per scrip';
+            for (const h of holdings) {
+                const el = document.createElement('article');
+                el.className = 'profit-stock';
+                el.dataset.symbol = h.symbol;
+                el.innerHTML = '<div class="profit-stock-head"><h3>' + esc(h.symbol) + '</h3>' +
+                    '<span>' + esc(h.quantity) + ' shares · stored cost NPR ' + fmt(h.purchase_price) + '/share</span></div>' +
+                    '<div class="profit-stock-grid">' +
+                    '<label>Sell quantity<input data-field="quantity" aria-label="' + esc(h.symbol) + ' sell quantity" type="number" min="1" max="' + esc(h.quantity) + '" step="1" value="' + Math.floor(h.quantity) + '"></label>' +
+                    '<div>Target sell price<strong data-out="target">—</strong><small>per share, after fees</small></div>' +
+                    '<label>Try sell price<input data-field="price" aria-label="' + esc(h.symbol) + ' sell price" type="number" min="0.1" step="0.1"><small>blank uses target price</small></label>' +
+                    '<div>Net profit / loss<strong data-out="profit">—</strong><span data-out="percent">—</span></div>' +
+                    '<div class="profit-ltp">LTP<strong data-out="ltp">—</strong><small>latest / last cached price</small></div></div>' +
+                    '<p class="profit-error" role="status"></p>' +
+                    '<details><summary>Fees and assumptions · <span data-out="scenario"></span></summary>' +
+                    '<div class="profit-row-settings">' +
+                    '<label>Purchase prices<select data-field="basis" aria-label="' + esc(h.symbol) + ' purchase price basis"><option value="">Use default above</option><option value="raw">Raw prices: add fees</option><option value="included">Buying fees already included</option></select></label>' +
+                    '<label>CGT rate (%)<input data-field="tax" aria-label="' + esc(h.symbol) + ' CGT rate" type="number" min="0" max="99.99" step="any" placeholder="Use default"></label>' +
+                    '<label>Buying fees to add (whole holding)<input data-field="buy-fees" aria-label="' + esc(h.symbol) + ' buying fees" type="number" min="0" step="0.01" placeholder="Automatic"></label></div>' +
+                    '<p class="np-note" data-out="buy-estimate"></p>' +
+                    (h.uncertain ? '<p class="np-note">Some purchase details are missing. Raw prices assume secondary-market buys at the displayed fee rates. Override buying fees for IPOs, rights, older fees, or other costs.</p>' : '') +
+                    '<dl class="profit-breakdown" hidden></dl></details>';
+                const saved = settings.stocks[h.symbol];
+                if (saved && typeof saved === 'object') {
+                    if (['raw', 'included'].includes(saved.basis)) el.querySelector('[data-field="basis"]').value = saved.basis;
+                    if (valid(saved.tax) && saved.tax >= 0 && saved.tax < 100) el.querySelector('[data-field="tax"]').value = saved.tax;
+                    // A fixed fee override applies only to this exact holding.
+                    if (saved.quantity === h.quantity && saved.purchasePrice === h.purchase_price && valid(saved.buyFees) && saved.buyFees >= 0) {
+                        el.querySelector('[data-field="buy-fees"]').value = saved.buyFees;
+                    }
+                }
+                results.appendChild(el);
+                const row = { h, el };
+                rows.push(row);
+                el.addEventListener('input', event => {
+                    updateRow(row);
+                    if (['basis', 'tax', 'buy-fees'].includes(event.target.dataset.field)) {
+                        const input = name => el.querySelector('[data-field="' + name + '"]').value;
+                        settings.stocks[h.symbol] = { basis: input('basis'), tax: number(input('tax')),
+                            buyFees: number(input('buy-fees')), quantity: h.quantity, purchasePrice: h.purchase_price };
+                        save();
+                    }
+                });
+                updateRow(row);
+            }
+        }
+
+        for (const input of [target, basis, tax]) input.addEventListener('input', () => {
+            settings.target = number(target.value);
+            settings.basis = basis.value;
+            settings.tax = number(tax.value);
+            rows.forEach(updateRow);
+            save();
+        });
+        block.querySelector('#profit-filter').addEventListener('input', event => {
+            const query = event.target.value.trim().toUpperCase();
+            rows.forEach(({ h, el }) => { el.hidden = !h.symbol.toUpperCase().includes(query); });
+        });
+        async function load() {
+            status.textContent = 'Loading your holdings…';
+            results.innerHTML = '';
+            rows = [];
+            try {
+                const responses = await Promise.all([
+                    fetch('/api/nepse/portfolio'),
+                    fetch('/api/nepse/transactions'),
+                    fetch('/api/nepse/quotes'),
+                ]);
+                if (responses.some(response => !response.ok)) throw new Error('Request failed');
+                const [portfolio, ledger, quotePayload] = await Promise.all(responses.map(response => response.json()));
+                if (!Array.isArray(portfolio.holdings) || !Array.isArray(ledger.transactions) ||
+                    !quotePayload || typeof quotePayload.quotes !== 'object') throw new Error('Invalid response');
+                const quotes = quotePayload.quotes || {};
+                render(purchaseCosts(portfolio.holdings, ledger.transactions).map(h => ({
+                    ...h,
+                    ltp: Number.isFinite(Number(quotes[h.symbol]?.ltp)) ? Number(quotes[h.symbol].ltp) : null,
+                })));
+            } catch (_) {
+                status.innerHTML = 'Could not load holdings. <button type="button" class="np-aibtn">Retry</button>';
+                status.querySelector('button').addEventListener('click', load);
+            }
+        }
+        let requested = false;
+        function loadOnOpen() {
+            if (block.open && !requested) {
+                requested = true;
+                load();
+            }
+        }
+        block.addEventListener('toggle', loadOnOpen);
+        loadOnOpen();
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+    else init();
+})(typeof globalThis !== 'undefined' ? globalThis : this);

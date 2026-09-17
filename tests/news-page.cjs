@@ -1,0 +1,124 @@
+// Run with Playwright available to Node and the local dashboard running.
+const assert = require('node:assert/strict');
+const { chromium } = require('playwright');
+
+const origin = process.env.NEWS_TEST_URL || 'http://localhost:8087';
+const story = (id, section, title, language = 'english') => ({
+    id, section, title, language, url: `https://example.com/${id}`, source_key: 'setopati',
+    source_name: 'Setopati', day: '2025-01-01', date: 'Jan 01, 12:00 NPT', is_read: false,
+});
+const politics = story(1, 'politics', 'Parliament debates legislation');
+const sports = story(301, 'sports', 'नेपाल भलिबल लिग', 'nepali');
+const extra = story(302, 'sports', 'Football tournament begins');
+const more = story(303, 'sports', 'Cricket championship begins');
+const older = story(304, 'politics', 'Older parliament report');
+older.day = '2024-12-31';
+const counts = { all: 303, unread: 303, new: 2 };
+const topics = [
+    { key: 'politics', label: 'Politics and government', count: 300, source_count: 1, has_more: true, items: [politics] },
+    { key: 'sports', label: 'Sports', count: 3, source_count: 1, has_more: true, items: [sports] },
+];
+const payload = items => ({ success: true, counts, sources: [{ key: 'setopati', name: 'Setopati', count: 303 }],
+    since: '2025-01-01T00:00:00Z', topics: items });
+
+(async () => {
+    const browser = await chromium.launch({ headless: true, executablePath: process.env.NEWS_BROWSER_EXECUTABLE });
+    try {
+        const page = await browser.newPage();
+        const errors = [];
+        const writes = [];
+        page.on('pageerror', error => errors.push(error.message));
+        let delayedResponse;
+        let holdSectionRequest = false;
+        await page.route('**/api/**', async route => {
+            const request = route.request();
+            const url = new URL(request.url());
+            const send = value => route.fulfill({ json: value });
+            if (request.method() !== 'GET') {
+                writes.push({ path: url.pathname, body: request.postDataJSON() });
+                return send({ success: true });
+            }
+            if (url.pathname === '/api/news/topics') {
+                return send(payload(url.searchParams.get('q') === 'no results' ? [] : topics));
+            }
+            if (url.pathname === '/api/news') {
+                if (url.searchParams.has('section')) {
+                    assert.equal(url.searchParams.get('section'), 'sports');
+                    assert.equal(url.searchParams.get('offset'), '1');
+                    assert.equal(url.searchParams.get('status'), 'unread');
+                    const respond = () => send({ items: [extra, more], counts: { all: 3, unread: 3 }, has_more: false });
+                    if (holdSectionRequest) { delayedResponse = respond; return; }
+                    return respond();
+                }
+                return send({ ...payload([]), items: [politics, sports, older], has_more: false });
+            }
+            if (url.pathname === '/api/nepse/parliament-live') return route.fulfill({ body: '' });
+            return send({});
+        });
+
+        await page.goto(origin + '/news');
+        await page.locator('#section-sports .story').waitFor();
+        assert.equal(await page.locator('.section-nav button').count(), 2);
+        assert.equal(await page.locator('#section-sports .topic-title').textContent(), 'Sports');
+        await page.locator('[data-section-more="sports"]').click();
+        await page.waitForFunction(() => document.querySelectorAll('#section-sports .story').length === 3);
+        assert.equal(await page.locator('#section-sports .section-day').count(), 2);
+        assert.equal(await page.locator('#section-sports [data-section-more]').count(), 0);
+        await page.locator('#section-sports .topic-read').click();
+        await page.waitForFunction(() => document.querySelectorAll('#section-sports .story').length === 1);
+        const marked = writes.find(write => write.path === '/api/news/read-topic');
+        assert.deepEqual(marked.body.ids, [301, 302, 303]);
+
+        // A section response arriving after a search must not replace the search result.
+        holdSectionRequest = true;
+        await page.locator('[data-section-more="sports"]').click();
+        await page.locator('#news-search').fill('no results');
+        await page.getByText('No news matching “no results”.', { exact: true }).waitFor();
+        assert.ok(delayedResponse);
+        await delayedResponse();
+        await page.getByText('No news matching “no results”.', { exact: true }).waitFor();
+        assert.equal(await page.locator('.topicgroup').count(), 0);
+        await page.locator('#news-search').fill('');
+        await page.locator('#section-sports .story').waitFor();
+        await page.locator('[data-view="timeline"]').click();
+        await page.locator('.daygroup').waitFor();
+        assert.equal(await page.locator('.topicgroup').count(), 0);
+        assert.equal(await page.locator('.daygroup').count(), 2);
+        assert.equal(await page.locator('.daygroup').first().locator('.day-section').count(), 2);
+        assert.equal(await page.locator('.daygroup').first().locator('[data-url="https://example.com/303"]').count(), 0);
+        await page.locator('[data-view="topics"]').click();
+        await page.locator('#section-sports .story').waitFor();
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.locator('[data-section-jump="sports"]').click();
+        assert.equal(await page.locator('#section-sports').getAttribute('open'), '');
+        assert.deepEqual(errors, []);
+        await page.close();
+        console.log('News page fixture checks passed: sections, pagination, read IDs, stale responses, search, timeline, mobile controls.');
+
+        const live = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+        live.on('pageerror', error => errors.push(error.message));
+        // Opening the page normally advances last-seen. Keep live read state unchanged.
+        await live.route('**/api/**', route => route.request().method() === 'GET'
+            ? route.continue() : route.fulfill({ json: { success: true } }));
+        await live.goto(origin + '/news');
+        await live.locator('.newsfilter').waitFor();
+        await Promise.all([
+            live.waitForResponse(response => response.url().includes('/api/news/topics?status=all')),
+            live.locator('[data-f="all"]').click(),
+        ]);
+        await live.locator('.section-nav').waitFor();
+        const labels = await live.locator('.topic-title').allTextContents();
+        assert.ok(labels.includes('Sports'));
+        assert.ok(labels.includes('Technology and AI'));
+        assert.ok(labels.every(label => !label.startsWith('More ')));
+        await live.locator('[data-section-jump="technology"]').click();
+        const before = await live.locator('#section-technology .story').count();
+        await live.locator('[data-section-more="technology"]').click();
+        await live.waitForFunction(n => document.querySelectorAll('#section-technology .story').length > n, before);
+        if (process.env.NEWS_SCREENSHOT_PATH) await live.screenshot({ path: process.env.NEWS_SCREENSHOT_PATH, fullPage: true });
+        assert.deepEqual(errors, []);
+        console.log(`Live page checks passed: ${labels.length} sections; technology pagination loads more stories.`);
+    } finally {
+        await browser.close();
+    }
+})().catch(error => { console.error(error); process.exitCode = 1; });

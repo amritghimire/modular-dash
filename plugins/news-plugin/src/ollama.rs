@@ -25,7 +25,11 @@ impl Ollama {
             .timeout(Duration::from_secs(30))
             .build()
             .expect("failed to build ollama client");
-        Self { client, base, model }
+        Self {
+            client,
+            base,
+            model,
+        }
     }
 
     /// Embed a single string; returns None on any failure (Ollama down, etc.).
@@ -43,8 +47,57 @@ impl Ollama {
         }
         let v: serde_json::Value = resp.json().await.ok()?;
         let arr = v["embeddings"].get(0)?.as_array()?;
-        let vec: Vec<f32> = arr.iter().filter_map(|x| x.as_f64().map(|f| f as f32)).collect();
-        if vec.is_empty() { None } else { Some(vec) }
+        let vec: Vec<f32> = arr
+            .iter()
+            .filter_map(|x| x.as_f64().map(|f| f as f32))
+            .collect();
+        if vec.is_empty() {
+            None
+        } else {
+            Some(vec)
+        }
+    }
+
+    /// Translate one story to English. The response is kept as structured data so
+    /// the caller can store the headline and excerpt in separate search fields.
+    pub async fn translate(
+        &self,
+        model: &str,
+        title: &str,
+        excerpt: Option<&str>,
+    ) -> Option<(String, Option<String>)> {
+        let prompt = format!(
+            "Translate this Nepali news item into plain English. Preserve names and facts. \
+Return only JSON with string fields title and excerpt. Use an empty excerpt when none is supplied.\n\
+TITLE:\n{}\nEXCERPT:\n{}",
+            title,
+            excerpt.unwrap_or("")
+        );
+        let body = json!({ "model": model, "prompt": prompt, "stream": false, "format": "json" });
+        let resp = self
+            .client
+            .post(format!("{}/api/generate", self.base.trim_end_matches('/')))
+            .json(&body)
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let envelope: serde_json::Value = resp.json().await.ok()?;
+        let translated: serde_json::Value =
+            serde_json::from_str(envelope.get("response")?.as_str()?).ok()?;
+        let title = translated.get("title")?.as_str()?.trim().to_string();
+        if title.is_empty() {
+            return None;
+        }
+        let excerpt = translated
+            .get("excerpt")
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        Some((title, excerpt))
     }
 }
 
@@ -116,7 +169,11 @@ pub fn cluster(items: &[(i32, Option<Vec<f32>>)], threshold: f32) -> Vec<(i32, i
         let id = items[i].0;
         root_min
             .entry(roots[i])
-            .and_modify(|m| { if id < *m { *m = id; } })
+            .and_modify(|m| {
+                if id < *m {
+                    *m = id;
+                }
+            })
             .or_insert(id);
     }
 
@@ -146,9 +203,9 @@ mod tests {
         let c = vec![0.0, 0.0, 1.0];
         let items = vec![(10, Some(a)), (11, Some(b)), (12, Some(c))];
         let res = cluster(&items, 0.82);
-        assert_eq!(res[0], (10, 10, true));  // primary
+        assert_eq!(res[0], (10, 10, true)); // primary
         assert_eq!(res[1], (11, 10, false)); // merged into 10
-        assert_eq!(res[2], (12, 12, true));  // own cluster
+        assert_eq!(res[2], (12, 12, true)); // own cluster
     }
 
     #[test]

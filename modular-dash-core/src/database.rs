@@ -2,22 +2,27 @@
 
 use anyhow::Result;
 use sqlx::{postgres::PgPoolOptions, PgPool};
-use tracing::{info, error};
+use tracing::{error, info};
 
 /// Establish database connection pool
 pub async fn connect(database_url: &str) -> Result<PgPool> {
-    info!("Connecting to database: {}",
-        database_url.split('@').last().unwrap_or("***"));
+    info!(
+        "Connecting to database: {}",
+        database_url.split('@').last().unwrap_or("***")
+    );
 
+    let max_connections = std::env::var("DATABASE_POOL_SIZE")
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|&value| value > 0)
+        .unwrap_or(5);
     let pool = PgPoolOptions::new()
-        .max_connections(10)
+        .max_connections(max_connections)
         .connect(database_url)
         .await?;
 
     // Test the connection
-    sqlx::query("SELECT 1")
-        .fetch_one(&pool)
-        .await?;
+    sqlx::query("SELECT 1").fetch_one(&pool).await?;
 
     info!("Database connection established successfully");
     Ok(pool)
@@ -36,8 +41,30 @@ pub async fn run_migrations(pool: &PgPool) -> Result<()> {
     // Create indexes for performance
     create_indexes(pool).await?;
 
+    let classified = news_plugin::sections::backfill(pool).await?;
+    info!("Assigned news subjects to {} stories", classified);
+
     info!("Database migrations completed successfully");
     Ok(())
+}
+
+/// Remove news embeddings outside the clustering window and refresh table statistics.
+/// News rows and their cluster metadata are retained; only the large JSON vectors are cleared.
+pub async fn trim_old_news_embeddings(pool: &PgPool) -> Result<u64> {
+    let result = sqlx::query(
+        "UPDATE news_items
+         SET embedding = NULL
+         WHERE embedding IS NOT NULL
+           AND first_seen_at < NOW() - INTERVAL '7 days'",
+    )
+    .execute(pool)
+    .await?;
+
+    sqlx::query("VACUUM (ANALYZE) news_items")
+        .execute(pool)
+        .await?;
+
+    Ok(result.rows_affected())
 }
 
 /// Create core application tables
@@ -45,19 +72,22 @@ async fn create_core_tables(pool: &PgPool) -> Result<()> {
     info!("Creating core tables...");
 
     // Users table
-    sqlx::query(r#"
+    sqlx::query(
+        r#"
         CREATE TABLE IF NOT EXISTS users (
             id SERIAL PRIMARY KEY,
             email VARCHAR UNIQUE,
             created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
             updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
         )
-    "#)
+    "#,
+    )
     .execute(pool)
     .await?;
 
     // User preferences table
-    sqlx::query(r#"
+    sqlx::query(
+        r#"
         CREATE TABLE IF NOT EXISTS user_preferences (
             id SERIAL PRIMARY KEY,
             user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
@@ -67,12 +97,14 @@ async fn create_core_tables(pool: &PgPool) -> Result<()> {
             updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
             UNIQUE(user_id, key)
         )
-    "#)
+    "#,
+    )
     .execute(pool)
     .await?;
 
     // Historical data table for all plugins
-    sqlx::query(r#"
+    sqlx::query(
+        r#"
         CREATE TABLE IF NOT EXISTS historical_data (
             id SERIAL PRIMARY KEY,
             source VARCHAR NOT NULL,
@@ -81,16 +113,19 @@ async fn create_core_tables(pool: &PgPool) -> Result<()> {
             value JSONB NOT NULL,
             created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
         )
-    "#)
+    "#,
+    )
     .execute(pool)
     .await?;
 
     // Create default user if not exists
-    sqlx::query(r#"
+    sqlx::query(
+        r#"
         INSERT INTO users (id, email)
         VALUES (1, 'user@modulardash.local')
         ON CONFLICT (id) DO NOTHING
-    "#)
+    "#,
+    )
     .execute(pool)
     .await?;
 
@@ -103,7 +138,8 @@ async fn create_plugin_tables(pool: &PgPool) -> Result<()> {
     info!("Creating plugin tables...");
 
     // Price targets table (for gold/silver plugin)
-    sqlx::query(r#"
+    sqlx::query(
+        r#"
         CREATE TABLE IF NOT EXISTS price_targets (
             id SERIAL PRIMARY KEY,
             user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
@@ -114,12 +150,14 @@ async fn create_plugin_tables(pool: &PgPool) -> Result<()> {
             created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
             updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
         )
-    "#)
+    "#,
+    )
     .execute(pool)
     .await?;
 
     // Financial entries table (for financial tracker plugin)
-    sqlx::query(r#"
+    sqlx::query(
+        r#"
         CREATE TABLE IF NOT EXISTS financial_entries (
             id SERIAL PRIMARY KEY,
             user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
@@ -132,7 +170,8 @@ async fn create_plugin_tables(pool: &PgPool) -> Result<()> {
             created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
             updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
         )
-    "#)
+    "#,
+    )
     .execute(pool)
     .await?;
 
@@ -155,7 +194,8 @@ async fn create_plugin_tables(pool: &PgPool) -> Result<()> {
     .await?;
 
     // Currency snapshots table (for currency benefit analysis)
-    sqlx::query(r#"
+    sqlx::query(
+        r#"
         CREATE TABLE IF NOT EXISTS currency_snapshots (
             id SERIAL PRIMARY KEY,
             user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
@@ -169,12 +209,14 @@ async fn create_plugin_tables(pool: &PgPool) -> Result<()> {
             created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
             UNIQUE(user_id, snapshot_date)
         )
-    "#)
+    "#,
+    )
     .execute(pool)
     .await?;
 
     // Currency entries table (unified income and conversion tracking)
-    sqlx::query(r#"
+    sqlx::query(
+        r#"
         CREATE TABLE IF NOT EXISTS currency_flow_entries (
             id SERIAL PRIMARY KEY,
             user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
@@ -188,12 +230,14 @@ async fn create_plugin_tables(pool: &PgPool) -> Result<()> {
             created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
             updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
         )
-    "#)
+    "#,
+    )
     .execute(pool)
     .await?;
 
     // Plugin configurations table
-    sqlx::query(r#"
+    sqlx::query(
+        r#"
         CREATE TABLE IF NOT EXISTS plugin_configs (
             id SERIAL PRIMARY KEY,
             plugin_name VARCHAR UNIQUE NOT NULL,
@@ -203,12 +247,14 @@ async fn create_plugin_tables(pool: &PgPool) -> Result<()> {
             created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
             updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
         )
-    "#)
+    "#,
+    )
     .execute(pool)
     .await?;
 
     // Government notices (scraped from ministry / gazette / parliament sites)
-    sqlx::query(r#"
+    sqlx::query(
+        r#"
         CREATE TABLE IF NOT EXISTS government_notices (
             id SERIAL PRIMARY KEY,
             ministry_key VARCHAR NOT NULL,
@@ -221,7 +267,8 @@ async fn create_plugin_tables(pool: &PgPool) -> Result<()> {
             scraped_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
             read_at TIMESTAMP WITH TIME ZONE NULL
         )
-    "#)
+    "#,
+    )
     .execute(pool)
     .await?;
 
@@ -233,7 +280,8 @@ async fn create_plugin_tables(pool: &PgPool) -> Result<()> {
     // News items aggregated from RSS/Atom feeds. Duplicate stories across
     // outlets share a cluster_id; the representative row has is_primary = true
     // and lists the other outlets in also_sources.
-    sqlx::query(r#"
+    sqlx::query(
+        r#"
         CREATE TABLE IF NOT EXISTS news_items (
             id SERIAL PRIMARY KEY,
             source_key VARCHAR NOT NULL,
@@ -251,7 +299,8 @@ async fn create_plugin_tables(pool: &PgPool) -> Result<()> {
             also_sources JSONB NULL,
             comments_url TEXT NULL
         )
-    "#)
+    "#,
+    )
     .execute(pool)
     .await?;
 
@@ -261,9 +310,23 @@ async fn create_plugin_tables(pool: &PgPool) -> Result<()> {
         .execute(pool)
         .await?;
 
+    sqlx::query(
+        "ALTER TABLE news_items
+        ADD COLUMN IF NOT EXISTS section TEXT NOT NULL DEFAULT 'uncategorized',
+        ADD COLUMN IF NOT EXISTS section_version INTEGER NOT NULL DEFAULT 0,
+        ADD COLUMN IF NOT EXISTS section_label TEXT NOT NULL DEFAULT 'Needs classification',
+        ADD COLUMN IF NOT EXISTS section_locked BOOLEAN NOT NULL DEFAULT FALSE,
+        ADD COLUMN IF NOT EXISTS translated_title TEXT NULL,
+        ADD COLUMN IF NOT EXISTS translated_excerpt TEXT NULL,
+        ADD COLUMN IF NOT EXISTS translated_at TIMESTAMP WITH TIME ZONE NULL",
+    )
+    .execute(pool)
+    .await?;
+
     // ── Parliament analytics module (civic — independent of NEPSE/portfolio) ──
     // Roster of sitting House-of-Representatives members (from the HR API).
-    sqlx::query(r#"
+    sqlx::query(
+        r#"
         CREATE TABLE IF NOT EXISTS parliament_members (
             id INTEGER PRIMARY KEY,
             english_name TEXT NOT NULL DEFAULT '',
@@ -277,14 +340,94 @@ async fn create_plugin_tables(pool: &PgPool) -> Result<()> {
             area_no      TEXT NULL,
             updated_at   TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
         )
-    "#).execute(pool).await?;
+    "#,
+    )
+    .execute(pool)
+    .await?;
 
     // Cabinet role (pm|minister) and portfolio, seeded from the known cabinet list.
-    sqlx::query("ALTER TABLE parliament_members ADD COLUMN IF NOT EXISTS gov_role TEXT NULL").execute(pool).await?;
-    sqlx::query("ALTER TABLE parliament_members ADD COLUMN IF NOT EXISTS portfolio TEXT NULL").execute(pool).await?;
+    sqlx::query("ALTER TABLE parliament_members ADD COLUMN IF NOT EXISTS gov_role TEXT NULL")
+        .execute(pool)
+        .await?;
+    sqlx::query("ALTER TABLE parliament_members ADD COLUMN IF NOT EXISTS portfolio TEXT NULL")
+        .execute(pool)
+        .await?;
+    sqlx::query("ALTER TABLE parliament_members ADD COLUMN IF NOT EXISTS portal_slug TEXT NULL")
+        .execute(pool)
+        .await?;
+    sqlx::query("ALTER TABLE parliament_members ADD COLUMN IF NOT EXISTS chamber TEXT NULL")
+        .execute(pool)
+        .await?;
+
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS parliament_meetings (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            chamber TEXT NOT NULL DEFAULT '',
+            meeting_type TEXT NOT NULL DEFAULT '',
+            meeting_date DATE NULL,
+            bs_date TEXT NULL,
+            status TEXT NULL,
+            duration TEXT NULL,
+            summary TEXT NULL,
+            video_id TEXT NULL,
+            source_url TEXT NOT NULL,
+            present_count INTEGER NULL,
+            absent_count INTEGER NULL,
+            total_count INTEGER NULL,
+            fetched_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+        )
+    "#,
+    )
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS parliament_attendance (
+            meeting_id TEXT NOT NULL REFERENCES parliament_meetings(id) ON DELETE CASCADE,
+            member_slug TEXT NOT NULL,
+            member_name TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL,
+            PRIMARY KEY (meeting_id, member_slug)
+        )
+    "#,
+    )
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS parliament_committees (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            chamber TEXT NULL,
+            source_url TEXT NOT NULL,
+            fetched_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+        )
+    "#,
+    )
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS parliament_committee_members (
+            committee_id TEXT NOT NULL REFERENCES parliament_committees(id) ON DELETE CASCADE,
+            member_slug TEXT NOT NULL,
+            member_name TEXT NOT NULL DEFAULT '',
+            role TEXT NULL,
+            PRIMARY KEY (committee_id, member_slug)
+        )
+    "#,
+    )
+    .execute(pool)
+    .await?;
 
     // Per-session analysis job/result (full transcript, chunked in the background).
-    sqlx::query(r#"
+    sqlx::query(
+        r#"
         CREATE TABLE IF NOT EXISTS parliament_sessions (
             video_id     TEXT PRIMARY KEY,
             title        TEXT NULL,
@@ -298,17 +441,27 @@ async fn create_plugin_tables(pool: &PgPool) -> Result<()> {
             error        TEXT NULL,
             updated_at   TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
         )
-    "#).execute(pool).await?;
+    "#,
+    )
+    .execute(pool)
+    .await?;
 
     // Cross-check of the AI analysis against the official order paper (दैनिक कार्यसूची):
     // extracted agenda items, the corroboration result, and the source document URL.
-    sqlx::query("ALTER TABLE parliament_sessions ADD COLUMN IF NOT EXISTS agenda JSONB NULL").execute(pool).await?;
-    sqlx::query("ALTER TABLE parliament_sessions ADD COLUMN IF NOT EXISTS validation JSONB NULL").execute(pool).await?;
-    sqlx::query("ALTER TABLE parliament_sessions ADD COLUMN IF NOT EXISTS notice_url TEXT NULL").execute(pool).await?;
+    sqlx::query("ALTER TABLE parliament_sessions ADD COLUMN IF NOT EXISTS agenda JSONB NULL")
+        .execute(pool)
+        .await?;
+    sqlx::query("ALTER TABLE parliament_sessions ADD COLUMN IF NOT EXISTS validation JSONB NULL")
+        .execute(pool)
+        .await?;
+    sqlx::query("ALTER TABLE parliament_sessions ADD COLUMN IF NOT EXISTS notice_url TEXT NULL")
+        .execute(pool)
+        .await?;
     sqlx::query("ALTER TABLE parliament_sessions ADD COLUMN IF NOT EXISTS validated_at TIMESTAMP WITH TIME ZONE NULL").execute(pool).await?;
 
     // One row per MP per analyzed session — the association backing MP timelines.
-    sqlx::query(r#"
+    sqlx::query(
+        r#"
         CREATE TABLE IF NOT EXISTS parliament_contributions (
             id           SERIAL PRIMARY KEY,
             video_id     TEXT NOT NULL,
@@ -321,11 +474,15 @@ async fn create_plugin_tables(pool: &PgPool) -> Result<()> {
             created_at   TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
             UNIQUE (video_id, member_name)
         )
-    "#).execute(pool).await?;
+    "#,
+    )
+    .execute(pool)
+    .await?;
 
     // IRD bill-lottery prize draws (prize.ird.gov.np) — winners are anonymized coupon numbers,
     // stored as a JSONB array so a citizen can check whether their bill coupon won.
-    sqlx::query(r#"
+    sqlx::query(
+        r#"
         CREATE TABLE IF NOT EXISTS ird_prize_draws (
             draw_id           TEXT PRIMARY KEY,
             category_title_en TEXT NULL,
@@ -342,12 +499,16 @@ async fn create_plugin_tables(pool: &PgPool) -> Result<()> {
             winners           JSONB NULL,
             updated_at        TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
         )
-    "#).execute(pool).await?;
+    "#,
+    )
+    .execute(pool)
+    .await?;
 
     // ── TV show tracker (episodate) ── user-curated list of series with a
     // per-show "watched through" pointer; episodes_json caches the episode list
     // (with GMT air_date) so the countdown can be recomputed without re-fetching.
-    sqlx::query(r#"
+    sqlx::query(
+        r#"
         CREATE TABLE IF NOT EXISTS tv_tracked_shows (
             id                   SERIAL PRIMARY KEY,
             user_id              INTEGER NOT NULL DEFAULT 1,
@@ -364,7 +525,10 @@ async fn create_plugin_tables(pool: &PgPool) -> Result<()> {
             added_at             TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
             UNIQUE (user_id, show_id)
         )
-    "#).execute(pool).await?;
+    "#,
+    )
+    .execute(pool)
+    .await?;
 
     info!("Plugin tables created successfully");
     Ok(())
@@ -379,9 +543,11 @@ async fn create_indexes(pool: &PgPool) -> Result<()> {
         .execute(pool)
         .await?;
 
-    sqlx::query("CREATE INDEX IF NOT EXISTS idx_gov_notices_ministry ON government_notices(ministry_key)")
-        .execute(pool)
-        .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_gov_notices_ministry ON government_notices(ministry_key)",
+    )
+    .execute(pool)
+    .await?;
 
     // IRD prize draws (newest first)
     sqlx::query("CREATE INDEX IF NOT EXISTS idx_ird_prize_published ON ird_prize_draws(published_at DESC NULLS LAST)")
@@ -401,16 +567,45 @@ async fn create_indexes(pool: &PgPool) -> Result<()> {
         .execute(pool)
         .await?;
 
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_news_section_date
+        ON news_items(section, COALESCE(published_at, first_seen_at) DESC, id DESC)
+        WHERE is_primary = TRUE",
+    )
+    .execute(pool)
+    .await?;
+
     // Parliament indexes
-    sqlx::query("CREATE INDEX IF NOT EXISTS idx_parl_contrib_member ON parliament_contributions(member_id)")
-        .execute(pool)
-        .await?;
-    sqlx::query("CREATE INDEX IF NOT EXISTS idx_parl_contrib_video ON parliament_contributions(video_id)")
-        .execute(pool)
-        .await?;
-    sqlx::query("CREATE INDEX IF NOT EXISTS idx_parl_members_party ON parliament_members(party_id)")
-        .execute(pool)
-        .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_parl_contrib_member ON parliament_contributions(member_id)",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_parl_contrib_video ON parliament_contributions(video_id)",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_parl_members_party ON parliament_members(party_id)",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_parl_meetings_date ON parliament_meetings(meeting_date DESC NULLS LAST)",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_parl_meetings_video ON parliament_meetings(video_id)",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_parl_attendance_member ON parliament_attendance(member_slug, status)",
+    )
+    .execute(pool)
+    .await?;
 
     // Historical data indexes
     sqlx::query("CREATE INDEX IF NOT EXISTS idx_historical_data_source_type ON historical_data(source, data_type)")
@@ -426,18 +621,22 @@ async fn create_indexes(pool: &PgPool) -> Result<()> {
         .execute(pool)
         .await?;
 
-    sqlx::query("CREATE INDEX IF NOT EXISTS idx_financial_entries_currency ON financial_entries(currency)")
-        .execute(pool)
-        .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_financial_entries_currency ON financial_entries(currency)",
+    )
+    .execute(pool)
+    .await?;
 
     // Currency entries indexes
     sqlx::query("CREATE INDEX IF NOT EXISTS idx_currency_entries_user_date ON currency_entries(user_id, date DESC)")
         .execute(pool)
         .await?;
 
-    sqlx::query("CREATE INDEX IF NOT EXISTS idx_currency_entries_type ON currency_entries(entry_type)")
-        .execute(pool)
-        .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_currency_entries_type ON currency_entries(entry_type)",
+    )
+    .execute(pool)
+    .await?;
 
     // Currency snapshots indexes
     sqlx::query("CREATE INDEX IF NOT EXISTS idx_currency_snapshots_user_date ON currency_snapshots(user_id, snapshot_date DESC)")

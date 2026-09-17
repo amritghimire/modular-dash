@@ -1681,6 +1681,7 @@ dependencies = [
  "news-plugin",
  "reqwest",
  "rust_decimal",
+ "scraper",
  "serde",
  "serde_json",
  "sqlx",

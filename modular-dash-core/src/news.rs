@@ -1,0 +1,562 @@
+use axum::{
+    extract::{Query, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    Json,
+};
+use chrono::{DateTime, Utc};
+use news_plugin::sections::{self, SECTIONS, UNCLASSIFIED};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sqlx::{postgres::PgRow, PgPool, Postgres, QueryBuilder, Row};
+
+use crate::AppState;
+
+#[derive(Deserialize)]
+pub struct NewsClassifyBody {
+    pub ids: Vec<i32>,
+    pub label: String,
+    pub key: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+pub struct NewsQuery {
+    source: Option<String>,
+    section: Option<String>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+    status: Option<String>,
+    since: Option<String>,
+    q: Option<String>,
+}
+
+struct Filter {
+    source: Option<String>,
+    section: Option<String>,
+    pattern: Option<String>,
+    status: String,
+    since: DateTime<Utc>,
+}
+
+impl Filter {
+    fn new(q: &NewsQuery, stored_since: DateTime<Utc>) -> Result<Self, &'static str> {
+        let selected = |value: &Option<String>| {
+            value
+                .as_ref()
+                .filter(|s| !s.is_empty() && *s != "all")
+                .cloned()
+        };
+        let section = selected(&q.section);
+        if section.as_deref().is_some_and(|key| {
+            sections::section_by_key(key).is_none() && !key.starts_with("custom_")
+        }) {
+            return Err("Unknown news section");
+        }
+        let pattern =
+            q.q.as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|term| {
+                    format!(
+                        "%{}%",
+                        term.replace('\\', "\\\\")
+                            .replace('%', "\\%")
+                            .replace('_', "\\_")
+                    )
+                });
+        let status = match q.status.as_deref() {
+            Some("unread") => "unread",
+            Some("new") => "new",
+            _ => "all",
+        };
+        let since = q
+            .since
+            .as_deref()
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .map(|s| s.with_timezone(&Utc))
+            .unwrap_or(stored_since);
+        Ok(Self {
+            source: selected(&q.source),
+            section,
+            pattern,
+            status: status.into(),
+            since,
+        })
+    }
+
+    fn push_where<'a>(&'a self, sql: &mut QueryBuilder<'a, Postgres>, with_status: bool) {
+        sql.push(" WHERE is_primary = TRUE");
+        if let Some(source) = &self.source {
+            sql.push(" AND source_key = ").push_bind(source);
+        }
+        if let Some(section) = &self.section {
+            sql.push(" AND section = ").push_bind(section);
+        }
+        if let Some(pattern) = &self.pattern {
+            sql.push(" AND (title ILIKE ")
+                .push_bind(pattern)
+                .push(" OR COALESCE(excerpt, '') ILIKE ")
+                .push_bind(pattern)
+                .push(" OR COALESCE(translated_title, '') ILIKE ")
+                .push_bind(pattern)
+                .push(" OR COALESCE(translated_excerpt, '') ILIKE ")
+                .push_bind(pattern)
+                .push(")");
+        }
+        if with_status {
+            match self.status.as_str() {
+                "unread" => {
+                    sql.push(" AND read_at IS NULL");
+                }
+                "new" => {
+                    sql.push(" AND first_seen_at > ").push_bind(self.since);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+const FIELDS: &str = "id, source_key, source_name, title, url, published_at, first_seen_at, excerpt, translated_title, translated_excerpt, also_sources, comments_url, read_at, section, section_label";
+const ORDER: &str = " ORDER BY COALESCE(published_at, first_seen_at) DESC, id DESC";
+
+async fn list_rows(
+    pool: &PgPool,
+    filter: &Filter,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<PgRow>, bool), sqlx::Error> {
+    let mut sql = QueryBuilder::new(format!("SELECT {FIELDS} FROM news_items"));
+    filter.push_where(&mut sql, true);
+    sql.push(ORDER)
+        .push(" LIMIT ")
+        .push_bind(limit + 1)
+        .push(" OFFSET ")
+        .push_bind(offset);
+    let mut rows = sql.build().fetch_all(pool).await?;
+    let has_more = rows.len() as i64 > limit;
+    rows.truncate(limit as usize);
+    Ok((rows, has_more))
+}
+
+async fn counts(pool: &PgPool, filter: &Filter) -> Result<Value, sqlx::Error> {
+    let mut sql = QueryBuilder::new("SELECT COUNT(*) AS all_count, COUNT(*) FILTER (WHERE read_at IS NULL) AS unread_count, COUNT(*) FILTER (WHERE first_seen_at > ");
+    sql.push_bind(filter.since)
+        .push(") AS new_count FROM news_items");
+    filter.push_where(&mut sql, false);
+    let row = sql.build().fetch_one(pool).await?;
+    Ok(
+        json!({ "all": row.get::<i64, _>("all_count"), "unread": row.get::<i64, _>("unread_count"), "new": row.get::<i64, _>("new_count") }),
+    )
+}
+
+async fn sources(pool: &PgPool) -> Result<Vec<Value>, sqlx::Error> {
+    let rows = sqlx::query("SELECT source_key, COUNT(*) AS n FROM news_items WHERE is_primary = TRUE GROUP BY source_key")
+        .fetch_all(pool).await?;
+    let counts: std::collections::HashMap<String, i64> = rows
+        .iter()
+        .map(|r| (r.get("source_key"), r.get("n")))
+        .collect();
+    Ok(news_plugin::FEEDS.iter().map(|f| json!({ "key": f.key, "name": f.name, "count": counts.get(f.key).copied().unwrap_or(0) })).collect())
+}
+
+async fn analyzed_bills(pool: &PgPool) -> Result<std::collections::HashSet<String>, sqlx::Error> {
+    Ok(sqlx::query(
+        "SELECT key FROM user_preferences WHERE user_id = 1 AND key LIKE 'bill_analysis_%'",
+    )
+    .fetch_all(pool)
+    .await?
+    .iter()
+    .map(|r| {
+        r.get::<String, _>("key")
+            .trim_start_matches("bill_analysis_")
+            .to_string()
+    })
+    .collect())
+}
+
+fn item_json(
+    row: &PgRow,
+    since: DateTime<Utc>,
+    analyzed: &std::collections::HashSet<String>,
+) -> Value {
+    let title: String = row.get("title");
+    let source: String = row.get("source_key");
+    let url: String = row.get("url");
+    let published: Option<DateTime<Utc>> = row.get("published_at");
+    let first_seen: DateTime<Utc> = row.get("first_seen_at");
+    let read_at: Option<DateTime<Utc>> = row.get("read_at");
+    let effective = published
+        .unwrap_or(first_seen)
+        .with_timezone(&chrono::FixedOffset::east_opt(5 * 3600 + 45 * 60).unwrap());
+    let section: String = row.get("section");
+    let label: String = row.get("section_label");
+    let code: String = url
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    json!({
+        "id": row.get::<i32, _>("id"), "source_key": source,
+        "source_name": row.get::<String, _>("source_name"),
+        "language": sections::language(&title), "title": title, "url": url,
+        "section": section, "section_label": label,
+        "day": effective.format("%Y-%m-%d").to_string(), "date": effective.format("%b %d, %H:%M NPT").to_string(),
+        "excerpt": row.get::<Option<String>, _>("excerpt"), "also": row.get::<Option<Value>, _>("also_sources"),
+        "translated_title": row.get::<Option<String>, _>("translated_title"),
+        "translated_excerpt": row.get::<Option<String>, _>("translated_excerpt"),
+        "comments": row.get::<Option<String>, _>("comments_url"),
+        "is_read": read_at.is_some(), "is_new": first_seen > since,
+        "analyzed": matches!(source.as_str(), "bills" | "bills_na") && analyzed.contains(&code),
+    })
+}
+
+async fn section_rows(
+    pool: &PgPool,
+    filter: &Filter,
+) -> Result<(Vec<PgRow>, Vec<PgRow>), sqlx::Error> {
+    let mut groups = QueryBuilder::new("SELECT section, MAX(section_label) AS section_label, COUNT(*) AS count, COUNT(DISTINCT source_key) AS source_count FROM news_items");
+    filter.push_where(&mut groups, true);
+    groups.push(
+        " GROUP BY section ORDER BY MAX(COALESCE(published_at, first_seen_at)) DESC, section",
+    );
+    let groups = groups.build().fetch_all(pool).await?;
+
+    let mut previews = QueryBuilder::new(format!("WITH ranked AS (SELECT {FIELDS}, ROW_NUMBER() OVER (PARTITION BY section{ORDER}) AS section_rank FROM news_items"));
+    filter.push_where(&mut previews, true);
+    previews.push(format!(
+        ") SELECT {FIELDS} FROM ranked WHERE section_rank <= 3{ORDER}"
+    ));
+    let previews = previews.build().fetch_all(pool).await?;
+    Ok((groups, previews))
+}
+
+fn failure(error: sqlx::Error) -> Response {
+    tracing::error!("Failed to fetch news sections: {error}");
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "success": false, "error": "Could not load news. Please try again." })),
+    )
+        .into_response()
+}
+
+pub async fn news_list_handler(
+    State(state): State<AppState>,
+    Query(q): Query<NewsQuery>,
+) -> Response {
+    let since = crate::handlers::news_last_seen(&state.database_pool).await;
+    let filter = match Filter::new(&q, since) {
+        Ok(filter) => filter,
+        Err(error) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))).into_response()
+        }
+    };
+    let limit = q.limit.unwrap_or(100).clamp(1, 500);
+    let offset = q.offset.unwrap_or(0).max(0);
+    let pool = &state.database_pool;
+    match tokio::try_join!(
+        list_rows(pool, &filter, limit, offset),
+        counts(pool, &filter),
+        sources(pool),
+        analyzed_bills(pool)
+    ) {
+        Ok(((rows, has_more), counts, sources, analyzed)) => {
+            let items: Vec<_> = rows
+                .iter()
+                .map(|row| item_json(row, filter.since, &analyzed))
+                .collect();
+            Json(json!({ "success": true, "items": items, "counts": counts, "sources": sources,
+                "has_more": has_more, "limit": limit, "offset": offset, "since": filter.since.to_rfc3339() })).into_response()
+        }
+        Err(error) => failure(error),
+    }
+}
+
+pub async fn news_topics_handler(
+    State(state): State<AppState>,
+    Query(q): Query<NewsQuery>,
+) -> Response {
+    let since = crate::handlers::news_last_seen(&state.database_pool).await;
+    let filter = match Filter::new(&q, since) {
+        Ok(filter) => filter,
+        Err(error) => {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))).into_response()
+        }
+    };
+    let pool = &state.database_pool;
+    match tokio::try_join!(
+        section_rows(pool, &filter),
+        counts(pool, &filter),
+        sources(pool),
+        analyzed_bills(pool)
+    ) {
+        Ok(((groups, previews), counts, sources, analyzed)) => {
+            let mut total = 0i64;
+            let topics: Vec<_> = groups
+                .iter()
+                .map(|group| {
+                    let key: String = group.get("section");
+                    let count: i64 = group.get("count");
+                    total += count;
+                    let items: Vec<_> = previews
+                        .iter()
+                        .filter(|r| r.get::<String, _>("section") == key)
+                        .map(|r| item_json(r, filter.since, &analyzed))
+                        .collect();
+                    let label: String = group.get("section_label");
+                    json!({ "key": key, "label": label,
+                    "count": count, "source_count": group.get::<i64, _>("source_count"),
+                    "has_more": count > items.len() as i64, "items": items })
+                })
+                .collect();
+            Json(json!({ "success": true, "topics": topics, "total": total, "counts": counts,
+                "sources": sources, "since": filter.since.to_rfc3339(), "strategy": "headline_sections",
+                "catalog": SECTIONS.iter().map(|s| json!({ "key": s.key, "label": s.label })).collect::<Vec<_>>() })).into_response()
+        }
+        Err(error) => failure(error),
+    }
+}
+
+/// Return the labels already used by classified stories so the UI can offer
+/// them while still allowing a new custom label.
+pub async fn news_classification_suggestions_handler(
+    State(state): State<AppState>,
+) -> Response {
+    let rows = sqlx::query(
+        "SELECT section, MAX(section_label) AS label, COUNT(*) AS count
+         FROM news_items
+         WHERE is_primary = TRUE AND section <> 'uncategorized'
+           AND section_label <> 'Needs classification'
+         GROUP BY section ORDER BY COUNT(*) DESC, MAX(section_label) ASC LIMIT 80",
+    )
+    .fetch_all(&state.database_pool)
+    .await;
+    match rows {
+        Ok(rows) => {
+            let mut out = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            for section in SECTIONS.iter().filter(|s| s.key != UNCLASSIFIED) {
+                if seen.insert(section.label.to_lowercase()) {
+                    out.push(json!({ "key": section.key, "label": section.label, "count": 0 }));
+                }
+            }
+            for row in rows {
+                let key: String = row.get("section");
+                let label: String = row.get("label");
+                if seen.insert(label.to_lowercase()) {
+                    out.push(json!({ "key": key, "label": label, "count": row.get::<i64, _>("count") }));
+                }
+            }
+            Json(json!({ "suggestions": out })).into_response()
+        }
+        Err(error) => failure(error),
+    }
+}
+
+fn custom_section_key(label: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    label.trim().to_lowercase().hash(&mut hasher);
+    format!("custom_{:016x}", hasher.finish())
+}
+
+pub async fn news_classify_handler(
+    State(state): State<AppState>,
+    Json(body): Json<NewsClassifyBody>,
+) -> Response {
+    let label = body.label.trim();
+    if !(2..=60).contains(&label.chars().count()) || label.contains(['<', '>', '\n', '\r']) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Use a section name between 2 and 60 characters." })),
+        )
+            .into_response();
+    }
+    let ids: Vec<i32> = body
+        .ids
+        .into_iter()
+        .filter(|id| *id > 0)
+        .take(500)
+        .collect();
+    if ids.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Select at least one story." })),
+        )
+            .into_response();
+    }
+    let key = body
+        .key
+        .as_deref()
+        .filter(|key| sections::section_by_key(key).is_some_and(|s| s.key != UNCLASSIFIED))
+        .map(str::to_string)
+        .unwrap_or_else(|| custom_section_key(label));
+    match sqlx::query("UPDATE news_items SET section = $1, section_label = $2, section_version = $3, section_locked = TRUE WHERE id = ANY($4) AND is_primary = TRUE")
+        .bind(&key).bind(label).bind(sections::VERSION).bind(&ids)
+        .execute(&state.database_pool).await {
+        Ok(result) => Json(json!({ "success": true, "updated": result.rows_affected(), "key": key, "label": label })).into_response(),
+        Err(error) => failure(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn fixture() -> PgPool {
+        let url = std::env::var("NEWS_TEST_DATABASE_URL")
+            .expect("NEWS_TEST_DATABASE_URL must point to a test database");
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await
+            .unwrap();
+        sqlx::query("CREATE TEMP TABLE news_items (
+            id INTEGER PRIMARY KEY, title TEXT NOT NULL, excerpt TEXT, url TEXT NOT NULL,
+            source_key TEXT NOT NULL, source_name TEXT NOT NULL, published_at TIMESTAMPTZ,
+            first_seen_at TIMESTAMPTZ NOT NULL, read_at TIMESTAMPTZ, is_primary BOOLEAN NOT NULL DEFAULT TRUE,
+            section TEXT NOT NULL DEFAULT 'uncategorized', section_version INTEGER NOT NULL DEFAULT 0,
+            section_label TEXT NOT NULL DEFAULT 'Needs classification', section_locked BOOLEAN NOT NULL DEFAULT FALSE,
+            translated_title TEXT, translated_excerpt TEXT,
+            also_sources JSONB, comments_url TEXT)").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO news_items(id, title, url, source_key, source_name, published_at, first_seen_at, read_at)
+            SELECT n, 'AI software update ' || n, 'https://example.com/' || n, 'hackernews', 'Hacker News',
+                NOW() - n * INTERVAL '1 day', NOW() - n * INTERVAL '1 day',
+                CASE WHEN n % 2 = 0 THEN NOW() ELSE NULL END
+            FROM generate_series(1, 350) n").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO news_items(id, title, url, source_key, source_name, published_at, first_seen_at)
+            VALUES (351, 'नेपाल भलिबल लिग', 'https://example.com/sport', 'setopati', 'Setopati', NOW() - INTERVAL '400 days', NOW()),
+                   (352, 'School fees rise 10%_today', 'https://example.com/school', 'setopati', 'Setopati', NOW(), NOW())")
+            .execute(&pool).await.unwrap();
+        sqlx::query("UPDATE news_items SET translated_title = 'Nepal volleyball league' WHERE id = 351")
+            .execute(&pool).await.unwrap();
+        pool
+    }
+
+    #[tokio::test]
+    #[ignore = "requires NEWS_TEST_DATABASE_URL; creates only connection-local temporary tables"]
+    async fn sections_cover_old_singletons_and_paginate_without_duplicates() {
+        let pool = fixture().await;
+        assert_eq!(sections::backfill(&pool).await.unwrap(), 352);
+        assert_eq!(sections::backfill(&pool).await.unwrap(), 0);
+        let filter = Filter::new(&NewsQuery::default(), Utc::now()).unwrap();
+        let (groups, previews) = section_rows(&pool, &filter).await.unwrap();
+        assert_eq!(
+            groups.iter().map(|r| r.get::<i64, _>("count")).sum::<i64>(),
+            352
+        );
+        assert_eq!(groups.len(), 3);
+        assert!(previews.iter().any(|r| r.get::<i32, _>("id") == 351));
+        let sports = Filter::new(
+            &NewsQuery {
+                section: Some("sports".into()),
+                ..Default::default()
+            },
+            Utc::now(),
+        )
+        .unwrap();
+        let (rows, more) = list_rows(&pool, &sports, 20, 0).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(!more);
+        assert_eq!(rows[0].get::<i32, _>("id"), 351);
+        let tech = Filter::new(
+            &NewsQuery {
+                section: Some("technology".into()),
+                ..Default::default()
+            },
+            Utc::now(),
+        )
+        .unwrap();
+        let (first, more) = list_rows(&pool, &tech, 200, 0).await.unwrap();
+        assert!(more);
+        let (second, more) = list_rows(&pool, &tech, 200, 200).await.unwrap();
+        assert!(!more);
+        let ids: std::collections::HashSet<i32> = first
+            .iter()
+            .chain(second.iter())
+            .map(|r| r.get("id"))
+            .collect();
+        assert_eq!(ids.len(), 350);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires NEWS_TEST_DATABASE_URL; creates only connection-local temporary tables"]
+    async fn sections_and_lists_share_source_search_and_read_filters() {
+        let pool = fixture().await;
+        sections::backfill(&pool).await.unwrap();
+        let since = Utc::now() - chrono::Duration::hours(12);
+        let cases = [
+            (
+                NewsQuery {
+                    status: Some("unread".into()),
+                    ..Default::default()
+                },
+                177,
+            ),
+            (
+                NewsQuery {
+                    source: Some("setopati".into()),
+                    status: Some("new".into()),
+                    ..Default::default()
+                },
+                2,
+            ),
+            (
+                NewsQuery {
+                    q: Some("10%_".into()),
+                    ..Default::default()
+                },
+                1,
+            ),
+            (
+                NewsQuery {
+                    q: Some("volleyball".into()),
+                    ..Default::default()
+                },
+                1,
+            ),
+            (
+                NewsQuery {
+                    q: Some("' OR TRUE --".into()),
+                    ..Default::default()
+                },
+                0,
+            ),
+            (
+                NewsQuery {
+                    section: Some("sports".into()),
+                    source: Some("hackernews".into()),
+                    ..Default::default()
+                },
+                0,
+            ),
+        ];
+        for (query, expected) in cases {
+            let filter = Filter::new(&query, since).unwrap();
+            let (groups, _) = section_rows(&pool, &filter).await.unwrap();
+            let (rows, more) = list_rows(&pool, &filter, 500, 0).await.unwrap();
+            assert_eq!(
+                groups.iter().map(|r| r.get::<i64, _>("count")).sum::<i64>(),
+                expected
+            );
+            assert_eq!(rows.len() as i64, expected);
+            assert!(!more);
+        }
+        pool.close().await;
+    }
+
+    #[test]
+    fn rejects_unknown_sections() {
+        assert!(Filter::new(
+            &NewsQuery {
+                section: Some("not-a-section".into()),
+                ..Default::default()
+            },
+            Utc::now()
+        )
+        .is_err());
+    }
+}

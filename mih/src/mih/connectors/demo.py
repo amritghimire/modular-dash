@@ -12,6 +12,7 @@ class DemoProvider:
         return datetime.now(timezone.utc).isoformat()
 
     def fetch_market_quotes(self) -> FetchResult:
+        session = str(datetime.now(timezone.utc).date())
         return FetchResult(
             data=[
                 {
@@ -22,6 +23,11 @@ class DemoProvider:
                     "previous_close": 700.0,
                     "percentage_change": 1.71,
                     "total_trade_quantity": 1450000,
+                    "open": 702.0,
+                    "high": 715.0,
+                    "low": 698.0,
+                    "turnover": 1032400000.0,
+                    "last_updated": f"{session} 14:59:59",
                 },
                 {
                     "symbol": "SHIVM",
@@ -31,6 +37,11 @@ class DemoProvider:
                     "previous_close": 532.0,
                     "percentage_change": -2.07,
                     "total_trade_quantity": 980000,
+                    "open": 533.0,
+                    "high": 535.0,
+                    "low": 519.0,
+                    "turnover": 510580000.0,
+                    "last_updated": f"{session} 14:59:58",
                 },
                 {
                     "symbol": "CHDC",
@@ -40,6 +51,11 @@ class DemoProvider:
                     "previous_close": 790.0,
                     "percentage_change": 2.78,
                     "total_trade_quantity": 2050000,
+                    "open": 791.0,
+                    "high": 815.0,
+                    "low": 788.0,
+                    "turnover": 1664600000.0,
+                    "last_updated": f"{session} 14:59:57",
                 },
             ],
             provider=self.name,
@@ -77,6 +93,42 @@ class DemoProvider:
             data={"name": "NEPSE Index", "current_value": 2650.42, "change": 22.31, "per_change": 0.85},
             provider=self.name,
             dataset="market_index",
+            fetched_at=self._now(),
+        )
+
+    def fetch_all_indices(self) -> FetchResult:
+        return FetchResult(
+            data=[
+                {"name": "NEPSE Index", "current_value": 2650.42, "change": 22.31, "per_change": 0.85,
+                 "high": 2652.10, "low": 2628.40, "previous_close": 2628.11,
+                 "fifty_two_week_high": 2960.40, "fifty_two_week_low": 2487.18},
+                {"name": "Sensitive Index", "current_value": 468.12, "change": 3.98, "per_change": 0.86,
+                 "high": 468.90, "low": 464.20, "previous_close": 464.14,
+                 "fifty_two_week_high": 507.00, "fifty_two_week_low": 435.29},
+                {"name": "Float Index", "current_value": 181.20, "change": 1.88, "per_change": 1.05,
+                 "high": 181.70, "low": 179.30, "previous_close": 179.32,
+                 "fifty_two_week_high": 204.21, "fifty_two_week_low": 170.58},
+                {"name": "Sensitive Float Index", "current_value": 157.60, "change": 1.43, "per_change": 0.92,
+                 "high": 157.90, "low": 156.10, "previous_close": 156.17,
+                 "fifty_two_week_high": 173.41, "fifty_two_week_low": 147.61},
+            ],
+            provider=self.name,
+            dataset="all_indices",
+            fetched_at=self._now(),
+        )
+
+    def fetch_market_summary(self) -> FetchResult:
+        return FetchResult(
+            data={
+                "total_turnover": 4360159487.26,
+                "total_traded_shares": 12089709.0,
+                "total_transactions": 49006.0,
+                "total_scrips_traded": 345.0,
+                "total_market_cap": 4402667926545.5,
+                "total_float_market_cap": 1485735876631.3,
+            },
+            provider=self.name,
+            dataset="market_summary",
             fetched_at=self._now(),
         )
 

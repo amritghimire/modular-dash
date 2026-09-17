@@ -24,11 +24,14 @@ use modular_dash_plugins::*;
 mod mih_client;
 mod models;
 
-use models::{CoreQuestion, HoldingRow, IntelligenceReport, QuestionResult};
+use models::{
+    CoreQuestion, HoldingRow, IntelligenceReport, MarketPulse, PulseQuote, QuestionResult,
+};
 
 const SOURCE: &str = "MIH";
 const DATA_TYPE: &str = "eod";
 const EOW_DATA_TYPE: &str = "eow";
+const PULSE_DATA_TYPE: &str = "pulse";
 const DEFAULT_INTERVAL_SECS: u64 = 3600; // NEPSE is EOD-oriented; hourly is plenty.
 
 pub struct NepsePlugin {
@@ -155,6 +158,23 @@ async fn fetch_and_store(pool: &PgPool, mode: &str, watchlist: &[String], bus: &
         }
     }
 
+    // Exact market dashboard payload (indices, session totals, ranked-table
+    // quotes) — no harness, so it's a cheap fetch alongside the EOD analysis.
+    match mih_client::run_mih_pulse(mode).await {
+        Ok(pulse) => match store_value(pool, PULSE_DATA_TYPE, &pulse).await {
+            Ok(()) => info!(
+                "nepse: stored market pulse (session={}, quotes={})",
+                pulse.session_date.as_deref().unwrap_or("?"),
+                pulse.quotes.len()
+            ),
+            Err(e) => warn!("nepse: failed to persist market pulse: {e}"),
+        },
+        Err(e) => {
+            warn!("nepse: mih pulse fetch failed: {e}; keeping last stored pulse");
+            publish_fetch_error(bus, "pulse", &e).await;
+        }
+    }
+
     // Weekly view (EOW) — same 9 questions, stored under its own data_type.
     match mih_client::run_mih(&["prepare", "eow", "--json"], mode).await {
         Ok(report) => {
@@ -195,7 +215,11 @@ async fn publish_fetch_error(bus: &EventBus, source_detail: &str, err: &anyhow::
 }
 
 async fn store_report(pool: &PgPool, data_type: &str, report: &IntelligenceReport) -> Result<()> {
-    let value = serde_json::to_value(report)?;
+    store_value(pool, data_type, report).await
+}
+
+async fn store_value<T: serde::Serialize>(pool: &PgPool, data_type: &str, data: &T) -> Result<()> {
+    let value = serde_json::to_value(data)?;
     sqlx::query(
         "INSERT INTO historical_data (source, data_type, timestamp, value) VALUES ($1, $2, NOW(), $3)",
     )
@@ -205,6 +229,26 @@ async fn store_report(pool: &PgPool, data_type: &str, report: &IntelligenceRepor
     .execute(pool)
     .await?;
     Ok(())
+}
+
+/// The most recent stored market pulse, if any.
+async fn latest_pulse(pool: &PgPool) -> Option<(MarketPulse, DateTime<Utc>)> {
+    use sqlx::Row;
+    let row = sqlx::query(
+        "SELECT value, timestamp FROM historical_data
+         WHERE source = $1 AND data_type = $2
+         ORDER BY timestamp DESC LIMIT 1",
+    )
+    .bind(SOURCE)
+    .bind(PULSE_DATA_TYPE)
+    .fetch_optional(pool)
+    .await
+    .ok()??;
+    let value: serde_json::Value = row.get("value");
+    let ts: DateTime<Utc> = row.get("timestamp");
+    serde_json::from_value::<MarketPulse>(value)
+        .ok()
+        .map(|p| (p, ts))
 }
 
 /// The most recent `limit` stored reports of a data_type, newest first.
@@ -1188,26 +1232,351 @@ fn group(n: f64) -> String {
     out
 }
 
-/// Per-holding table with signals (weight, P/L, today, structural action).
+// ── market dashboard (pulse) ────────────────────────────────────────────────────
+
+/// Unsigned thousands-grouped digits of a non-negative integer.
+fn group_digits(mut i: i64) -> String {
+    let mut digits = String::new();
+    if i == 0 {
+        digits.push('0');
+    }
+    let mut cnt = 0;
+    while i > 0 {
+        if cnt > 0 && cnt % 3 == 0 {
+            digits.push(',');
+        }
+        digits.push(char::from(b'0' + (i % 10) as u8));
+        i /= 10;
+        cnt += 1;
+    }
+    digits.chars().rev().collect()
+}
+
+/// Thousands-grouped with 2 decimals, e.g. 2559.494 → "2,559.49".
+fn group2(n: f64) -> String {
+    let neg = n < 0.0;
+    let cents = (n.abs() * 100.0).round() as i64;
+    format!(
+        "{}{}.{:02}",
+        if neg { "-" } else { "" },
+        group_digits(cents / 100),
+        cents % 100
+    )
+}
+
+/// Compact NPR amount for session aggregates (4.36B, 4.40T, …).
+fn compact_num(n: f64) -> String {
+    let abs = n.abs();
+    if abs >= 1e12 {
+        format!("{:.2}T", n / 1e12)
+    } else if abs >= 1e9 {
+        format!("{:.2}B", n / 1e9)
+    } else if abs >= 1e6 {
+        format!("{:.2}M", n / 1e6)
+    } else if abs >= 1e3 {
+        format!("{:.1}K", n / 1e3)
+    } else {
+        format!("{n:.0}")
+    }
+}
+
+fn sign_color(v: f64) -> &'static str {
+    if v > 0.0 {
+        "#16a34a"
+    } else if v < 0.0 {
+        "#dc2626"
+    } else {
+        "#6b7280"
+    }
+}
+
+/// Tradable-company filter for gainer/loser rankings: debentures and mutual
+/// funds distort them. Canonical sector names first; symbols carrying digits
+/// (bond maturities like NCCD86) as a fallback when the sector is unknown.
+fn is_equity(q: &PulseQuote) -> bool {
+    let sector = q.sector.to_ascii_lowercase();
+    if sector.contains("debenture") || sector.contains("mutual fund") || sector.contains("bond") {
+        return false;
+    }
+    !q.symbol.chars().any(|c| c.is_ascii_digit())
+}
+
+/// One ranked mini-table (symbol + LTP + a ranked metric column).
+fn ranked_table(title: &str, metric_head: &str, rows: &[(&PulseQuote, String, &'static str)]) -> String {
+    if rows.is_empty() {
+        return String::new();
+    }
+    let body: String = rows
+        .iter()
+        .map(|(q, metric, color)| {
+            format!(
+                r#"<tr><td class="np-sym" title="{name}">{sym}</td><td class="np-num">{ltp}</td><td class="np-num" style="color:{color}">{metric}</td></tr>"#,
+                name = html_escape(&q.security_name),
+                sym = html_escape(&q.symbol),
+                ltp = group2(q.last_traded_price),
+            )
+        })
+        .collect();
+    format!(
+        r#"<div class="np-rank"><h4>{title}</h4><table class="np-holdings"><thead><tr><th>Symbol</th><th class="np-num">LTP</th><th class="np-num">{metric_head}</th></tr></thead><tbody>{body}</tbody></table></div>"#
+    )
+}
+
+/// The exact market dashboard: benchmark index cards (day + 52-week range),
+/// session aggregates, breadth counts, ranked gainer/loser/turnover/volume
+/// tables and the sector index board — all factual, no AI interpretation.
+fn render_market_pulse(p: &MarketPulse, ts: DateTime<Utc>) -> String {
+    // Index cards.
+    let cards: String = p
+        .indices
+        .iter()
+        .filter(|i| i.current_value.is_some())
+        .map(|i| {
+            let chg = i.change.unwrap_or(0.0);
+            let color = sign_color(chg);
+            let chg_line = match (i.change, i.per_change) {
+                (Some(c), Some(pc)) => format!("{} ({pc:+.2}%)", group(c)),
+                (Some(c), None) => group(c),
+                _ => "—".to_string(),
+            };
+            let day = match (i.low, i.high) {
+                (Some(l), Some(h)) => format!("Day {} – {}", group2(l), group2(h)),
+                _ => String::new(),
+            };
+            let wk52 = match (i.fifty_two_week_low, i.fifty_two_week_high, i.current_value) {
+                (Some(l), Some(h), Some(v)) if h > 0.0 => {
+                    let off = (v - h) / h * 100.0;
+                    format!("52wk {} – {} · {off:.1}% vs high", group2(l), group2(h))
+                }
+                _ => String::new(),
+            };
+            format!(
+                r#"<div class="np-ixcard" style="border-top:3px solid {color}"><div class="np-ixname">{name}</div><div class="np-ixval">{val}</div><div class="np-ixchg" style="color:{color}">{chg_line}</div><div class="np-ixmeta">{day}</div><div class="np-ixmeta">{wk52}</div></div>"#,
+                name = html_escape(&i.name),
+                val = i.current_value.map(group2).unwrap_or_else(|| "—".into()),
+            )
+        })
+        .collect();
+
+    // Session aggregates.
+    let s = &p.summary;
+    let chip = |label: &str, v: Option<f64>, money: bool| -> String {
+        match v {
+            Some(v) => {
+                let shown = if money {
+                    format!("NPR {}", compact_num(v))
+                } else if v >= 1e6 {
+                    compact_num(v)
+                } else {
+                    group_digits(v.round() as i64)
+                };
+                format!(
+                    r#"<div class="np-mchip"><span class="np-mchip-l">{label}</span><span class="np-mchip-v">{shown}</span></div>"#
+                )
+            }
+            None => String::new(),
+        }
+    };
+    let chips = format!(
+        "{}{}{}{}{}{}",
+        chip("Turnover", s.total_turnover, true),
+        chip("Shares traded", s.total_traded_shares, false),
+        chip("Transactions", s.total_transactions, false),
+        chip("Scrips traded", s.total_scrips_traded, false),
+        chip("Market cap", s.total_market_cap, true),
+        chip("Float cap", s.total_float_market_cap, true),
+    );
+
+    // Breadth counts bar.
+    let total = (p.advancers + p.decliners + p.unchanged).max(1) as f64;
+    let (ga, gd) = (
+        (p.advancers as f64 / total * 100.0).round(),
+        (p.decliners as f64 / total * 100.0).round(),
+    );
+    let breadth = format!(
+        r#"<div class="np-breadth"><span style="color:#16a34a">▲ {a} advanced</span><span style="color:#dc2626">▼ {d} declined</span><span style="color:#6b7280">• {u} unchanged</span><span class="np-bbar"><span style="width:{ga}%;background:#16a34a"></span><span style="width:{gu}%;background:#d1d5db"></span><span style="width:{gd}%;background:#dc2626"></span></span></div>"#,
+        a = p.advancers,
+        d = p.decliners,
+        u = p.unchanged,
+        ga = ga,
+        gd = gd,
+        gu = (100.0 - ga - gd).max(0.0),
+    );
+
+    // Ranked tables (top 8 each). Gainers/losers are companies only.
+    let pct_cell = |q: &PulseQuote| -> (String, &'static str) {
+        match q.percentage_change {
+            Some(c) => (format!("{c:+.2}%"), sign_color(c)),
+            None => ("—".to_string(), "#6b7280"),
+        }
+    };
+    let equities: Vec<&PulseQuote> = p.quotes.iter().filter(|q| is_equity(q)).collect();
+    let mut gainers = equities.clone();
+    gainers.retain(|q| q.percentage_change.map(|c| c > 0.0).unwrap_or(false));
+    gainers.sort_by(|a, b| {
+        b.percentage_change
+            .partial_cmp(&a.percentage_change)
+            .unwrap_or(Ordering::Equal)
+    });
+    let mut losers = equities;
+    losers.retain(|q| q.percentage_change.map(|c| c < 0.0).unwrap_or(false));
+    losers.sort_by(|a, b| {
+        a.percentage_change
+            .partial_cmp(&b.percentage_change)
+            .unwrap_or(Ordering::Equal)
+    });
+    let mut by_turnover: Vec<&PulseQuote> =
+        p.quotes.iter().filter(|q| q.turnover.unwrap_or(0.0) > 0.0).collect();
+    by_turnover.sort_by(|a, b| b.turnover.partial_cmp(&a.turnover).unwrap_or(Ordering::Equal));
+    let mut by_volume: Vec<&PulseQuote> = p
+        .quotes
+        .iter()
+        .filter(|q| q.total_trade_quantity.unwrap_or(0.0) > 0.0)
+        .collect();
+    by_volume.sort_by(|a, b| {
+        b.total_trade_quantity
+            .partial_cmp(&a.total_trade_quantity)
+            .unwrap_or(Ordering::Equal)
+    });
+
+    fn take<'a>(
+        v: &[&'a PulseQuote],
+        f: &dyn Fn(&PulseQuote) -> (String, &'static str),
+    ) -> Vec<(&'a PulseQuote, String, &'static str)> {
+        v.iter()
+            .take(8)
+            .map(|q| {
+                let (m, c) = f(q);
+                (*q, m, c)
+            })
+            .collect()
+    }
+    let gain_rows = take(&gainers, &pct_cell);
+    let lose_rows = take(&losers, &pct_cell);
+    let turn_rows = take(&by_turnover, &|q| {
+        (compact_num(q.turnover.unwrap_or(0.0)), "#374151")
+    });
+    let vol_rows = take(&by_volume, &|q| {
+        (compact_num(q.total_trade_quantity.unwrap_or(0.0)), "#374151")
+    });
+    let has_turnover = !turn_rows.is_empty();
+    let tables = format!(
+        "{}{}{}{}",
+        ranked_table("▲ Top gainers", "Change", &gain_rows),
+        ranked_table("▼ Top losers", "Change", &lose_rows),
+        ranked_table("💰 Top turnover", "Turnover", &turn_rows),
+        ranked_table("📦 Top volume", "Shares", &vol_rows),
+    );
+    let turnover_note = if !has_turnover && !p.quotes.is_empty() {
+        r#"<p class="np-note-sm">Per-symbol turnover unavailable from the fallback feed this session.</p>"#
+    } else {
+        ""
+    };
+
+    // Sector index board.
+    let sector_rows: String = p
+        .sectors
+        .iter()
+        .map(|sx| {
+            let pc = sx.per_change.unwrap_or(0.0);
+            format!(
+                r#"<tr><td class="np-sym">{name}</td><td class="np-num">{val}</td><td class="np-num" style="color:{color}">{pct}</td><td class="np-num" style="color:{color}">{chg}</td></tr>"#,
+                name = html_escape(&sx.name),
+                val = sx.current_value.map(group2).unwrap_or_else(|| "—".into()),
+                color = sign_color(pc),
+                pct = sx
+                    .per_change
+                    .map(|c| format!("{c:+.2}%"))
+                    .unwrap_or_else(|| "—".into()),
+                chg = sx.change.map(group).unwrap_or_else(|| "—".into()),
+            )
+        })
+        .collect();
+    let sectors_html = if sector_rows.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<details class="np-details"><summary>Sector indices ({n})</summary><div class="np-tablewrap"><table class="np-holdings"><thead><tr><th>Sector</th><th class="np-num">Value</th><th class="np-num">% change</th><th class="np-num">Change</th></tr></thead><tbody>{sector_rows}</tbody></table></div></details>"#,
+            n = p.sectors.len(),
+        )
+    };
+
+    let closed_note = if p.market_open == Some(false) {
+        format!(
+            r#"<span class="np-mkclosed">Market closed — last session {}</span>"#,
+            html_escape(p.session_date.as_deref().unwrap_or("unknown"))
+        )
+    } else {
+        String::new()
+    };
+
+    format!(
+        r#"<div class="np-pulsewrap">
+{warn}
+<div class="np-pulsehead">{closed_note}{breadth}</div>
+<div class="np-ixgrid">{cards}</div>
+<div class="np-mchips">{chips}</div>
+<div class="np-rankgrid">{tables}</div>
+{turnover_note}
+{sectors_html}
+<div class="np-foot">Exact exchange data via MIH · fetched {ts}</div>
+</div>
+<style>
+.np-pulsehead {{ display:flex; gap:14px; align-items:center; flex-wrap:wrap; margin-bottom:10px; }}
+.np-mkclosed {{ background:#eff6ff; color:#1e40af; border-radius:6px; padding:4px 10px; font-size:12px; font-weight:600; }}
+.np-breadth {{ display:flex; gap:12px; align-items:center; flex-wrap:wrap; font-size:12px; font-weight:600; }}
+.np-bbar {{ display:flex; width:160px; height:8px; border-radius:5px; overflow:hidden; background:#eef0f3; }}
+.np-ixgrid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:10px; }}
+.np-ixcard {{ background:#f9fafb; border-radius:8px; padding:10px 12px; }}
+.np-ixname {{ font-size:11px; text-transform:uppercase; letter-spacing:.03em; color:#6b7280; font-weight:700; }}
+.np-ixval {{ font-size:20px; font-weight:800; color:#111827; line-height:1.25; }}
+.np-ixchg {{ font-size:13px; font-weight:700; }}
+.np-ixmeta {{ font-size:11px; color:#6b7280; margin-top:2px; }}
+.np-mchips {{ display:flex; gap:8px; flex-wrap:wrap; margin:12px 0; }}
+.np-mchip {{ background:#f3f4f6; border-radius:8px; padding:6px 10px; display:flex; flex-direction:column; min-width:96px; }}
+.np-mchip-l {{ font-size:10px; text-transform:uppercase; letter-spacing:.03em; color:#6b7280; font-weight:600; }}
+.np-mchip-v {{ font-size:14px; font-weight:700; color:#111827; font-variant-numeric:tabular-nums; }}
+.np-rankgrid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:14px; margin-top:4px; }}
+.np-rank h4 {{ margin:0 0 4px; font-size:12px; text-transform:uppercase; letter-spacing:.03em; color:#6b7280; }}
+</style>"#,
+        warn = warnings_html(&p.data_warnings),
+        closed_note = closed_note,
+        breadth = breadth,
+        cards = cards,
+        chips = chips,
+        tables = tables,
+        turnover_note = turnover_note,
+        sectors_html = sectors_html,
+        ts = ts.format("%b %d %Y, %H:%M UTC"),
+    )
+}
+
+/// MeroShare-style per-holding table: quantity, previous close, LTP, investment,
+/// value, daily P/L (amount + %), overall P/L, weight and the structural signal.
 fn render_holdings_table(holdings: &[HoldingRow]) -> String {
     if holdings.is_empty() {
         return String::new();
     }
     let mut rows = String::new();
+    let mut daily_total = 0.0;
+    let mut daily_known = false;
     for h in holdings {
-        let plc = if h.pl_pct > 0.0 {
-            "#16a34a"
-        } else if h.pl_pct < 0.0 {
-            "#dc2626"
-        } else {
-            "#6b7280"
-        };
-        let today = match h.percentage_change {
-            Some(c) => {
-                let col = if c > 0.0 { "#16a34a" } else if c < 0.0 { "#dc2626" } else { "#6b7280" };
-                format!(r#"<span style="color:{col}">{c:+.2}%</span>"#)
+        let plc = sign_color(h.pl_pct);
+        // Daily gain amount needs both LTP and the previous close; a missing
+        // previous close renders as an em dash, never a fake zero.
+        let today = match (h.price, h.previous_close) {
+            (Some(ltp), Some(prev)) if prev > 0.0 => {
+                let amt = h.quantity * (ltp - prev);
+                daily_total += amt;
+                daily_known = true;
+                let pct = h.percentage_change.unwrap_or((ltp - prev) / prev * 100.0);
+                format!(
+                    r#"<span style="color:{col}">{amt} ({pct:+.2}%)</span>"#,
+                    col = sign_color(amt),
+                    amt = group(amt),
+                )
             }
-            None => "—".to_string(),
+            _ => "—".to_string(),
         };
         let signal = if !h.action.is_empty() {
             html_escape(&h.action)
@@ -1232,6 +1601,16 @@ fn render_holdings_table(holdings: &[HoldingRow]) -> String {
         } else {
             fmt_opt(h.price)
         };
+        // No live quote at all: the value column falls back to cost — label it
+        // rather than presenting it as a current valuation.
+        let value = if h.price.is_none() {
+            format!(
+                r#"<span title="no live price — shown at cost, not current value">{}†</span>"#,
+                group_plain(h.value)
+            )
+        } else {
+            group_plain(h.value)
+        };
         // Surface the deep structural reason under the signal, when present.
         let note = if h.note.is_empty() {
             String::new()
@@ -1239,38 +1618,71 @@ fn render_holdings_table(holdings: &[HoldingRow]) -> String {
             format!(r#"<div class="np-note-sm">{}</div>"#, html_escape(&h.note))
         };
         rows.push_str(&format!(
-            r#"<tr><td class="np-sym">{sym}</td><td>{sector}</td><td class="np-num">{qty:.0}</td><td class="np-num">{wt:.1}%</td><td class="np-num">{cost:.2}</td><td class="np-num">{ltp}</td><td class="np-num" style="color:{plc}">{plpct:+.1}%</td><td class="np-num" style="color:{plc}">{pl}</td><td class="np-num">{today}</td><td>{signal}{note}</td></tr>"#,
+            r#"<tr><td class="np-sym">{sym}</td><td>{sector}</td><td class="np-num">{qty:.0}</td><td class="np-num">{cost:.2}</td><td class="np-num">{prev}</td><td class="np-num">{ltp}</td><td class="np-num">{invest}</td><td class="np-num">{value}</td><td class="np-num">{today}</td><td class="np-num" style="color:{plc}">{pl} ({plpct:+.1}%)</td><td class="np-num">{wt:.1}%</td><td>{signal}{note}</td></tr>"#,
             sym = html_escape(&h.symbol),
             sector = html_escape(&h.sector),
             qty = h.quantity,
-            wt = h.weight_pct,
             cost = h.cost_price,
+            prev = fmt_opt(h.previous_close),
             ltp = ltp,
-            plc = plc,
-            plpct = h.pl_pct,
-            pl = group(h.pl),
+            invest = group_plain(h.quantity * h.cost_price),
+            value = value,
             today = today,
+            plc = plc,
+            pl = group(h.pl),
+            plpct = h.pl_pct,
+            wt = h.weight_pct,
             signal = signal,
             note = note,
         ));
     }
-    let footnote = if holdings.iter().any(|h| h.stale && h.price.is_some()) {
-        r#"<p class="np-note-sm">* last close — scrip did not trade this session; valued at its previous close.</p>"#
+    let mut footnotes = String::new();
+    if holdings.iter().any(|h| h.stale && h.price.is_some()) {
+        footnotes.push_str(
+            r#"<p class="np-note-sm">* last close — scrip did not trade this session; valued at its previous close.</p>"#,
+        );
+    }
+    if holdings.iter().any(|h| h.price.is_none()) {
+        footnotes.push_str(
+            r#"<p class="np-note-sm">† no price available — shown at cost, not a current valuation.</p>"#,
+        );
+    }
+    let daily_line = if daily_known {
+        format!(
+            r#"<p class="np-note-sm">Day's gain (priced holdings): <b style="color:{col}">{amt}</b></p>"#,
+            col = sign_color(daily_total),
+            amt = group(daily_total),
+        )
     } else {
-        ""
+        String::new()
     };
     format!(
-        r#"<div class="np-sec"><h4>Holdings ({n})</h4><div class="np-tablewrap"><table class="np-holdings"><thead><tr><th>Symbol</th><th>Sector</th><th>Qty</th><th>Weight</th><th>Cost</th><th>LTP</th><th>P/L&nbsp;%</th><th>P/L</th><th>Today</th><th>Signal</th></tr></thead><tbody>{rows}</tbody></table></div>{footnote}</div>"#,
+        r#"<div class="np-sec"><h4>Holdings ({n})</h4><div class="np-tablewrap"><table class="np-holdings"><thead><tr><th>Symbol</th><th>Sector</th><th>Qty</th><th>Cost</th><th>Prev&nbsp;close</th><th>LTP</th><th>Investment</th><th>Value</th><th>Today</th><th>P/L</th><th>Weight</th><th>Signal</th></tr></thead><tbody>{rows}</tbody></table></div>{daily_line}{footnotes}</div>"#,
         n = holdings.len(),
         rows = rows,
-        footnote = footnote,
+        daily_line = daily_line,
+        footnotes = footnotes,
     )
 }
 
 /// Details-page body: the full EOD report + each watchlist stock's full report,
 /// from stored data. Public so the core `/nepse` handler can embed it.
-pub async fn details_body(pool: &PgPool, watchlist: &[String]) -> String {
+pub async fn details_body(pool: &PgPool, _watchlist: &[String]) -> String {
     let mut out = String::new();
+
+    // Exact market dashboard first — indices, session totals and ranked tables
+    // are the fast factual read; the AI analysis follows below it.
+    if let Some((pulse, ts)) = latest_pulse(pool).await {
+        let session = pulse
+            .session_date
+            .as_deref()
+            .map(|d| format!(" <span class=\"np-ts\">(session {})</span>", html_escape(d)))
+            .unwrap_or_default();
+        out.push_str(&format!(
+            r#"<section class="np-block"><h2>📊 Market{session}</h2>{}</section>"#,
+            render_market_pulse(&pulse, ts)
+        ));
+    }
 
     match latest_reports(pool, DATA_TYPE, 60).await {
         Ok(reports) if !reports.is_empty() => {
@@ -1294,6 +1706,13 @@ pub async fn details_body(pool: &PgPool, watchlist: &[String]) -> String {
         ),
     }
 
+    out
+}
+
+/// The slower weekly and watchlist reports shown below the portfolio cards on
+/// the details page, so the current market and portfolio stay above research.
+pub async fn details_watchlist_body(pool: &PgPool, watchlist: &[String]) -> String {
+    let mut out = String::new();
     if let Ok(Some((eow, ts))) = latest_report(pool, EOW_DATA_TYPE).await {
         out.push_str(&format!(
             r#"<section class="np-block"><h2>Market — EOW <span class="np-ts">({})</span></h2>{}</section>"#,
@@ -1301,7 +1720,6 @@ pub async fn details_body(pool: &PgPool, watchlist: &[String]) -> String {
             render_full_report(&eow, None)
         ));
     }
-
     for ticker in watchlist {
         let body = match latest_report(pool, &stock_data_type(ticker)).await {
             Ok(Some((r, _))) => render_full_report(&r, None),
@@ -1696,6 +2114,7 @@ mod tests {
 
     const FIXTURE: &str = include_str!("../tests/eod_demo.json");
     const STOCK_FIXTURE: &str = include_str!("../tests/stock_demo.json");
+    const PULSE_FIXTURE: &str = include_str!("../tests/pulse_demo.json");
 
     fn fixture() -> IntelligenceReport {
         serde_json::from_str(FIXTURE).expect("fixture should deserialize")
@@ -1835,8 +2254,79 @@ mod tests {
         assert!(html.contains("last close (untraded)"));
         // Live scrip: plain price, no marker.
         assert!(html.contains("189.00<"));
-        // No price anywhere: still flagged as such.
+        // No price anywhere: still flagged as such, and its value marked as cost.
         assert!(html.contains("no live price"));
+        assert!(html.contains("†"));
+    }
+
+    #[test]
+    fn holdings_daily_amount_from_previous_close() {
+        let holdings: Vec<HoldingRow> = serde_json::from_str(
+            r#"[
+                {"symbol":"NABIL","quantity":100.0,"cost_price":500.0,"price":552.0,
+                 "previous_close":550.0,"value":55200.0,"pl":5200.0,"pl_pct":10.4,
+                 "percentage_change":0.36},
+                {"symbol":"NOPREV","quantity":10.0,"cost_price":100.0,"price":110.0,
+                 "value":1100.0,"pl":100.0,"pl_pct":10.0}
+            ]"#,
+        )
+        .expect("holdings fixture should deserialize");
+        let html = render_holdings_table(&holdings);
+        // NABIL: 100 × (552 − 550) = +200 daily, with the day % beside it.
+        assert!(html.contains("+200 (+0.36%)"), "daily amount rendered: {html}");
+        // Investment column: 100 × 500.
+        assert!(html.contains("50,000"));
+        // Missing previous close → em dash, not a fabricated zero.
+        assert!(html.contains("—"));
+        // Table totals the day's gain across priced holdings.
+        assert!(html.contains("Day's gain"));
+        // MeroShare-style headers present.
+        assert!(html.contains("Prev&nbsp;close") && html.contains("Investment"));
+    }
+
+    #[test]
+    fn parses_and_renders_market_pulse() {
+        let p: MarketPulse =
+            serde_json::from_str(PULSE_FIXTURE).expect("pulse fixture should deserialize");
+        assert_eq!(p.command, "pulse");
+        assert_eq!(p.indices.len(), 4);
+        assert!(p.summary.total_turnover.unwrap_or(0.0) > 0.0);
+        assert!(!p.quotes.is_empty());
+
+        let ts = DateTime::from_timestamp(0, 0).unwrap();
+        let html = render_market_pulse(&p, ts);
+        assert!(html.contains("NEPSE Index"));
+        assert!(html.contains("Sensitive Index"));
+        assert!(html.contains("52wk"), "52-week range on index cards");
+        assert!(html.contains("Top gainers") && html.contains("Top losers"));
+        assert!(html.contains("Top turnover") && html.contains("Top volume"));
+        assert!(html.contains("Turnover") && html.contains("Market cap"));
+        assert!(html.contains("advanced") && html.contains("declined"));
+        assert!(html.contains("Sector indices"));
+    }
+
+    #[test]
+    fn gainer_loser_tables_exclude_debentures_and_funds() {
+        let mut p: MarketPulse =
+            serde_json::from_str(PULSE_FIXTURE).expect("pulse fixture should deserialize");
+        p.quotes = serde_json::from_str(
+            r#"[
+                {"symbol":"NABIL","sector":"Commercial Banks","last_traded_price":552.0,"percentage_change":5.0,"turnover":1000.0,"total_trade_quantity":10.0},
+                {"symbol":"NCCD86","sector":"unknown","last_traded_price":1241.0,"percentage_change":9.0,"turnover":9000.0,"total_trade_quantity":90.0},
+                {"symbol":"NIBLSTF","sector":"Mutual Fund","last_traded_price":8.4,"percentage_change":8.0,"turnover":500.0,"total_trade_quantity":5.0},
+                {"symbol":"SHIVM","sector":"Manufacturing And Processing","last_traded_price":663.0,"percentage_change":-2.0,"turnover":700.0,"total_trade_quantity":7.0}
+            ]"#,
+        )
+        .expect("quotes should deserialize");
+        let ts = DateTime::from_timestamp(0, 0).unwrap();
+        let html = render_market_pulse(&p, ts);
+        let gainers = html.split("Top gainers").nth(1).unwrap().split("Top losers").next().unwrap();
+        assert!(gainers.contains("NABIL"));
+        assert!(!gainers.contains("NCCD86"), "debenture filtered from gainers");
+        assert!(!gainers.contains("NIBLSTF"), "mutual fund filtered from gainers");
+        // Turnover ranking still shows everything that traded, debentures included.
+        let turnover = html.split("Top turnover").nth(1).unwrap();
+        assert!(turnover.contains("NCCD86"));
     }
 
     #[test]

@@ -10,15 +10,23 @@ def normalize_market_snapshot(
     result: FetchResult, config: ScoringConfig | None = None
 ) -> MarketSnapshot:
     config = config or ScoringConfig()
+
+    def opt(row, key):
+        return float(row[key]) if row.get(key) not in (None, "") else None
+
     quotes = [
         Quote(
             symbol=str(row.get("symbol") or "").upper(),
             security_name=str(row.get("security_name") or "").strip(),
             sector=str(row.get("sector") or "unknown").strip() or "unknown",
             last_traded_price=float(row.get("last_traded_price") or 0.0),
-            previous_close=float(row["previous_close"]) if row.get("previous_close") not in (None, "") else None,
-            percentage_change=float(row["percentage_change"]) if row.get("percentage_change") not in (None, "") else None,
-            total_trade_quantity=float(row["total_trade_quantity"]) if row.get("total_trade_quantity") not in (None, "") else None,
+            previous_close=opt(row, "previous_close"),
+            percentage_change=opt(row, "percentage_change"),
+            total_trade_quantity=opt(row, "total_trade_quantity"),
+            open=opt(row, "open"),
+            high=opt(row, "high"),
+            low=opt(row, "low"),
+            turnover=opt(row, "turnover"),
         )
         for row in result.data
         if row.get("symbol")

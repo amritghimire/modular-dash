@@ -6,6 +6,7 @@ from mih.harness.registry import HarnessRegistry
 from mih.intelligence.eod import prepare_eod
 from mih.intelligence.eow import prepare_eow
 from mih.intelligence.portfolio import prepare_portfolio
+from mih.intelligence.pulse import build_market_pulse
 from mih.intelligence.rebalance import prepare_rebalance
 from mih.intelligence.sector import prepare_sector
 from mih.intelligence.stock import prepare_stock
@@ -28,6 +29,8 @@ def run_command(
     registry = HarnessRegistry(settings)
     if command == "prepare_eod":
         return prepare_eod(router, registry)
+    if command == "pulse":
+        return build_market_pulse(router)
     if command == "prepare_eow":
         return prepare_eow(router, registry)
     if command == "prepare_stock" and symbol:

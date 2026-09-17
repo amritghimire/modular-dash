@@ -76,6 +76,9 @@ pub struct HoldingRow {
     #[serde(default)]
     pub pl_pct: f64,
     pub percentage_change: Option<f64>,
+    /// Previous session's close, for daily-gain amounts (None when unknown).
+    #[serde(default)]
+    pub previous_close: Option<f64>,
     /// Price is a carried-over last close (scrip did not trade this session).
     #[serde(default)]
     pub stale: bool,
@@ -83,6 +86,95 @@ pub struct HoldingRow {
     pub action: String,
     #[serde(default)]
     pub note: String,
+}
+
+/// Typed mirror of MIH's `mih prepare pulse --json` payload — the exact,
+/// AI-free market dashboard data (indices, session aggregates, all quotes,
+/// sector indices). Rankings are derived here in Rust.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MarketPulse {
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub generated_at: String,
+    #[serde(default)]
+    pub session_date: Option<String>,
+    #[serde(default)]
+    pub market_open: Option<bool>,
+    #[serde(default)]
+    pub indices: Vec<IndexSnapshot>,
+    #[serde(default)]
+    pub summary: MarketSummary,
+    #[serde(default)]
+    pub quotes: Vec<PulseQuote>,
+    #[serde(default)]
+    pub sectors: Vec<SectorIndexRow>,
+    #[serde(default)]
+    pub advancers: i64,
+    #[serde(default)]
+    pub decliners: i64,
+    #[serde(default)]
+    pub unchanged: i64,
+    #[serde(default)]
+    pub data_warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IndexSnapshot {
+    #[serde(default)]
+    pub name: String,
+    pub current_value: Option<f64>,
+    pub change: Option<f64>,
+    pub per_change: Option<f64>,
+    pub high: Option<f64>,
+    pub low: Option<f64>,
+    pub previous_close: Option<f64>,
+    pub fifty_two_week_high: Option<f64>,
+    pub fifty_two_week_low: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MarketSummary {
+    pub total_turnover: Option<f64>,
+    pub total_traded_shares: Option<f64>,
+    pub total_transactions: Option<f64>,
+    pub total_scrips_traded: Option<f64>,
+    pub total_market_cap: Option<f64>,
+    pub total_float_market_cap: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PulseQuote {
+    #[serde(default)]
+    pub symbol: String,
+    #[serde(default)]
+    pub security_name: String,
+    #[serde(default)]
+    pub sector: String,
+    #[serde(default)]
+    pub last_traded_price: f64,
+    pub previous_close: Option<f64>,
+    pub percentage_change: Option<f64>,
+    pub total_trade_quantity: Option<f64>,
+    pub open: Option<f64>,
+    pub high: Option<f64>,
+    pub low: Option<f64>,
+    pub turnover: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SectorIndexRow {
+    #[serde(default)]
+    pub name: String,
+    pub per_change: Option<f64>,
+    pub change: Option<f64>,
+    pub current_value: Option<f64>,
+    #[serde(default)]
+    pub constituent_count: i64,
+    #[serde(default)]
+    pub leaders: Vec<String>,
+    #[serde(default)]
+    pub laggards: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

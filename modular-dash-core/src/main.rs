@@ -12,12 +12,12 @@ use axum::{
 use modular_dash_plugins::PluginManager;
 
 // Import our plugins
-extern crate gold_silver_plugin;
-extern crate forex_plugin;
 extern crate currency_analysis_plugin;
+extern crate forex_plugin;
+extern crate gold_silver_plugin;
 extern crate gov_notices_plugin;
-extern crate news_plugin;
 extern crate nepse_plugin;
+extern crate news_plugin;
 use tokio::net::TcpListener;
 use tracing::{info, Level};
 use tracing_subscriber;
@@ -25,10 +25,16 @@ use tracing_subscriber;
 mod config;
 mod database;
 mod handlers;
+mod news;
+mod parliament;
 mod websocket;
 
 use config::AppConfig;
 use handlers::*;
+use news::{
+    news_classification_suggestions_handler, news_classify_handler, news_list_handler,
+    news_topics_handler,
+};
 use websocket::websocket_handler;
 
 /// Application state shared between handlers
@@ -42,9 +48,7 @@ pub struct AppState {
 #[tokio::main]
 async fn main() -> Result<()> {
     // Initialize logging
-    tracing_subscriber::fmt()
-        .with_max_level(Level::INFO)
-        .init();
+    tracing_subscriber::fmt().with_max_level(Level::INFO).init();
 
     info!("Starting ModularDash server...");
 
@@ -141,8 +145,13 @@ async fn main() -> Result<()> {
                     Some(t) => t + Duration::days(1),
                     None => now + Duration::days(1),
                 };
-                let wait = (next - now).to_std().unwrap_or(std::time::Duration::from_secs(3600));
-                info!("daily brief scheduled in {}s (next 20:00 NPT)", wait.as_secs());
+                let wait = (next - now)
+                    .to_std()
+                    .unwrap_or(std::time::Duration::from_secs(3600));
+                info!(
+                    "daily brief scheduled in {}s (next 20:00 NPT)",
+                    wait.as_secs()
+                );
                 tokio::time::sleep(wait).await;
                 info!("running scheduled 8 PM daily brief");
                 handlers::generate_and_cache_brief(&state, handlers::BriefFocus::Home).await;
@@ -166,8 +175,13 @@ async fn main() -> Result<()> {
                     Some(t) => t + Duration::days(1),
                     None => now + Duration::days(1),
                 };
-                let wait = (next - now).to_std().unwrap_or(std::time::Duration::from_secs(3600));
-                info!("gold/forex refresh scheduled in {}s (next 12:00 NPT)", wait.as_secs());
+                let wait = (next - now)
+                    .to_std()
+                    .unwrap_or(std::time::Duration::from_secs(3600));
+                info!(
+                    "gold/forex refresh scheduled in {}s (next 12:00 NPT)",
+                    wait.as_secs()
+                );
                 tokio::time::sleep(wait).await;
                 info!("running scheduled noon gold/forex refresh");
                 for p in ["gold-silver", "forex"] {
@@ -190,6 +204,23 @@ async fn main() -> Result<()> {
         });
     }
 
+    // Embeddings are only used for clustering recent news. Trim older vectors weekly
+    // while retaining the news rows and their persisted cluster metadata.
+    {
+        let pool = state.database_pool.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(7 * 24 * 3600));
+            tick.tick().await; // wait a full week before the first cleanup
+            loop {
+                tick.tick().await;
+                match database::trim_old_news_embeddings(&pool).await {
+                    Ok(n) => info!("weekly news embedding trim cleared {} vectors", n),
+                    Err(e) => tracing::warn!("weekly news embedding trim failed: {e}"),
+                }
+            }
+        });
+    }
+
     // A background analysis is an in-process tokio task, so a restart orphans any session
     // left in 'running' — it would otherwise show "Analyzing N/M…" forever. Reset those to
     // 'failed' so the UI offers Retry instead of hanging.
@@ -201,7 +232,9 @@ async fn main() -> Result<()> {
             .map(|r| r.rows_affected())
             .unwrap_or(0);
         if n > 0 {
-            tracing::warn!("reset {n} orphaned parliament session(s) from 'running' to 'failed' after restart");
+            tracing::warn!(
+                "reset {n} orphaned parliament session(s) from 'running' to 'failed' after restart"
+            );
         }
     }
 
@@ -238,6 +271,24 @@ async fn main() -> Result<()> {
         });
     }
 
+    {
+        let pool = state.database_pool.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+            let stale: bool = sqlx::query_scalar(
+                "SELECT COALESCE(MAX(fetched_at) < NOW() - INTERVAL '6 hours', TRUE) FROM parliament_meetings",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap_or(true);
+            if stale {
+                if let Err(error) = parliament::refresh_official(&pool).await {
+                    tracing::warn!("initial official parliament refresh failed: {error:#}");
+                }
+            }
+        });
+    }
+
     // Build router
     let app = Router::new()
         // Dashboard routes
@@ -249,34 +300,53 @@ async fn main() -> Result<()> {
         .route("/shows", get(tv_shows_page_handler))
         .route("/nepse", get(nepse_page_handler))
         .route("/health", get(health_handler))
-
         // Plugin API routes
         .route("/api/plugins", get(list_plugins_handler))
-        .route("/api/plugins/:plugin_name/widget", get(plugin_widget_handler))
+        .route(
+            "/api/plugins/:plugin_name/widget",
+            get(plugin_widget_handler),
+        )
         .route("/api/plugins/:plugin_name/data", get(plugin_data_handler))
-        .route("/api/plugins/:plugin_name/config", get(get_plugin_config_handler))
-        .route("/api/plugins/:plugin_name/config", post(update_plugin_config_handler))
-        .route("/api/plugins/:plugin_name/refresh", post(plugin_refresh_handler))
-
+        .route(
+            "/api/plugins/:plugin_name/config",
+            get(get_plugin_config_handler),
+        )
+        .route(
+            "/api/plugins/:plugin_name/config",
+            post(update_plugin_config_handler),
+        )
+        .route(
+            "/api/plugins/:plugin_name/refresh",
+            post(plugin_refresh_handler),
+        )
         // NEPSE watchlist (editable from Settings) + details-page lookup
         .route("/api/nepse/watchlist", get(get_nepse_watchlist_handler))
         .route("/api/nepse/watchlist", post(set_nepse_watchlist_handler))
         .route("/api/nepse/lookup", get(nepse_lookup_handler))
         .route("/api/nepse/lookup/start", get(nepse_lookup_start_handler))
         .route("/api/nepse/lookup/status", get(nepse_lookup_status_handler))
-
         // NEPSE portfolio (managed from Settings)
         .route("/api/nepse/portfolio", get(get_portfolio_handler))
         .route("/api/nepse/portfolio/csv", post(set_portfolio_csv_handler))
         .route("/api/nepse/transactions", get(get_transactions_handler))
+        .route("/api/nepse/quotes", get(nepse_quotes_handler))
         .route("/api/nepse/transactions", post(add_transaction_handler))
-        .route("/api/nepse/transactions/csv", post(set_transactions_csv_handler))
-        .route("/api/nepse/transactions/:index", delete(delete_transaction_handler))
+        .route(
+            "/api/nepse/transactions/csv",
+            post(set_transactions_csv_handler),
+        )
+        .route(
+            "/api/nepse/transactions/:index",
+            delete(delete_transaction_handler),
+        )
         .route("/api/nepse/cash", get(get_cash_handler))
         .route("/api/nepse/cash", post(set_cash_handler))
         .route("/api/nepse/news-summary", get(news_summary_handler))
         .route("/api/nepse/actions", get(nepse_actions_handler))
-        .route("/api/nepse/portfolio-signals", get(nepse_portfolio_signals_handler))
+        .route(
+            "/api/nepse/portfolio-signals",
+            get(nepse_portfolio_signals_handler),
+        )
         .route("/api/nepse/alerts", get(get_alerts_handler))
         .route("/api/nepse/alerts", post(add_alert_handler))
         .route("/api/nepse/alerts/:id", delete(delete_alert_handler))
@@ -284,21 +354,58 @@ async fn main() -> Result<()> {
         .route("/api/nepse/brief", get(nepse_brief_handler))
         .route("/api/nepse/bill-analyze", get(bill_analyze_handler))
         .route("/api/nepse/session-analyze", get(session_analyze_handler))
-        .route("/api/nepse/session-transcript", get(session_transcript_handler))
+        .route(
+            "/api/nepse/session-transcript",
+            get(session_transcript_handler),
+        )
         .route("/parliament", get(parliament_page_handler))
         .route("/ird-prizes", get(ird_prizes_page_handler))
         .route("/api/ird-prizes", get(ird_prizes_json_handler))
         .route("/api/ird-prizes/widget", get(ird_widget_handler))
         .route("/api/parliament/members", get(parliament_members_handler))
-        .route("/api/parliament/members/refresh", post(parliament_members_refresh_handler))
+        .route(
+            "/api/parliament/members/refresh",
+            post(parliament_members_refresh_handler),
+        )
         .route("/api/parliament/sessions", get(parliament_sessions_handler))
         .route("/api/parliament/bills", get(parliament_bills_handler))
-        .route("/api/parliament/bills/seen", post(parliament_bills_seen_handler))
-        .route("/api/parliament/bill-status", get(parliament_bill_status_handler))
-        .route("/api/parliament/session/analyze", post(parliament_session_analyze_handler))
-        .route("/api/parliament/session/validate", post(parliament_session_validate_handler))
-        .route("/api/parliament/session", get(parliament_session_get_handler))
+        .route(
+            "/api/parliament/bills/seen",
+            post(parliament_bills_seen_handler),
+        )
+        .route(
+            "/api/parliament/bill-status",
+            get(parliament_bill_status_handler),
+        )
+        .route(
+            "/api/parliament/session/analyze",
+            post(parliament_session_analyze_handler),
+        )
+        .route(
+            "/api/parliament/session/validate",
+            post(parliament_session_validate_handler),
+        )
+        .route(
+            "/api/parliament/session",
+            get(parliament_session_get_handler),
+        )
         .route("/api/parliament/mp", get(parliament_mp_handler))
+        .route(
+            "/api/parliament/official/meetings",
+            get(parliament::meetings_handler),
+        )
+        .route(
+            "/api/parliament/official/meeting",
+            get(parliament::meeting_handler),
+        )
+        .route(
+            "/api/parliament/official/member",
+            get(parliament::member_handler),
+        )
+        .route(
+            "/api/parliament/official/refresh",
+            post(parliament::refresh_handler),
+        )
         .route("/api/refresh-all", post(refresh_all_handler))
         .route("/api/refresh/:plugin", post(refresh_one_handler))
         .route("/api/freshness", get(data_freshness_handler))
@@ -318,46 +425,61 @@ async fn main() -> Result<()> {
         .route("/api/nepse/parliament-live", get(parliament_live_handler))
         .route("/api/nepse/ollama/models", get(get_ollama_models_handler))
         .route("/api/nepse/ollama/model", post(set_ollama_model_handler))
-
         // Data API routes
         .route("/api/forex-rates", get(forex_rates_handler))
         .route("/api/price-data", get(price_data_handler))
         .route("/api/user-preferences", get(user_preferences_handler))
-        .route("/api/user-preferences", post(update_user_preferences_handler))
+        .route(
+            "/api/user-preferences",
+            post(update_user_preferences_handler),
+        )
         .route("/api/purchase-prices", post(update_purchase_prices_handler))
-
         // Currency Analysis API routes
         .route("/api/gov-notices", get(gov_notices_list_handler))
         .route("/api/gov-notices/seen", post(gov_notices_seen_handler))
         .route("/api/gov-notices/read", post(gov_notices_read_handler))
-
         .route("/api/news", get(news_list_handler))
         .route("/api/news/topics", get(news_topics_handler))
+        .route(
+            "/api/news/classification-suggestions",
+            get(news_classification_suggestions_handler),
+        )
+        .route("/api/news/classify", post(news_classify_handler))
         .route("/api/news/ask", post(news_ask_handler))
         .route("/api/news/seen", post(news_seen_handler))
         .route("/api/news/read", post(news_read_handler))
         .route("/api/news/read-topic", post(news_read_topic_handler))
         .route("/api/news/read-all", post(news_read_all_handler))
-
         .route("/api/shows", get(tv_shows_list_handler))
         .route("/api/shows/widget", get(tv_shows_widget_handler))
         .route("/api/shows/search", get(tv_search_handler))
         .route("/api/shows/track", post(tv_track_handler))
         .route("/api/shows/viewed", post(tv_viewed_handler))
         .route("/api/shows/untrack", post(tv_untrack_handler))
-
-        .route("/api/plugins/currency-analysis", get(currency_analysis_handler))
-        .route("/api/plugins/currency-analysis/income", post(add_income_handler))
-        .route("/api/plugins/currency-analysis/convert", post(record_conversion_handler))
-        .route("/api/plugins/currency-analysis/delete/:id", delete(delete_entry_handler))
-        .route("/api/plugins/currency-analysis/update/:id", put(update_entry_handler))
-
+        .route(
+            "/api/plugins/currency-analysis",
+            get(currency_analysis_handler),
+        )
+        .route(
+            "/api/plugins/currency-analysis/income",
+            post(add_income_handler),
+        )
+        .route(
+            "/api/plugins/currency-analysis/convert",
+            post(record_conversion_handler),
+        )
+        .route(
+            "/api/plugins/currency-analysis/delete/:id",
+            delete(delete_entry_handler),
+        )
+        .route(
+            "/api/plugins/currency-analysis/update/:id",
+            put(update_entry_handler),
+        )
         // WebSocket for real-time updates
         .route("/ws", get(websocket_handler))
-
         // Static file serving
         .route("/static/*file", get(static_file_handler))
-
         .with_state(state);
 
     // Start server
@@ -379,13 +501,18 @@ async fn load_builtin_plugins(plugin_manager: &PluginManager) -> Result<()> {
     // (gold/forex are instead refreshed once a day at ~noon by a dedicated scheduler
     // below; nepse self-manages via NEPSE_UPDATE_INTERVAL).
     let cfg = |secs: u64| {
-        Some(modular_dash_plugins::PluginConfig { update_interval: secs, ..Default::default() })
+        Some(modular_dash_plugins::PluginConfig {
+            update_interval: secs,
+            ..Default::default()
+        })
     };
 
     // Load gold/silver plugin — refreshed daily at noon (no interval loop).
     info!("Loading gold-silver plugin...");
     let gold_silver_plugin = Box::new(gold_silver_plugin::GoldSilverPlugin::new());
-    plugin_manager.load_plugin(gold_silver_plugin, cfg(0)).await?;
+    plugin_manager
+        .load_plugin(gold_silver_plugin, cfg(0))
+        .await?;
 
     // Load forex plugin — refreshed daily at noon (no interval loop).
     info!("Loading forex plugin...");
@@ -394,13 +521,18 @@ async fn load_builtin_plugins(plugin_manager: &PluginManager) -> Result<()> {
 
     // Load currency analysis plugin
     info!("Loading currency-analysis plugin...");
-    let currency_analysis_plugin = Box::new(currency_analysis_plugin::CurrencyAnalysisPlugin::new());
-    plugin_manager.load_plugin(currency_analysis_plugin, None).await?;
+    let currency_analysis_plugin =
+        Box::new(currency_analysis_plugin::CurrencyAnalysisPlugin::new());
+    plugin_manager
+        .load_plugin(currency_analysis_plugin, None)
+        .await?;
 
     // Government notices — hourly.
     info!("Loading gov-notices plugin...");
     let gov_notices_plugin = Box::new(gov_notices_plugin::GovNoticesPlugin::new());
-    plugin_manager.load_plugin(gov_notices_plugin, cfg(3600)).await?;
+    plugin_manager
+        .load_plugin(gov_notices_plugin, cfg(3600))
+        .await?;
 
     // News — hourly.
     info!("Loading news plugin...");

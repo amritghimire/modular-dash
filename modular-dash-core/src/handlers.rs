@@ -8,15 +8,14 @@ use axum::{
     response::{Html, IntoResponse, Response},
     Json,
 };
-use serde::Deserialize;
 use chrono;
 use reqwest;
 use rust_decimal::prelude::ToPrimitive;
+use serde::Deserialize;
 use serde_json::json;
 use tracing::{error, info, warn};
 
 use crate::{database, AppState};
-
 
 /// Dashboard home page handler
 pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoResponse {
@@ -33,13 +32,13 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', sans-serif;
-            background: #f4f5f7;
+            background: radial-gradient(circle at 0 0, #ede9fe 0, transparent 34rem), #f5f7fb;
             min-height: 100vh;
             padding: 0;
             color: #1f2937;
         }
         .header {
-            max-width: 1200px;
+            max-width: 1320px;
             margin: 0 auto;
             padding: 22px 24px 6px;
             display: flex;
@@ -86,22 +85,23 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
         }
         .dashboard {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(450px, 1fr));
-            gap: 24px;
+            grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+            gap: clamp(14px, 2vw, 24px);
             max-width: 1200px;
             margin: 0 auto;
             padding: 8px 24px 40px;
         }
         .widget {
             background: #ffffff;
-            border-radius: 14px;
-            padding: 24px;
-            box-shadow: 0 1px 3px rgba(0,0,0,0.06);
-            border: 1px solid #e5e7eb;
+            border-radius: 16px;
+            padding: clamp(16px, 2.2vw, 24px);
+            box-shadow: 0 2px 10px rgba(15,23,42,.06);
+            border: 1px solid rgba(148,163,184,.18);
             transition: box-shadow 0.2s ease;
         }
         .widget:hover {
-            box-shadow: 0 4px 16px rgba(0,0,0,0.09);
+            box-shadow: 0 12px 32px rgba(15,23,42,.10);
+            transform: translateY(-1px);
         }
         .widget.full-width {
             grid-column: 1 / -1;
@@ -345,6 +345,14 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
             </div>
         </div>
 
+        <!-- 1c. Upcoming TV episodes: keep the personal, at-a-glance row together. -->
+        <div class="widget" id="tv-widget">
+            <h2><a class="title-content" href="/shows" title="Open TV tracker">📺 Upcoming Episodes <span style="opacity:.4">›</span></a><button class="widget-refresh" onclick="refreshWidget('tv-widget')" title="Refresh">↻</button></h2>
+            <div hx-get="/api/shows/widget" hx-trigger="load, refresh, every 3600s">
+                <div class="loading">Loading upcoming episodes…</div>
+            </div>
+        </div>
+
         <!-- 2. Parliament LIVE banner (shows only when a session is actually streaming) -->
         <div hx-get="/api/nepse/parliament-live?live_only=1" hx-trigger="load, every 120s" style="grid-column:1/-1"></div>
 
@@ -359,7 +367,7 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
         <!-- 4. Portfolio Performance → detail page -->
         <div class="widget full-width" id="nepse-metrics-widget">
             <h2><a class="title-content" href="/nepse" title="Open full NEPSE analysis">📊 Portfolio Performance <span style="opacity:.4">›</span></a></h2>
-            <div hx-get="/api/nepse/metrics" hx-trigger="load, refresh, every 300s">
+            <div hx-get="/api/nepse/metrics" hx-trigger="load, refresh, every 120s">
                 <div class="loading">Loading portfolio performance…</div>
             </div>
         </div>
@@ -367,7 +375,7 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
         <!-- 5. News → detail page -->
         <div class="widget full-width" id="news-widget">
             <h2><a class="title-content" href="/news" title="Open all news">📰 News at a Glance <span style="opacity:.4">›</span></a><button class="widget-refresh" onclick="refreshWidget('news-widget','news')" title="Refresh news">↻</button></h2>
-            <div hx-get="/api/plugins/news/widget" hx-trigger="load, refresh, every 1800s">
+            <div hx-get="/api/plugins/news/widget" hx-trigger="load, refresh, every NEWS_REFRESH_SECONDSs">
                 <div class="loading">Loading news...</div>
             </div>
         </div>
@@ -385,14 +393,6 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
             <h2><span class="title-content">🐙 GitHub</span><button class="widget-refresh" onclick="refreshWidget('github-widget',null)" title="Refresh GitHub">↻</button></h2>
             <div hx-get="/api/github" hx-trigger="load, refresh, every 600s">
                 <div class="loading">Loading GitHub…</div>
-            </div>
-        </div>
-
-        <!-- 6a. Upcoming TV episodes → tracker page -->
-        <div class="widget" id="tv-widget">
-            <h2><a class="title-content" href="/shows" title="Open TV tracker">📺 Upcoming Episodes <span style="opacity:.4">›</span></a><button class="widget-refresh" onclick="refreshWidget('tv-widget')" title="Refresh">↻</button></h2>
-            <div hx-get="/api/shows/widget" hx-trigger="load, refresh, every 3600s">
-                <div class="loading">Loading upcoming episodes…</div>
             </div>
         </div>
 
@@ -693,6 +693,7 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
         let briefPoll = null, lastBrief = null;
         function briefAttemptHtml(attempt, generating) {
             if (generating || !attempt || !attempt.status || attempt.status === 'generating') return '';
+            const esc = s => String(s == null ? '' : s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
             const when = attempt.at ? ' · ' + esc(attempt.at) : '';
             if (attempt.status === 'failed') {
                 return '<div style="background:#fee2e2;color:#991b1b;border-radius:8px;padding:8px 12px;font-size:12px;margin-bottom:10px"><b>Last attempt failed</b>' + when + '<br>' + esc(attempt.error || 'Unknown error') + '</div>';
@@ -1254,17 +1255,39 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
 </html>
     "#;
 
-    Html(dashboard_html.replace("/*MD_JS*/", MD_JS).replace("<!--NAV-->", &nav_bar("home")))
+    Html(
+        dashboard_html
+            .replace("/*MD_JS*/", MD_JS)
+            .replace(
+                "NEWS_REFRESH_SECONDS",
+                &news_plugin::WIDGET_REFRESH_SECONDS.to_string(),
+            )
+            .replace("<!--NAV-->", &nav_bar("home")),
+    )
 }
 
 /// Settings page handler
 pub async fn settings_handler(State(state): State<AppState>) -> impl IntoResponse {
     // Get current user preferences
-    let user_prefs = state.plugin_manager.get_data_store().get_user_preferences(1).await;
+    let user_prefs = state
+        .plugin_manager
+        .get_data_store()
+        .get_user_preferences(1)
+        .await;
 
     let (gold_purchase_price, silver_purchase_price) = if let Some(prefs) = user_prefs {
-        let gold = prefs.widget_layout.get("gold_purchase_price").and_then(|v| v.as_str()).unwrap_or("0").to_string();
-        let silver = prefs.widget_layout.get("silver_purchase_price").and_then(|v| v.as_str()).unwrap_or("0").to_string();
+        let gold = prefs
+            .widget_layout
+            .get("gold_purchase_price")
+            .and_then(|v| v.as_str())
+            .unwrap_or("0")
+            .to_string();
+        let silver = prefs
+            .widget_layout
+            .get("silver_purchase_price")
+            .and_then(|v| v.as_str())
+            .unwrap_or("0")
+            .to_string();
         (gold, silver)
     } else {
         ("0".to_string(), "0".to_string())
@@ -1608,54 +1631,76 @@ pub async fn gov_notices_list_handler(
                       (first_seen_at > $1) AS "is_new!", (read_at IS NOT NULL) AS "is_read!"
                FROM government_notices WHERE ministry_key = $2
                ORDER BY ad_date DESC NULLS LAST, id DESC LIMIT $3 OFFSET $4"#,
-            since, m, limit, offset
+            since,
+            m,
+            limit,
+            offset
         )
         .fetch_all(&state.database_pool)
         .await
-        .map(|rows| rows.into_iter().map(|r| json!({
-            "ministry_key": r.ministry_key,
-            "ministry_name": r.ministry_name,
-            "title": r.title,
-            "url": r.url,
-            "ad_date": r.ad_date.map(|d| d.format("%Y-%m-%d").to_string()),
-            "day": r.ad_date.map(|d| d.format("%Y-%m-%d").to_string()),
-            "date": r.ad_date.map(|d| d.format("%b %d, %Y").to_string()),
-            "bs_date": r.bs_date,
-            "is_new": r.is_new,
-            "is_read": r.is_read,
-        })).collect())
+        .map(|rows| {
+            rows.into_iter()
+                .map(|r| {
+                    json!({
+                        "ministry_key": r.ministry_key,
+                        "ministry_name": r.ministry_name,
+                        "title": r.title,
+                        "url": r.url,
+                        "ad_date": r.ad_date.map(|d| d.format("%Y-%m-%d").to_string()),
+                        "day": r.ad_date.map(|d| d.format("%Y-%m-%d").to_string()),
+                        "date": r.ad_date.map(|d| d.format("%b %d, %Y").to_string()),
+                        "bs_date": r.bs_date,
+                        "is_new": r.is_new,
+                        "is_read": r.is_read,
+                    })
+                })
+                .collect()
+        })
     } else {
         sqlx::query!(
             r#"SELECT ministry_key, ministry_name, title, url, ad_date, bs_date,
                       (first_seen_at > $1) AS "is_new!", (read_at IS NOT NULL) AS "is_read!"
                FROM government_notices
                ORDER BY ad_date DESC NULLS LAST, id DESC LIMIT $2 OFFSET $3"#,
-            since, limit, offset
+            since,
+            limit,
+            offset
         )
         .fetch_all(&state.database_pool)
         .await
-        .map(|rows| rows.into_iter().map(|r| json!({
-            "ministry_key": r.ministry_key,
-            "ministry_name": r.ministry_name,
-            "title": r.title,
-            "url": r.url,
-            "ad_date": r.ad_date.map(|d| d.format("%Y-%m-%d").to_string()),
-            "day": r.ad_date.map(|d| d.format("%Y-%m-%d").to_string()),
-            "date": r.ad_date.map(|d| d.format("%b %d, %Y").to_string()),
-            "bs_date": r.bs_date,
-            "is_new": r.is_new,
-            "is_read": r.is_read,
-        })).collect())
+        .map(|rows| {
+            rows.into_iter()
+                .map(|r| {
+                    json!({
+                        "ministry_key": r.ministry_key,
+                        "ministry_name": r.ministry_name,
+                        "title": r.title,
+                        "url": r.url,
+                        "ad_date": r.ad_date.map(|d| d.format("%Y-%m-%d").to_string()),
+                        "day": r.ad_date.map(|d| d.format("%Y-%m-%d").to_string()),
+                        "date": r.ad_date.map(|d| d.format("%b %d, %Y").to_string()),
+                        "bs_date": r.bs_date,
+                        "is_new": r.is_new,
+                        "is_read": r.is_read,
+                    })
+                })
+                .collect()
+        })
     };
 
     // True per-ministry counts (all-time) so the sidebar lists every ministry.
-    let count_rows = sqlx::query("SELECT ministry_key, COUNT(*) AS n FROM government_notices GROUP BY ministry_key")
-        .fetch_all(&state.database_pool)
-        .await
-        .unwrap_or_default();
+    let count_rows = sqlx::query(
+        "SELECT ministry_key, COUNT(*) AS n FROM government_notices GROUP BY ministry_key",
+    )
+    .fetch_all(&state.database_pool)
+    .await
+    .unwrap_or_default();
     let counts: std::collections::HashMap<String, i64> = {
         use sqlx::Row;
-        count_rows.iter().map(|r| (r.get::<String, _>("ministry_key"), r.get::<i64, _>("n"))).collect()
+        count_rows
+            .iter()
+            .map(|r| (r.get::<String, _>("ministry_key"), r.get::<i64, _>("n")))
+            .collect()
     };
     let ministries: Vec<serde_json::Value> = gov_notices_plugin::SOURCES
         .iter()
@@ -1670,14 +1715,19 @@ pub async fn gov_notices_list_handler(
                 "ministries": ministries,
                 "notices": notices,
                 "offset": offset, "limit": limit, "has_more": has_more,
-            })).into_response()
+            }))
+            .into_response()
         }
         Err(e) => {
             error!("Failed to fetch government notices: {}", e);
-            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
-                "error": "Failed to fetch government notices",
-                "details": e.to_string()
-            }))).into_response()
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "error": "Failed to fetch government notices",
+                    "details": e.to_string()
+                })),
+            )
+                .into_response()
         }
     }
 }
@@ -1699,7 +1749,11 @@ pub async fn gov_notices_seen_handler(State(state): State<AppState>) -> Response
         Ok(_) => Json(json!({ "success": true })).into_response(),
         Err(e) => {
             error!("Failed to update gov_notices_last_seen: {}", e);
-            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response()
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response()
         }
     }
 }
@@ -1726,7 +1780,11 @@ pub async fn gov_notices_read_handler(
         Ok(_) => Json(json!({ "success": true })).into_response(),
         Err(e) => {
             error!("Failed to mark notice read: {}", e);
-            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response()
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response()
         }
     }
 }
@@ -1929,7 +1987,7 @@ pub async fn gov_notices_page_handler(State(_state): State<AppState>) -> impl In
 
 // ---- News -------------------------------------------------------------------
 
-async fn news_last_seen(pool: &sqlx::PgPool) -> chrono::DateTime<chrono::Utc> {
+pub(crate) async fn news_last_seen(pool: &sqlx::PgPool) -> chrono::DateTime<chrono::Utc> {
     let row = sqlx::query!(
         "SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2",
         1i32,
@@ -1944,177 +2002,6 @@ async fn news_last_seen(pool: &sqlx::PgPool) -> chrono::DateTime<chrono::Utc> {
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
         .map(|d| d.with_timezone(&chrono::Utc))
         .unwrap_or_else(|| chrono::DateTime::from_timestamp(0, 0).unwrap())
-}
-
-#[derive(Deserialize)]
-pub struct NewsQuery {
-    source: Option<String>,
-    limit: Option<i64>,
-    offset: Option<i64>,
-    /// Read-state filter. Accepted values: all, unread, new.
-    status: Option<String>,
-    /// Stable NEW baseline kept by the page after it advances the stored value.
-    since: Option<String>,
-    /// Free-text keyword; matched against headline + excerpt (case-insensitive).
-    q: Option<String>,
-}
-
-/// JSON list of deduplicated news stories (primaries), each with its
-/// also-on outlets, is_new, and is_read flags, plus the feed list for the sidebar.
-pub async fn news_list_handler(
-    State(state): State<AppState>,
-    Query(q): Query<NewsQuery>,
-) -> Response {
-    let stored_since = news_last_seen(&state.database_pool).await;
-    let since = q.since.as_deref()
-        .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
-        .map(|value| value.with_timezone(&chrono::Utc))
-        .unwrap_or(stored_since);
-    // Paginated: a page is `limit` items at `offset`; the UI can keep loading more.
-    let limit = q.limit.unwrap_or(100).clamp(1, 500);
-    let offset = q.offset.unwrap_or(0).max(0);
-    let source = q.source.filter(|s| !s.is_empty() && s != "all");
-    let search = q.q.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    let status = match q.status.as_deref() {
-        Some("unread") => "unread",
-        Some("new") => "new",
-        _ => "all",
-    };
-
-    // Bill codes that already have a cached AI analysis, so the UI can show
-    // "View analysis (cached)" instead of re-prompting. `bill_analysis_<code>` keys.
-    let analyzed_codes: std::collections::HashSet<String> = {
-        use sqlx::Row;
-        sqlx::query("SELECT key FROM user_preferences WHERE user_id = 1 AND key LIKE 'bill_analysis_%'")
-            .fetch_all(&state.database_pool)
-            .await
-            .unwrap_or_default()
-            .iter()
-            .map(|r| r.get::<String, _>("key").trim_start_matches("bill_analysis_").to_string())
-            .collect()
-    };
-    let bill_code = |url: &str| -> String {
-        url.rsplit('/').next().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric()).collect()
-    };
-    // Drop parliament rows that point at the channel's recycled live-feed id (their title is
-    // stale — it was captured on an earlier sitting; the video now streams a different one).
-    // Note: we do NOT filter the currently-live parliament video out of the news list —
-    // it's a real session (also shown via the /news live embed), and filtering after the
-    // SQL LIMIT would undercount the page and break the "Load more" pagination. The live
-    // filtering lives on the parliament Sessions tab, which doesn't paginate.
-    // Build one query so source, search, and read-state filters all run before
-    // pagination. The old client-only read filter could only see the first page.
-    use sqlx::Row;
-    let mut sql = String::from(
-        "SELECT id, source_key, source_name, title, url, published_at, first_seen_at, excerpt, also_sources, comments_url,
-                (first_seen_at > $1) AS is_new, (read_at IS NOT NULL) AS is_read
-         FROM news_items WHERE is_primary = TRUE",
-    );
-    let mut bind_index = 2;
-    let source_bind = source.as_ref().map(|_| { let i = bind_index; bind_index += 1; i });
-    if let Some(i) = source_bind { sql.push_str(&format!(" AND source_key = ${i}")); }
-    let search_pattern = search.as_ref().map(|term| {
-        format!("%{}%", term.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))
-    });
-    let search_bind = search_pattern.as_ref().map(|_| { let i = bind_index; bind_index += 1; i });
-    if let Some(i) = search_bind {
-        sql.push_str(&format!(" AND (title ILIKE ${i} OR COALESCE(excerpt, '') ILIKE ${i})"));
-    }
-    match status {
-        "unread" => sql.push_str(" AND read_at IS NULL"),
-        "new" => sql.push_str(" AND first_seen_at > $1"),
-        _ => {}
-    }
-    let limit_bind = bind_index;
-    let offset_bind = bind_index + 1;
-    sql.push_str(&format!(
-        " ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT ${limit_bind} OFFSET ${offset_bind}"
-    ));
-    let mut query = sqlx::query(&sql).bind(since);
-    if let Some(s) = &source { query = query.bind(s); }
-    if let Some(pattern) = &search_pattern { query = query.bind(pattern); }
-    query = query.bind(limit).bind(offset);
-    let npt = chrono::FixedOffset::east_opt(5 * 3600 + 45 * 60).expect("valid NPT offset");
-    let items: Result<Vec<serde_json::Value>, sqlx::Error> = query
-        .fetch_all(&state.database_pool)
-        .await
-        .map(|rows| rows.into_iter().map(|r| {
-            let id: i32 = r.get("id");
-            let source_key: String = r.get("source_key");
-            let title: String = r.get("title");
-            let language = news_language(&title).as_str();
-            let url: String = r.get("url");
-            let published_at: Option<chrono::DateTime<chrono::Utc>> = r.get("published_at");
-            let first_seen_at: chrono::DateTime<chrono::Utc> = r.get("first_seen_at");
-            let effective = published_at.unwrap_or(first_seen_at).with_timezone(&npt);
-            json!({
-                "id": id,
-                "source_key": source_key,
-                "source_name": r.get::<String, _>("source_name"),
-                "title": title,
-                "language": language,
-                "url": url,
-                "date": effective.format("%b %d, %H:%M NPT").to_string(),
-                "day": effective.format("%Y-%m-%d").to_string(),
-                "excerpt": r.get::<Option<String>, _>("excerpt"),
-                "also": r.get::<Option<serde_json::Value>, _>("also_sources"),
-                "comments": r.get::<Option<String>, _>("comments_url"),
-                "analyzed": source_key == "bills" && analyzed_codes.contains(&bill_code(&url)),
-                "is_new": r.get::<bool, _>("is_new"),
-                "is_read": r.get::<bool, _>("is_read"),
-            })
-        }).collect());
-
-    // Counts use the active source and search, but not the selected status.
-    let mut count_sql = String::from(
-        "SELECT COUNT(*) AS all_count,
-                COUNT(*) FILTER (WHERE read_at IS NULL) AS unread_count,
-                COUNT(*) FILTER (WHERE first_seen_at > $1) AS new_count
-         FROM news_items WHERE is_primary = TRUE",
-    );
-    if let Some(i) = source_bind { count_sql.push_str(&format!(" AND source_key = ${i}")); }
-    if let Some(i) = search_bind {
-        count_sql.push_str(&format!(" AND (title ILIKE ${i} OR COALESCE(excerpt, '') ILIKE ${i})"));
-    }
-    let mut count_query = sqlx::query(&count_sql).bind(since);
-    if let Some(s) = &source { count_query = count_query.bind(s); }
-    if let Some(pattern) = &search_pattern { count_query = count_query.bind(pattern); }
-    let counts_row = count_query.fetch_optional(&state.database_pool).await.ok().flatten();
-    let result_counts = counts_row.map(|r| json!({
-        "all": r.get::<i64, _>("all_count"),
-        "unread": r.get::<i64, _>("unread_count"),
-        "new": r.get::<i64, _>("new_count"),
-    })).unwrap_or_else(|| json!({ "all": 0, "unread": 0, "new": 0 }));
-
-    // True per-source counts (all-time, primaries) so the sidebar lists every source
-    // even when its items fall outside the current page — runtime query, no sqlx cache.
-    let count_rows = sqlx::query("SELECT source_key, COUNT(*) AS n FROM news_items WHERE is_primary = TRUE GROUP BY source_key")
-        .fetch_all(&state.database_pool)
-        .await
-        .unwrap_or_default();
-    let counts: std::collections::HashMap<String, i64> = {
-        use sqlx::Row;
-        count_rows.iter().map(|r| (r.get::<String, _>("source_key"), r.get::<i64, _>("n"))).collect()
-    };
-    let sources: Vec<serde_json::Value> = news_plugin::FEEDS
-        .iter()
-        .map(|f| json!({ "key": f.key, "name": f.name, "count": counts.get(f.key).copied().unwrap_or(0) }))
-        .collect();
-
-    match items {
-        Ok(items) => {
-            let has_more = items.len() as i64 >= limit;
-            Json(json!({ "success": true, "sources": sources, "items": items, "counts": result_counts,
-                         "since": since.to_rfc3339(),
-                         "offset": offset, "limit": limit, "has_more": has_more })).into_response()
-        }
-        Err(e) => {
-            error!("Failed to fetch news: {}", e);
-            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
-                "error": "Failed to fetch news", "details": e.to_string()
-            }))).into_response()
-        }
-    }
 }
 
 /// Mark a news story opened/read (persists server-side).
@@ -2132,7 +2019,11 @@ pub async fn news_read_handler(
         Ok(_) => Json(json!({ "success": true })).into_response(),
         Err(e) => {
             error!("Failed to mark news read: {}", e);
-            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response()
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response()
         }
     }
 }
@@ -2147,118 +2038,32 @@ pub async fn news_read_topic_handler(
     State(state): State<AppState>,
     Json(body): Json<NewsTopicReadBody>,
 ) -> Response {
-    let ids: Vec<i32> = body.ids.into_iter().filter(|id| *id > 0).take(500).collect();
+    let ids: Vec<i32> = body
+        .ids
+        .into_iter()
+        .filter(|id| *id > 0)
+        .take(500)
+        .collect();
     if ids.is_empty() {
         return Json(json!({ "success": true, "updated": 0 })).into_response();
     }
-    match sqlx::query("UPDATE news_items SET read_at = NOW() WHERE id = ANY($1) AND read_at IS NULL")
-        .bind(&ids)
-        .execute(&state.database_pool)
-        .await
+    match sqlx::query(
+        "UPDATE news_items SET read_at = NOW() WHERE id = ANY($1) AND read_at IS NULL",
+    )
+    .bind(&ids)
+    .execute(&state.database_pool)
+    .await
     {
         Ok(r) => Json(json!({ "success": true, "updated": r.rows_affected() })).into_response(),
         Err(e) => {
             error!("Failed to mark news topic read: {}", e);
-            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response()
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response()
         }
     }
-}
-
-const NEWS_TOPIC_CACHE_KEY: &str = "news_topic_snapshot_v4";
-const DEFAULT_NEWS_TOPIC_THRESHOLD: f32 = 0.56;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NewsLanguage {
-    Nepali,
-    English,
-}
-
-impl NewsLanguage {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Nepali => "nepali",
-            Self::English => "english",
-        }
-    }
-}
-
-fn news_language(title: &str) -> NewsLanguage {
-    if title.chars().any(|character| ('\u{0900}'..='\u{097f}').contains(&character)) {
-        NewsLanguage::Nepali
-    } else {
-        NewsLanguage::English
-    }
-}
-
-#[derive(Clone, Debug)]
-struct NewsTopicStory {
-    id: i32,
-    title: String,
-    day: String,
-    language: NewsLanguage,
-    embedding: Option<Vec<f32>>,
-}
-
-fn parse_news_embedding(value: Option<serde_json::Value>) -> Option<Vec<f32>> {
-    let values = value?.as_array()?.iter()
-        .map(|item| item.as_f64().map(|number| number as f32))
-        .collect::<Option<Vec<_>>>()?;
-    if values.is_empty() { None } else { Some(values) }
-}
-
-fn news_topic_threshold() -> f32 {
-    std::env::var("NEWS_TOPIC_SIM_THRESHOLD")
-        .ok()
-        .and_then(|value| value.parse::<f32>().ok())
-        .filter(|value| (0.1..=0.95).contains(value))
-        .unwrap_or(DEFAULT_NEWS_TOPIC_THRESHOLD)
-}
-
-async fn news_topic_input(pool: &sqlx::PgPool) -> Vec<NewsTopicStory> {
-    use sqlx::Row;
-    sqlx::query(
-        "SELECT id, title, embedding,
-                (COALESCE(published_at, first_seen_at) AT TIME ZONE 'Asia/Kathmandu')::date::text AS day
-         FROM news_items
-         WHERE is_primary = TRUE
-           AND COALESCE(published_at, first_seen_at) >= NOW() - INTERVAL '7 days'
-         ORDER BY COALESCE(published_at, first_seen_at) DESC
-         LIMIT 200",
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default()
-    .into_iter()
-    .map(|r| {
-        let title: String = r.get("title");
-        NewsTopicStory {
-            id: r.get("id"),
-            language: news_language(&title),
-            title,
-            day: r.get("day"),
-            embedding: parse_news_embedding(r.get("embedding")),
-        }
-    })
-    .collect()
-}
-
-fn news_topic_fingerprint(rows: &[NewsTopicStory], threshold: f32) -> String {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    threshold.to_bits().hash(&mut hasher);
-    for row in rows {
-        row.id.hash(&mut hasher);
-        row.title.hash(&mut hasher);
-        row.day.hash(&mut hasher);
-        row.language.as_str().hash(&mut hasher);
-        if let Some(embedding) = &row.embedding {
-            embedding.len().hash(&mut hasher);
-            for value in embedding {
-                value.to_bits().hash(&mut hasher);
-            }
-        }
-    }
-    format!("{:016x}", hasher.finish())
 }
 
 async fn read_preference_value(pool: &sqlx::PgPool, key: &str) -> Option<serde_json::Value> {
@@ -2283,115 +2088,6 @@ async fn save_preference_value(pool: &sqlx::PgPool, key: &str, value: serde_json
     .await;
 }
 
-fn news_topic_cosine(a: &[f32], b: &[f32]) -> f32 {
-    if a.len() != b.len() || a.is_empty() { return 0.0; }
-    let (mut dot, mut aa, mut bb) = (0.0f32, 0.0f32, 0.0f32);
-    for (left, right) in a.iter().zip(b) {
-        dot += left * right;
-        aa += left * left;
-        bb += right * right;
-    }
-    if aa == 0.0 || bb == 0.0 { 0.0 } else { dot / (aa.sqrt() * bb.sqrt()) }
-}
-
-fn short_topic_label(title: &str) -> String {
-    let words: Vec<&str> = title.split_whitespace().take(12).collect();
-    let mut label = words.join(" ");
-    if title.split_whitespace().count() > words.len() { label.push('…'); }
-    label.chars().take(100).collect()
-}
-
-fn build_embedding_topics(rows: &[NewsTopicStory], threshold: f32) -> Vec<serde_json::Value> {
-    struct Cluster {
-        members: Vec<usize>,
-        sum: Vec<f32>,
-        day: String,
-        language: NewsLanguage,
-    }
-
-    let mut clusters: Vec<Cluster> = Vec::new();
-    for (index, story) in rows.iter().enumerate() {
-        let Some(embedding) = story.embedding.as_ref().filter(|value| !value.is_empty()) else { continue };
-        let best = clusters.iter().enumerate()
-            .filter(|(_, cluster)| {
-                cluster.day == story.day
-                    && cluster.language == story.language
-                    && cluster.sum.len() == embedding.len()
-            })
-            .map(|(cluster_index, cluster)| (cluster_index, news_topic_cosine(embedding, &cluster.sum)))
-            .max_by(|a, b| a.1.total_cmp(&b.1));
-        if let Some((cluster_index, _)) = best.filter(|(_, score)| *score >= threshold) {
-            let cluster = &mut clusters[cluster_index];
-            for (total, value) in cluster.sum.iter_mut().zip(embedding) { *total += value; }
-            cluster.members.push(index);
-        } else {
-            clusters.push(Cluster {
-                members: vec![index],
-                sum: embedding.clone(),
-                day: story.day.clone(),
-                language: story.language,
-            });
-        }
-    }
-
-    clusters.retain(|cluster| cluster.members.len() >= 2);
-    clusters.sort_by_key(|cluster| cluster.members[0]);
-    clusters.into_iter().map(|cluster| {
-        let representative = cluster.members.iter().copied()
-            .max_by(|left, right| {
-                let left_score = rows[*left].embedding.as_ref()
-                    .map(|embedding| news_topic_cosine(embedding, &cluster.sum)).unwrap_or(0.0);
-                let right_score = rows[*right].embedding.as_ref()
-                    .map(|embedding| news_topic_cosine(embedding, &cluster.sum)).unwrap_or(0.0);
-                left_score.total_cmp(&right_score)
-            })
-            .unwrap_or(cluster.members[0]);
-        let ids: Vec<i32> = cluster.members.iter().map(|index| rows[*index].id).collect();
-        json!({
-            "label": short_topic_label(&rows[representative].title),
-            "day": cluster.day,
-            "language": cluster.language.as_str(),
-            "story_ids": ids,
-        })
-    }).collect()
-}
-
-/// Group recent stories using embeddings already produced during news ingestion.
-pub async fn news_topics_handler(State(state): State<AppState>) -> Response {
-    let rows = news_topic_input(&state.database_pool).await;
-    let threshold = news_topic_threshold();
-    let fingerprint = news_topic_fingerprint(&rows, threshold);
-    let cached = read_preference_value(&state.database_pool, NEWS_TOPIC_CACHE_KEY).await;
-    let current = cached.as_ref().and_then(|v| v.get("fingerprint")).and_then(|v| v.as_str()) == Some(fingerprint.as_str());
-    let topics = if current {
-        cached.as_ref().and_then(|v| v.get("topics")).cloned().unwrap_or_else(|| json!([]))
-    } else {
-        let topics = build_embedding_topics(&rows, threshold);
-        save_preference_value(&state.database_pool, NEWS_TOPIC_CACHE_KEY, json!({
-            "fingerprint": fingerprint, "generated_at": npt_now_str(), "topics": topics,
-            "threshold": threshold, "strategy": "stored_embeddings"
-        })).await;
-        json!(topics)
-    };
-    let embedded_count = rows.iter().filter(|row| row.embedding.is_some()).count();
-    let error = if rows.len() >= 2 && embedded_count < 2 {
-        Some("No stored news embeddings are available. Check Ollama and OLLAMA_EMBED_MODEL, then refresh news.")
-    } else {
-        None
-    };
-    Json(json!({
-        "success": true,
-        "topics": topics,
-        "generated_at": npt_now_str(),
-        "stale": false,
-        "generating": false,
-        "error": error,
-        "embedded": embedded_count,
-        "total": rows.len(),
-        "threshold": threshold,
-    })).into_response()
-}
-
 /// Mark every unread news story as read, so only genuinely new items surface as
 /// unread on the next visit. Also advances the NEW baseline. Runtime query — no
 /// sqlx offline-cache entry needed.
@@ -2403,7 +2099,11 @@ pub async fn news_read_all_handler(State(state): State<AppState>) -> Response {
         Ok(r) => r.rows_affected(),
         Err(e) => {
             error!("Failed to mark all news read: {}", e);
-            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response();
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
         }
     };
     // Reset the NEW baseline too, so the "New" filter/badges also clear.
@@ -2436,7 +2136,11 @@ pub async fn news_seen_handler(State(state): State<AppState>) -> Response {
         Ok(_) => Json(json!({ "success": true })).into_response(),
         Err(e) => {
             error!("Failed to update news_last_seen: {}", e);
-            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response()
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response()
         }
     }
 }
@@ -2498,9 +2202,20 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
         .topic-language { border-radius:999px; background:#ede9fe; color:#6d28d9; padding:2px 7px; font-size:10px; font-weight:750; text-transform:uppercase; letter-spacing:.04em; }
         .topic-meta { color:#6b7280; font-size:12px; font-weight:500; }
         .topic-read { margin-left:auto; border:1px solid #ddd6fe; background:#fff; color:#6d28d9; border-radius:6px; padding:5px 8px; cursor:pointer; font-size:11px; font-weight:650; }
-        .topic-extra { display:none; }
-        .topicgroup.expanded .topic-extra { display:block; }
+        .section-nav { display:flex; flex-wrap:wrap; gap:6px; padding:4px 8px 16px; }
+        .section-nav button { border:1px solid #ddd6fe; border-radius:8px; padding:7px 10px; background:#fff; color:#5b21b6; cursor:pointer; text-align:left; }
+        .section-nav span { color:#6b7280; font-size:11px; margin-left:5px; }
+        .section-day { display:flex; gap:8px; align-items:center; padding:9px 16px; background:#f5f3ff; color:#5b21b6; font-size:12px; font-weight:650; }
+        .section-progress { padding:8px 16px; color:#6b7280; font-size:12px; }
+        .topicgroup { scroll-margin-top:60px; }
+        .topicgroup > summary { flex-wrap:wrap; }
         .topic-more { width:100%; border:0; border-top:1px solid #f3f4f6; background:#faf5ff; color:#6d28d9; padding:9px; cursor:pointer; font-weight:650; }
+        .topic-more:disabled { opacity:.6; cursor:default; }
+        .classify-story { border:1px solid #ddd6fe; background:#faf5ff; color:#6d28d9; border-radius:6px; padding:3px 7px; cursor:pointer; font-size:11px; font-weight:650; }
+        .classify-story:hover { background:#ede9fe; }
+        .classify-editor { display:flex; gap:5px; align-items:center; flex-wrap:wrap; margin-top:6px; }
+        .classify-editor select, .classify-editor input { border:1px solid #c4b5fd; border-radius:5px; padding:4px 6px; font-size:11px; background:#fff; max-width:190px; }
+        .classify-editor button { border:0; border-radius:5px; padding:4px 8px; font-size:11px; cursor:pointer; background:#7c3aed; color:#fff; }
         .story { display: block; padding: 14px 16px; border-bottom: 1px solid #f3f4f6; color: inherit; }
         .story:hover { background: #f9fafb; }
         .story.read { background: #eceff3; }
@@ -2524,6 +2239,8 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
         .daygroup > summary::before { content: '▸ '; color: #6b7280; }
         .daygroup[open] > summary::before { content: '▾ '; }
         .daycount { color: #6b7280; font-weight: 500; font-size: 12px; }
+        .day-section { margin: 8px 8px 14px; border: 1px solid #e5e7eb; border-radius: 9px; overflow: hidden; }
+        .day-section-title { padding: 8px 12px; background: #f9fafb; color: #5b21b6; font-size: 12px; font-weight: 750; }
         .loadmore { display: block; width: 100%; margin: 12px 0; padding: 12px; background: #ede9fe; color: #6d28d9; border: none; border-radius: 8px; font-weight: 700; font-size: 14px; cursor: pointer; }
         .loadmore:hover { background: #ddd6fe; }
         .loadmore:disabled { opacity: .6; cursor: default; }
@@ -2566,7 +2283,8 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
     <script>
         /*MD_JS*/
         let ALL = [], SOURCES = [], TOPICS = [], COUNTS = {all:0, unread:0, new:0};
-        let active = 'all', readFilter = 'unread', viewMode = 'topics', offset = 0, hasMore = false, searchQ = '', topicsGenerating = false, topicsError = '', newSince = '';
+        let active = 'all', readFilter = 'unread', viewMode = 'timeline', offset = 0, hasMore = false, searchQ = '', newSince = '';
+        let requestVersion = 0, pageController = null, firstLoad = true;
         const PAGE = 100;
         async function askNews() {
             const q = document.getElementById('news-ask-q').value.trim();
@@ -2678,6 +2396,8 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
                 ? '<span class="also">also on ' + n.also.map(a => '<a class="alsolink" href="' + esc(a.url) + '" target="_blank" rel="noopener">' + esc(a.name) + '</a>').join(', ') + '</span>'
                 : '';
             const excerpt = n.excerpt ? '<div class="excerpt">' + hl(n.excerpt) + '</div>' : '';
+            const translatedTitle = n.translated_title ? '<div class="excerpt">' + hl(n.translated_title) + '</div>' : '';
+            const translatedExcerpt = n.translated_excerpt ? '<div class="excerpt">' + hl(n.translated_excerpt) + '</div>' : '';
             const comments = (n.comments && n.comments !== n.url)
                 ? '<a class="comments" href="' + esc(n.comments) + '" target="_blank" rel="noopener">💬 comments</a>'
                 : '';
@@ -2692,15 +2412,17 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
             const session = svid
                 ? '<div class="bill-analyze-wrap"><a class="session-analyze" href="/parliament?session=' + svid + '">🔍 Analyze session (AI) ›</a></div>'
                 : '';
+            const classify = n.section === 'uncategorized'
+                ? '<button class="classify-story" data-classify-id="' + n.id + '">＋ Classify</button>' : '';
             return '<div class="' + cls + '" data-url="' + esc(n.url) + '">' +
-                '<div class="title"><a href="' + esc(n.url) + '" target="_blank" rel="noopener">' + badge + hl(n.title) + '</a></div>' + excerpt +
-                '<div class="meta"><span class="source">' + esc(n.source_name) + '</span>' + comments + alsoLinks + '<span class="date">' + esc(n.date || '') + '</span></div>' + bill + session +
+                '<div class="title"><a href="' + esc(n.url) + '" target="_blank" rel="noopener">' + badge + hl(n.title) + '</a></div>' + translatedTitle + excerpt + translatedExcerpt +
+                '<div class="meta"><span class="source">' + esc(n.source_name) + '</span>' + comments + alsoLinks + '<span class="date">' + esc(n.date || '') + '</span>' + classify + '</div>' + bill + session +
                 '</div>';
         }
 
         function filterBar() {
             return '<div class="newsfilter">' +
-                '<span class="view-switch"><button class="nf ' + (viewMode==='topics'?'active':'') + '" data-view="topics">Catch up</button>' +
+                '<span class="view-switch"><button class="nf ' + (viewMode==='topics'?'active':'') + '" data-view="topics">Sections</button>' +
                 '<button class="nf ' + (viewMode==='timeline'?'active':'') + '" data-view="timeline">Timeline</button></span>' +
                 '<button class="nf ' + (readFilter==='all'?'active':'') + '" data-f="all">All (' + (COUNTS.all || 0) + ')</button>' +
                 '<button class="nf ' + (readFilter==='unread'?'active':'') + '" data-f="unread">Unread (' + (COUNTS.unread || 0) + ')</button>' +
@@ -2719,90 +2441,131 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
             let html = '';
             groups.forEach((g, gi) => {
                 const open = gi < 2 ? ' open' : '';
+                const sections = new Map();
+                g.items.forEach(n => {
+                    const key = n.section || 'uncategorized';
+                    if (!sections.has(key)) sections.set(key, { label: n.section_label || 'Other', items: [] });
+                    sections.get(key).items.push(n);
+                });
                 html += '<details class="daygroup"' + open + '><summary>' + esc(fmtDay(g.day)) +
                     ' <span class="daycount">' + g.items.length + '</span></summary>' +
-                    g.items.map(storyHtml).join('') + '</details>';
+                    Array.from(sections.values()).map(section => '<section class="day-section"><div class="day-section-title">' +
+                        esc(section.label) + ' <span class="daycount">' + section.items.length + '</span></div>' +
+                        section.items.map(storyHtml).join('') + '</section>').join('') + '</details>';
             });
             return html;
         }
 
-        function topicGroupHtml(label, items, index, key, language) {
-            const sourceCount = new Set(items.map(n => n.source_name)).size;
-            const days = items.map(n => n.day).filter(Boolean).sort();
-            const range = days.length && days[0] !== days[days.length-1] ? (fmtDay(days[0]) + ' – ' + fmtDay(days[days.length-1])) : (days.length ? fmtDay(days[0]) : '');
-            const ids = items.map(n => n.id).join(',');
+        function topicGroupHtml(topic) {
+            const groups = new Map();
+            topic.items.forEach(n => {
+                const key = (n.day || 'undated') + '|' + n.language;
+                if (!groups.has(key)) groups.set(key, { day: n.day, language: n.language, items: [] });
+                groups.get(key).items.push(n);
+            });
             let stories = '';
-            items.forEach((n, i) => { stories += i < 3 ? storyHtml(n) : '<div class="topic-extra">' + storyHtml(n) + '</div>'; });
-            const more = items.length > 3 ? '<button class="topic-more" data-topic-key="' + key + '">Show ' + (items.length - 3) + ' more</button>' : '';
-            const languageBadge = language ? '<span class="topic-language">' + esc(language) + '</span>' : '';
-            return '<details class="topicgroup" data-topic="' + key + '"' + (index < 3 ? ' open' : '') + '>' +
-                '<summary><span class="topic-title">' + esc(label) + '</span>' + languageBadge + '<span class="topic-meta">' + items.length + ' stories · ' + sourceCount + ' sources' + (range ? ' · ' + esc(range) : '') + '</span>' +
-                '<button class="topic-read" data-topic-ids="' + ids + '" title="Mark this topic read">Mark topic read</button></summary>' + stories + more + '</details>';
+            groups.forEach(group => {
+                stories += '<div class="section-day">' + esc(fmtDay(group.day)) + '<span class="topic-language">' +
+                    esc(group.language) + '</span></div>' + group.items.map(storyHtml).join('');
+            });
+            const ids = topic.items.map(n => n.id).join(',');
+            const note = topic.key === 'uncategorized' ? '<div class="section-progress">These headlines do not yet have a clear subject.</div>' : '';
+            const error = topic.error ? '<div class="catchup-note warn">' + esc(topic.error) + '</div>' : '';
+            const more = topic.has_more ? '<button class="topic-more" data-section-more="' + esc(topic.key) + '"' +
+                (topic.loading ? ' disabled' : '') + '>' + (topic.loading ? 'Loading…' : 'Load more in ' + esc(topic.label)) + '</button>' : '';
+            return '<details class="topicgroup" id="section-' + esc(topic.key) + '" data-section="' + esc(topic.key) + '"' + (topic.open ? ' open' : '') + '>' +
+                '<summary><span class="topic-title">' + esc(topic.label) + '</span><span class="topic-meta">' +
+                topic.count + ' stories · ' + topic.source_count + ' sources</span>' +
+                '<button class="topic-read" data-topic-ids="' + ids + '" title="Mark the loaded stories in this section read">Mark shown read</button></summary>' +
+                note + stories + '<div class="section-progress">Showing ' + topic.items.length + ' of ' + topic.count + '</div>' + error + more + '</details>';
         }
 
-        function catchupHtml(items) {
-            if (!TOPICS.length) {
-                const message = topicsError ? ('Topic grouping is unavailable: ' + topicsError + ' Showing the timeline.') :
-                    (topicsGenerating ? 'Organizing recent stories into topics… Showing the timeline while this runs.' : 'No related topic groups were found. Showing the timeline.');
-                return '<div class="catchup-note ' + (topicsError ? 'warn' : '') + '">' + esc(message) + '</div>' + timelineHtml(items);
-            }
-            const byId = new Map(items.map(n => [n.id, n]));
-            const claimed = new Set(), groups = [];
-            TOPICS.forEach((topic, ti) => {
-                const stories = (topic.story_ids || []).map(id => byId.get(id)).filter(Boolean);
-                stories.forEach(n => claimed.add(n.id));
-                if (stories.length) groups.push({ label: topic.label, language: topic.language, items: stories, original: ti });
-            });
-            groups.sort((a, b) => items.indexOf(a.items[0]) - items.indexOf(b.items[0]));
-            const fallback = new Map();
-            items.filter(n => !claimed.has(n.id)).forEach(n => {
-                const language = n.language === 'nepali' ? 'nepali' : 'english';
-                const day = n.day || 'undated';
-                const key = day + '|' + language;
-                if (!fallback.has(key)) fallback.set(key, { day, language, items: [] });
-                fallback.get(key).items.push(n);
-            });
-            fallback.forEach((group, key) => {
-                const languageName = group.language === 'nepali' ? 'Nepali' : 'English';
-                groups.push({
-                    label: 'More ' + languageName + ' news · ' + fmtDay(group.day),
-                    language: group.language,
-                    items: group.items,
-                    original: 'other-' + key,
-                    fallback: true
-                });
-            });
-            groups.sort((a, b) => items.indexOf(a.items[0]) - items.indexOf(b.items[0]));
-            const topicCount = groups.filter(group => !group.fallback).length;
-            let html = '<div class="catchup-note">' + (COUNTS[readFilter] || 0) + ' ' + readFilter + ' stories' +
-                (topicCount ? ' across ' + topicCount + ' topics' : '') + '. Each topic stays within one day.</div>';
-            groups.forEach((g, i) => { html += topicGroupHtml(g.label, g.items, i, 't' + g.original, g.language); });
-            return html;
+        function catchupHtml() {
+            const total = TOPICS.reduce((sum, topic) => sum + topic.count, 0);
+            const nav = '<nav class="section-nav" aria-label="News sections">' + TOPICS.map(topic =>
+                '<button data-section-jump="' + esc(topic.key) + '">' + esc(topic.label) + '<span>' + topic.count + '</span></button>'
+            ).join('') + '</nav>';
+            return '<div class="catchup-note">' + total + ' ' + readFilter + ' stories across ' + TOPICS.length +
+                ' sections. Counts include all matching news.</div>' + nav + TOPICS.map(topicGroupHtml).join('');
         }
 
         function renderList() {
             const bar = filterBar();
-            const items = ALL;
             const main = document.getElementById('main');
-            if (!items.length) {
+            if (!ALL.length && !TOPICS.length) {
                 const empty = searchQ ? ('No news matching “' + esc(searchQ) + '”.') : ('No ' + readFilter + ' news.');
                 main.innerHTML = bar + '<div class="state">' + empty + '</div>';
                 wireFilter();
                 return;
             }
-            let html = bar + (viewMode === 'topics' ? catchupHtml(items) : timelineHtml(items));
-            if (hasMore) html += '<button id="loadmore" class="loadmore">Load more ▾</button>';
+            let html = bar + (viewMode === 'topics' ? catchupHtml() : timelineHtml(ALL));
+            if (viewMode === 'timeline' && hasMore) html += '<button id="loadmore" class="loadmore">Load more ▾</button>';
             main.innerHTML = html;
             wireFilter();
+            main.querySelectorAll('[data-section]').forEach(group => {
+                group.ontoggle = () => {
+                    const topic = TOPICS.find(t => t.key === group.dataset.section);
+                    if (topic) topic.open = group.open;
+                };
+            });
             const lm = document.getElementById('loadmore');
             if (lm) lm.onclick = () => { lm.textContent = 'Loading…'; lm.disabled = true; fetchPage(false); };
         }
+
+        let CLASSIFY_SUGGESTIONS = null;
+        async function classificationSuggestions() {
+            if (CLASSIFY_SUGGESTIONS) return CLASSIFY_SUGGESTIONS;
+            try {
+                const r = await fetch('/api/news/classification-suggestions');
+                const d = await r.json();
+                CLASSIFY_SUGGESTIONS = d.suggestions || [];
+            } catch (_) { CLASSIFY_SUGGESTIONS = []; }
+            return CLASSIFY_SUGGESTIONS;
+        }
+        async function openClassificationEditor(button) {
+            if (button.dataset.open === '1') return;
+            button.dataset.open = '1';
+            const editor = document.createElement('span');
+            editor.className = 'classify-editor';
+            editor.innerHTML = '<select aria-label="Choose an existing category"><option value="">Choose existing category…</option></select>' +
+                '<input type="text" maxlength="60" placeholder="Or enter custom category" aria-label="Custom category" />' +
+                '<button type="button">Save</button>';
+            button.insertAdjacentElement('afterend', editor);
+            const select = editor.querySelector('select'), input = editor.querySelector('input'), save = editor.querySelector('button');
+            (await classificationSuggestions()).forEach(s => {
+                const option = document.createElement('option');
+                option.value = s.key || '';
+                option.textContent = s.label + (s.count ? ' (' + s.count + ')' : '');
+                option.dataset.label = s.label;
+                select.appendChild(option);
+            });
+            select.addEventListener('change', () => { if (select.value) input.value = select.selectedOptions[0].dataset.label || ''; });
+            input.focus();
+            save.onclick = async () => {
+                const label = input.value.trim();
+                if (!label) { input.focus(); return; }
+                save.disabled = true; save.textContent = 'Saving…';
+                try {
+                    const response = await fetch('/api/news/classify', {
+                        method: 'POST', headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({ ids: [Number(button.dataset.classifyId)], label, key: select.value || null })
+                    });
+                    if (!response.ok) throw new Error('Could not save the category');
+                    await fetchPage(true);
+                } catch (_) { save.disabled = false; save.textContent = 'Save'; }
+            };
+        }
         function wireFilter() {
             document.querySelectorAll('.nf[data-f]').forEach(b => b.onclick = () => { readFilter = b.dataset.f; fetchPage(true); });
-            document.querySelectorAll('.nf[data-view]').forEach(b => b.onclick = () => { viewMode = b.dataset.view; renderList(); });
-            document.querySelectorAll('.topic-more').forEach(b => b.onclick = () => {
-                const group = document.querySelector('[data-topic="' + b.dataset.topicKey + '"]');
-                if (group) { group.classList.add('expanded'); b.remove(); }
+            document.querySelectorAll('.nf[data-view]').forEach(b => b.onclick = () => { viewMode = b.dataset.view; fetchPage(true); });
+            document.querySelectorAll('[data-section-more]').forEach(b => b.onclick = () => loadSection(b.dataset.sectionMore));
+            document.querySelectorAll('[data-section-jump]').forEach(b => b.onclick = () => {
+                const group = document.getElementById('section-' + b.dataset.sectionJump);
+                if (group) { group.open = true; group.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+            });
+            document.querySelectorAll('[data-classify-id]').forEach(b => b.onclick = async e => {
+                e.preventDefault(); e.stopPropagation();
+                await openClassificationEditor(b);
             });
             document.querySelectorAll('.topic-read').forEach(b => b.onclick = e => {
                 e.preventDefault(); e.stopPropagation();
@@ -2812,72 +2575,120 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
             if (mar) mar.onclick = markAllRead;
         }
 
+        function newsParams() {
+            const params = new URLSearchParams({ status: readFilter });
+            if (active !== 'all') params.set('source', active);
+            if (searchQ) params.set('q', searchQ);
+            if (newSince) params.set('since', newSince);
+            return params;
+        }
+
+        async function loadSection(key) {
+            const topic = TOPICS.find(t => t.key === key);
+            if (!topic || topic.loading || !topic.has_more) return;
+            const version = requestVersion;
+            topic.loading = true; topic.error = ''; topic.open = true;
+            renderList();
+            const params = newsParams();
+            params.set('section', key);
+            params.set('limit', '20');
+            params.set('offset', String(topic.offset));
+            try {
+                const res = await fetch('/api/news?' + params);
+                if (!res.ok) throw new Error('Could not load this section. Try again.');
+                const d = await res.json();
+                if (version !== requestVersion) return;
+                const ids = new Set(topic.items.map(n => n.id));
+                topic.items.push(...(d.items || []).filter(n => !ids.has(n.id)));
+                topic.offset += (d.items || []).length;
+                topic.has_more = !!d.has_more;
+                topic.count = d.counts[readFilter] || 0;
+                ALL = TOPICS.flatMap(t => t.items);
+            } catch (error) {
+                if (version !== requestVersion) return;
+                topic.error = error.message;
+            } finally {
+                if (version === requestVersion) { topic.loading = false; renderList(); }
+            }
+        }
+
         async function markTopicRead(ids, btn) {
             btn.disabled = true; btn.textContent = 'Marking…';
             try {
-                await fetch('/api/news/read-topic', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ids}) });
+                for (let i = 0; i < ids.length; i += 500) {
+                    const res = await fetch('/api/news/read-topic', {
+                        method: 'POST', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ ids: ids.slice(i, i + 500) })
+                    });
+                    if (!res.ok) throw new Error('Could not mark stories read');
+                }
                 await fetchPage(true);
-            } catch (_) { btn.disabled = false; btn.textContent = 'Mark topic read'; }
+            } catch (_) { btn.disabled = false; btn.textContent = 'Retry marking read'; }
         }
 
         async function markAllRead() {
             const btn = document.getElementById('mark-all-read');
             if (btn) { btn.disabled = true; btn.textContent = 'Marking…'; }
             try {
-                await fetch('/api/news/read-all', { method: 'POST' });
+                const res = await fetch('/api/news/read-all', { method: 'POST' });
+                if (!res.ok) throw new Error('Could not mark news read');
                 newSince = new Date().toISOString();
                 await fetchPage(true);
-            } catch (e) {
-                if (btn) { btn.disabled = false; btn.textContent = '✓ Mark all read'; }
+            } catch (_) {
+                if (btn) { btn.disabled = false; btn.textContent = 'Retry marking all read'; }
             }
         }
 
         async function fetchPage(reset) {
-            if (reset) { offset = 0; ALL = []; }
-            let base = '&status=' + encodeURIComponent(readFilter) + (active === 'all' ? '' : ('&source=' + encodeURIComponent(active)));
-            if (searchQ) base += '&q=' + encodeURIComponent(searchQ);
-            if (newSince) base += '&since=' + encodeURIComponent(newSince);
+            if (pageController) pageController.abort();
+            pageController = new AbortController();
+            const version = ++requestVersion;
+            if (reset) { offset = 0; ALL = []; TOPICS = []; }
+            const params = newsParams();
+            const sectionsView = viewMode === 'topics';
+            if (!sectionsView) {
+                params.set('limit', String(PAGE));
+                params.set('offset', String(offset));
+            }
             try {
-                const res = await fetch('/api/news?limit=' + PAGE + '&offset=' + offset + base);
+                const res = await fetch((sectionsView ? '/api/news/topics?' : '/api/news?') + params, { signal: pageController.signal });
+                if (!res.ok) throw new Error('Could not load news. Please try again.');
                 const d = await res.json();
+                if (version !== requestVersion) return;
                 if (d.sources) SOURCES = d.sources;
                 if (d.counts) COUNTS = d.counts;
                 if (!newSince && d.since) newSince = d.since;
-                if (reset && readFilter === 'unread' && (COUNTS.unread || 0) === 0) {
+                if (firstLoad && readFilter === 'unread' && (COUNTS.unread || 0) === 0) {
+                    firstLoad = false;
                     readFilter = 'all';
-                    viewMode = 'timeline';
                     return fetchPage(true);
                 }
-                const items = d.items || [];
-                ALL = ALL.concat(items);
-                offset += items.length;
-                hasMore = !!d.has_more;
+                firstLoad = false;
+                if (sectionsView) {
+                    TOPICS = (d.topics || []).map((topic, i) => ({ ...topic, open: i < 3, offset: topic.items.length, loading: false, error: '' }));
+                    ALL = TOPICS.flatMap(topic => topic.items);
+                } else {
+                    const items = d.items || [];
+                    ALL = ALL.concat(items);
+                    offset += items.length;
+                    hasMore = !!d.has_more;
+                }
                 renderSidebar();
                 renderList();
-            } catch (e) {
-                document.getElementById('main').innerHTML = '<div class="state">Error loading.</div>';
+            } catch (error) {
+                if (error.name === 'AbortError' || version !== requestVersion) return;
+                document.getElementById('main').innerHTML = filterBar() + '<div class="state">' + esc(error.message) +
+                    '<br><button class="nf" id="news-retry">Retry</button></div>';
+                wireFilter();
+                document.getElementById('news-retry').onclick = () => fetchPage(true);
             }
         }
 
         async function selectSource(key) {
             active = key;
             renderSidebar();
-            document.getElementById('main').innerHTML = '<div class="state">Loading…</div>';
+            document.getElementById('main').innerHTML = '<div class="state">Loading news…</div>';
             await fetchPage(true);
-        }
-
-        async function loadTopics() {
-            try {
-                const d = await (await fetch('/api/news/topics')).json();
-                TOPICS = d.topics || [];
-                topicsGenerating = !!d.generating;
-                topicsError = d.error || '';
-                renderList();
-                if (topicsGenerating) setTimeout(loadTopics, 4000);
-            } catch (_) {
-                topicsError = 'Could not load topic groups.';
-                renderList();
-            }
         }
 
         document.getElementById('main').addEventListener('click', function(e) {
@@ -2934,7 +2745,6 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
             });
         })();
         async function load() {
-            loadTopics();
             await selectSource('all');
             fetch('/api/news/seen', { method: 'POST' }).catch(() => {});
         }
@@ -2992,7 +2802,7 @@ async fn fetch_and_cache_historical_rate(state: &AppState, date: chrono::NaiveDa
             ("from", from_date.as_str()),
             ("to", to_date.as_str()),
             ("per_page", "50"),
-            ("page", "1")
+            ("page", "1"),
         ])
         .timeout(std::time::Duration::from_secs(30))
         .send()
@@ -3043,13 +2853,17 @@ async fn fetch_and_cache_historical_rate(state: &AppState, date: chrono::NaiveDa
                         "buy_rate": rate.buy
                     });
 
-                    let timestamp = chrono::NaiveDateTime::new(date, chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap_or_default());
-                    let timestamp_utc: chrono::DateTime<chrono::Utc> = chrono::DateTime::from_naive_utc_and_offset(timestamp, chrono::Utc);
+                    let timestamp = chrono::NaiveDateTime::new(
+                        date,
+                        chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap_or_default(),
+                    );
+                    let timestamp_utc: chrono::DateTime<chrono::Utc> =
+                        chrono::DateTime::from_naive_utc_and_offset(timestamp, chrono::Utc);
 
                     // Check if record already exists
                     let existing = sqlx::query_scalar::<_, i32>(
                         "SELECT COUNT(*) FROM historical_data
-                         WHERE source = $1 AND data_type = $2 AND timestamp::date = $3"
+                         WHERE source = $1 AND data_type = $2 AND timestamp::date = $3",
                     )
                     .bind("Nepal Rastra Bank")
                     .bind("USD")
@@ -3061,14 +2875,15 @@ async fn fetch_and_cache_historical_rate(state: &AppState, date: chrono::NaiveDa
                     if existing == 0 {
                         if let Err(e) = sqlx::query(
                             "INSERT INTO historical_data (source, data_type, value, timestamp)
-                             VALUES ($1, $2, $3, $4)"
+                             VALUES ($1, $2, $3, $4)",
                         )
                         .bind("Nepal Rastra Bank")
                         .bind("USD")
                         .bind(&rate_json)
                         .bind(timestamp_utc)
                         .execute(&state.database_pool)
-                        .await {
+                        .await
+                        {
                             tracing::error!("Failed to cache historical rate: {}", e);
                         } else {
                             tracing::info!("Cached historical rate for {}: {}", date, buy_rate);
@@ -3092,12 +2907,14 @@ pub async fn add_income_handler(
     State(state): State<AppState>,
     Json(income_data): Json<serde_json::Value>,
 ) -> Response {
-    let amount_usd = income_data.get("amount_usd")
+    let amount_usd = income_data
+        .get("amount_usd")
         .and_then(|v| v.as_str())
         .and_then(|s| s.parse::<f64>().ok())
         .unwrap_or_default();
 
-    let description = income_data.get("description")
+    let description = income_data
+        .get("description")
         .and_then(|v| v.as_str())
         .unwrap_or("USD Income")
         .to_string();
@@ -3105,7 +2922,8 @@ pub async fn add_income_handler(
     // Single-user app: never trust a client-supplied user_id.
     let user_id = 1i32;
 
-    let received_date = income_data.get("received_date")
+    let received_date = income_data
+        .get("received_date")
         .and_then(|v| v.as_str())
         .and_then(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
         .unwrap_or_else(|| chrono::Utc::now().date_naive());
@@ -3116,18 +2934,20 @@ pub async fn add_income_handler(
          WHERE source = 'Nepal Rastra Bank'
          AND data_type = 'USD'
          AND timestamp::date = $1
-         LIMIT 1"
+         LIMIT 1",
     )
     .bind(received_date)
     .fetch_optional(&state.database_pool)
-    .await {
+    .await
+    {
         Ok(Some(rate_data)) => {
             // Found in database, extract buy_rate
-            rate_data.as_object()
+            rate_data
+                .as_object()
                 .and_then(|obj| obj.get("buy_rate"))
                 .and_then(|v| v.as_str())
                 .and_then(|s| s.parse::<f64>().ok())
-        },
+        }
         _ => {
             // Not found in database, try API
             fetch_and_cache_historical_rate(&state, received_date).await
@@ -3169,40 +2989,48 @@ pub async fn record_conversion_handler(
     State(state): State<AppState>,
     Json(conversion_data): Json<serde_json::Value>,
 ) -> Response {
-    let amount_usd = conversion_data.get("amount_usd")
+    let amount_usd = conversion_data
+        .get("amount_usd")
         .and_then(|v| v.as_str())
         .and_then(|s| s.parse::<f64>().ok())
         .unwrap_or_default();
 
-    let amount_npr = conversion_data.get("amount_npr")
+    let amount_npr = conversion_data
+        .get("amount_npr")
         .and_then(|v| v.as_str())
         .and_then(|s| s.parse::<f64>().ok())
         .unwrap_or_default();
 
-    let conversion_rate = conversion_data.get("conversion_rate")
+    let conversion_rate = conversion_data
+        .get("conversion_rate")
         .and_then(|v| v.as_str())
         .and_then(|s| s.parse::<f64>().ok())
         .unwrap_or_default();
 
-    let description = conversion_data.get("description")
+    let description = conversion_data
+        .get("description")
         .and_then(|v| v.as_str())
         .unwrap_or("USD to NPR Conversion")
         .to_string();
 
     let user_id = 1i32;
 
-    let conversion_date = conversion_data.get("conversion_date")
+    let conversion_date = conversion_data
+        .get("conversion_date")
         .and_then(|v| v.as_str())
         .and_then(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
         .unwrap_or_else(|| chrono::Utc::now().date_naive());
 
     // Get current forex rate for available_rate field
-    let available_rate = match state.plugin_manager.get_data_store()
+    let available_rate = match state
+        .plugin_manager
+        .get_data_store()
         .get_forex_rate("USD", "NPR")
-        .await {
-            Some(rate) => rate.sell_rate.to_f64().unwrap_or(conversion_rate),
-            None => conversion_rate
-        };
+        .await
+    {
+        Some(rate) => rate.sell_rate.to_f64().unwrap_or(conversion_rate),
+        None => conversion_rate,
+    };
 
     match sqlx::query(
         "INSERT INTO currency_flow_entries
@@ -3249,25 +3077,35 @@ pub async fn delete_entry_handler(
         user_id
     )
     .execute(&state.database_pool)
-    .await {
+    .await
+    {
         Ok(result) => {
             if result.rows_affected() == 0 {
-                (StatusCode::NOT_FOUND, Json(json!({
-                    "error": "Entry not found or permission denied"
-                }))).into_response()
+                (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({
+                        "error": "Entry not found or permission denied"
+                    })),
+                )
+                    .into_response()
             } else {
                 Json(json!({
                     "success": true,
                     "message": "Entry deleted successfully"
-                })).into_response()
+                }))
+                .into_response()
             }
-        },
+        }
         Err(e) => {
             error!("Failed to delete entry: {}", e);
-            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
-                "error": "Failed to delete entry",
-                "details": e.to_string()
-            }))).into_response()
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "error": "Failed to delete entry",
+                    "details": e.to_string()
+                })),
+            )
+                .into_response()
         }
     }
 }
@@ -3278,34 +3116,40 @@ pub async fn update_entry_handler(
     Path((entry_id,)): Path<(i32,)>,
     Json(update_data): Json<serde_json::Value>,
 ) -> Response {
-    let amount_usd = update_data.get("amount_usd")
+    let amount_usd = update_data
+        .get("amount_usd")
         .and_then(|v| v.as_str())
         .and_then(|s| s.parse::<f64>().ok())
         .unwrap_or_default();
 
-    let description = update_data.get("description")
+    let description = update_data
+        .get("description")
         .and_then(|v| v.as_str())
         .unwrap_or("USD Income")
         .to_string();
 
     let user_id = 1i32;
 
-    let entry_date = update_data.get("entry_date")
+    let entry_date = update_data
+        .get("entry_date")
         .and_then(|v| v.as_str())
         .and_then(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
         .unwrap_or_else(|| chrono::Utc::now().date_naive());
 
-    let entry_type = update_data.get("entry_type")
+    let entry_type = update_data
+        .get("entry_type")
         .and_then(|v| v.as_str())
         .unwrap_or("income");
 
     // Handle conversion specific fields
     let (amount_npr, conversion_rate) = if entry_type == "conversion" {
-        let npr = update_data.get("amount_npr")
+        let npr = update_data
+            .get("amount_npr")
             .and_then(|v| v.as_str())
             .and_then(|s| s.parse::<f64>().ok())
             .unwrap_or_default();
-        let rate = update_data.get("conversion_rate")
+        let rate = update_data
+            .get("conversion_rate")
             .and_then(|v| v.as_str())
             .and_then(|s| s.parse::<f64>().ok());
         (npr, rate)
@@ -3317,7 +3161,7 @@ pub async fn update_entry_handler(
         "UPDATE currency_flow_entries
          SET entry_type = $1, amount_usd = $2, amount_npr = $3, conversion_rate = $4,
              description = $5, entry_date = $6, updated_at = $7
-         WHERE id = $8 AND user_id = $9"
+         WHERE id = $8 AND user_id = $9",
     )
     .bind(entry_type)
     .bind(sqlx::types::BigDecimal::try_from(amount_usd).unwrap_or_default())
@@ -3329,25 +3173,35 @@ pub async fn update_entry_handler(
     .bind(entry_id)
     .bind(user_id)
     .execute(&state.database_pool)
-    .await {
+    .await
+    {
         Ok(result) => {
             if result.rows_affected() == 0 {
-                (StatusCode::NOT_FOUND, Json(json!({
-                    "error": "Entry not found or permission denied"
-                }))).into_response()
+                (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({
+                        "error": "Entry not found or permission denied"
+                    })),
+                )
+                    .into_response()
             } else {
                 Json(json!({
                     "success": true,
                     "message": "Entry updated successfully"
-                })).into_response()
+                }))
+                .into_response()
             }
-        },
+        }
         Err(e) => {
             error!("Failed to update entry: {}", e);
-            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
-                "error": "Failed to update entry",
-                "details": e.to_string()
-            }))).into_response()
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "error": "Failed to update entry",
+                    "details": e.to_string()
+                })),
+            )
+                .into_response()
         }
     }
 }
@@ -3358,21 +3212,27 @@ pub async fn health_handler(State(state): State<AppState>) -> impl IntoResponse 
         Ok(health) => health,
         Err(e) => {
             error!("Health check failed: {}", e);
-            return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({
-                "status": "unhealthy",
-                "error": e.to_string()
-            })));
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "status": "unhealthy",
+                    "error": e.to_string()
+                })),
+            );
         }
     };
 
     let plugin_health = state.plugin_manager.get_health_summary().await;
 
-    (StatusCode::OK, Json(json!({
-        "status": "healthy",
-        "timestamp": chrono::Utc::now(),
-        "database": db_health,
-        "plugins": plugin_health
-    })))
+    (
+        StatusCode::OK,
+        Json(json!({
+            "status": "healthy",
+            "timestamp": chrono::Utc::now(),
+            "database": db_health,
+            "plugins": plugin_health
+        })),
+    )
 }
 
 /// List all available plugins
@@ -3391,10 +3251,17 @@ pub async fn plugin_widget_handler(
     State(state): State<AppState>,
     Path(plugin_name): Path<String>,
 ) -> impl IntoResponse {
-    match state.plugin_manager.render_plugin_widget(&plugin_name, 1).await {
+    match state
+        .plugin_manager
+        .render_plugin_widget(&plugin_name, 1)
+        .await
+    {
         Ok(widget) => Html(widget.content),
         Err(e) => {
-            warn!("Failed to render widget for plugin '{}': {}", plugin_name, e);
+            warn!(
+                "Failed to render widget for plugin '{}': {}",
+                plugin_name, e
+            );
             Html(format!(
                 r#"<div class="error">
                     <strong>Plugin Error:</strong> {}
@@ -3415,7 +3282,12 @@ pub struct WatchlistBody {
 /// only, length-capped. Blocks HTML/argv injection via crafted symbols (e.g. a
 /// leading `-` that `mih` would read as a flag, or `<img onerror=…>` in a CSV).
 fn sanitize_symbol(s: &str) -> String {
-    s.trim().to_uppercase().chars().filter(|c| c.is_ascii_alphanumeric()).take(20).collect()
+    s.trim()
+        .to_uppercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(20)
+        .collect()
 }
 
 fn parse_watchlist_tickers(raw: &str) -> Vec<String> {
@@ -3509,6 +3381,11 @@ pub struct Transaction {
     pub price: f64,
     #[serde(default)]
     pub date: String,
+    /// Purchase source for fee estimates; older records have no source.
+    #[serde(default)]
+    pub acquisition_type: String,
+    #[serde(default)]
+    pub include_dp_charge: Option<bool>,
 }
 
 /// Derive current holdings (net quantity + weighted-average cost) from the ledger.
@@ -3567,6 +3444,18 @@ async fn read_transactions(pool: &sqlx::PgPool) -> Vec<Transaction> {
         }
     }
     Vec::new()
+}
+
+fn resolve_portfolio(
+    transactions: &[Transaction],
+    legacy: Option<Vec<PortfolioHolding>>,
+) -> Vec<PortfolioHolding> {
+    let derived = derive_holdings(transactions);
+    if !derived.is_empty() {
+        derived
+    } else {
+        legacy.unwrap_or_default()
+    }
 }
 
 async fn save_transactions(pool: &sqlx::PgPool, txns: &[Transaction]) -> Result<(), sqlx::Error> {
@@ -3636,7 +3525,10 @@ fn txn_cash_delta(t: &Transaction) -> f64 {
 /// new cash and commits. Locking (transactions row, then cash row, always in that
 /// order) serializes concurrent add/delete requests so neither a trade nor its
 /// matching cash movement can be lost. Returns the new (transactions, cash).
-async fn mutate_ledger<F>(pool: &sqlx::PgPool, mutate: F) -> Result<(Vec<Transaction>, f64), sqlx::Error>
+async fn mutate_ledger<F>(
+    pool: &sqlx::PgPool,
+    mutate: F,
+) -> Result<(Vec<Transaction>, f64), sqlx::Error>
 where
     F: FnOnce(&mut Vec<Transaction>) -> f64,
 {
@@ -3649,8 +3541,9 @@ where
     .fetch_optional(&mut *tx)
     .await?
     .map(|r| r.get("value"));
-    let mut txns: Vec<Transaction> =
-        txns_val.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+    let mut txns: Vec<Transaction> = txns_val
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
 
     let delta = mutate(&mut txns);
 
@@ -3661,7 +3554,10 @@ where
     .await?
     .map(|r| r.get("value"));
     let cur_cash = cash_val
-        .and_then(|v| v.as_f64().or_else(|| v.get("cash").and_then(|x| x.as_f64())))
+        .and_then(|v| {
+            v.as_f64()
+                .or_else(|| v.get("cash").and_then(|x| x.as_f64()))
+        })
         .unwrap_or(0.0);
     let new_cash = (cur_cash + delta).max(0.0);
 
@@ -3710,7 +3606,32 @@ fn norm_header(h: &str) -> String {
 }
 
 fn parse_num(s: &str) -> Option<f64> {
-    s.replace(',', "").replace('%', "").trim().parse::<f64>().ok()
+    s.replace(',', "")
+        .replace('%', "")
+        .trim()
+        .parse::<f64>()
+        .ok()
+}
+
+const PORTFOLIO_COST_HEADERS: [&str; 6] = [
+    "purchase_price",
+    "cost",
+    "cost_price",
+    "avg_cost",
+    "wacc",
+    "buy_price",
+];
+
+fn portfolio_uses_wacc(text: &str) -> bool {
+    text.lines()
+        .find(|line| !line.trim().is_empty())
+        .and_then(|header| {
+            header
+                .split(',')
+                .map(norm_header)
+                .find(|column| PORTFOLIO_COST_HEADERS.contains(&column.as_str()))
+        })
+        .is_some_and(|column| column == "wacc")
 }
 
 /// Parse a portfolio CSV with the same flexible headers MIH accepts
@@ -3719,10 +3640,14 @@ fn parse_num(s: &str) -> Option<f64> {
 fn parse_portfolio_csv(text: &str) -> Vec<PortfolioHolding> {
     const SYM: [&str; 4] = ["symbol", "scrip", "stock", "ticker"];
     const QTY: [&str; 7] = [
-        "quantity", "balance_quantity", "current_balance", "balance", "units", "shares", "qty",
+        "quantity",
+        "balance_quantity",
+        "current_balance",
+        "balance",
+        "units",
+        "shares",
+        "qty",
     ];
-    const COST: [&str; 6] = ["purchase_price", "cost", "cost_price", "avg_cost", "wacc", "buy_price"];
-
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
     let header = match lines.next() {
         Some(h) => h,
@@ -3730,7 +3655,7 @@ fn parse_portfolio_csv(text: &str) -> Vec<PortfolioHolding> {
     };
     let cols: Vec<String> = header.split(',').map(norm_header).collect();
     let find = |keys: &[&str]| cols.iter().position(|c| keys.contains(&c.as_str()));
-    let (si, qi, ci) = match (find(&SYM), find(&QTY), find(&COST)) {
+    let (si, qi, ci) = match (find(&SYM), find(&QTY), find(&PORTFOLIO_COST_HEADERS)) {
         (Some(a), Some(b), Some(c)) => (a, b, c),
         _ => return vec![],
     };
@@ -3747,7 +3672,11 @@ fn parse_portfolio_csv(text: &str) -> Vec<PortfolioHolding> {
         if symbol.is_empty() || q <= 0.0 {
             continue;
         }
-        out.push(PortfolioHolding { symbol, quantity: q, purchase_price: c });
+        out.push(PortfolioHolding {
+            symbol,
+            quantity: q,
+            purchase_price: c,
+        });
     }
     out
 }
@@ -3756,9 +3685,9 @@ fn parse_portfolio_csv(text: &str) -> Vec<PortfolioHolding> {
 ///   `symbol,transaction_type,date,quantity,price,type,include_dp_charge`
 /// where `transaction_type` ∈ buy|sell and `type` ∈ ipo|secondary|bonus|right.
 /// Collapses onto the ledger's kind: sell→sell, a buy tagged `bonus`→bonus (free
-/// shares, price 0), everything else→buy at the stated price. `include_dp_charge`
-/// is parsed for completeness but not applied to weighted-average cost (the ~25 NPR
-/// depository fee is immaterial to WACC). Column order is inferred from the header.
+/// shares, price 0), everything else→buy at the stated price. Purchase type and
+/// DP preferences are retained for the profit calculator. Column order is inferred
+/// from the header.
 fn parse_transactions_csv(text: &str) -> Vec<Transaction> {
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
     let header = match lines.next() {
@@ -3768,12 +3697,18 @@ fn parse_transactions_csv(text: &str) -> Vec<Transaction> {
     let cols: Vec<String> = header.split(',').map(norm_header).collect();
     let idx = |name: &str| cols.iter().position(|c| c == name);
     let ti = idx("transaction_type").or_else(|| idx("txn_type"));
-    let (si, ti, qi, pi) = match (idx("symbol"), ti, idx("quantity").or_else(|| idx("qty")), idx("price")) {
+    let (si, ti, qi, pi) = match (
+        idx("symbol"),
+        ti,
+        idx("quantity").or_else(|| idx("qty")),
+        idx("price"),
+    ) {
         (Some(a), Some(b), Some(c), Some(d)) => (a, b, c, d),
         _ => return vec![],
     };
     let di = idx("date");
     let yi = idx("type"); // ipo|secondary|bonus|right
+    let dpi = idx("include_dp_charge");
     let mut out = Vec::new();
     for line in lines {
         let f: Vec<&str> = line.split(',').collect();
@@ -3782,14 +3717,20 @@ fn parse_transactions_csv(text: &str) -> Vec<Transaction> {
         }
         let symbol = sanitize_symbol(f[si]);
         let ttype = f[ti].trim().to_lowercase();
-        let subtype = yi.and_then(|i| f.get(i)).map(|s| s.trim().to_lowercase()).unwrap_or_default();
+        let subtype = yi
+            .and_then(|i| f.get(i))
+            .map(|s| s.trim().to_lowercase())
+            .unwrap_or_default();
         let (Some(q), Some(p)) = (parse_num(f[qi]), parse_num(f[pi])) else {
             continue;
         };
         if symbol.is_empty() || q <= 0.0 {
             continue;
         }
-        let date = di.and_then(|i| f.get(i)).map(|s| s.trim().to_string()).unwrap_or_default();
+        let date = di
+            .and_then(|i| f.get(i))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
         let kind = if ttype == "sell" {
             "sell"
         } else if subtype == "bonus" {
@@ -3798,20 +3739,105 @@ fn parse_transactions_csv(text: &str) -> Vec<Transaction> {
             "buy"
         };
         let price = if kind == "bonus" { 0.0 } else { p };
-        out.push(Transaction { kind: kind.to_string(), symbol, quantity: q, price, date });
+        let include_dp_charge =
+            dpi.and_then(|i| f.get(i))
+                .and_then(|s| match s.trim().to_lowercase().as_str() {
+                    "true" | "1" | "yes" => Some(true),
+                    "false" | "0" | "no" => Some(false),
+                    _ => None,
+                });
+        out.push(Transaction {
+            kind: kind.to_string(),
+            symbol,
+            quantity: q,
+            price,
+            date,
+            acquisition_type: subtype,
+            include_dp_charge,
+        });
     }
     out
+}
+
+#[cfg(test)]
+mod profit_import_tests {
+    use super::*;
+
+    #[test]
+    fn older_transactions_still_deserialize() {
+        let txn: Transaction = serde_json::from_value(json!({
+            "kind": "buy", "symbol": "NABIL", "quantity": 100, "price": 500,
+        }))
+        .unwrap();
+        assert_eq!(txn.acquisition_type, "");
+        assert_eq!(txn.include_dp_charge, None);
+    }
+
+    #[test]
+    fn imports_keep_purchase_types_and_dp_choices_after_storage() {
+        let parsed = parse_transactions_csv(
+            "symbol,transaction_type,date,quantity,price,type,include_dp_charge\n\
+             NABIL,buy,2026-01-01,10,100,ipo,false\n\
+             NABIL,buy,2026-02-01,10,500,secondary,true\n\
+             NABIL,buy,2026-03-01,5,100,right,no\n\
+             NABIL,buy,2026-04-01,5,100,bonus,\n",
+        );
+        let stored: Vec<Transaction> =
+            serde_json::from_value(serde_json::to_value(&parsed).unwrap()).unwrap();
+        assert_eq!(stored.len(), 4);
+        assert_eq!(stored[0].acquisition_type, "ipo");
+        assert_eq!(stored[0].include_dp_charge, Some(false));
+        assert_eq!(stored[1].acquisition_type, "secondary");
+        assert_eq!(stored[1].include_dp_charge, Some(true));
+        assert_eq!(stored[2].acquisition_type, "right");
+        assert_eq!(stored[2].include_dp_charge, Some(false));
+        assert_eq!(stored[3].kind, "bonus");
+        assert_eq!(stored[3].price, 0.0);
+        assert_eq!(stored[3].include_dp_charge, None);
+        let holdings = derive_holdings(&stored);
+        assert_eq!(holdings[0].quantity, 30.0);
+        assert!((holdings[0].purchase_price - 6500.0 / 30.0).abs() < 1e-8);
+    }
+
+    #[test]
+    fn wacc_detection_uses_the_same_price_column_as_the_import() {
+        let raw = "symbol,quantity,purchase_price,wacc\nNABIL,100,500,502.125\n";
+        assert!(!portfolio_uses_wacc(raw));
+        assert_eq!(parse_portfolio_csv(raw)[0].purchase_price, 500.0);
+        let wacc = "symbol,quantity, WACC ,purchase_price\nNABIL,100,502.125,500\n";
+        assert!(portfolio_uses_wacc(wacc));
+        assert_eq!(parse_portfolio_csv(wacc)[0].purchase_price, 502.125);
+    }
+
+    #[test]
+    fn empty_derived_ledger_uses_legacy_snapshot() {
+        let txns = vec![Transaction {
+            kind: "sell".into(),
+            symbol: "NABIL".into(),
+            quantity: 10.0,
+            price: 500.0,
+            date: String::new(),
+            acquisition_type: String::new(),
+            include_dp_charge: None,
+        }];
+        let legacy = vec![PortfolioHolding {
+            symbol: "NABIL".into(),
+            quantity: 10.0,
+            purchase_price: 400.0,
+        }];
+        let result = resolve_portfolio(&txns, Some(legacy.clone()));
+        assert_eq!(result[0].symbol, legacy[0].symbol);
+        assert_eq!(result[0].quantity, legacy[0].quantity);
+    }
 }
 
 async fn read_portfolio(pool: &sqlx::PgPool) -> Vec<PortfolioHolding> {
     // Transactions are the source of truth; holdings are derived from them.
     let txns = read_transactions(pool).await;
-    if !txns.is_empty() {
-        return derive_holdings(&txns);
-    }
-    // Legacy fallback: a directly-stored holdings snapshot.
+    // Keep the legacy snapshot as a fallback when the ledger is malformed,
+    // empty, or contains only fully sold positions.
     use sqlx::Row;
-    if let Ok(Some(row)) =
+    let legacy = if let Ok(Some(row)) =
         sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2")
             .bind(1i32)
             .bind("nepse_portfolio")
@@ -3819,18 +3845,21 @@ async fn read_portfolio(pool: &sqlx::PgPool) -> Vec<PortfolioHolding> {
             .await
     {
         let value: serde_json::Value = row.get("value");
-        if let Ok(h) = serde_json::from_value::<Vec<PortfolioHolding>>(value) {
-            return h;
-        }
-    }
-    Vec::new()
+        serde_json::from_value::<Vec<PortfolioHolding>>(value).ok()
+    } else {
+        None
+    };
+    resolve_portfolio(&txns, legacy)
 }
 
 /// Write the stored portfolio to a temp CSV (MIH's minimal schema) for `mih --file`.
 fn write_temp_portfolio_csv(holdings: &[PortfolioHolding]) -> Option<String> {
     let mut csv = String::from("symbol,quantity,purchase_price\n");
     for h in holdings {
-        csv.push_str(&format!("{},{},{}\n", h.symbol, h.quantity, h.purchase_price));
+        csv.push_str(&format!(
+            "{},{},{}\n",
+            h.symbol, h.quantity, h.purchase_price
+        ));
     }
     let path = std::env::temp_dir().join("nepse-portfolio.csv");
     std::fs::write(&path, csv).ok()?;
@@ -3854,6 +3883,7 @@ pub async fn set_portfolio_csv_handler(
             .into_response();
     }
     // A CSV import replaces the ledger with one BUY per holding.
+    let is_wacc = portfolio_uses_wacc(&body.csv);
     let txns: Vec<Transaction> = holdings
         .iter()
         .map(|h| Transaction {
@@ -3862,6 +3892,8 @@ pub async fn set_portfolio_csv_handler(
             quantity: h.quantity,
             price: h.purchase_price,
             date: String::new(),
+            acquisition_type: if is_wacc { "wacc" } else { "snapshot" }.to_string(),
+            include_dp_charge: None,
         })
         .collect();
     invalidate_portfolio_cache(&state.database_pool).await;
@@ -3924,7 +3956,19 @@ pub async fn add_transaction_handler(
             .into_response();
     }
     let price = if kind == "bonus" { 0.0 } else { t.price };
-    let new_txn = Transaction { kind, symbol: sym, quantity: t.quantity, price, date: t.date };
+    let new_txn = Transaction {
+        kind,
+        symbol: sym,
+        quantity: t.quantity,
+        price,
+        date: t.date,
+        acquisition_type: if matches!(t.acquisition_type.as_str(), "ipo" | "right" | "wacc") {
+            t.acquisition_type
+        } else {
+            "secondary".to_string()
+        },
+        include_dp_charge: t.include_dp_charge,
+    };
     invalidate_portfolio_cache(&state.database_pool).await;
     match mutate_ledger(&state.database_pool, move |txns| {
         let delta = txn_cash_delta(&new_txn);
@@ -3989,7 +4033,8 @@ pub async fn set_cash_handler(
         _ => b.amount, // "set" (default)
     };
     match save_cash(&state.database_pool, next).await {
-        Ok(_) => Json(json!({ "ok": true, "cash": read_cash(&state.database_pool).await })).into_response(),
+        Ok(_) => Json(json!({ "ok": true, "cash": read_cash(&state.database_pool).await }))
+            .into_response(),
         Err(e) => (
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"ok": false, "error": e.to_string()})),
@@ -3999,7 +4044,10 @@ pub async fn set_cash_handler(
 }
 
 fn esc_html(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 /// Sentiment section for `/nepse`: recent news themes from the news plugin's table,
@@ -4031,16 +4079,28 @@ async fn check_parliament_live() -> Option<(bool, String, String)> {
     // Canonical watch URL carries the (live or most-recent) broadcast video id.
     let vid = str_between(&html, "https://www.youtube.com/watch?v=", "\"")
         .or_else(|| str_between(&html, "\"videoId\":\"", "\""))
-        .map(|s| s.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect::<String>())
+        .map(|s| {
+            s.chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .collect::<String>()
+        })
         .filter(|s| s.len() == 11)?;
     // The /live page's og:title is the channel name once a stream ends, so fetch the video's
     // own watch page for a reliable per-sitting title (e.g. "… साउन १९ गते …").
-    let watch_title = match client.get(format!("https://www.youtube.com/watch?v={vid}")).send().await {
+    let watch_title = match client
+        .get(format!("https://www.youtube.com/watch?v={vid}"))
+        .send()
+        .await
+    {
         Ok(r) => r.text().await.ok(),
         Err(_) => None,
     }
     .and_then(|h| str_between(&h, "<meta property=\"og:title\" content=\"", "\""))
-    .map(|t| t.replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'"));
+    .map(|t| {
+        t.replace("&amp;", "&")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+    });
     let title = watch_title
         .or_else(|| str_between(&html, "<meta property=\"og:title\" content=\"", "\""))
         .filter(|t| !t.trim().is_empty())
@@ -4064,7 +4124,11 @@ async fn read_parliament_live(pool: &sqlx::PgPool) -> Option<(bool, String, Stri
         return None;
     }
     let live = v.get("live").and_then(|x| x.as_bool()).unwrap_or(false);
-    let title = v.get("title").and_then(|x| x.as_str()).unwrap_or("House of Representatives Nepal").to_string();
+    let title = v
+        .get("title")
+        .and_then(|x| x.as_str())
+        .unwrap_or("House of Representatives Nepal")
+        .to_string();
     Some((live, vid, title))
 }
 
@@ -4424,7 +4488,10 @@ async fn read_cached_summary(pool: &sqlx::PgPool, key: &str) -> Option<(String, 
     Some((
         v.get("date")?.as_str()?.to_string(),
         v.get("text")?.as_str()?.to_string(),
-        v.get("model").and_then(|m| m.as_str()).unwrap_or("").to_string(),
+        v.get("model")
+            .and_then(|m| m.as_str())
+            .unwrap_or("")
+            .to_string(),
     ))
 }
 
@@ -4433,12 +4500,14 @@ async fn read_cached_summary(pool: &sqlx::PgPool, key: &str) -> Option<(String, 
 /// existed still show a time), formatted in Nepal time.
 async fn read_cached_at(pool: &sqlx::PgPool, key: &str) -> Option<String> {
     use sqlx::Row;
-    let row = sqlx::query("SELECT value, updated_at FROM user_preferences WHERE user_id = $1 AND key = $2")
-        .bind(1i32)
-        .bind(key)
-        .fetch_optional(pool)
-        .await
-        .ok()??;
+    let row = sqlx::query(
+        "SELECT value, updated_at FROM user_preferences WHERE user_id = $1 AND key = $2",
+    )
+    .bind(1i32)
+    .bind(key)
+    .fetch_optional(pool)
+    .await
+    .ok()??;
     let v: serde_json::Value = row.get("value");
     if let Some(at) = v.get("at").and_then(|x| x.as_str()) {
         if !at.is_empty() {
@@ -4447,7 +4516,12 @@ async fn read_cached_at(pool: &sqlx::PgPool, key: &str) -> Option<String> {
     }
     let updated: chrono::DateTime<chrono::Utc> = row.try_get("updated_at").ok()?;
     let npt = chrono::FixedOffset::east_opt(5 * 3600 + 45 * 60).unwrap();
-    Some(updated.with_timezone(&npt).format("%b %d, %Y %H:%M NPT").to_string())
+    Some(
+        updated
+            .with_timezone(&npt)
+            .format("%b %d, %Y %H:%M NPT")
+            .to_string(),
+    )
 }
 
 async fn save_cached_summary(pool: &sqlx::PgPool, key: &str, date: &str, text: &str, model: &str) {
@@ -4467,7 +4541,12 @@ async fn ollama_generate(url: &str, model: &str, prompt: &str) -> Result<String,
     ollama_generate_to(url, model, prompt, 240).await
 }
 
-async fn ollama_generate_to(url: &str, model: &str, prompt: &str, timeout_secs: u64) -> Result<String, String> {
+async fn ollama_generate_to(
+    url: &str,
+    model: &str,
+    prompt: &str,
+    timeout_secs: u64,
+) -> Result<String, String> {
     // Human-facing answers present as HTML — prepend the formatting guidance.
     let prompt = format!("{}\n\n{}", LLM_HTML_HINT.trim(), prompt);
     ollama_generate_raw(url, model, &prompt, timeout_secs).await
@@ -4475,7 +4554,12 @@ async fn ollama_generate_to(url: &str, model: &str, prompt: &str, timeout_secs: 
 
 /// Like `ollama_generate_to` but WITHOUT the HTML-output hint — for prompts that must
 /// return machine-readable output (e.g. strict JSON extraction).
-async fn ollama_generate_raw(url: &str, model: &str, prompt: &str, timeout_secs: u64) -> Result<String, String> {
+async fn ollama_generate_raw(
+    url: &str,
+    model: &str,
+    prompt: &str,
+    timeout_secs: u64,
+) -> Result<String, String> {
     let client = reqwest::Client::new();
     let body = json!({ "model": model, "prompt": prompt, "stream": false });
     let resp = client
@@ -4506,7 +4590,11 @@ async fn ollama_generate_raw(url: &str, model: &str, prompt: &str, timeout_secs:
 /// On-demand, day-cached LLM summary + sentiment of today's news. `refresh=1`
 /// regenerates; otherwise a same-day cached result is returned without calling the model.
 /// Generate (or return day-cached) the news summary for a mode. Returns (text, cached, model).
-async fn news_summary(pool: &sqlx::PgPool, mode: &str, refresh: bool) -> Result<(String, bool, String), String> {
+async fn news_summary(
+    pool: &sqlx::PgPool,
+    mode: &str,
+    refresh: bool,
+) -> Result<(String, bool, String), String> {
     let cache_key = format!("nepse_news_summary_{mode}");
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
     if !refresh {
@@ -4525,14 +4613,27 @@ async fn news_summary(pool: &sqlx::PgPool, mode: &str, refresh: bool) -> Result<
     .await
     .unwrap_or_default();
     if rows.is_empty() {
-        return Ok(("No news available to summarize.".to_string(), false, String::new()));
+        return Ok((
+            "No news available to summarize.".to_string(),
+            false,
+            String::new(),
+        ));
     }
     let mut list = String::new();
     for r in &rows {
         let source: String = r.get("source_name");
         let title: String = r.get("title");
         let excerpt: String = r.get("excerpt");
-        list.push_str(&format!("• [{}] {}{}\n", source, title, if excerpt.is_empty() { String::new() } else { format!(" — {}", excerpt) }));
+        list.push_str(&format!(
+            "• [{}] {}{}\n",
+            source,
+            title,
+            if excerpt.is_empty() {
+                String::new()
+            } else {
+                format!(" — {}", excerpt)
+            }
+        ));
     }
     let prompt = if mode == "market" {
         format!(
@@ -4566,7 +4667,10 @@ pub async fn news_summary_handler(
     State(state): State<AppState>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
-    let refresh = params.get("refresh").map(|v| v == "1" || v == "true").unwrap_or(false);
+    let refresh = params
+        .get("refresh")
+        .map(|v| v == "1" || v == "true")
+        .unwrap_or(false);
     let mode = match params.get("mode").map(String::as_str) {
         Some("market") => "market",
         _ => "news",
@@ -4627,7 +4731,10 @@ pub async fn nepse_actions_handler(
         Some("opportunities") => "opportunities",
         _ => "trim",
     };
-    let refresh = params.get("refresh").map(|v| v == "1" || v == "true").unwrap_or(false);
+    let refresh = params
+        .get("refresh")
+        .map(|v| v == "1" || v == "true")
+        .unwrap_or(false);
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
     if !refresh {
         if let Some((date, actions)) = read_cached_actions(&state.database_pool, kind).await {
@@ -4640,7 +4747,9 @@ pub async fn nepse_actions_handler(
     } else {
         let holdings = read_portfolio(&state.database_pool).await;
         if holdings.is_empty() {
-            return Json(json!({ "actions": ["No portfolio configured — record transactions in Settings → NEPSE Portfolio."], "cached": false }));
+            return Json(
+                json!({ "actions": ["No portfolio configured — record transactions in Settings → NEPSE Portfolio."], "cached": false }),
+            );
         }
         write_temp_portfolio_csv(&holdings)
     };
@@ -4653,7 +4762,9 @@ fn render_actions_list(cached: &Option<(String, Vec<String>)>, kind: &str) -> St
     let (date_note, items) = match cached {
         Some((d, a)) if !a.is_empty() => (
             format!(r#" <span class="np-ts">(last run {})</span>"#, esc_html(d)),
-            a.iter().map(|s| format!("<li>{}</li>", esc_html(s))).collect::<String>(),
+            a.iter()
+                .map(|s| format!("<li>{}</li>", esc_html(s)))
+                .collect::<String>(),
         ),
         _ => (
             String::new(),
@@ -4794,7 +4905,13 @@ async fn current_quotes(pool: &sqlx::PgPool) -> std::collections::HashMap<String
                 .filter_map(|(k, val)| {
                     // New shape {ltp,pct}; fall back to legacy flat f64 (pct 0).
                     if let Some(o) = val.as_object() {
-                        Some((k.clone(), (o.get("ltp")?.as_f64()?, o.get("pct").and_then(|x| x.as_f64()).unwrap_or(0.0))))
+                        Some((
+                            k.clone(),
+                            (
+                                o.get("ltp")?.as_f64()?,
+                                o.get("pct").and_then(|x| x.as_f64()).unwrap_or(0.0),
+                            ),
+                        ))
                     } else {
                         val.as_f64().map(|f| (k.clone(), (f, 0.0)))
                     }
@@ -4816,12 +4933,28 @@ async fn current_quotes(pool: &sqlx::PgPool) -> std::collections::HashMap<String
         .bind(snapshot)
         .execute(pool)
         .await;
-    quotes.into_iter().map(|(s, ltp, pct)| (s, (ltp, pct))).collect()
+    quotes
+        .into_iter()
+        .map(|(s, ltp, pct)| (s, (ltp, pct)))
+        .collect()
 }
 
 /// Current LTP per holding (see `current_quotes`).
 async fn current_prices(pool: &sqlx::PgPool) -> std::collections::HashMap<String, f64> {
-    current_quotes(pool).await.into_iter().map(|(s, (ltp, _))| (s, ltp)).collect()
+    current_quotes(pool)
+        .await
+        .into_iter()
+        .map(|(s, (ltp, _))| (s, ltp))
+        .collect()
+}
+
+/// Current/last cached LTP per holding for small portfolio tools. The first
+/// request may refresh MIH prices; later requests use the five-minute cache.
+pub async fn nepse_quotes_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let quotes = current_quotes(&state.database_pool).await;
+    Json(json!({ "quotes": quotes.into_iter().map(|(symbol, (ltp, pct))| {
+        (symbol, json!({ "ltp": ltp, "pct": pct }))
+    }).collect::<serde_json::Map<String, serde_json::Value>>() }))
 }
 
 /// Compute portfolio value / invested / P&L from holdings + cached live prices and
@@ -4839,15 +4972,23 @@ fn realized_gain(txns: &[Transaction]) -> f64 {
         }
         let e = acc.entry(sym).or_insert((0.0, 0.0));
         match t.kind.to_lowercase().as_str() {
-            "buy" => { e.0 += t.quantity; e.1 += t.quantity * t.price; }
-            "bonus" => { e.0 += t.quantity; }
+            "buy" => {
+                e.0 += t.quantity;
+                e.1 += t.quantity * t.price;
+            }
+            "bonus" => {
+                e.0 += t.quantity;
+            }
             "sell" => {
                 let avg = if e.0 > 0.0 { e.1 / e.0 } else { 0.0 };
                 let q = t.quantity.min(e.0);
                 realized += q * (t.price - avg);
                 e.0 -= q;
                 e.1 -= q * avg;
-                if e.0 < 1e-9 { e.0 = 0.0; e.1 = 0.0; }
+                if e.0 < 1e-9 {
+                    e.0 = 0.0;
+                    e.1 = 0.0;
+                }
             }
             _ => {}
         }
@@ -4864,8 +5005,16 @@ fn xirr(txns: &[Transaction], market_value: f64, today: chrono::NaiveDate) -> Op
     let mut flows: Vec<(chrono::NaiveDate, f64)> = Vec::new();
     for t in txns {
         let amt = t.quantity * t.price;
-        if amt == 0.0 { continue; }
-        let Some(d) = t.date.get(0..10).and_then(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()) else { continue };
+        if amt == 0.0 {
+            continue;
+        }
+        let Some(d) = t
+            .date
+            .get(0..10)
+            .and_then(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+        else {
+            continue;
+        };
         let signed = match t.kind.to_lowercase().as_str() {
             "buy" => -amt,
             "sell" => amt,
@@ -4881,10 +5030,13 @@ fn xirr(txns: &[Transaction], market_value: f64, today: chrono::NaiveDate) -> Op
     flows.push((today, market_value));
     let t0 = flows.iter().map(|(d, _)| *d).min()?;
     let npv = |rate: f64| -> f64 {
-        flows.iter().map(|(d, a)| {
-            let yrs = d.signed_duration_since(t0).num_days() as f64 / 365.0;
-            a / (1.0 + rate).powf(yrs)
-        }).sum()
+        flows
+            .iter()
+            .map(|(d, a)| {
+                let yrs = d.signed_duration_since(t0).num_days() as f64 / 365.0;
+                a / (1.0 + rate).powf(yrs)
+            })
+            .sum()
     };
     // Need a sign change to bracket a root.
     let (mut lo, mut hi) = (-0.9999_f64, 10.0_f64);
@@ -4895,8 +5047,15 @@ fn xirr(txns: &[Transaction], market_value: f64, today: chrono::NaiveDate) -> Op
     for _ in 0..100 {
         let mid = (lo + hi) / 2.0;
         let fmid = npv(mid);
-        if fmid.abs() < 1.0 { return Some(mid); }
-        if flo * fmid < 0.0 { hi = mid; } else { lo = mid; flo = fmid; }
+        if fmid.abs() < 1.0 {
+            return Some(mid);
+        }
+        if flo * fmid < 0.0 {
+            hi = mid;
+        } else {
+            lo = mid;
+            flo = fmid;
+        }
     }
     Some((lo + hi) / 2.0)
 }
@@ -5002,7 +5161,10 @@ fn parse_air(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
 
 /// Latest episode whose air_date is already in the past — used to default a newly
 /// tracked show's watch pointer to "caught up to now" so it shows a countdown.
-fn latest_aired(episodes: &[EpisodateEpisode], now: chrono::DateTime<chrono::Utc>) -> Option<(i32, i32)> {
+fn latest_aired(
+    episodes: &[EpisodateEpisode],
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<(i32, i32)> {
     let mut eps: Vec<&EpisodateEpisode> = episodes.iter().collect();
     eps.sort_by_key(|e| (e.season, e.episode));
     eps.into_iter()
@@ -5053,6 +5215,13 @@ pub struct TvSearchQuery {
     q: Option<String>,
 }
 
+#[derive(Deserialize, Default)]
+pub struct TvShowsQuery {
+    /// When true, refresh stale episode caches before returning. The default
+    /// deliberately serves the database snapshot immediately.
+    refresh: Option<bool>,
+}
+
 /// Proxy episodate's search so the browser doesn't call it directly.
 pub async fn tv_search_handler(Query(q): Query<TvSearchQuery>) -> Response {
     let term = q.q.unwrap_or_default();
@@ -5078,13 +5247,21 @@ pub async fn tv_search_handler(Query(q): Query<TvSearchQuery>) -> Response {
                 .collect();
             Json(json!({ "success": true, "results": results })).into_response()
         }
-        Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "success": false, "error": e }))).into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "success": false, "error": e })),
+        )
+            .into_response(),
     }
 }
 
-/// Tracked shows with their computed next episode + countdown. Refreshes each
-/// show's episode cache from episodate when older than 6h.
-pub async fn tv_shows_list_handler(State(state): State<AppState>) -> Response {
+/// Tracked shows with their computed next episode + countdown. The default
+/// response is cache-first; the page asks for `?refresh=1` in the background
+/// to revalidate stale entries without blocking the first paint.
+pub async fn tv_shows_list_handler(
+    State(state): State<AppState>,
+    Query(query): Query<TvShowsQuery>,
+) -> Response {
     use sqlx::Row;
     let rows = match sqlx::query(
         "SELECT show_id, name, permalink, image, network, status, last_watched_season,
@@ -5097,12 +5274,19 @@ pub async fn tv_shows_list_handler(State(state): State<AppState>) -> Response {
         Ok(r) => r,
         Err(e) => {
             error!("tv list query failed: {}", e);
-            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response();
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
         }
     };
 
     let now = chrono::Utc::now();
-    let mut out = Vec::new();
+    let refresh_stale = query.refresh.unwrap_or(false);
+    // (rank, air) sort key: dated next episodes soonest-first (already-aired ones
+    // land at the top), then TBA next episodes, then caught-up shows.
+    let mut out: Vec<((u8, chrono::DateTime<chrono::Utc>), serde_json::Value)> = Vec::new();
     for row in rows {
         let show_id: i32 = row.get("show_id");
         let name: String = row.get("name");
@@ -5115,12 +5299,18 @@ pub async fn tv_shows_list_handler(State(state): State<AppState>) -> Response {
         let episodes_val: Option<serde_json::Value> = row.get("episodes_json");
         let refreshed_at: Option<chrono::DateTime<chrono::Utc>> = row.get("refreshed_at");
 
-        let stale = refreshed_at.map(|t| now - t > chrono::Duration::hours(6)).unwrap_or(true);
+        let stale = refreshed_at
+            .map(|t| now - t > chrono::Duration::hours(6))
+            .unwrap_or(true);
         let mut fresh: Option<Vec<EpisodateEpisode>> = None;
-        if stale {
+        if stale && refresh_stale {
             if let Ok(show) = episodate_details(show_id).await {
-                if let Some(img) = show.image_thumbnail_path.clone() { image = Some(img); }
-                if let Some(st) = show.status.clone() { status = Some(st); }
+                if let Some(img) = show.image_thumbnail_path.clone() {
+                    image = Some(img);
+                }
+                if let Some(st) = show.status.clone() {
+                    status = Some(st);
+                }
                 let ev = serde_json::to_value(&show.episodes).unwrap_or_else(|_| json!([]));
                 let _ = sqlx::query(
                     "UPDATE tv_tracked_shows SET episodes_json = $2, status = $3, image = $4, refreshed_at = NOW()
@@ -5136,23 +5326,41 @@ pub async fn tv_shows_list_handler(State(state): State<AppState>) -> Response {
             }
         }
         let episodes: Vec<EpisodateEpisode> = fresh.unwrap_or_else(|| {
-            episodes_val.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
+            episodes_val
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default()
         });
 
         let (next, caught_up) = compute_next(&episodes, lws, lwe, now);
-        out.push(json!({
-            "show_id": show_id,
-            "name": name,
-            "permalink": permalink,
-            "image": image,
-            "network": network,
-            "status": status,
-            "last_watched": lws.zip(lwe).map(|(s, e)| json!({ "season": s, "episode": e })),
-            "next": next,
-            "caught_up": caught_up,
-        }));
+        let sort_key = match &next {
+            Some(n) => match n
+                .get("air")
+                .and_then(|v| v.as_str())
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            {
+                Some(air) => (0, air.with_timezone(&chrono::Utc)),
+                None => (1, now),
+            },
+            None => (2, now),
+        };
+        out.push((
+            sort_key,
+            json!({
+                "show_id": show_id,
+                "name": name,
+                "permalink": permalink,
+                "image": image,
+                "network": network,
+                "status": status,
+                "last_watched": lws.zip(lwe).map(|(s, e)| json!({ "season": s, "episode": e })),
+                "next": next,
+                "caught_up": caught_up,
+            }),
+        ));
     }
-    Json(json!({ "success": true, "shows": out })).into_response()
+    out.sort_by_key(|(k, _)| *k);
+    let out: Vec<serde_json::Value> = out.into_iter().map(|(_, v)| v).collect();
+    Json(json!({ "success": true, "shows": out, "refreshed": refresh_stale })).into_response()
 }
 
 #[derive(Deserialize)]
@@ -5172,7 +5380,10 @@ pub struct TvTrackBody {
 
 /// Track a show. Seeds the episode cache and defaults the watch pointer to the
 /// latest aired episode, so the tracker opens on a countdown to the *next* one.
-pub async fn tv_track_handler(State(state): State<AppState>, Json(b): Json<TvTrackBody>) -> Response {
+pub async fn tv_track_handler(
+    State(state): State<AppState>,
+    Json(b): Json<TvTrackBody>,
+) -> Response {
     let now = chrono::Utc::now();
     let mut name = b.name;
     let mut permalink = b.permalink;
@@ -5184,11 +5395,21 @@ pub async fn tv_track_handler(State(state): State<AppState>, Json(b): Json<TvTra
     let mut lwe: Option<i32> = None;
 
     if let Ok(show) = episodate_details(b.show_id).await {
-        if !show.name.is_empty() { name = show.name.clone(); }
-        if !show.permalink.is_empty() { permalink = show.permalink.clone(); }
-        if let Some(img) = show.image_thumbnail_path.clone() { image = Some(img); }
-        if let Some(nw) = show.network.clone() { network = Some(nw); }
-        if let Some(st) = show.status.clone() { status = Some(st); }
+        if !show.name.is_empty() {
+            name = show.name.clone();
+        }
+        if !show.permalink.is_empty() {
+            permalink = show.permalink.clone();
+        }
+        if let Some(img) = show.image_thumbnail_path.clone() {
+            image = Some(img);
+        }
+        if let Some(nw) = show.network.clone() {
+            network = Some(nw);
+        }
+        if let Some(st) = show.status.clone() {
+            status = Some(st);
+        }
         if let Some((s, e)) = latest_aired(&show.episodes, now) {
             lws = Some(s);
             lwe = Some(e);
@@ -5219,7 +5440,11 @@ pub async fn tv_track_handler(State(state): State<AppState>, Json(b): Json<TvTra
         Ok(_) => Json(json!({ "success": true })).into_response(),
         Err(e) => {
             error!("tv track failed: {}", e);
-            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response()
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response()
         }
     }
 }
@@ -5231,7 +5456,10 @@ pub struct TvShowIdBody {
 
 /// Mark the current next-to-watch episode as viewed, advancing the pointer so the
 /// following episode's countdown surfaces.
-pub async fn tv_viewed_handler(State(state): State<AppState>, Json(b): Json<TvShowIdBody>) -> Response {
+pub async fn tv_viewed_handler(
+    State(state): State<AppState>,
+    Json(b): Json<TvShowIdBody>,
+) -> Response {
     use sqlx::Row;
     let row = match sqlx::query(
         "SELECT last_watched_season, last_watched_episode, episodes_json
@@ -5242,8 +5470,16 @@ pub async fn tv_viewed_handler(State(state): State<AppState>, Json(b): Json<TvSh
     .await
     {
         Ok(Some(r)) => r,
-        Ok(None) => return Json(json!({ "success": false, "error": "not tracked" })).into_response(),
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+        Ok(None) => {
+            return Json(json!({ "success": false, "error": "not tracked" })).into_response()
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response()
+        }
     };
     let lws: Option<i32> = row.get("last_watched_season");
     let lwe: Option<i32> = row.get("last_watched_episode");
@@ -5276,14 +5512,21 @@ pub async fn tv_viewed_handler(State(state): State<AppState>, Json(b): Json<TvSh
 }
 
 /// Stop tracking a show.
-pub async fn tv_untrack_handler(State(state): State<AppState>, Json(b): Json<TvShowIdBody>) -> Response {
+pub async fn tv_untrack_handler(
+    State(state): State<AppState>,
+    Json(b): Json<TvShowIdBody>,
+) -> Response {
     let res = sqlx::query("DELETE FROM tv_tracked_shows WHERE user_id = 1 AND show_id = $1")
         .bind(b.show_id)
         .execute(&state.database_pool)
         .await;
     match res {
         Ok(_) => Json(json!({ "success": true })).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
     }
 }
 
@@ -5311,7 +5554,14 @@ pub async fn tv_shows_widget_handler(State(state): State<AppState>) -> impl Into
     let today = now.with_timezone(&npt).date_naive();
 
     // (air, aired, show_name, code, ep_name, image)
-    let mut items: Vec<(chrono::DateTime<chrono::Utc>, bool, String, String, String, Option<String>)> = Vec::new();
+    let mut items: Vec<(
+        chrono::DateTime<chrono::Utc>,
+        bool,
+        String,
+        String,
+        String,
+        Option<String>,
+    )> = Vec::new();
     for row in &rows {
         let name: String = row.get("name");
         let image: Option<String> = row.get("image");
@@ -5324,11 +5574,27 @@ pub async fn tv_shows_widget_handler(State(state): State<AppState>) -> impl Into
         let (next, _) = compute_next(&episodes, lws, lwe, now);
         let Some(n) = next else { continue };
         let air_s = n.get("air").and_then(|v| v.as_str()).unwrap_or("");
-        let Some(air) = chrono::DateTime::parse_from_rfc3339(air_s).ok().map(|d| d.with_timezone(&chrono::Utc)) else { continue };
+        let Some(air) = chrono::DateTime::parse_from_rfc3339(air_s)
+            .ok()
+            .map(|d| d.with_timezone(&chrono::Utc))
+        else {
+            continue;
+        };
         let season = n.get("season").and_then(|v| v.as_i64()).unwrap_or(0);
         let episode = n.get("episode").and_then(|v| v.as_i64()).unwrap_or(0);
-        let ep_name = n.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        items.push((air, air <= now, name, format!("S{season:02}E{episode:02}"), ep_name, image));
+        let ep_name = n
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        items.push((
+            air,
+            air <= now,
+            name,
+            format!("S{season:02}E{episode:02}"),
+            ep_name,
+            image,
+        ));
     }
     // Soonest first — already-aired ("available now") episodes sort to the top.
     items.sort_by_key(|x| x.0);
@@ -5337,9 +5603,13 @@ pub async fn tv_shows_widget_handler(State(state): State<AppState>) -> impl Into
         let msg = if total == 0 {
             r#"No shows tracked yet. <a href="/shows" style="color:#7c3aed;font-weight:600;">Add shows →</a>"#.to_string()
         } else {
-            format!(r#"✅ All {total} shows caught up — nothing scheduled. <a href="/shows" style="color:#7c3aed;font-weight:600;">Manage →</a>"#)
+            format!(
+                r#"✅ All {total} shows caught up — nothing scheduled. <a href="/shows" style="color:#7c3aed;font-weight:600;">Manage →</a>"#
+            )
         };
-        return Html(format!(r#"<div class="loading" style="padding:14px 4px">{msg}</div>"#));
+        return Html(format!(
+            r#"<div class="loading" style="padding:14px 4px">{msg}</div>"#
+        ));
     }
 
     let shown = items.len().min(6);
@@ -5357,7 +5627,11 @@ pub async fn tv_shows_widget_handler(State(state): State<AppState>) -> impl Into
             let days = (air_day - today).num_days().max(0);
             (format!("in {days}d"), "tvw-later")
         };
-        let ep = if ep_name.is_empty() { code.clone() } else { format!("{code} · {ep_name}") };
+        let ep = if ep_name.is_empty() {
+            code.clone()
+        } else {
+            format!("{code} · {ep_name}")
+        };
         let img = image.clone().unwrap_or_default();
         lis.push_str(&format!(
             r#"<div class="tvw-item {cls}">
@@ -5373,7 +5647,10 @@ pub async fn tv_shows_widget_handler(State(state): State<AppState>) -> impl Into
         ));
     }
     let more = if items.len() > shown {
-        format!(r#"<a class="tvw-all" href="/shows">+{} more →</a>"#, items.len() - shown)
+        format!(
+            r#"<a class="tvw-all" href="/shows">+{} more →</a>"#,
+            items.len() - shown
+        )
     } else {
         r#"<a class="tvw-all" href="/shows">Manage shows →</a>"#.to_string()
     };
@@ -5501,18 +5778,18 @@ const TV_PAGE_HTML: &str = r##"
                 await fetch('/api/shows/track', { method: 'POST', headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ show_id: s.id, name: s.name, permalink: s.permalink, image: s.image, network: s.network, status: s.status }) });
                 resEl.innerHTML = ''; qEl.value = '';
-                await loadShows();
+                await reloadShows();
             } catch (e) {}
         }
 
         async function markViewed(id) {
             await fetch('/api/shows/viewed', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ show_id: id }) });
-            await loadShows();
+            await reloadShows();
         }
         async function removeShow(id) {
             if (!confirm('Stop tracking this show?')) return;
             await fetch('/api/shows/untrack', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ show_id: id }) });
-            await loadShows();
+            await reloadShows();
         }
 
         // ---- Render ----
@@ -5545,15 +5822,22 @@ const TV_PAGE_HTML: &str = r##"
                 '</div>';
         }
 
-        async function loadShows() {
+        async function loadShows(refresh = false) {
             try {
-                const r = await fetch('/api/shows');
+                const r = await fetch('/api/shows' + (refresh ? '?refresh=1' : ''));
                 const d = await r.json();
                 SHOWS = d.shows || [];
             } catch (e) { document.getElementById('grid').innerHTML = '<div class="state">Failed to load.</div>'; return; }
             const grid = document.getElementById('grid');
             grid.innerHTML = SHOWS.length ? SHOWS.map(cardHtml).join('') : '<div class="state">No shows tracked yet. Search above to add one. 📺</div>';
             tick();
+        }
+
+        // Paint the database snapshot first, then revalidate stale episode data
+        // without making the user wait on Episodate.
+        async function reloadShows() {
+            await loadShows(false);
+            loadShows(true);
         }
 
         // ---- Live countdown ----
@@ -5585,7 +5869,7 @@ const TV_PAGE_HTML: &str = r##"
             });
         }
         setInterval(tick, 1000);
-        loadShows();
+        reloadShows();
     </script>
 </body>
 </html>
@@ -5605,17 +5889,23 @@ fn nav_bar(active: &str) -> String {
     let links: String = items
         .iter()
         .map(|(href, key, label)| {
-            let cls = if *key == active { "mdnav-a active" } else { "mdnav-a" };
+            let cls = if *key == active {
+                "mdnav-a active"
+            } else {
+                "mdnav-a"
+            };
             format!(r#"<a href="{href}" class="{cls}">{label}</a>"#)
         })
         .collect();
     format!(
         r#"<nav class="mdnav" aria-label="Primary"><div class="mdnav-in">{links}</div></nav><style>
-.mdnav{{background:#111827;position:sticky;top:0;z-index:50;}}
-.mdnav-in{{max-width:1200px;margin:0 auto;display:flex;gap:2px;padding:0 24px;flex-wrap:wrap;}}
-.mdnav-a{{color:#cbd5e1;text-decoration:none;font:600 13px -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;padding:12px 14px;border-bottom:2px solid transparent;}}
-.mdnav-a:hover{{color:#fff;background:rgba(255,255,255,.05);}}
-.mdnav-a.active{{color:#fff;border-bottom-color:#7c3aed;}}
+.mdnav{{background:rgba(15,23,42,.94);backdrop-filter:blur(16px);position:sticky;top:0;z-index:50;border-bottom:1px solid rgba(148,163,184,.16);box-shadow:0 8px 24px rgba(15,23,42,.08);}}
+.mdnav-in{{max-width:1280px;margin:0 auto;display:flex;align-items:center;gap:4px;padding:0 24px;overflow-x:auto;scrollbar-width:none;}}
+.mdnav-in::-webkit-scrollbar{{display:none;}}
+.mdnav-a{{color:#cbd5e1;text-decoration:none;font:650 13px -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;letter-spacing:.01em;padding:14px 14px;border-bottom:2px solid transparent;white-space:nowrap;transition:color .18s ease,background .18s ease,border-color .18s ease;}}
+.mdnav-a:hover{{color:#fff;background:rgba(255,255,255,.08);}}
+.mdnav-a.active{{color:#fff;border-bottom-color:#a78bfa;background:rgba(124,58,237,.18);}}
+@media (max-width:640px){{.mdnav-in{{padding:0 12px;gap:0;}}.mdnav-a{{font-size:12px;padding:12px 11px;}}}}
 </style>"#
     )
 }
@@ -5631,7 +5921,10 @@ fn npt_hhmm() -> String {
 fn npt_now_str() -> String {
     use chrono::{FixedOffset, Utc};
     let npt = FixedOffset::east_opt(5 * 3600 + 45 * 60).unwrap();
-    Utc::now().with_timezone(&npt).format("%b %d, %Y %H:%M NPT").to_string()
+    Utc::now()
+        .with_timezone(&npt)
+        .format("%b %d, %Y %H:%M NPT")
+        .to_string()
 }
 
 async fn render_portfolio_metrics(pool: &sqlx::PgPool) -> String {
@@ -5646,7 +5939,9 @@ async fn render_portfolio_metrics(pool: &sqlx::PgPool) -> String {
     let Some(row) = row else { return String::new() };
     let v: serde_json::Value = row.get("value");
     let f = |k: &str| v.get(k).and_then(|x| x.as_f64());
-    let (Some(value), Some(cost)) = (f("value"), f("cost")) else { return String::new() };
+    let (Some(value), Some(cost)) = (f("value"), f("cost")) else {
+        return String::new();
+    };
     let pl = f("pl").unwrap_or(value - cost);
     let pl_pct = f("pl_pct").unwrap_or(0.0);
     let daily = f("daily_gain").unwrap_or(0.0);
@@ -5766,7 +6061,8 @@ async fn render_allocation(pool: &sqlx::PgPool) -> String {
         .collect();
     let total: f64 = rows.iter().map(|(_, mv)| mv).sum();
     if total <= 0.0 {
-        return r#"<div class="np-note">Allocation unavailable (no live prices).</div>"#.to_string();
+        return r#"<div class="np-note">Allocation unavailable (no live prices).</div>"#
+            .to_string();
     }
     rows.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
     let count = rows.len();
@@ -5805,11 +6101,18 @@ async fn render_allocation(pool: &sqlx::PgPool) -> String {
             )
         })
         .collect();
-    let top_w = display.first().map(|(_, mv)| mv / total * 100.0).unwrap_or(0.0);
+    let top_w = display
+        .first()
+        .map(|(_, mv)| mv / total * 100.0)
+        .unwrap_or(0.0);
     let note = if top_w >= 15.0 {
-        format!(r#"<div class="np-note" style="color:#b45309">⚠ Top holding is {top_w:.1}% of the book — concentrated. Colour: amber ≥10%, red ≥15%.</div>"#)
+        format!(
+            r#"<div class="np-note" style="color:#b45309">⚠ Top holding is {top_w:.1}% of the book — concentrated. Colour: amber ≥10%, red ≥15%.</div>"#
+        )
     } else {
-        format!(r#"<div class="np-note">{count} holdings · colour flags weight: amber ≥10%, red ≥15%.</div>"#)
+        format!(
+            r#"<div class="np-note">{count} holdings · colour flags weight: amber ≥10%, red ≥15%.</div>"#
+        )
     };
     format!(
         r#"<style>
@@ -5826,13 +6129,18 @@ async fn render_allocation(pool: &sqlx::PgPool) -> String {
 
 // ── Sector allocation donut (holdings grouped by MIH sector) ────────────────
 /// Read a cached HTML fragment + its age from a preference key.
-async fn read_html_cache(pool: &sqlx::PgPool, key: &str) -> Option<(String, chrono::DateTime<chrono::Utc>)> {
+async fn read_html_cache(
+    pool: &sqlx::PgPool,
+    key: &str,
+) -> Option<(String, chrono::DateTime<chrono::Utc>)> {
     use sqlx::Row;
-    let row = sqlx::query("SELECT value, updated_at FROM user_preferences WHERE user_id = 1 AND key = $1")
-        .bind(key)
-        .fetch_optional(pool)
-        .await
-        .ok()??;
+    let row = sqlx::query(
+        "SELECT value, updated_at FROM user_preferences WHERE user_id = 1 AND key = $1",
+    )
+    .bind(key)
+    .fetch_optional(pool)
+    .await
+    .ok()??;
     let v: serde_json::Value = row.get("value");
     let html = v.get("html")?.as_str()?.to_string();
     let updated: chrono::DateTime<chrono::Utc> = row.try_get("updated_at").ok()?;
@@ -5945,7 +6253,12 @@ async fn read_fund_cache(pool: &sqlx::PgPool, symbol: &str) -> Option<(f64, f64,
     .ok()??;
     let v: serde_json::Value = row.get("value");
     let f = |k: &str| v.get(k).and_then(|x| x.as_f64());
-    Some((f("eps")?, f("pe").unwrap_or(0.0), f("pbv").unwrap_or(0.0), f("div").unwrap_or(0.0)))
+    Some((
+        f("eps")?,
+        f("pe").unwrap_or(0.0),
+        f("pbv").unwrap_or(0.0),
+        f("div").unwrap_or(0.0),
+    ))
 }
 
 async fn save_fund_cache(pool: &sqlx::PgPool, symbol: &str, eps: f64, pe: f64, pbv: f64, div: f64) {
@@ -5963,8 +6276,11 @@ async fn save_fund_cache(pool: &sqlx::PgPool, symbol: &str, eps: f64, pe: f64, p
 
 /// The symbols we track fundamentals for: current holdings + watchlist.
 async fn fundamentals_symbols(pool: &sqlx::PgPool) -> Vec<String> {
-    let mut syms: std::collections::BTreeSet<String> =
-        read_portfolio(pool).await.into_iter().map(|h| h.symbol).collect();
+    let mut syms: std::collections::BTreeSet<String> = read_portfolio(pool)
+        .await
+        .into_iter()
+        .map(|h| h.symbol)
+        .collect();
     for w in read_nepse_watchlist(pool).await {
         syms.insert(w);
     }
@@ -6006,10 +6322,30 @@ async fn render_fundamentals(pool: &sqlx::PgPool) -> String {
         if let Some((eps, pe, pbv, div)) = read_fund_cache(pool, sym).await {
             have += 1;
             // Colour valuation: cheap = green, rich = red.
-            let pe_c = if pe > 0.0 && pe < 15.0 { "#16a34a" } else if pe > 30.0 { "#dc2626" } else { "#374151" };
-            let pbv_c = if pbv > 0.0 && pbv < 2.0 { "#16a34a" } else if pbv > 4.0 { "#dc2626" } else { "#374151" };
-            let pe_s = if pe > 0.0 { format!("{pe:.1}") } else { "—".to_string() };
-            let pbv_s = if pbv > 0.0 { format!("{pbv:.2}") } else { "—".to_string() };
+            let pe_c = if pe > 0.0 && pe < 15.0 {
+                "#16a34a"
+            } else if pe > 30.0 {
+                "#dc2626"
+            } else {
+                "#374151"
+            };
+            let pbv_c = if pbv > 0.0 && pbv < 2.0 {
+                "#16a34a"
+            } else if pbv > 4.0 {
+                "#dc2626"
+            } else {
+                "#374151"
+            };
+            let pe_s = if pe > 0.0 {
+                format!("{pe:.1}")
+            } else {
+                "—".to_string()
+            };
+            let pbv_s = if pbv > 0.0 {
+                format!("{pbv:.2}")
+            } else {
+                "—".to_string()
+            };
             rows.push_str(&format!(
                 r#"<tr><td class="np-sym">{sym}</td><td class="np-num">{eps:.2}</td><td class="np-num" style="color:{pe_c}">{pe_s}</td><td class="np-num" style="color:{pbv_c}">{pbv_s}</td><td class="np-num">{div:.1}%</td></tr>"#,
                 sym = esc_html(sym),
@@ -6021,7 +6357,10 @@ async fn render_fundamentals(pool: &sqlx::PgPool) -> String {
     }
     let missing = syms.len() - have;
     let note = if missing > 0 {
-        format!(r#"<div class="np-note">{have} of {} loaded · {missing} still warming · P/E &lt;15 green (cheap) / &gt;30 red · PBV &lt;2 green / &gt;4 red · daily (Merolagani).</div>"#, syms.len())
+        format!(
+            r#"<div class="np-note">{have} of {} loaded · {missing} still warming · P/E &lt;15 green (cheap) / &gt;30 red · PBV &lt;2 green / &gt;4 red · daily (Merolagani).</div>"#,
+            syms.len()
+        )
     } else {
         r#"<div class="np-note">P/E &lt;15 green (cheap) / &gt;30 red · PBV &lt;2 green / &gt;4 red · daily (Merolagani).</div>"#.to_string()
     };
@@ -6084,13 +6423,25 @@ async fn weather_location(pool: &sqlx::PgPool) -> (String, String, String) {
         let v: serde_json::Value = row.get("value");
         let lat = v.get("lat").and_then(|x| x.as_str()).map(String::from);
         let lon = v.get("lon").and_then(|x| x.as_str()).map(String::from);
-        let label = v.get("label").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let label = v
+            .get("label")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
         if let (Some(lat), Some(lon)) = (lat, lon) {
-            let label = if label.is_empty() { "Custom".to_string() } else { label };
+            let label = if label.is_empty() {
+                "Custom".to_string()
+            } else {
+                label
+            };
             return (lat, lon, label);
         }
     }
-    (KTM_LAT.to_string(), KTM_LON.to_string(), "Kathmandu".to_string())
+    (
+        KTM_LAT.to_string(),
+        KTM_LON.to_string(),
+        "Kathmandu".to_string(),
+    )
 }
 
 /// Weather widget with a server-side cache so repeated loads don't hit Open-Meteo each
@@ -6117,7 +6468,9 @@ async fn weather_widget(pool: &sqlx::PgPool) -> String {
     html
 }
 
-async fn read_weather_cache(pool: &sqlx::PgPool) -> Option<(String, String, chrono::DateTime<chrono::Utc>)> {
+async fn read_weather_cache(
+    pool: &sqlx::PgPool,
+) -> Option<(String, String, chrono::DateTime<chrono::Utc>)> {
     use sqlx::Row;
     let row = sqlx::query(
         "SELECT value, updated_at FROM user_preferences WHERE user_id = 1 AND key = 'weather_cache'",
@@ -6234,7 +6587,10 @@ async fn geocode_city(city: &str) -> Option<(String, String, String)> {
         .json()
         .await
         .ok()?;
-    let first = v.get("results").and_then(|a| a.as_array()).and_then(|a| a.first())?;
+    let first = v
+        .get("results")
+        .and_then(|a| a.as_array())
+        .and_then(|a| a.first())?;
     let lat = first.get("latitude").and_then(|x| x.as_f64())?;
     let lon = first.get("longitude").and_then(|x| x.as_f64())?;
     let name = first.get("name").and_then(|x| x.as_str()).unwrap_or(city);
@@ -6243,7 +6599,11 @@ async fn geocode_city(city: &str) -> Option<(String, String, String)> {
         .and_then(|x| x.as_str())
         .map(|c| format!(", {c}"))
         .unwrap_or_default();
-    Some((format!("{lat:.4}"), format!("{lon:.4}"), format!("{name}{country}")))
+    Some((
+        format!("{lat:.4}"),
+        format!("{lon:.4}"),
+        format!("{name}{country}"),
+    ))
 }
 
 #[derive(serde::Deserialize)]
@@ -6284,7 +6644,9 @@ pub async fn set_weather_location_handler(
             .await;
             Json(json!({ "ok": true, "label": label }))
         }
-        None => Json(json!({ "ok": false, "error": "Couldn't find that place — try a city name." })),
+        None => {
+            Json(json!({ "ok": false, "error": "Couldn't find that place — try a city name." }))
+        }
     }
 }
 
@@ -6379,7 +6741,9 @@ fn render_patro() -> String {
     let today = now.date_naive();
     let ad_str = now.format("%b %d, %Y").to_string();
     let Some((y, m, d)) = news_plugin::ad_to_bs(today) else {
-        return format!(r#"<div style="color:#6b7280">Nepali date unavailable for {ad_str}.</div>"#);
+        return format!(
+            r#"<div style="color:#6b7280">Nepali date unavailable for {ad_str}.</div>"#
+        );
     };
     let month = news_plugin::BS_MONTHS[(m - 1) as usize];
     let wd = news_plugin::NP_WEEKDAYS[today.weekday().num_days_from_sunday() as usize];
@@ -6406,8 +6770,14 @@ fn render_patro() -> String {
             if days <= 0 {
                 return None;
             }
-            let when = if days == 1 { "tomorrow".to_string() } else { format!("in {days}d") };
-            Some(format!(r#"<b>{name}</b> <span style="color:#9ca3af">{when}</span>"#))
+            let when = if days == 1 {
+                "tomorrow".to_string()
+            } else {
+                format!("in {days}d")
+            };
+            Some(format!(
+                r#"<b>{name}</b> <span style="color:#9ca3af">{when}</span>"#
+            ))
         })
         .take(2)
         .collect();
@@ -6499,11 +6869,10 @@ pub async fn set_github_token_handler(
 ) -> impl IntoResponse {
     let token = b.token.trim().to_string();
     if token.is_empty() {
-        let _ = sqlx::query(
-            "DELETE FROM user_preferences WHERE user_id = 1 AND key = 'github_token'",
-        )
-        .execute(&state.database_pool)
-        .await;
+        let _ =
+            sqlx::query("DELETE FROM user_preferences WHERE user_id = 1 AND key = 'github_token'")
+                .execute(&state.database_pool)
+                .await;
         return Json(json!({ "ok": true, "connected": false }));
     }
     let _ = sqlx::query(
@@ -6650,6 +7019,9 @@ pub async fn refresh_one_handler(
         if plugin == "parliament" {
             refresh_parliament_live(&pool).await;
             let _ = pm.refresh_plugin("news").await;
+            if let Err(error) = crate::parliament::refresh_official(&pool).await {
+                tracing::warn!("official parliament refresh failed: {error:#}");
+            }
         }
         if plugin == "ird" {
             fetch_ird_prizes(&pool).await;
@@ -6678,9 +7050,14 @@ pub async fn data_freshness_handler(State(state): State<AppState>) -> impl IntoR
     let pool = &state.database_pool;
     let scalar = |sql: &'static str| async move {
         sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(sql)
-            .fetch_one(pool).await.ok().flatten()
+            .fetch_one(pool)
+            .await
+            .ok()
+            .flatten()
     };
-    let nepse = scalar("SELECT MAX(timestamp) FROM historical_data WHERE source='MIH' AND data_type='eod'").await;
+    let nepse =
+        scalar("SELECT MAX(timestamp) FROM historical_data WHERE source='MIH' AND data_type='eod'")
+            .await;
     let news = scalar("SELECT MAX(first_seen_at) FROM news_items").await;
     let gov = scalar("SELECT MAX(scraped_at) FROM government_notices").await;
     // Parliament freshness = the most recent of: latest ingested sitting VOD, latest analyzed
@@ -6692,10 +7069,13 @@ pub async fn data_freshness_handler(State(state): State<AppState>) -> impl IntoR
             (SELECT MAX(updated_at) FROM parliament_sessions),
             (SELECT updated_at FROM user_preferences WHERE user_id=1 AND key='parliament_live')
         )",
-    ).await;
+    )
+    .await;
     let ird = scalar("SELECT MAX(updated_at) FROM ird_prize_draws").await;
     let mk = |dt: Option<chrono::DateTime<chrono::Utc>>| json!({ "iso": dt.map(|d| d.to_rfc3339()), "ago": human_ago(dt) });
-    Json(json!({ "nepse": mk(nepse), "news": mk(news), "gov-notices": mk(gov), "parliament": mk(parl), "ird": mk(ird) }))
+    Json(
+        json!({ "nepse": mk(nepse), "news": mk(news), "gov-notices": mk(gov), "parliament": mk(parl), "ird": mk(ird) }),
+    )
 }
 
 /// Compact dashboard "at a glance": NEPSE index, portfolio value + P/L, and counts of new
@@ -6707,21 +7087,39 @@ pub async fn glance_handler(State(state): State<AppState>) -> impl IntoResponse 
     let gs = gov_last_seen(pool).await;
     let new_news: i64 = sqlx::query_scalar::<_, i64>(
         "SELECT COUNT(*) FROM news_items WHERE is_primary AND first_seen_at > $1",
-    ).bind(ns).fetch_one(pool).await.unwrap_or(0);
+    )
+    .bind(ns)
+    .fetch_one(pool)
+    .await
+    .unwrap_or(0);
     let new_notices: i64 = sqlx::query_scalar::<_, i64>(
         "SELECT COUNT(*) FROM government_notices WHERE first_seen_at > $1",
-    ).bind(gs).fetch_one(pool).await.unwrap_or(0);
+    )
+    .bind(gs)
+    .fetch_one(pool)
+    .await
+    .unwrap_or(0);
     let bs = parliament_bills_last_seen(pool).await;
     let new_bills: i64 = sqlx::query_scalar::<_, i64>(
         "SELECT COUNT(*) FROM news_items WHERE source_key='bills' AND is_primary AND first_seen_at > $1",
     ).bind(bs).fetch_one(pool).await.unwrap_or(0);
     let portfolio: Option<serde_json::Value> = sqlx::query(
         "SELECT value FROM user_preferences WHERE user_id=1 AND key='nepse_portfolio_summary'",
-    ).fetch_optional(pool).await.ok().flatten().map(|r| r.get::<serde_json::Value, _>("value"));
+    )
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .map(|r| r.get::<serde_json::Value, _>("value"));
     let nepse_index = latest_eod_value(pool).await.and_then(|v| {
-        v.get("key_findings").and_then(|k| k.as_array()).and_then(|a| {
-            a.iter().filter_map(|x| x.as_str()).find(|s| s.contains("NEPSE Index")).map(|s| s.to_string())
-        })
+        v.get("key_findings")
+            .and_then(|k| k.as_array())
+            .and_then(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str())
+                    .find(|s| s.contains("NEPSE Index"))
+                    .map(|s| s.to_string())
+            })
     });
     Json(json!({
         "portfolio": portfolio,
@@ -6750,25 +7148,52 @@ pub async fn fetch_ird_prizes(pool: &sqlx::PgPool) {
     let v: serde_json::Value = match client.get(url).send().await {
         Ok(r) => match r.json().await {
             Ok(j) => j,
-            Err(e) => { warn!("ird: response not JSON: {e}"); return; }
+            Err(e) => {
+                warn!("ird: response not JSON: {e}");
+                return;
+            }
         },
-        Err(e) => { warn!("ird: fetch failed: {e}"); return; }
+        Err(e) => {
+            warn!("ird: fetch failed: {e}");
+            return;
+        }
     };
-    let draws = v.get("draws").and_then(|x| x.as_array()).cloned().unwrap_or_default();
-    let pdate = |s: Option<&str>| s.and_then(|x| chrono::NaiveDate::parse_from_str(x, "%Y-%m-%d").ok());
-    let pts = |s: Option<&str>| s.and_then(|x| chrono::DateTime::parse_from_rfc3339(x).ok().map(|d| d.with_timezone(&chrono::Utc)));
+    let draws = v
+        .get("draws")
+        .and_then(|x| x.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let pdate =
+        |s: Option<&str>| s.and_then(|x| chrono::NaiveDate::parse_from_str(x, "%Y-%m-%d").ok());
+    let pts = |s: Option<&str>| {
+        s.and_then(|x| {
+            chrono::DateTime::parse_from_rfc3339(x)
+                .ok()
+                .map(|d| d.with_timezone(&chrono::Utc))
+        })
+    };
     let mut n = 0;
     for d in &draws {
-        let Some(draw_id) = d.get("draw_id").and_then(|x| x.as_str()) else { continue };
-        let winners: Vec<serde_json::Value> = d.get("winners").and_then(|w| w.as_array())
-            .map(|a| a.iter().map(|w| json!({
+        let Some(draw_id) = d.get("draw_id").and_then(|x| x.as_str()) else {
+            continue;
+        };
+        let winners: Vec<serde_json::Value> = d
+            .get("winners")
+            .and_then(|w| w.as_array())
+            .map(|a| {
+                a.iter().map(|w| json!({
                 "rank": w.get("winner_rank").and_then(|x| x.as_i64()),
                 "coupon": w.get("prize_coupon_number").and_then(|x| x.as_str()),
                 "official_id": w.get("official_prize_coupon_id").and_then(|x| x.as_str()),
-            })).collect())
+            })).collect()
+            })
             .unwrap_or_default();
-        let fy = d.get("winners").and_then(|w| w.as_array()).and_then(|a| a.first())
-            .and_then(|w| w.get("prize_fiscal_year_code")).and_then(|x| x.as_str());
+        let fy = d
+            .get("winners")
+            .and_then(|w| w.as_array())
+            .and_then(|a| a.first())
+            .and_then(|w| w.get("prize_fiscal_year_code"))
+            .and_then(|x| x.as_str());
         let _ = sqlx::query(
             "INSERT INTO ird_prize_draws (draw_id, category_title_en, category_title_ne, title_en, title_ne, eligible_from, eligible_to, winner_count, published_at, claim_deadline, claim_open, fiscal_year_code, winners, updated_at)
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,NOW())
@@ -6832,7 +7257,11 @@ pub async fn ird_widget_handler(State(state): State<AppState>) -> impl IntoRespo
         let cat: String = r.try_get("category_title_en").unwrap_or_default();
         let wc: i32 = r.try_get("winner_count").unwrap_or(0);
         let open: bool = r.try_get("claim_open").unwrap_or(true);
-        let badge = if open { r#"<span style="color:#059669;font-weight:600">claim open</span>"# } else { r#"<span style="color:#9ca3af">closed</span>"# };
+        let badge = if open {
+            r#"<span style="color:#059669;font-weight:600">claim open</span>"#
+        } else {
+            r#"<span style="color:#9ca3af">closed</span>"#
+        };
         html.push_str(&format!(
             r#"<div style="display:flex;justify-content:space-between;gap:8px;padding:5px 0;border-top:1px solid #f3f4f6"><span>{cat} · {wc} winner{s}</span>{badge}</div>"#,
             cat = esc_html(&cat), s = if wc == 1 { "" } else { "s" },
@@ -6936,7 +7365,8 @@ load();
 
 /// One full refresh at a time — repeated POSTs (held button / script) otherwise pile
 /// up concurrent ~1-min scrapes that race the `DELETE`/re-INSERT of MIH_PRICES.
-static REFRESH_ALL_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static REFRESH_ALL_RUNNING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 pub async fn refresh_all_handler(State(state): State<AppState>) -> impl IntoResponse {
     use std::sync::atomic::Ordering;
@@ -6953,7 +7383,9 @@ pub async fn refresh_all_handler(State(state): State<AppState>) -> impl IntoResp
         // Release the slot however this task exits (including a panic unwind).
         struct Guard;
         impl Drop for Guard {
-            fn drop(&mut self) { REFRESH_ALL_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst); }
+            fn drop(&mut self) {
+                REFRESH_ALL_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+            }
         }
         let _guard = Guard;
         invalidate_portfolio_cache(&pool).await;
@@ -6986,7 +7418,10 @@ pub async fn compute_portfolio_summary(pool: &sqlx::PgPool) {
     let mut daily_gain = 0.0;
     for h in &holdings {
         cost += h.quantity * h.purchase_price;
-        let (price, pct) = quotes.get(&h.symbol).copied().unwrap_or((h.purchase_price, 0.0));
+        let (price, pct) = quotes
+            .get(&h.symbol)
+            .copied()
+            .unwrap_or((h.purchase_price, 0.0));
         let hv = h.quantity * price;
         value += hv;
         // today's gain = value − previous close value = hv·(pct/100)/(1+pct/100)
@@ -6997,7 +7432,11 @@ pub async fn compute_portfolio_summary(pool: &sqlx::PgPool) {
     let pl = value - cost;
     let pl_pct = if cost > 0.0 { pl / cost * 100.0 } else { 0.0 };
     let prev_value = value - daily_gain;
-    let daily_pct = if prev_value > 0.0 { daily_gain / prev_value * 100.0 } else { 0.0 };
+    let daily_pct = if prev_value > 0.0 {
+        daily_gain / prev_value * 100.0
+    } else {
+        0.0
+    };
     let txns = read_transactions(pool).await;
     let realized = realized_gain(&txns);
     let today = chrono::Utc::now().date_naive();
@@ -7061,7 +7500,11 @@ pub async fn add_alert_handler(
         )
             .into_response();
     }
-    let condition = if n.condition == "below" { "below" } else { "above" };
+    let condition = if n.condition == "below" {
+        "below"
+    } else {
+        "above"
+    };
     let mut alerts = read_alerts(&state.database_pool).await;
     alerts.push(Alert {
         id: uuid::Uuid::new_v4().to_string(),
@@ -7181,9 +7624,9 @@ async fn latest_eod_value(pool: &sqlx::PgPool) -> Option<serde_json::Value> {
 /// The market-health verdict from a stored EOD report: (label, evidence 0..3).
 fn extract_health(v: &serde_json::Value) -> Option<(String, u8)> {
     let cqs = v.get("core_questions")?.as_array()?;
-    let cq = cqs.iter().find(|c| {
-        c.get("id").and_then(|x| x.as_str()) == Some("was_it_healthy")
-    })?;
+    let cq = cqs
+        .iter()
+        .find(|c| c.get("id").and_then(|x| x.as_str()) == Some("was_it_healthy"))?;
     let ans = cq.get("answer")?.as_str()?;
     let label = ans.split('.').next().unwrap_or("").trim().to_string();
     let evidence = ans
@@ -7237,13 +7680,20 @@ async fn nepse_session_trend(pool: &sqlx::PgPool, n: usize) -> Option<String> {
     }
     let window: Vec<serde_json::Value> = collapsed.into_iter().rev().take(n).rev().collect();
     let indices: Vec<f64> = window.iter().filter_map(extract_index_value).collect();
-    let evidences: Vec<u8> = window.iter().filter_map(|v| extract_health(v).map(|(_, e)| e)).collect();
+    let evidences: Vec<u8> = window
+        .iter()
+        .filter_map(|v| extract_health(v).map(|(_, e)| e))
+        .collect();
     if indices.len() < 2 {
         return None;
     }
     let first = *indices.first().unwrap();
     let last = *indices.last().unwrap();
-    let pct = if first > 0.0 { (last - first) / first * 100.0 } else { 0.0 };
+    let pct = if first > 0.0 {
+        (last - first) / first * 100.0
+    } else {
+        0.0
+    };
     let transitions = indices.len() - 1;
     let up_days = indices.windows(2).filter(|w| w[1] > w[0]).count();
     let constructive = evidences.iter().filter(|&&e| e == 3).count();
@@ -7318,7 +7768,9 @@ impl BriefFocus {
 
 fn nepal_today() -> String {
     chrono::Utc::now()
-        .with_timezone(&chrono::FixedOffset::east_opt(5 * 3600 + 45 * 60).expect("valid NPT offset"))
+        .with_timezone(
+            &chrono::FixedOffset::east_opt(5 * 3600 + 45 * 60).expect("valid NPT offset"),
+        )
         .format("%Y-%m-%d")
         .to_string()
 }
@@ -7363,7 +7815,10 @@ async fn assemble_brief_context(state: &AppState, focus: BriefFocus) -> String {
                 let d5 = s.get("d5").and_then(|x| x.as_f64());
                 let trend = s.get("trend").and_then(|x| x.as_str()).unwrap_or("steady");
                 if d5.map(|x| x.abs() > 0.0).unwrap_or(false) || trend != "steady" {
-                    lines.push(format!("- {name}: 5-session {:+.2}% ({trend})", d5.unwrap_or(0.0)));
+                    lines.push(format!(
+                        "- {name}: 5-session {:+.2}% ({trend})",
+                        d5.unwrap_or(0.0)
+                    ));
                 }
             }
             if !lines.is_empty() {
@@ -7373,10 +7828,19 @@ async fn assemble_brief_context(state: &AppState, focus: BriefFocus) -> String {
             }
         }
         // Names MIH flagged for deeper research.
-        if let Some(research) = v.get("stocks_requiring_further_analysis").and_then(|x| x.as_array()) {
-            let names: Vec<String> = research.iter().filter_map(|x| x.as_str().map(str::to_string)).collect();
+        if let Some(research) = v
+            .get("stocks_requiring_further_analysis")
+            .and_then(|x| x.as_array())
+        {
+            let names: Vec<String> = research
+                .iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect();
             if !names.is_empty() {
-                ctx.push_str(&format!("\nMIH flagged for research: {}\n", names.join(", ")));
+                ctx.push_str(&format!(
+                    "\nMIH flagged for research: {}\n",
+                    names.join(", ")
+                ));
             }
         }
     }
@@ -7384,33 +7848,47 @@ async fn assemble_brief_context(state: &AppState, focus: BriefFocus) -> String {
     // The detailed NEPSE brief can use the slow-changing action context. The home brief
     // stays short and news-led, so it only gets a market/portfolio snapshot below.
     if focus == BriefFocus::Nepse {
-    // MIH's own action modules (cached from the AI Suggestions section): a market-wide
-    // opportunities scan, plus portfolio trim/rebalance proposals when the user has run them.
-    {
-        let mut blocks: Vec<String> = Vec::new();
-        for (kind, label) in [("opportunities", "Opportunities (market scan)"), ("trim", "Trim candidates"), ("rebalance", "Rebalance proposal")] {
-            if let Some((_, actions)) = read_cached_actions(pool, kind).await {
-                if !actions.is_empty() {
-                    blocks.push(format!("### {label}\n{}", actions.iter().map(|a| format!("- {a}")).collect::<Vec<_>>().join("\n")));
+        // MIH's own action modules (cached from the AI Suggestions section): a market-wide
+        // opportunities scan, plus portfolio trim/rebalance proposals when the user has run them.
+        {
+            let mut blocks: Vec<String> = Vec::new();
+            for (kind, label) in [
+                ("opportunities", "Opportunities (market scan)"),
+                ("trim", "Trim candidates"),
+                ("rebalance", "Rebalance proposal"),
+            ] {
+                if let Some((_, actions)) = read_cached_actions(pool, kind).await {
+                    if !actions.is_empty() {
+                        blocks.push(format!(
+                            "### {label}\n{}",
+                            actions
+                                .iter()
+                                .map(|a| format!("- {a}"))
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        ));
+                    }
                 }
             }
+            if !blocks.is_empty() {
+                ctx.push_str("\n## MIH portfolio & opportunity actions\n");
+                ctx.push_str(&blocks.join("\n"));
+                ctx.push('\n');
+            }
         }
-        if !blocks.is_empty() {
-            ctx.push_str("\n## MIH portfolio & opportunity actions\n");
-            ctx.push_str(&blocks.join("\n"));
-            ctx.push('\n');
-        }
-    }
 
-    // Multi-session trend so the brief weighs the last ~5 sessions, not just today.
-    if let Some(trend) = nepse_session_trend(pool, 5).await {
-        ctx.push_str(&trend);
-    }
+        // Multi-session trend so the brief weighs the last ~5 sessions, not just today.
+        if let Some(trend) = nepse_session_trend(pool, 5).await {
+            ctx.push_str(&trend);
+        }
     }
 
     // Portfolio: headline numbers + holdings (so the LLM can tie news/policy to them).
-    if let Ok(Some(row)) = sqlx::query("SELECT value FROM user_preferences WHERE user_id = 1 AND key = 'nepse_portfolio_summary'")
-        .fetch_optional(pool).await
+    if let Ok(Some(row)) = sqlx::query(
+        "SELECT value FROM user_preferences WHERE user_id = 1 AND key = 'nepse_portfolio_summary'",
+    )
+    .fetch_optional(pool)
+    .await
     {
         let v: serde_json::Value = row.get("value");
         let f = |k: &str| v.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0);
@@ -7423,46 +7901,62 @@ async fn assemble_brief_context(state: &AppState, focus: BriefFocus) -> String {
     if !holdings.is_empty() {
         let prices = current_prices(pool).await;
         ctx.push_str("Holdings: ");
-        let list: Vec<String> = holdings.iter().map(|h| {
-            match prices.get(&h.symbol).copied() {
-                Some(p) => format!("{} ({:+.0}%)", h.symbol, (p - h.purchase_price) / h.purchase_price * 100.0),
+        let list: Vec<String> = holdings
+            .iter()
+            .map(|h| match prices.get(&h.symbol).copied() {
+                Some(p) => format!(
+                    "{} ({:+.0}%)",
+                    h.symbol,
+                    (p - h.purchase_price) / h.purchase_price * 100.0
+                ),
                 None => h.symbol.clone(),
-            }
-        }).collect();
+            })
+            .collect();
         ctx.push_str(&list.join(", "));
         ctx.push('\n');
     }
 
     if focus == BriefFocus::Nepse {
-    // Valuation fundamentals (cached) for holdings + watchlist, so the brief can weigh
-    // cheap vs rich names. Cache-only — no slow mih calls on the brief path.
-    {
-        let mut fl: Vec<String> = Vec::new();
-        for sym in fundamentals_symbols(pool).await {
-            if let Some((eps, pe, pbv, div)) = read_fund_cache(pool, &sym).await {
-                fl.push(format!("{sym}: EPS {eps:.1}, P/E {pe:.1}, PBV {pbv:.2}, Div {div:.1}%"));
+        // Valuation fundamentals (cached) for holdings + watchlist, so the brief can weigh
+        // cheap vs rich names. Cache-only — no slow mih calls on the brief path.
+        {
+            let mut fl: Vec<String> = Vec::new();
+            for sym in fundamentals_symbols(pool).await {
+                if let Some((eps, pe, pbv, div)) = read_fund_cache(pool, &sym).await {
+                    fl.push(format!(
+                        "{sym}: EPS {eps:.1}, P/E {pe:.1}, PBV {pbv:.2}, Div {div:.1}%"
+                    ));
+                }
+            }
+            if !fl.is_empty() {
+                ctx.push_str("\n## Fundamentals (EPS/PE/PBV/Div — cached, valuation)\n");
+                ctx.push_str(&fl.join("\n"));
+                ctx.push('\n');
             }
         }
-        if !fl.is_empty() {
-            ctx.push_str("\n## Fundamentals (EPS/PE/PBV/Div — cached, valuation)\n");
-            ctx.push_str(&fl.join("\n"));
-            ctx.push('\n');
-        }
-    }
     }
 
     // Forex + precious metals (macro backdrop). The forex plugin stores under a
     // `USD_NPR`-style key, so scan all rates for the USD→NPR entry rather than relying
     // on get_forex_rate's differing key format.
     let fx_rates = ds.get_all_forex_rates().await;
-    if let Some(fx) = fx_rates.values().find(|r| r.from_currency == "USD" && r.to_currency == "NPR") {
-        ctx.push_str(&format!("\n## Forex\nUSD/NPR: buy {}, sell {}\n", fx.buy_rate, fx.sell_rate));
+    if let Some(fx) = fx_rates
+        .values()
+        .find(|r| r.from_currency == "USD" && r.to_currency == "NPR")
+    {
+        ctx.push_str(&format!(
+            "\n## Forex\nUSD/NPR: buy {}, sell {}\n",
+            fx.buy_rate, fx.sell_rate
+        ));
     }
     let metals = ds.get_all_price_data().await;
     if !metals.is_empty() {
         ctx.push_str("\n## Precious metals\n");
         for p in metals.values() {
-            ctx.push_str(&format!("- {}: {} {} {}\n", p.asset, p.currency, p.price, p.unit));
+            ctx.push_str(&format!(
+                "- {}: {} {} {}\n",
+                p.asset, p.currency, p.price, p.unit
+            ));
         }
     }
 
@@ -7591,7 +8085,10 @@ pub async fn nepse_brief_handler(
     State(state): State<AppState>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
-    let refresh = params.get("refresh").map(|v| v == "1" || v == "true").unwrap_or(false);
+    let refresh = params
+        .get("refresh")
+        .map(|v| v == "1" || v == "true")
+        .unwrap_or(false);
     let focus = BriefFocus::from_query(params.get("view"));
     let today = nepal_today();
     let key = focus.cache_key();
@@ -7604,7 +8101,9 @@ pub async fn nepse_brief_handler(
     if !refresh {
         let generating = is_brief_generating(&state.database_pool, focus).await;
         if let Some((date, text, model)) = read_cached_summary(&state.database_pool, key).await {
-            let at = read_cached_at(&state.database_pool, key).await.unwrap_or_default();
+            let at = read_cached_at(&state.database_pool, key)
+                .await
+                .unwrap_or_default();
             let stale = date != today;
             return Json(json!({ "brief": text, "cached": true, "date": date, "model": model, "at": at, "stale": stale, "generating": generating, "last_attempt": last_attempt })).into_response();
         }
@@ -7613,7 +8112,10 @@ pub async fn nepse_brief_handler(
                 return Json(json!({ "brief": null, "error": msg, "generating": generating, "last_attempt": last_attempt })).into_response();
             }
         }
-        return Json(json!({ "brief": null, "generating": generating, "last_attempt": last_attempt })).into_response();
+        return Json(
+            json!({ "brief": null, "generating": generating, "last_attempt": last_attempt }),
+        )
+        .into_response();
     }
 
     // Regenerate: generation runs in the BACKGROUND and is tracked in the DB (a
@@ -7621,7 +8123,10 @@ pub async fn nepse_brief_handler(
     // resume polling. We intentionally KEEP the existing brief visible while the new one
     // is produced, rather than blanking it. Don't start a second run if one is in flight.
     if is_brief_generating(&state.database_pool, focus).await {
-        info!(brief = focus.log_name(), "daily brief generation already in progress");
+        info!(
+            brief = focus.log_name(),
+            "daily brief generation already in progress"
+        );
         return Json(json!({ "started": true, "generating": true })).into_response();
     }
     let _ = sqlx::query("DELETE FROM user_preferences WHERE user_id = 1 AND key = $1")
@@ -7629,9 +8134,14 @@ pub async fn nepse_brief_handler(
         .execute(&state.database_pool)
         .await;
     set_brief_generating(&state.database_pool, focus).await;
-    save_preference_value(&state.database_pool, focus.attempt_key(), json!({
-        "status": "generating", "at": npt_now_str()
-    })).await;
+    save_preference_value(
+        &state.database_pool,
+        focus.attempt_key(),
+        json!({
+            "status": "generating", "at": npt_now_str()
+        }),
+    )
+    .await;
     info!(brief = focus.log_name(), "daily brief generation queued");
     let st = state.clone();
     tokio::spawn(async move {
@@ -7645,11 +8155,19 @@ pub async fn nepse_brief_handler(
 pub async fn generate_and_cache_brief(state: &AppState, focus: BriefFocus) {
     let started_at = std::time::Instant::now();
     set_brief_generating(&state.database_pool, focus).await;
-    save_preference_value(&state.database_pool, focus.attempt_key(), json!({
-        "status": "generating", "at": npt_now_str()
-    })).await;
+    save_preference_value(
+        &state.database_pool,
+        focus.attempt_key(),
+        json!({
+            "status": "generating", "at": npt_now_str()
+        }),
+    )
+    .await;
     info!(brief = focus.log_name(), "daily brief generation started");
-    info!(brief = focus.log_name(), "daily brief context assembly started");
+    info!(
+        brief = focus.log_name(),
+        "daily brief context assembly started"
+    );
     let ctx = assemble_brief_context(state, focus).await;
     info!(
         brief = focus.log_name(),
@@ -7718,14 +8236,27 @@ pub async fn generate_and_cache_brief(state: &AppState, focus: BriefFocus) {
                 output_chars = text.chars().count(),
                 "daily brief cache write started"
             );
-            save_cached_summary(&state.database_pool, focus.cache_key(), &today, &text, &model).await;
-            save_preference_value(&state.database_pool, focus.attempt_key(), json!({
-                "status": "success", "at": npt_now_str(), "model": model
-            })).await;
+            save_cached_summary(
+                &state.database_pool,
+                focus.cache_key(),
+                &today,
+                &text,
+                &model,
+            )
+            .await;
+            save_preference_value(
+                &state.database_pool,
+                focus.attempt_key(),
+                json!({
+                    "status": "success", "at": npt_now_str(), "model": model
+                }),
+            )
+            .await;
             // Clear any prior failure marker on success.
             let _ = sqlx::query("DELETE FROM user_preferences WHERE user_id = 1 AND key = $1")
                 .bind(focus.error_key())
-                .execute(&state.database_pool).await;
+                .execute(&state.database_pool)
+                .await;
             info!(
                 brief = focus.log_name(),
                 output_chars = text.chars().count(),
@@ -7742,10 +8273,22 @@ pub async fn generate_and_cache_brief(state: &AppState, focus: BriefFocus) {
             );
             // Persist a user-facing reason so the client stops polling and explains what to fix.
             let msg = format!("AI unavailable — is Ollama running with model '{model}'? ({e})");
-            save_cached_summary(&state.database_pool, focus.error_key(), &today, &msg, "error").await;
-            save_preference_value(&state.database_pool, focus.attempt_key(), json!({
-                "status": "failed", "at": npt_now_str(), "model": model, "error": msg
-            })).await;
+            save_cached_summary(
+                &state.database_pool,
+                focus.error_key(),
+                &today,
+                &msg,
+                "error",
+            )
+            .await;
+            save_preference_value(
+                &state.database_pool,
+                focus.attempt_key(),
+                json!({
+                    "status": "failed", "at": npt_now_str(), "model": model, "error": msg
+                }),
+            )
+            .await;
         }
     }
     // Generation done (either way) — clear the in-flight marker so peeks stop reporting it.
@@ -7786,18 +8329,32 @@ pub async fn bill_analyze_handler(
     State(state): State<AppState>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
-    let url = params.get("url").map(|s| s.trim().to_string()).unwrap_or_default();
+    let url = params
+        .get("url")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
     // Accept bills from either house (HoR + National Assembly).
-    if !(url.starts_with("https://hr.parliament.gov.np/") || url.starts_with("https://na.parliament.gov.np/")) {
+    if !(url.starts_with("https://hr.parliament.gov.np/")
+        || url.starts_with("https://na.parliament.gov.np/"))
+    {
         return Json(json!({ "error": "Invalid bill URL." })).into_response();
     }
-    let refresh = params.get("refresh").map(|v| v == "1" || v == "true").unwrap_or(false);
-    let code: String = url.rsplit('/').next().unwrap_or("bill")
-        .chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    let refresh = params
+        .get("refresh")
+        .map(|v| v == "1" || v == "true")
+        .unwrap_or(false);
+    let code: String = url
+        .rsplit('/')
+        .next()
+        .unwrap_or("bill")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
     let key = format!("bill_analysis_{code}");
     if !refresh {
         if let Some((_d, text, model)) = read_cached_summary(&state.database_pool, &key).await {
-            return Json(json!({ "analysis": text, "cached": true, "model": model })).into_response();
+            return Json(json!({ "analysis": text, "cached": true, "model": model }))
+                .into_response();
         }
     }
     let client = match reqwest::Client::builder()
@@ -7811,14 +8368,21 @@ pub async fn bill_analyze_handler(
     };
     let page = match client.get(&url).send().await {
         Ok(r) => r.text().await.unwrap_or_default(),
-        Err(e) => return Json(json!({ "error": format!("Couldn't load bill page: {e}") })).into_response(),
+        Err(e) => {
+            return Json(json!({ "error": format!("Couldn't load bill page: {e}") }))
+                .into_response()
+        }
     };
     let Some(pdf_url) = find_bill_pdf(&page) else {
-        return Json(json!({ "error": "No PDF attachment found on the bill page." })).into_response();
+        return Json(json!({ "error": "No PDF attachment found on the bill page." }))
+            .into_response();
     };
     let bytes = match client.get(&pdf_url).send().await {
         Ok(r) => r.bytes().await.unwrap_or_default(),
-        Err(e) => return Json(json!({ "error": format!("Couldn't download the bill PDF: {e}") })).into_response(),
+        Err(e) => {
+            return Json(json!({ "error": format!("Couldn't download the bill PDF: {e}") }))
+                .into_response()
+        }
     };
     let path = std::env::temp_dir().join(format!("bill-{code}.pdf"));
     if std::fs::write(&path, &bytes).is_err() {
@@ -7827,19 +8391,32 @@ pub async fn bill_analyze_handler(
     // Extract with pdftotext (first 20 pages) off the async executor.
     let p2 = path.clone();
     let out = tokio::task::spawn_blocking(move || {
-        std::process::Command::new("pdftotext").arg("-q").arg("-l").arg("20").arg(&p2).arg("-").output()
+        std::process::Command::new("pdftotext")
+            .arg("-q")
+            .arg("-l")
+            .arg("20")
+            .arg(&p2)
+            .arg("-")
+            .output()
     })
     .await;
     let _ = std::fs::remove_file(&path);
     let text = match out {
         Ok(Ok(o)) if o.status.success() => String::from_utf8_lossy(&o.stdout).to_string(),
-        Ok(Ok(_)) => return Json(json!({ "error": "pdftotext couldn't read this PDF." })).into_response(),
-        Ok(Err(e)) => return Json(json!({ "error": format!("pdftotext unavailable: {e}") })).into_response(),
-        Err(e) => return Json(json!({ "error": format!("extraction task failed: {e}") })).into_response(),
+        Ok(Ok(_)) => {
+            return Json(json!({ "error": "pdftotext couldn't read this PDF." })).into_response()
+        }
+        Ok(Err(e)) => {
+            return Json(json!({ "error": format!("pdftotext unavailable: {e}") })).into_response()
+        }
+        Err(e) => {
+            return Json(json!({ "error": format!("extraction task failed: {e}") })).into_response()
+        }
     };
     let text: String = text.chars().take(12000).collect();
     if text.trim().chars().count() < 40 {
-        return Json(json!({ "error": "The PDF had no extractable text (it may be a scan)." })).into_response();
+        return Json(json!({ "error": "The PDF had no extractable text (it may be a scan)." }))
+            .into_response();
     }
     let holdings = read_portfolio(&state.database_pool).await;
     let syms: Vec<String> = holdings.iter().map(|h| h.symbol.clone()).collect();
@@ -7892,7 +8469,11 @@ fn youtube_video_id(url: &str) -> Option<String> {
         .chars()
         .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
         .collect();
-    if id.len() >= 6 { Some(id) } else { None }
+    if id.len() >= 6 {
+        Some(id)
+    } else {
+        None
+    }
 }
 
 /// Turn a WebVTT captions file into de-rolled plain text (auto-captions repeat lines
@@ -7980,7 +8561,13 @@ fn fetch_youtube_captions(id: &str, _url: &str) -> Result<String, String> {
     // Prefer Nepali captions, then English.
     files.sort_by_key(|p| {
         let s = p.to_string_lossy().to_lowercase();
-        if s.contains(".ne") { 0 } else if s.contains(".en") { 1 } else { 2 }
+        if s.contains(".ne") {
+            0
+        } else if s.contains(".en") {
+            1
+        } else {
+            2
+        }
     });
     let vtt = files.first().and_then(|p| std::fs::read_to_string(p).ok());
     let _ = std::fs::remove_dir_all(&dir);
@@ -7988,7 +8575,10 @@ fn fetch_youtube_captions(id: &str, _url: &str) -> Result<String, String> {
         Some(v) => Ok(parse_vtt(&v)),
         None => Err(format!(
             "No captions available for this session yet. {}",
-            String::from_utf8_lossy(&output.stderr).chars().take(160).collect::<String>()
+            String::from_utf8_lossy(&output.stderr)
+                .chars()
+                .take(160)
+                .collect::<String>()
         )),
     }
 }
@@ -7999,29 +8589,42 @@ pub async fn session_analyze_handler(
     State(state): State<AppState>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
-    let url = params.get("url").map(|s| s.trim().to_string()).unwrap_or_default();
+    let url = params
+        .get("url")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
     if !(url.contains("youtube.com") || url.contains("youtu.be")) {
         return Json(json!({ "error": "Invalid session URL." })).into_response();
     }
     let Some(id) = youtube_video_id(&url) else {
-        return Json(json!({ "error": "Couldn't parse the video id from the URL." })).into_response();
+        return Json(json!({ "error": "Couldn't parse the video id from the URL." }))
+            .into_response();
     };
-    let refresh = params.get("refresh").map(|v| v == "1" || v == "true").unwrap_or(false);
+    let refresh = params
+        .get("refresh")
+        .map(|v| v == "1" || v == "true")
+        .unwrap_or(false);
     let key = format!("session_analysis_{id}");
     if !refresh {
         if let Some((_d, text, model)) = read_cached_summary(&state.database_pool, &key).await {
-            return Json(json!({ "analysis": text, "cached": true, "model": model })).into_response();
+            return Json(json!({ "analysis": text, "cached": true, "model": model }))
+                .into_response();
         }
     }
     // Reuse a cached transcript if we already fetched it (e.g. via the transcript link).
-    let text = if let Some((_d, t, _)) = read_cached_summary(&state.database_pool, &format!("session_transcript_{id}")).await {
+    let text = if let Some((_d, t, _)) =
+        read_cached_summary(&state.database_pool, &format!("session_transcript_{id}")).await
+    {
         t
     } else {
         let (idc, urlc) = (id.clone(), url.clone());
         match tokio::task::spawn_blocking(move || fetch_youtube_captions(&idc, &urlc)).await {
             Ok(Ok(t)) => t,
             Ok(Err(e)) => return Json(json!({ "error": e })).into_response(),
-            Err(e) => return Json(json!({ "error": format!("caption task failed: {e}") })).into_response(),
+            Err(e) => {
+                return Json(json!({ "error": format!("caption task failed: {e}") }))
+                    .into_response()
+            }
         }
     };
     if text.trim().chars().count() < 80 {
@@ -8030,7 +8633,14 @@ pub async fn session_analyze_handler(
     // Cache the full transcript for the "view full script" link, then feed a capped slice
     // to the LLM.
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
-    save_cached_summary(&state.database_pool, &format!("session_transcript_{id}"), &today, &text, "transcript").await;
+    save_cached_summary(
+        &state.database_pool,
+        &format!("session_transcript_{id}"),
+        &today,
+        &text,
+        "transcript",
+    )
+    .await;
     let full_len = text.chars().count();
     let cap = 60000usize;
     let truncated = full_len > cap;
@@ -8076,7 +8686,10 @@ pub async fn session_transcript_handler(
     State(state): State<AppState>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
-    let url = params.get("url").map(|s| s.trim().to_string()).unwrap_or_default();
+    let url = params
+        .get("url")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
     let Some(id) = youtube_video_id(&url) else {
         return Json(json!({ "error": "Couldn't parse the video id." })).into_response();
     };
@@ -8097,8 +8710,7 @@ pub async fn session_transcript_handler(
 }
 
 // ═══ Parliament analytics module (civic — independent of NEPSE / portfolio) ═══
-const PARLIAMENT_PARTY_IDS: [i64; 9] =
-    [2502, 2536, 2522, 2506, 2544, 2527, 2541, 2542, 2510];
+const PARLIAMENT_PARTY_IDS: [i64; 9] = [2502, 2536, 2522, 2506, 2544, 2527, 2541, 2542, 2510];
 
 /// Ingest the full HoR roster from the parliament API (members serve a 5-year term, so
 /// this is a one-time / on-demand fill, not a periodic refresh).
@@ -8137,13 +8749,21 @@ pub async fn fetch_parliament_members(pool: &sqlx::PgPool) {
             if list.is_empty() {
                 break;
             }
-            let last_page = data.and_then(|d| d.get("last_page")).and_then(|x| x.as_i64()).unwrap_or(1);
+            let last_page = data
+                .and_then(|d| d.get("last_page"))
+                .and_then(|x| x.as_i64())
+                .unwrap_or(1);
             for m in &list {
-                let Some(id) = m.get("id").and_then(|x| x.as_i64()) else { continue };
+                let Some(id) = m.get("id").and_then(|x| x.as_i64()) else {
+                    continue;
+                };
                 let tr = |loc: &str| {
                     m.get("parliament_member_translations")
                         .and_then(|a| a.as_array())
-                        .and_then(|a| a.iter().find(|t| t.get("locale").and_then(|l| l.as_str()) == Some(loc)))
+                        .and_then(|a| {
+                            a.iter()
+                                .find(|t| t.get("locale").and_then(|l| l.as_str()) == Some(loc))
+                        })
                         .and_then(|t| t.get("name"))
                         .and_then(|n| n.as_str())
                         .map(str::to_string)
@@ -8152,12 +8772,28 @@ pub async fn fetch_parliament_members(pool: &sqlx::PgPool) {
                     .or_else(|| m.get("slug").and_then(|s| s.as_str()).map(str::to_string))
                     .unwrap_or_default();
                 let nepali = tr("np").or_else(|| tr("ne")).unwrap_or_default();
-                let district = m.get("district").and_then(|d| d.get("name_en")).and_then(|x| x.as_str()).unwrap_or("").to_string();
-                let party = m.get("political_party").and_then(|p| p.get("party_name_en")).and_then(|x| x.as_str()).unwrap_or("").to_string();
-                let party_id = m.get("political_party_id").and_then(|x| x.as_i64()).map(|x| x as i32);
+                let district = m
+                    .get("district")
+                    .and_then(|d| d.get("name_en"))
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let party = m
+                    .get("political_party")
+                    .and_then(|p| p.get("party_name_en"))
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let party_id = m
+                    .get("political_party_id")
+                    .and_then(|x| x.as_i64())
+                    .map(|x| x as i32);
                 let slug = m.get("slug").and_then(|s| s.as_str()).map(str::to_string);
                 let gender = m.get("gender").and_then(|s| s.as_str()).map(str::to_string);
-                let area = m.get("election_area_no").and_then(|x| x.as_i64()).map(|n| n.to_string());
+                let area = m
+                    .get("election_area_no")
+                    .and_then(|x| x.as_i64())
+                    .map(|n| n.to_string());
                 let image_url = m
                     .get("images")
                     .and_then(|im| im.get("images"))
@@ -8221,10 +8857,29 @@ fn fold_np(s: &str) -> String {
 /// Name → folded, honorific-stripped tokens (used for fuzzy matching).
 fn name_tokens(s: &str) -> Vec<String> {
     const DROP: [&str; 18] = [
-        "माननीय", "सदस्य", "सभामुख", "सम्माननीय", "ज्यू", "जी", "डा", "डाक्टर", "श्री", "श्रीमती",
-        "प्रा", "hon", "honorable", "dr", "mr", "mrs", "prof", "the",
+        "माननीय",
+        "सदस्य",
+        "सभामुख",
+        "सम्माननीय",
+        "ज्यू",
+        "जी",
+        "डा",
+        "डाक्टर",
+        "श्री",
+        "श्रीमती",
+        "प्रा",
+        "hon",
+        "honorable",
+        "dr",
+        "mr",
+        "mrs",
+        "prof",
+        "the",
     ];
-    let spaced: String = s.chars().map(|c| if c.is_alphabetic() { c } else { ' ' }).collect();
+    let spaced: String = s
+        .chars()
+        .map(|c| if c.is_alphabetic() { c } else { ' ' })
+        .collect();
     spaced
         .split_whitespace()
         .map(|t| t.to_lowercase())
@@ -8295,7 +8950,8 @@ fn match_member(spoken: &str, members: &[(i32, String, String)]) -> Option<(i32,
     let lc = spoken.to_lowercase();
     if spoken.contains("सभामुख") || lc.contains("speaker") {
         if let Some((id, np, _)) = members.iter().find(|(_, np, en)| {
-            en.to_lowercase().contains("dol prasad aryal") || (np.contains("डोल") && np.contains("अर्याल"))
+            en.to_lowercase().contains("dol prasad aryal")
+                || (np.contains("डोल") && np.contains("अर्याल"))
         }) {
             return Some((*id, np.clone()));
         }
@@ -8363,8 +9019,16 @@ const CABINET: &[(&str, &str, &str)] = &[
     ("सुनिल लम्साल", "minister", "पूर्वाधार विकास"),
     ("सोविता गौतम", "minister", "कानून, न्याय तथा संसदीय मामिला"),
     ("महावीर पुन", "minister", "विज्ञान, प्रविधि तथा नवप्रवर्तन"),
-    ("सिता बादी", "minister", "महिला, बालबालिका, लैङ्गिक तथा यौनिक अल्पसङ्ख्यक र सामाजिक सुरक्षा"),
-    ("प्रतिभा रावल", "minister", "भूमि व्यवस्था, सहकारी, सङ्घीय मामिला तथा सामान्य प्रशासन"),
+    (
+        "सिता बादी",
+        "minister",
+        "महिला, बालबालिका, लैङ्गिक तथा यौनिक अल्पसङ्ख्यक र सामाजिक सुरक्षा",
+    ),
+    (
+        "प्रतिभा रावल",
+        "minister",
+        "भूमि व्यवस्था, सहकारी, सङ्घीय मामिला तथा सामान्य प्रशासन",
+    ),
     ("निशा मेहता", "minister", "स्वास्थ्य तथा खाद्य स्वच्छता"),
     ("सस्मित पोखरेल", "minister", "शिक्षा तथा खेलकुद"),
     ("खडक राज पौडेल", "minister", "संस्कृति, पर्यटन तथा नागरिक उड्डयन"),
@@ -8379,17 +9043,44 @@ const CABINET: &[(&str, &str, &str)] = &[
 /// Nepali and English portfolio strings.
 fn portfolio_key_tokens(s: &str) -> Vec<String> {
     const DROP: &[&str] = &[
-        "तथा", "र", "मामिला", "मन्त्री", "मन्त्रालय", "माननीय", "श्री", "सरकार", "नेपाल",
-        "विकास", "व्यवस्था", "प्रशासन", "सामान्य", "सुरक्षा", "सामाजिक",
+        "तथा",
+        "र",
+        "मामिला",
+        "मन्त्री",
+        "मन्त्रालय",
+        "माननीय",
+        "श्री",
+        "सरकार",
+        "नेपाल",
+        "विकास",
+        "व्यवस्था",
+        "प्रशासन",
+        "सामान्य",
+        "सुरक्षा",
+        "सामाजिक",
         // English generics/connectors so "Finance Minister" reduces to ["finance"].
-        "minister", "ministry", "the", "and", "of", "affairs", "hon", "honorable", "honourable",
-        "development", "general", "administration", "social",
+        "minister",
+        "ministry",
+        "the",
+        "and",
+        "of",
+        "affairs",
+        "hon",
+        "honorable",
+        "honourable",
+        "development",
+        "general",
+        "administration",
+        "social",
     ];
     // Fold FIRST: fold_np drops the virama (्) and ZW-joiners, so a half-consonant word like
     // "अर्थ" collapses to "अरथ" instead of splitting into short fragments. Tokenizing on
     // is_alphabetic() after folding keeps whole Devanagari words intact.
     let folded = fold_np(&s.to_lowercase());
-    let spaced: String = folded.chars().map(|c| if c.is_alphabetic() { c } else { ' ' }).collect();
+    let spaced: String = folded
+        .chars()
+        .map(|c| if c.is_alphabetic() { c } else { ' ' })
+        .collect();
     spaced
         .split_whitespace()
         .map(|t| t.to_string())
@@ -8447,14 +9138,25 @@ fn match_minister(spoken: &str, cabinet: &[(i32, String, String)]) -> Option<i32
         return None;
     }
     if spoken.contains("प्रधानमन्त्री") || lc.contains("prime minister") {
-        return cabinet.iter().find(|(_, r, _)| r == "pm").map(|(id, _, _)| *id);
+        return cabinet
+            .iter()
+            .find(|(_, r, _)| r == "pm")
+            .map(|(id, _, _)| *id);
     }
     // Portfolio text = whatever precedes "मन्त्री" (Nepali); for an English reference like
     // "Finance Minister" there's no मन्त्री, so use the whole string.
-    let port_part = spoken.rfind("मन्त्री").map(|p| &spoken[..p]).unwrap_or(spoken);
-    let mut sk: std::collections::HashSet<String> = portfolio_key_tokens(port_part).into_iter().collect();
+    let port_part = spoken
+        .rfind("मन्त्री")
+        .map(|p| &spoken[..p])
+        .unwrap_or(spoken);
+    let mut sk: std::collections::HashSet<String> =
+        portfolio_key_tokens(port_part).into_iter().collect();
     // Bridge English portfolio words to their Nepali keywords (Finance → अर्थ).
-    for raw in port_part.to_lowercase().split(|c: char| !c.is_alphabetic()).filter(|s| !s.is_empty()) {
+    for raw in port_part
+        .to_lowercase()
+        .split(|c: char| !c.is_alphabetic())
+        .filter(|s| !s.is_empty())
+    {
         if let Some(np) = en_portfolio_np(raw) {
             sk.insert(fold_np(np));
         }
@@ -8467,7 +9169,10 @@ fn match_minister(spoken: &str, cabinet: &[(i32, String, String)]) -> Option<i32
         if role != "minister" {
             continue;
         }
-        let overlap = portfolio_key_tokens(port).iter().filter(|t| sk.contains(*t)).count();
+        let overlap = portfolio_key_tokens(port)
+            .iter()
+            .filter(|t| sk.contains(*t))
+            .count();
         if overlap > 0 && best.map(|b| overlap > b.1).unwrap_or(true) {
             best = Some((*id, overlap));
         }
@@ -8479,14 +9184,27 @@ fn match_minister(spoken: &str, cabinet: &[(i32, String, String)]) -> Option<i32
 async fn load_cabinet(pool: &sqlx::PgPool) -> Vec<(i32, String, String)> {
     use sqlx::Row;
     sqlx::query("SELECT id, gov_role, portfolio FROM parliament_members WHERE gov_role IS NOT NULL")
-        .fetch_all(pool).await.unwrap_or_default().iter()
-        .map(|r| (r.get::<i32, _>("id"), r.get::<String, _>("gov_role"), r.try_get::<String, _>("portfolio").unwrap_or_default()))
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|r| {
+            (
+                r.get::<i32, _>("id"),
+                r.get::<String, _>("gov_role"),
+                r.try_get::<String, _>("portfolio").unwrap_or_default(),
+            )
+        })
         .collect()
 }
 
 /// Attribute a spoken name: prefer a confident name match; fall back to portfolio-based
 /// minister matching (handles captions that garble a minister's name).
-fn resolve_speaker(spoken: &str, members: &[(i32, String, String)], cabinet: &[(i32, String, String)]) -> Option<(i32, String)> {
+fn resolve_speaker(
+    spoken: &str,
+    members: &[(i32, String, String)],
+    cabinet: &[(i32, String, String)],
+) -> Option<(i32, String)> {
     if let Some(hit) = match_member(spoken, members) {
         return Some(hit);
     }
@@ -8504,26 +9222,48 @@ fn resolve_speaker(spoken: &str, members: &[(i32, String, String)], cabinet: &[(
 pub async fn seed_cabinet(pool: &sqlx::PgPool) {
     use sqlx::Row;
     let member_rows = sqlx::query("SELECT id, nepali_name, english_name FROM parliament_members")
-        .fetch_all(pool).await.unwrap_or_default();
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
     if member_rows.is_empty() {
         return;
     }
-    let members: Vec<(i32, String, String)> = member_rows.iter()
-        .map(|r| (r.get::<i32, _>("id"), r.get::<String, _>("nepali_name"), r.get::<String, _>("english_name")))
+    let members: Vec<(i32, String, String)> = member_rows
+        .iter()
+        .map(|r| {
+            (
+                r.get::<i32, _>("id"),
+                r.get::<String, _>("nepali_name"),
+                r.get::<String, _>("english_name"),
+            )
+        })
         .collect();
-    let _ = sqlx::query("UPDATE parliament_members SET gov_role=NULL, portfolio=NULL WHERE gov_role IS NOT NULL").execute(pool).await;
+    let _ = sqlx::query(
+        "UPDATE parliament_members SET gov_role=NULL, portfolio=NULL WHERE gov_role IS NOT NULL",
+    )
+    .execute(pool)
+    .await;
     let mut matched = 0;
     for (name, role, portfolio) in CABINET {
         match match_member(name, &members) {
             Some((id, _)) => {
-                let _ = sqlx::query("UPDATE parliament_members SET gov_role=$1, portfolio=$2 WHERE id=$3")
-                    .bind(role).bind(portfolio).bind(id).execute(pool).await;
+                let _ = sqlx::query(
+                    "UPDATE parliament_members SET gov_role=$1, portfolio=$2 WHERE id=$3",
+                )
+                .bind(role)
+                .bind(portfolio)
+                .bind(id)
+                .execute(pool)
+                .await;
                 matched += 1;
             }
             None => warn!("cabinet: no roster match for '{name}' ({role} — {portfolio})"),
         }
     }
-    info!("cabinet seeded: {matched}/{} posts linked to roster members", CABINET.len());
+    info!(
+        "cabinet seeded: {matched}/{} posts linked to roster members",
+        CABINET.len()
+    );
 }
 
 /// Re-link every stored contribution's `member_id` using the current roster + matcher —
@@ -8532,22 +9272,36 @@ pub async fn seed_cabinet(pool: &sqlx::PgPool) {
 pub async fn rematch_contributions(pool: &sqlx::PgPool) {
     use sqlx::Row;
     let member_rows = sqlx::query("SELECT id, nepali_name, english_name FROM parliament_members")
-        .fetch_all(pool).await.unwrap_or_default();
-    let members: Vec<(i32, String, String)> = member_rows.iter()
-        .map(|r| (r.get::<i32, _>("id"), r.get::<String, _>("nepali_name"), r.get::<String, _>("english_name")))
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+    let members: Vec<(i32, String, String)> = member_rows
+        .iter()
+        .map(|r| {
+            (
+                r.get::<i32, _>("id"),
+                r.get::<String, _>("nepali_name"),
+                r.get::<String, _>("english_name"),
+            )
+        })
         .collect();
     if members.is_empty() {
         return;
     }
     let cabinet = load_cabinet(pool).await;
     let rows = sqlx::query("SELECT id, member_name FROM parliament_contributions")
-        .fetch_all(pool).await.unwrap_or_default();
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
     for r in &rows {
         let cid: i32 = r.get("id");
         let name: String = r.get("member_name");
         if let Some((mid, _)) = resolve_speaker(&name, &members, &cabinet) {
             let _ = sqlx::query("UPDATE parliament_contributions SET member_id=$1 WHERE id=$2")
-                .bind(mid).bind(cid).execute(pool).await;
+                .bind(mid)
+                .bind(cid)
+                .execute(pool)
+                .await;
         }
     }
 }
@@ -8615,14 +9369,20 @@ pub async fn analyze_parliament_session(state: AppState, video_id: String, url: 
     // Transcript (reuse cache or fetch).
     let tkey = format!("session_transcript_{video_id}");
     let transcript = if let Some((_, t, _)) = read_cached_summary(pool, &tkey).await {
-        info!("parliament analyze: {video_id} transcript from cache ({} chars)", t.len());
+        info!(
+            "parliament analyze: {video_id} transcript from cache ({} chars)",
+            t.len()
+        );
         t
     } else {
         info!("parliament analyze: {video_id} fetching captions via yt-dlp…");
         let (idc, urlc) = (video_id.clone(), url.clone());
         match tokio::task::spawn_blocking(move || fetch_youtube_captions(&idc, &urlc)).await {
             Ok(Ok(t)) => {
-                info!("parliament analyze: {video_id} captions fetched ({} chars)", t.len());
+                info!(
+                    "parliament analyze: {video_id} captions fetched ({} chars)",
+                    t.len()
+                );
                 let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
                 save_cached_summary(pool, &tkey, &today, &t, "transcript").await;
                 t
@@ -8644,15 +9404,28 @@ pub async fn analyze_parliament_session(state: AppState, video_id: String, url: 
         return;
     }
     let chunks = chunk_text(&transcript, 12000);
-    info!("parliament analyze: {video_id} transcript {} chars → {} chunks", transcript.len(), chunks.len());
+    info!(
+        "parliament analyze: {video_id} transcript {} chars → {} chunks",
+        transcript.len(),
+        chunks.len()
+    );
     let _ = sqlx::query("UPDATE parliament_sessions SET status='running', chunks_total=$2, chunks_done=0, error=NULL, updated_at=NOW() WHERE video_id=$1")
         .bind(&video_id).bind(chunks.len() as i32).execute(pool).await;
     let ourl = ollama_url();
     let model = resolved_model(pool).await;
     let mut topics: Vec<String> = Vec::new();
-    let mut speakers: std::collections::BTreeMap<String, (Vec<String>, Vec<String>, u8)> = std::collections::BTreeMap::new();
-    let conf_rank = |c: &str| match c { "high" => 3u8, "medium" => 2, _ => 1 };
-    let conf_name = |r: u8| match r { 3 => "high", 2 => "medium", _ => "low" };
+    let mut speakers: std::collections::BTreeMap<String, (Vec<String>, Vec<String>, u8)> =
+        std::collections::BTreeMap::new();
+    let conf_rank = |c: &str| match c {
+        "high" => 3u8,
+        "medium" => 2,
+        _ => 1,
+    };
+    let conf_name = |r: u8| match r {
+        3 => "high",
+        2 => "medium",
+        _ => "low",
+    };
     for (i, chunk) in chunks.iter().enumerate() {
         let prompt = format!(
             "You are analyzing an excerpt of a Nepal House of Representatives session transcript \
@@ -8667,11 +9440,19 @@ pub async fn analyze_parliament_session(state: AppState, video_id: String, url: 
         );
         let chunk_res = ollama_generate_raw(&ourl, &model, &prompt, 240).await;
         if let Err(e) = &chunk_res {
-            warn!("parliament analyze: {video_id} chunk {}/{} LLM error — {e}", i + 1, chunks.len());
+            warn!(
+                "parliament analyze: {video_id} chunk {}/{} LLM error — {e}",
+                i + 1,
+                chunks.len()
+            );
         }
         if let Ok(resp) = chunk_res {
             if extract_json_object(&resp).is_none() {
-                warn!("parliament analyze: {video_id} chunk {}/{} returned no parseable JSON", i + 1, chunks.len());
+                warn!(
+                    "parliament analyze: {video_id} chunk {}/{} returned no parseable JSON",
+                    i + 1,
+                    chunks.len()
+                );
             }
             if let Some(j) = extract_json_object(&resp) {
                 if let Some(ts) = j.get("session_topics").and_then(|x| x.as_array()) {
@@ -8686,7 +9467,12 @@ pub async fn analyze_parliament_session(state: AppState, video_id: String, url: 
                 }
                 if let Some(sp) = j.get("speakers").and_then(|x| x.as_array()) {
                     for s in sp {
-                        let name = s.get("name").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+                        let name = s
+                            .get("name")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
                         if name.chars().count() < 3 {
                             continue;
                         }
@@ -8695,7 +9481,9 @@ pub async fn analyze_parliament_session(state: AppState, video_id: String, url: 
                             for t in tt {
                                 if let Some(x) = t.as_str() {
                                     let x = x.trim().to_string();
-                                    if !x.is_empty() && !e.0.iter().any(|z| z.eq_ignore_ascii_case(&x)) {
+                                    if !x.is_empty()
+                                        && !e.0.iter().any(|z| z.eq_ignore_ascii_case(&x))
+                                    {
                                         e.0.push(x);
                                     }
                                 }
@@ -8707,41 +9495,94 @@ pub async fn analyze_parliament_session(state: AppState, video_id: String, url: 
                                 e.1.push(sum.to_string());
                             }
                         }
-                        e.2 = e.2.max(conf_rank(s.get("confidence").and_then(|x| x.as_str()).unwrap_or("low")));
+                        e.2 = e.2.max(conf_rank(
+                            s.get("confidence")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or("low"),
+                        ));
                     }
                 }
             }
         }
-        let _ = sqlx::query("UPDATE parliament_sessions SET chunks_done=$2, updated_at=NOW() WHERE video_id=$1")
-            .bind(&video_id).bind((i + 1) as i32).execute(pool).await;
-        info!("parliament analyze: {video_id} chunk {}/{} done ({} topics, {} speakers so far)", i + 1, chunks.len(), topics.len(), speakers.len());
+        let _ = sqlx::query(
+            "UPDATE parliament_sessions SET chunks_done=$2, updated_at=NOW() WHERE video_id=$1",
+        )
+        .bind(&video_id)
+        .bind((i + 1) as i32)
+        .execute(pool)
+        .await;
+        info!(
+            "parliament analyze: {video_id} chunk {}/{} done ({} topics, {} speakers so far)",
+            i + 1,
+            chunks.len(),
+            topics.len(),
+            speakers.len()
+        );
     }
     topics.truncate(40); // keep the full set of issue clusters, not just the top few
-    // Match speakers to the roster.
+                         // Match speakers to the roster.
     let member_rows = sqlx::query("SELECT id, nepali_name, english_name FROM parliament_members")
-        .fetch_all(pool).await.unwrap_or_default();
-    let members: Vec<(i32, String, String)> = member_rows.iter()
-        .map(|r| (r.get::<i32, _>("id"), r.get::<String, _>("nepali_name"), r.get::<String, _>("english_name")))
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+    let members: Vec<(i32, String, String)> = member_rows
+        .iter()
+        .map(|r| {
+            (
+                r.get::<i32, _>("id"),
+                r.get::<String, _>("nepali_name"),
+                r.get::<String, _>("english_name"),
+            )
+        })
         .collect();
     let cabinet = load_cabinet(pool).await;
     let session_date: Option<chrono::NaiveDate> =
         sqlx::query_scalar("SELECT published_at::date FROM news_items WHERE url=$1 LIMIT 1")
-            .bind(&url).fetch_optional(pool).await.ok().flatten();
-    let _ = sqlx::query("DELETE FROM parliament_contributions WHERE video_id=$1").bind(&video_id).execute(pool).await;
+            .bind(&url)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+    let _ = sqlx::query("DELETE FROM parliament_contributions WHERE video_id=$1")
+        .bind(&video_id)
+        .execute(pool)
+        .await;
     // Collapse speakers that resolve to the SAME roster member (different caption spellings or
     // honorific prefixes like "माननीय सदस्य आरन राई" vs "आरन राई") into one contribution, so an
     // MP appears at most once per session. Key on member_id when matched, else the raw name.
-    struct Merged { name: String, mid: Option<i32>, topics: Vec<String>, sums: Vec<String>, conf: u8 }
+    struct Merged {
+        name: String,
+        mid: Option<i32>,
+        topics: Vec<String>,
+        sums: Vec<String>,
+        conf: u8,
+    }
     let mut merged: std::collections::BTreeMap<String, Merged> = std::collections::BTreeMap::new();
     for (name, (ts, sums, conf)) in &speakers {
         let (mid, mname) = match resolve_speaker(name, &members, &cabinet) {
             Some((id, n)) => (Some(id), n),
             None => (None, strip_ministerial_title(name)),
         };
-        let key = mid.map(|i| format!("id:{i}")).unwrap_or_else(|| format!("nm:{}", mname.to_lowercase()));
-        let e = merged.entry(key).or_insert_with(|| Merged { name: mname.clone(), mid, topics: Vec::new(), sums: Vec::new(), conf: 1 });
-        for t in ts { if !t.trim().is_empty() && !e.topics.iter().any(|z| z.eq_ignore_ascii_case(t)) { e.topics.push(t.clone()); } }
-        for s in sums { if e.sums.len() < 4 && !s.trim().is_empty() && !e.sums.iter().any(|z| z == s) { e.sums.push(s.clone()); } }
+        let key = mid
+            .map(|i| format!("id:{i}"))
+            .unwrap_or_else(|| format!("nm:{}", mname.to_lowercase()));
+        let e = merged.entry(key).or_insert_with(|| Merged {
+            name: mname.clone(),
+            mid,
+            topics: Vec::new(),
+            sums: Vec::new(),
+            conf: 1,
+        });
+        for t in ts {
+            if !t.trim().is_empty() && !e.topics.iter().any(|z| z.eq_ignore_ascii_case(t)) {
+                e.topics.push(t.clone());
+            }
+        }
+        for s in sums {
+            if e.sums.len() < 4 && !s.trim().is_empty() && !e.sums.iter().any(|z| z == s) {
+                e.sums.push(s.clone());
+            }
+        }
         e.conf = e.conf.max(*conf);
     }
     for m in merged.values() {
@@ -8758,33 +9599,61 @@ pub async fn analyze_parliament_session(state: AppState, video_id: String, url: 
     // sub-national focus), and the ministers/PM who spoke.
     let meta: std::collections::HashMap<i32, (String, String, Option<String>, Option<String>)> =
         sqlx::query("SELECT id, district, party, gov_role, portfolio FROM parliament_members")
-            .fetch_all(pool).await.unwrap_or_default().iter()
-            .map(|r| (r.get::<i32, _>("id"), (
-                r.try_get::<String, _>("district").unwrap_or_default(),
-                r.try_get::<String, _>("party").unwrap_or_default(),
-                r.try_get::<String, _>("gov_role").ok(),
-                r.try_get::<String, _>("portfolio").ok(),
-            ))).collect();
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default()
+            .iter()
+            .map(|r| {
+                (
+                    r.get::<i32, _>("id"),
+                    (
+                        r.try_get::<String, _>("district").unwrap_or_default(),
+                        r.try_get::<String, _>("party").unwrap_or_default(),
+                        r.try_get::<String, _>("gov_role").ok(),
+                        r.try_get::<String, _>("portfolio").ok(),
+                    ),
+                )
+            })
+            .collect();
     let mut districts: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut minister_lines: Vec<String> = Vec::new();
-    let contributor_lines: String = merged.values().map(|m| {
-        let (district, party, role, portfolio) = m.mid.and_then(|id| meta.get(&id)).cloned().unwrap_or_default();
-        if !district.is_empty() { districts.insert(district.clone()); }
-        let tag = match (role.as_deref(), portfolio.as_deref()) {
-            (Some("pm"), _) => " [PM]".to_string(),
-            (Some("minister"), Some(pf)) => format!(" [Minister — {pf}]"),
-            _ => String::new(),
-        };
-        if !tag.is_empty() { minister_lines.push(format!("{}{}", m.name, tag.trim())); }
-        let ctx = match (party.is_empty(), district.is_empty()) {
-            (false, false) => format!(" ({party}, {district})"),
-            (false, true) => format!(" ({party})"),
-            (true, false) => format!(" ({district})"),
-            _ => String::new(),
-        };
-        let summ: String = m.sums.join(" ").chars().take(220).collect();
-        format!("- {}{}{}: {} — {}", m.name, tag, ctx, m.topics.join("; "), summ)
-    }).collect::<Vec<_>>().join("\n");
+    let contributor_lines: String = merged
+        .values()
+        .map(|m| {
+            let (district, party, role, portfolio) = m
+                .mid
+                .and_then(|id| meta.get(&id))
+                .cloned()
+                .unwrap_or_default();
+            if !district.is_empty() {
+                districts.insert(district.clone());
+            }
+            let tag = match (role.as_deref(), portfolio.as_deref()) {
+                (Some("pm"), _) => " [PM]".to_string(),
+                (Some("minister"), Some(pf)) => format!(" [Minister — {pf}]"),
+                _ => String::new(),
+            };
+            if !tag.is_empty() {
+                minister_lines.push(format!("{}{}", m.name, tag.trim()));
+            }
+            let ctx = match (party.is_empty(), district.is_empty()) {
+                (false, false) => format!(" ({party}, {district})"),
+                (false, true) => format!(" ({party})"),
+                (true, false) => format!(" ({district})"),
+                _ => String::new(),
+            };
+            let summ: String = m.sums.join(" ").chars().take(220).collect();
+            format!(
+                "- {}{}{}: {} — {}",
+                m.name,
+                tag,
+                ctx,
+                m.topics.join("; "),
+                summ
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
 
     let summary_html = if topics.is_empty() && merged.is_empty() {
         // Nothing substantive extracted (e.g. procedural sitting or low-quality captions).
@@ -8816,15 +9685,25 @@ pub async fn analyze_parliament_session(state: AppState, video_id: String, url: 
             ministers = if minister_lines.is_empty() { "(none identified)".into() } else { minister_lines.join("; ") },
             contribs = contributor_lines,
         );
-        let raw = ollama_generate_to(&ourl, &model, &sum_prompt, 300).await.unwrap_or_default();
+        let raw = ollama_generate_to(&ourl, &model, &sum_prompt, 300)
+            .await
+            .unwrap_or_default();
         // Some models wrap HTML in a ```html … ``` fence — strip it so it renders as markup.
         let raw = raw.trim();
-        raw.strip_prefix("```html").or_else(|| raw.strip_prefix("```")).unwrap_or(raw)
-            .trim().trim_end_matches("```").trim().to_string()
+        raw.strip_prefix("```html")
+            .or_else(|| raw.strip_prefix("```"))
+            .unwrap_or(raw)
+            .trim()
+            .trim_end_matches("```")
+            .trim()
+            .to_string()
     };
     let _ = sqlx::query("UPDATE parliament_sessions SET status='done', summary_html=$2, topics=$3, chunks_done=chunks_total, updated_at=NOW() WHERE video_id=$1")
         .bind(&video_id).bind(&summary_html).bind(json!(topics)).execute(pool).await;
-    info!("parliament session {video_id} analyzed ({} speakers)", speakers.len());
+    info!(
+        "parliament session {video_id} analyzed ({} speakers)",
+        speakers.len()
+    );
     // Cross-check the analysis against the official order paper for the sitting (best-effort).
     validate_session_against_order_paper(state.clone(), video_id.clone()).await;
 }
@@ -8853,57 +9732,129 @@ fn extract_attachment_pdf(html: &str) -> Option<String> {
 pub async fn validate_session_against_order_paper(state: AppState, video_id: String) {
     use sqlx::Row;
     let pool = &state.database_pool;
-    async fn save(pool: &sqlx::PgPool, vid: &str, validation: serde_json::Value, agenda: serde_json::Value, notice_url: Option<String>) {
+    async fn save(
+        pool: &sqlx::PgPool,
+        vid: &str,
+        validation: serde_json::Value,
+        agenda: serde_json::Value,
+        notice_url: Option<String>,
+    ) {
         let _ = sqlx::query("UPDATE parliament_sessions SET validation=$2, agenda=$3, notice_url=$4, validated_at=NOW() WHERE video_id=$1")
             .bind(vid).bind(validation).bind(agenda).bind(notice_url).execute(pool).await;
     }
     info!("parliament validate: start {video_id}");
     let Some(row) = sqlx::query("SELECT url, topics FROM parliament_sessions WHERE video_id=$1")
-        .bind(&video_id).fetch_optional(pool).await.ok().flatten() else { return; };
+        .bind(&video_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return;
+    };
     let url: String = row.try_get("url").unwrap_or_default();
-    let topics: Vec<String> = row.try_get::<serde_json::Value, _>("topics").ok()
-        .and_then(|t| t.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()))
+    let topics: Vec<String> = row
+        .try_get::<serde_json::Value, _>("topics")
+        .ok()
+        .and_then(|t| {
+            t.as_array().map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            })
+        })
         .unwrap_or_default();
     if topics.is_empty() {
-        save(pool, &video_id, json!({"source":"none","note":"No analysis topics to validate yet."}), json!([]), None).await;
+        save(
+            pool,
+            &video_id,
+            json!({"source":"none","note":"No analysis topics to validate yet."}),
+            json!([]),
+            None,
+        )
+        .await;
         return;
     }
-    let date: Option<chrono::NaiveDate> = sqlx::query_scalar("SELECT published_at::date FROM news_items WHERE url=$1 LIMIT 1")
-        .bind(&url).fetch_optional(pool).await.ok().flatten();
+    let date: Option<chrono::NaiveDate> =
+        sqlx::query_scalar("SELECT published_at::date FROM news_items WHERE url=$1 LIMIT 1")
+            .bind(&url)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
     let Some(date) = date else {
-        save(pool, &video_id, json!({"source":"none","note":"No session date to match an official notice."}), json!([]), None).await;
+        save(
+            pool,
+            &video_id,
+            json!({"source":"none","note":"No session date to match an official notice."}),
+            json!([]),
+            None,
+        )
+        .await;
         return;
     };
     // Prefer the order paper (दैनिक कार्यसूची); fall back to the notice paper (सूचनापत्र).
     let notices = sqlx::query("SELECT title, url FROM government_notices WHERE ministry_key='parliament_notices' AND ad_date=$1")
         .bind(date).fetch_all(pool).await.unwrap_or_default();
-    let pick = notices.iter().map(|r| (r.get::<String, _>("title"), r.get::<String, _>("url")))
-        .max_by_key(|(t, _)| if t.contains("कार्यसूची") { 2 } else if t.contains("सूचनापत्र") { 1 } else { 0 });
+    let pick = notices
+        .iter()
+        .map(|r| (r.get::<String, _>("title"), r.get::<String, _>("url")))
+        .max_by_key(|(t, _)| {
+            if t.contains("कार्यसूची") {
+                2
+            } else if t.contains("सूचनापत्र") {
+                1
+            } else {
+                0
+            }
+        });
     let Some((notice_title, notice_page_url)) = pick else {
         info!("parliament validate: {video_id} no parliament notice for {date}");
         save(pool, &video_id, json!({"source":"none","note":format!("No official order paper published for {date} yet.")}), json!([]), None).await;
         return;
     };
-    let source = if notice_title.contains("कार्यसूची") { "order_paper" } else { "notice_paper" };
+    let source = if notice_title.contains("कार्यसूची") {
+        "order_paper"
+    } else {
+        "notice_paper"
+    };
 
     // Extract the order-paper text (cache it so re-runs don't re-download).
     let cache_key = format!("order_paper_{video_id}");
     let op_text = if let Some((_, t, _)) = read_cached_summary(pool, &cache_key).await {
         t
     } else {
-        let client = match reqwest::Client::builder().danger_accept_invalid_certs(true)
-            .user_agent("Mozilla/5.0").timeout(std::time::Duration::from_secs(30)).build() {
-            Ok(c) => c, Err(_) => return,
+        let client = match reqwest::Client::builder()
+            .danger_accept_invalid_certs(true)
+            .user_agent("Mozilla/5.0")
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+        {
+            Ok(c) => c,
+            Err(_) => return,
         };
-        let page_html = match client.get(&notice_page_url).send().await { Ok(r) => r.text().await.unwrap_or_default(), Err(_) => String::new() };
+        let page_html = match client.get(&notice_page_url).send().await {
+            Ok(r) => r.text().await.unwrap_or_default(),
+            Err(_) => String::new(),
+        };
         let Some(pdf_url) = extract_attachment_pdf(&page_html) else {
             info!("parliament validate: {video_id} notice page has no PDF attachment yet");
             save(pool, &video_id, json!({"source":"none","note":"The order paper for this sitting isn't attached yet (common for a live/just-ended sitting) — re-check later."}), json!([]), Some(notice_page_url.clone())).await;
             return;
         };
-        let bytes = match client.get(&pdf_url).send().await { Ok(r) => r.bytes().await.ok(), Err(_) => None };
+        let bytes = match client.get(&pdf_url).send().await {
+            Ok(r) => r.bytes().await.ok(),
+            Err(_) => None,
+        };
         let Some(bytes) = bytes else {
-            save(pool, &video_id, json!({"source":"none","note":"Could not download the order-paper PDF."}), json!([]), Some(pdf_url)).await;
+            save(
+                pool,
+                &video_id,
+                json!({"source":"none","note":"Could not download the order-paper PDF."}),
+                json!([]),
+                Some(pdf_url),
+            )
+            .await;
             return;
         };
         let vid2 = video_id.clone();
@@ -8913,21 +9864,40 @@ pub async fn validate_session_against_order_paper(state: AppState, video_id: Str
             let pdf = dir.join("o.pdf");
             let txt = dir.join("o.txt");
             let out = if std::fs::write(&pdf, &bytes).is_ok() {
-                std::process::Command::new("pdftotext").args(["-layout"]).arg(&pdf).arg(&txt).output().ok()
+                std::process::Command::new("pdftotext")
+                    .args(["-layout"])
+                    .arg(&pdf)
+                    .arg(&txt)
+                    .output()
+                    .ok()
                     .and_then(|_| std::fs::read_to_string(&txt).ok())
-            } else { None };
+            } else {
+                None
+            };
             let _ = std::fs::remove_dir_all(&dir);
             out.unwrap_or_default()
-        }).await.unwrap_or_default();
+        })
+        .await
+        .unwrap_or_default();
         if text.trim().chars().count() < 40 {
-            save(pool, &video_id, json!({"source":"none","note":"Order-paper PDF text could not be extracted."}), json!([]), Some(pdf_url)).await;
+            save(
+                pool,
+                &video_id,
+                json!({"source":"none","note":"Order-paper PDF text could not be extracted."}),
+                json!([]),
+                Some(pdf_url),
+            )
+            .await;
             return;
         }
         let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
         save_cached_summary(pool, &cache_key, &today, &text, "order_paper").await;
         text
     };
-    info!("parliament validate: {video_id} order-paper text {} chars ({source})", op_text.len());
+    info!(
+        "parliament validate: {video_id} order-paper text {} chars ({source})",
+        op_text.len()
+    );
 
     let ourl = ollama_url();
     let model = resolved_model(pool).await;
@@ -8947,7 +9917,9 @@ pub async fn validate_session_against_order_paper(state: AppState, video_id: Str
                 for it in a {
                     if let Some(s) = it.as_str() {
                         let s = s.trim().to_string();
-                        if !s.is_empty() && !agenda.iter().any(|e| e.eq_ignore_ascii_case(&s)) { agenda.push(s); }
+                        if !s.is_empty() && !agenda.iter().any(|e| e.eq_ignore_ascii_case(&s)) {
+                            agenda.push(s);
+                        }
                     }
                 }
             }
@@ -8977,7 +9949,16 @@ pub async fn validate_session_against_order_paper(state: AppState, video_id: Str
     });
     if let Ok(resp) = ollama_generate_raw(&ourl, &model, &cmp_prompt, 240).await {
         if let Some(j) = extract_json_object(&resp) {
-            let arr = |k: &str| j.get(k).and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect::<Vec<_>>()).unwrap_or_default();
+            let arr = |k: &str| {
+                j.get(k)
+                    .and_then(|x| x.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(str::to_string))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            };
             let score = j.get("score").and_then(|x| x.as_f64());
             validation = json!({
                 "source": source, "agenda_count": agenda.len(),
@@ -8987,13 +9968,27 @@ pub async fn validate_session_against_order_paper(state: AppState, video_id: Str
             });
         }
     }
-    save(pool, &video_id, validation, json!(agenda), Some(notice_page_url)).await;
-    info!("parliament validate: {video_id} done ({} agenda items)", agenda.len());
+    save(
+        pool,
+        &video_id,
+        validation,
+        json!(agenda),
+        Some(notice_page_url),
+    )
+    .await;
+    info!(
+        "parliament validate: {video_id} done ({} agenda items)",
+        agenda.len()
+    );
 }
 
-pub async fn parliament_members_refresh_handler(State(state): State<AppState>) -> impl IntoResponse {
+pub async fn parliament_members_refresh_handler(
+    State(state): State<AppState>,
+) -> impl IntoResponse {
     let pool = state.database_pool.clone();
-    tokio::spawn(async move { fetch_parliament_members(&pool).await; });
+    tokio::spawn(async move {
+        fetch_parliament_members(&pool).await;
+    });
     Json(json!({ "ok": true, "started": true }))
 }
 
@@ -9015,8 +10010,14 @@ pub async fn parliament_members_handler(
     let rows = sqlx::query("SELECT id, english_name, nepali_name, district, party, image_url, gov_role, portfolio FROM parliament_members ORDER BY english_name")
         .fetch_all(&state.database_pool).await.unwrap_or_default();
     let party = q.get("party").map(|s| s.trim()).filter(|s| !s.is_empty());
-    let district = q.get("district").map(|s| s.trim()).filter(|s| !s.is_empty());
-    let search = q.get("q").map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
+    let district = q
+        .get("district")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
+    let search = q
+        .get("q")
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
     let mut members = Vec::new();
     let mut parties = std::collections::BTreeSet::new();
     let mut districts = std::collections::BTreeSet::new();
@@ -9025,11 +10026,27 @@ pub async fn parliament_members_handler(
         let np: String = r.get("nepali_name");
         let dist: String = r.get("district");
         let pty: String = r.get("party");
-        if !pty.is_empty() { parties.insert(pty.clone()); }
-        if !dist.is_empty() { districts.insert(dist.clone()); }
-        if let Some(p) = party { if &pty != p { continue; } }
-        if let Some(d) = district { if &dist != d { continue; } }
-        if let Some(s) = &search { if !en.to_lowercase().contains(s) && !np.contains(s.as_str()) { continue; } }
+        if !pty.is_empty() {
+            parties.insert(pty.clone());
+        }
+        if !dist.is_empty() {
+            districts.insert(dist.clone());
+        }
+        if let Some(p) = party {
+            if &pty != p {
+                continue;
+            }
+        }
+        if let Some(d) = district {
+            if &dist != d {
+                continue;
+            }
+        }
+        if let Some(s) = &search {
+            if !en.to_lowercase().contains(s) && !np.contains(s.as_str()) {
+                continue;
+            }
+        }
         let image: Option<String> = r.try_get("image_url").ok();
         let mid = r.get::<i32, _>("id");
         let gov_role: Option<String> = r.try_get("gov_role").ok();
@@ -9037,7 +10054,9 @@ pub async fn parliament_members_handler(
         members.push(json!({ "id": mid, "english": en, "nepali": np, "district": dist, "party": pty, "image": image, "sessions": counts.get(&mid).copied().unwrap_or(0), "gov_role": gov_role, "portfolio": portfolio }));
     }
     let total = members.len();
-    Json(json!({ "members": members, "parties": parties.into_iter().collect::<Vec<_>>(), "districts": districts.into_iter().collect::<Vec<_>>(), "total": total }))
+    Json(
+        json!({ "members": members, "parties": parties.into_iter().collect::<Vec<_>>(), "districts": districts.into_iter().collect::<Vec<_>>(), "total": total }),
+    )
 }
 
 pub async fn parliament_sessions_handler(State(state): State<AppState>) -> impl IntoResponse {
@@ -9047,7 +10066,10 @@ pub async fn parliament_sessions_handler(State(state): State<AppState>) -> impl 
          FROM news_items n LEFT JOIN parliament_sessions s ON s.url = n.url
          WHERE n.source_key='parliament' AND n.is_primary=TRUE
          ORDER BY COALESCE(n.published_at, n.first_seen_at) DESC LIMIT 60",
-    ).fetch_all(&state.database_pool).await.unwrap_or_default();
+    )
+    .fetch_all(&state.database_pool)
+    .await
+    .unwrap_or_default();
     // The broadcast that is live right now is shown via the embed above, so hide it here.
     let live_vid: Option<String> = match read_parliament_live(&state.database_pool).await {
         Some((true, lv, _)) => Some(lv),
@@ -9061,31 +10083,44 @@ pub async fn parliament_sessions_handler(State(state): State<AppState>) -> impl 
     let live_titles: std::collections::HashSet<String> = match &live_vid {
         Some(lv) => rows
             .iter()
-            .filter(|r| youtube_video_id(&r.get::<String, _>("url")).as_deref() == Some(lv.as_str()))
+            .filter(|r| {
+                youtube_video_id(&r.get::<String, _>("url")).as_deref() == Some(lv.as_str())
+            })
             .map(|r| norm(&r.get::<String, _>("title")))
             .collect(),
         None => std::collections::HashSet::new(),
     };
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let items: Vec<serde_json::Value> = rows.iter().filter_map(|r| {
-        let url: String = r.get("url");
-        if !(url.contains("youtube") || url.contains("youtu.be")) { return None; }
-        let vid = youtube_video_id(&url)?;
-        if live_vid.as_deref() == Some(vid.as_str()) { return None; }
-        let title: String = r.get("title");
-        let key = norm(&title);
-        if live_titles.contains(&key) { return None; }
-        if !seen.insert(key) { return None; } // rows are newest-first; keep the latest per title
-        let pub_at: Option<chrono::DateTime<chrono::Utc>> = r.try_get("published_at").ok();
-        Some(json!({
-            "video_id": vid, "title": title, "url": url,
-            "date": pub_at.map(|d| d.format("%b %d, %Y").to_string()),
-            "status": r.try_get::<String,_>("status").ok().unwrap_or_else(|| "none".into()),
-            "chunks_done": r.try_get::<i32,_>("chunks_done").ok().unwrap_or(0),
-            "chunks_total": r.try_get::<i32,_>("chunks_total").ok().unwrap_or(0),
-            "error": r.try_get::<String,_>("error").ok(),
-        }))
-    }).collect();
+    let items: Vec<serde_json::Value> = rows
+        .iter()
+        .filter_map(|r| {
+            let url: String = r.get("url");
+            if !(url.contains("youtube") || url.contains("youtu.be")) {
+                return None;
+            }
+            let vid = youtube_video_id(&url)?;
+            if live_vid.as_deref() == Some(vid.as_str()) {
+                return None;
+            }
+            let title: String = r.get("title");
+            let key = norm(&title);
+            if live_titles.contains(&key) {
+                return None;
+            }
+            if !seen.insert(key) {
+                return None;
+            } // rows are newest-first; keep the latest per title
+            let pub_at: Option<chrono::DateTime<chrono::Utc>> = r.try_get("published_at").ok();
+            Some(json!({
+                "video_id": vid, "title": title, "url": url,
+                "date": pub_at.map(|d| d.format("%b %d, %Y").to_string()),
+                "status": r.try_get::<String,_>("status").ok().unwrap_or_else(|| "none".into()),
+                "chunks_done": r.try_get::<i32,_>("chunks_done").ok().unwrap_or(0),
+                "chunks_total": r.try_get::<i32,_>("chunks_total").ok().unwrap_or(0),
+                "error": r.try_get::<String,_>("error").ok(),
+            }))
+        })
+        .collect();
     Json(json!({ "sessions": items }))
 }
 
@@ -9099,10 +10134,14 @@ async fn parliament_bills_last_seen(pool: &sqlx::PgPool) -> chrono::DateTime<chr
         .await
         .ok()
         .flatten();
-    row.and_then(|r| r.get::<serde_json::Value, _>("value").as_str().map(str::to_string))
-        .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
-        .map(|d| d.with_timezone(&chrono::Utc))
-        .unwrap_or_else(|| chrono::DateTime::from_timestamp(0, 0).unwrap())
+    row.and_then(|r| {
+        r.get::<serde_json::Value, _>("value")
+            .as_str()
+            .map(str::to_string)
+    })
+    .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
+    .map(|d| d.with_timezone(&chrono::Utc))
+    .unwrap_or_else(|| chrono::DateTime::from_timestamp(0, 0).unwrap())
 }
 
 pub async fn parliament_bills_handler(State(state): State<AppState>) -> impl IntoResponse {
@@ -9116,7 +10155,11 @@ pub async fn parliament_bills_handler(State(state): State<AppState>) -> impl Int
     .await
     .unwrap_or_default()
     .iter()
-    .map(|r| r.get::<String, _>("key").trim_start_matches("bill_analysis_").to_string())
+    .map(|r| {
+        r.get::<String, _>("key")
+            .trim_start_matches("bill_analysis_")
+            .to_string()
+    })
     .collect();
     // Bills from BOTH houses (source_key 'bills' = HoR, 'bills_na' = National Assembly).
     let rows = sqlx::query(
@@ -9132,13 +10175,24 @@ pub async fn parliament_bills_handler(State(state): State<AppState>) -> impl Int
     // title into one row carrying a `houses` list, so it isn't shown twice.
     let norm = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut order: Vec<String> = Vec::new();
-    let mut map: std::collections::HashMap<String, serde_json::Value> = std::collections::HashMap::new();
+    let mut map: std::collections::HashMap<String, serde_json::Value> =
+        std::collections::HashMap::new();
     for r in &rows {
         let source_key: String = r.get("source_key");
         let house = if source_key == "bills_na" { "na" } else { "hr" };
-        let house_np = if house == "na" { "राष्ट्रिय सभा" } else { "प्रतिनिधि सभा" };
+        let house_np = if house == "na" {
+            "राष्ट्रिय सभा"
+        } else {
+            "प्रतिनिधि सभा"
+        };
         let url: String = r.get("url");
-        let code: String = url.rsplit('/').next().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+        let code: String = url
+            .rsplit('/')
+            .next()
+            .unwrap_or("")
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect();
         if code.is_empty() {
             continue;
         }
@@ -9162,29 +10216,48 @@ pub async fn parliament_bills_handler(State(state): State<AppState>) -> impl Int
         if let Some(existing) = map.get_mut(&key) {
             if let Some(h) = existing.get_mut("houses").and_then(|h| h.as_array_mut()) {
                 // Skip a duplicate of the same house (defensive).
-                if !h.iter().any(|x| x.get("code").and_then(|c| c.as_str()) == Some(code.as_str())) {
+                if !h
+                    .iter()
+                    .any(|x| x.get("code").and_then(|c| c.as_str()) == Some(code.as_str()))
+                {
                     h.push(house_obj);
                 }
             }
-            if is_new { existing["is_new"] = json!(true); }
-            if analyzed { existing["analyzed"] = json!(true); }
-            if existing.get("ministry").and_then(|m| m.as_str()).unwrap_or("").is_empty() && !ministry.is_empty() {
+            if is_new {
+                existing["is_new"] = json!(true);
+            }
+            if analyzed {
+                existing["analyzed"] = json!(true);
+            }
+            if existing
+                .get("ministry")
+                .and_then(|m| m.as_str())
+                .unwrap_or("")
+                .is_empty()
+                && !ministry.is_empty()
+            {
                 existing["ministry"] = json!(ministry);
             }
         } else {
             order.push(key.clone());
-            map.insert(key, json!({
-                "title": title,
-                "ministry": ministry,
-                "is_new": is_new,
-                "analyzed": analyzed,
-                "houses": [house_obj],
-            }));
+            map.insert(
+                key,
+                json!({
+                    "title": title,
+                    "ministry": ministry,
+                    "is_new": is_new,
+                    "analyzed": analyzed,
+                    "houses": [house_obj],
+                }),
+            );
         }
     }
     // Already ordered newest-first by published_at (all shown bills are dated).
     let bills: Vec<serde_json::Value> = order.iter().filter_map(|k| map.remove(k)).collect();
-    let new_count = bills.iter().filter(|b| b.get("is_new").and_then(|v| v.as_bool()).unwrap_or(false)).count() as i64;
+    let new_count = bills
+        .iter()
+        .filter(|b| b.get("is_new").and_then(|v| v.as_bool()).unwrap_or(false))
+        .count() as i64;
     Json(json!({ "bills": bills, "new_count": new_count }))
 }
 
@@ -9252,11 +10325,31 @@ fn cell_text(seg: &str, close: &str) -> String {
 fn parse_bill_status_json(html: &str, url: &str) -> serde_json::Value {
     let block = html.split("fpn-auth-table-container").nth(1).unwrap_or("");
     let table = block.split("</table>").next().unwrap_or("");
-    let thead = table.split("<thead").nth(1).and_then(|s| s.split("</thead>").next()).unwrap_or("");
-    let stages: Vec<String> = thead.split("<th").skip(1).map(|seg| cell_text(seg, "</th>")).collect();
-    let tbody = table.split("<tbody").nth(1).and_then(|s| s.split("</tbody>").next()).unwrap_or("");
-    let firstrow = tbody.split("<tr").nth(1).and_then(|s| s.split("</tr>").next()).unwrap_or("");
-    let dates: Vec<String> = firstrow.split("<td").skip(1).map(|seg| cell_text(seg, "</td>")).collect();
+    let thead = table
+        .split("<thead")
+        .nth(1)
+        .and_then(|s| s.split("</thead>").next())
+        .unwrap_or("");
+    let stages: Vec<String> = thead
+        .split("<th")
+        .skip(1)
+        .map(|seg| cell_text(seg, "</th>"))
+        .collect();
+    let tbody = table
+        .split("<tbody")
+        .nth(1)
+        .and_then(|s| s.split("</tbody>").next())
+        .unwrap_or("");
+    let firstrow = tbody
+        .split("<tr")
+        .nth(1)
+        .and_then(|s| s.split("</tr>").next())
+        .unwrap_or("");
+    let dates: Vec<String> = firstrow
+        .split("<td")
+        .skip(1)
+        .map(|seg| cell_text(seg, "</td>"))
+        .collect();
     let pairs: Vec<serde_json::Value> = stages
         .iter()
         .enumerate()
@@ -9268,11 +10361,18 @@ fn parse_bill_status_json(html: &str, url: &str) -> serde_json::Value {
             })
         })
         .collect();
-    let last = (0..stages.len().min(dates.len())).rev().find(|&i| !dates[i].trim().is_empty());
+    let last = (0..stages.len().min(dates.len()))
+        .rev()
+        .find(|&i| !dates[i].trim().is_empty());
     let (status, status_np, date) = match last {
         Some(i) => (
             BILL_STAGES_EN.get(i).copied().unwrap_or("").to_string(),
-            stages.get(i).cloned().unwrap_or_default().trim().to_string(),
+            stages
+                .get(i)
+                .cloned()
+                .unwrap_or_default()
+                .trim()
+                .to_string(),
             dates.get(i).cloned().unwrap_or_default().trim().to_string(),
         ),
         None => ("Registered".to_string(), "दर्ता".to_string(), String::new()),
@@ -9299,12 +10399,26 @@ pub async fn parliament_bill_status_handler(
     Query(q): Query<BillCodeQuery>,
 ) -> impl IntoResponse {
     use sqlx::Row;
-    let code: String = q.code.unwrap_or_default().chars().filter(|c| c.is_ascii_alphanumeric()).take(24).collect();
+    let code: String = q
+        .code
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(24)
+        .collect();
     if code.is_empty() {
         return Json(json!({ "error": "missing bill code" }));
     }
-    let house = if q.house.as_deref() == Some("na") { "na" } else { "hr" };
-    let base = if house == "na" { "https://na.parliament.gov.np" } else { "https://hr.parliament.gov.np" };
+    let house = if q.house.as_deref() == Some("na") {
+        "na"
+    } else {
+        "hr"
+    };
+    let base = if house == "na" {
+        "https://na.parliament.gov.np"
+    } else {
+        "https://hr.parliament.gov.np"
+    };
     // v2: the v1 parser leaked td attributes into empty cells; bump the key so those
     // stale cached statuses are ignored rather than re-served for 6h.
     let key = format!("bill_status_v2_{house}_{code}");
@@ -9348,24 +10462,39 @@ pub async fn parliament_session_analyze_handler(
     State(state): State<AppState>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
-    let url = params.get("url").map(|s| s.trim().to_string()).unwrap_or_default();
+    let url = params
+        .get("url")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
     let Some(id) = youtube_video_id(&url) else {
         return Json(json!({ "error": "Invalid session URL." })).into_response();
     };
-    let existing: Option<String> = sqlx::query_scalar("SELECT status FROM parliament_sessions WHERE video_id=$1")
-        .bind(&id).fetch_optional(&state.database_pool).await.ok().flatten();
+    let existing: Option<String> =
+        sqlx::query_scalar("SELECT status FROM parliament_sessions WHERE video_id=$1")
+            .bind(&id)
+            .fetch_optional(&state.database_pool)
+            .await
+            .ok()
+            .flatten();
     if existing.as_deref() == Some("running") {
         return Json(json!({ "ok": true, "status": "running" })).into_response();
     }
-    let title: Option<String> = sqlx::query_scalar("SELECT title FROM news_items WHERE url=$1 LIMIT 1")
-        .bind(&url).fetch_optional(&state.database_pool).await.ok().flatten();
+    let title: Option<String> =
+        sqlx::query_scalar("SELECT title FROM news_items WHERE url=$1 LIMIT 1")
+            .bind(&url)
+            .fetch_optional(&state.database_pool)
+            .await
+            .ok()
+            .flatten();
     let _ = sqlx::query(
         "INSERT INTO parliament_sessions (video_id, title, url, status, chunks_done, chunks_total, updated_at)
          VALUES ($1,$2,$3,'running',0,0,NOW())
          ON CONFLICT (video_id) DO UPDATE SET status='running', title=$2, url=$3, error=NULL, updated_at=NOW()",
     ).bind(&id).bind(&title).bind(&url).execute(&state.database_pool).await;
     let (st, idc, urlc) = (state.clone(), id.clone(), url.clone());
-    tokio::spawn(async move { analyze_parliament_session(st, idc, urlc).await; });
+    tokio::spawn(async move {
+        analyze_parliament_session(st, idc, urlc).await;
+    });
     Json(json!({ "ok": true, "status": "running" })).into_response()
 }
 
@@ -9375,12 +10504,17 @@ pub async fn parliament_session_validate_handler(
     State(state): State<AppState>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
-    let vid = params.get("video").map(|s| s.trim().to_string()).unwrap_or_default();
+    let vid = params
+        .get("video")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
     if vid.is_empty() {
         return Json(json!({ "error": "missing video id" })).into_response();
     }
     let st = state.clone();
-    tokio::spawn(async move { validate_session_against_order_paper(st, vid).await; });
+    tokio::spawn(async move {
+        validate_session_against_order_paper(st, vid).await;
+    });
     Json(json!({ "ok": true, "started": true })).into_response()
 }
 
@@ -9389,24 +10523,42 @@ pub async fn parliament_session_get_handler(
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
     use sqlx::Row;
-    let vid = params.get("video").map(|s| s.trim().to_string()).unwrap_or_default();
+    let vid = params
+        .get("video")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
     let row = sqlx::query("SELECT title, status, chunks_done, chunks_total, summary_html, topics, error, agenda, validation, notice_url FROM parliament_sessions WHERE video_id=$1")
         .bind(&vid).fetch_optional(&state.database_pool).await.ok().flatten();
-    let (title, status, done, total, summary, topics, error, agenda, validation, notice_url) = match &row {
-        Some(r) => (
-            r.try_get::<String, _>("title").unwrap_or_default(),
-            r.get::<String, _>("status"),
-            r.get::<i32, _>("chunks_done"),
-            r.get::<i32, _>("chunks_total"),
-            r.try_get::<String, _>("summary_html").unwrap_or_default(),
-            r.try_get::<serde_json::Value, _>("topics").unwrap_or(json!([])),
-            r.try_get::<String, _>("error").ok(),
-            r.try_get::<serde_json::Value, _>("agenda").unwrap_or(json!([])),
-            r.try_get::<serde_json::Value, _>("validation").unwrap_or(json!(null)),
-            r.try_get::<String, _>("notice_url").ok(),
-        ),
-        None => (String::new(), "none".to_string(), 0, 0, String::new(), json!([]), None, json!([]), json!(null), None),
-    };
+    let (title, status, done, total, summary, topics, error, agenda, validation, notice_url) =
+        match &row {
+            Some(r) => (
+                r.try_get::<String, _>("title").unwrap_or_default(),
+                r.get::<String, _>("status"),
+                r.get::<i32, _>("chunks_done"),
+                r.get::<i32, _>("chunks_total"),
+                r.try_get::<String, _>("summary_html").unwrap_or_default(),
+                r.try_get::<serde_json::Value, _>("topics")
+                    .unwrap_or(json!([])),
+                r.try_get::<String, _>("error").ok(),
+                r.try_get::<serde_json::Value, _>("agenda")
+                    .unwrap_or(json!([])),
+                r.try_get::<serde_json::Value, _>("validation")
+                    .unwrap_or(json!(null)),
+                r.try_get::<String, _>("notice_url").ok(),
+            ),
+            None => (
+                String::new(),
+                "none".to_string(),
+                0,
+                0,
+                String::new(),
+                json!([]),
+                None,
+                json!([]),
+                json!(null),
+                None,
+            ),
+        };
     let crows = sqlx::query(
         "SELECT c.member_id, c.member_name, c.topics, c.summary, c.confidence, m.english_name, m.nepali_name, m.gov_role, m.portfolio
          FROM parliament_contributions c LEFT JOIN parliament_members m ON m.id=c.member_id
@@ -9415,35 +10567,58 @@ pub async fn parliament_session_get_handler(
     // Merge rows that resolve to the same member (e.g. "Finance Minister" + "डा. स्वर्णिम वाग्ले")
     // into one contributor, unioning their topics. Keyed by member_id, else the raw name.
     let mut c_order: Vec<String> = Vec::new();
-    let mut c_by: std::collections::HashMap<String, serde_json::Value> = std::collections::HashMap::new();
+    let mut c_by: std::collections::HashMap<String, serde_json::Value> =
+        std::collections::HashMap::new();
     for r in &crows {
         let mid = r.try_get::<i32, _>("member_id").ok();
         let name: String = r.get("member_name");
-        let key = mid.map(|i| format!("id:{i}")).unwrap_or_else(|| format!("nm:{name}"));
-        let row_topics: Vec<String> = r.try_get::<serde_json::Value, _>("topics").ok()
-            .and_then(|t| t.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()))
+        let key = mid
+            .map(|i| format!("id:{i}"))
+            .unwrap_or_else(|| format!("nm:{name}"));
+        let row_topics: Vec<String> = r
+            .try_get::<serde_json::Value, _>("topics")
+            .ok()
+            .and_then(|t| {
+                t.as_array().map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+            })
             .unwrap_or_default();
-        let entry = c_by.entry(key.clone()).or_insert_with(|| { c_order.push(key.clone()); json!({
-            "member_id": mid,
-            "name": name,
-            "english": r.try_get::<String,_>("english_name").ok(),
-            "nepali": r.try_get::<String,_>("nepali_name").ok(),
-            "gov_role": r.try_get::<String,_>("gov_role").ok(),
-            "portfolio": r.try_get::<String,_>("portfolio").ok(),
-            "topics": json!([]),
-            "summary": r.try_get::<String,_>("summary").unwrap_or_default(),
-            "confidence": r.try_get::<String,_>("confidence").unwrap_or_default(),
-        }) });
+        let entry = c_by.entry(key.clone()).or_insert_with(|| {
+            c_order.push(key.clone());
+            json!({
+                "member_id": mid,
+                "name": name,
+                "english": r.try_get::<String,_>("english_name").ok(),
+                "nepali": r.try_get::<String,_>("nepali_name").ok(),
+                "gov_role": r.try_get::<String,_>("gov_role").ok(),
+                "portfolio": r.try_get::<String,_>("portfolio").ok(),
+                "topics": json!([]),
+                "summary": r.try_get::<String,_>("summary").unwrap_or_default(),
+                "confidence": r.try_get::<String,_>("confidence").unwrap_or_default(),
+            })
+        });
         if let Some(arr) = entry.get_mut("topics").and_then(|t| t.as_array_mut()) {
             for s in row_topics {
-                if !arr.iter().any(|e| e.as_str().map(|z| z.eq_ignore_ascii_case(&s)).unwrap_or(false)) {
+                if !arr.iter().any(|e| {
+                    e.as_str()
+                        .map(|z| z.eq_ignore_ascii_case(&s))
+                        .unwrap_or(false)
+                }) {
                     arr.push(json!(s));
                 }
             }
         }
     }
-    let contributions: Vec<serde_json::Value> = c_order.into_iter().filter_map(|k| c_by.remove(&k)).collect();
-    Json(json!({ "video_id": vid, "title": title, "status": status, "chunks_done": done, "chunks_total": total, "summary_html": summary, "topics": topics, "contributions": contributions, "error": error, "agenda": agenda, "validation": validation, "notice_url": notice_url }))
+    let contributions: Vec<serde_json::Value> = c_order
+        .into_iter()
+        .filter_map(|k| c_by.remove(&k))
+        .collect();
+    Json(
+        json!({ "video_id": vid, "title": title, "status": status, "chunks_done": done, "chunks_total": total, "summary_html": summary, "topics": topics, "contributions": contributions, "error": error, "agenda": agenda, "validation": validation, "notice_url": notice_url }),
+    )
 }
 
 pub async fn parliament_mp_handler(
@@ -9455,27 +10630,63 @@ pub async fn parliament_mp_handler(
     let m = sqlx::query("SELECT english_name, nepali_name, district, party, image_url, gov_role, portfolio FROM parliament_members WHERE id=$1")
         .bind(id).fetch_optional(&state.database_pool).await.ok().flatten();
     let (en, np, dist, party, image, gov_role, portfolio) = match &m {
-        Some(r) => (r.get::<String,_>("english_name"), r.get::<String,_>("nepali_name"), r.get::<String,_>("district"), r.get::<String,_>("party"), r.try_get::<String,_>("image_url").ok(), r.try_get::<String,_>("gov_role").ok(), r.try_get::<String,_>("portfolio").ok()),
-        None => (String::new(), String::new(), String::new(), String::new(), None, None, None),
+        Some(r) => (
+            r.get::<String, _>("english_name"),
+            r.get::<String, _>("nepali_name"),
+            r.get::<String, _>("district"),
+            r.get::<String, _>("party"),
+            r.try_get::<String, _>("image_url").ok(),
+            r.try_get::<String, _>("gov_role").ok(),
+            r.try_get::<String, _>("portfolio").ok(),
+        ),
+        None => (
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            None,
+            None,
+            None,
+        ),
     };
     let rows = sqlx::query(
         "SELECT c.video_id, c.topics, c.summary, c.confidence, c.session_date, s.title
          FROM parliament_contributions c LEFT JOIN parliament_sessions s ON s.video_id=c.video_id
          WHERE c.member_id=$1 ORDER BY c.session_date DESC NULLS LAST",
-    ).bind(id).fetch_all(&state.database_pool).await.unwrap_or_default();
-    let spoke_in: std::collections::BTreeSet<String> = rows.iter().map(|r| r.get::<String, _>("video_id")).collect();
+    )
+    .bind(id)
+    .fetch_all(&state.database_pool)
+    .await
+    .unwrap_or_default();
+    let spoke_in: std::collections::BTreeSet<String> = rows
+        .iter()
+        .map(|r| r.get::<String, _>("video_id"))
+        .collect();
     let mut all_topics: Vec<String> = Vec::new();
     // Collapse to one entry per session: legacy rows or a roster re-match can leave two
     // contribution rows for the same member+video (different caption spellings). Merge them so
     // the MP timeline shows each session once, with the union of its topics.
     let mut order: Vec<String> = Vec::new();
-    let mut by_vid: std::collections::HashMap<String, serde_json::Value> = std::collections::HashMap::new();
+    let mut by_vid: std::collections::HashMap<String, serde_json::Value> =
+        std::collections::HashMap::new();
     for r in &rows {
         let vid: String = r.get("video_id");
-        let row_topics: Vec<String> = r.try_get::<serde_json::Value, _>("topics").ok()
-            .and_then(|t| t.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()))
+        let row_topics: Vec<String> = r
+            .try_get::<serde_json::Value, _>("topics")
+            .ok()
+            .and_then(|t| {
+                t.as_array().map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+            })
             .unwrap_or_default();
-        for s in &row_topics { if !all_topics.iter().any(|e| e.eq_ignore_ascii_case(s)) { all_topics.push(s.clone()); } }
+        for s in &row_topics {
+            if !all_topics.iter().any(|e| e.eq_ignore_ascii_case(s)) {
+                all_topics.push(s.clone());
+            }
+        }
         let entry = by_vid.entry(vid.clone()).or_insert_with(|| { order.push(vid.clone()); json!({
             "video_id": vid,
             "title": r.try_get::<String,_>("title").unwrap_or_default(),
@@ -9487,20 +10698,29 @@ pub async fn parliament_mp_handler(
         // Union topics into the merged entry.
         if let Some(arr) = entry.get_mut("topics").and_then(|t| t.as_array_mut()) {
             for s in row_topics {
-                if !arr.iter().any(|e| e.as_str().map(|z| z.eq_ignore_ascii_case(&s)).unwrap_or(false)) {
+                if !arr.iter().any(|e| {
+                    e.as_str()
+                        .map(|z| z.eq_ignore_ascii_case(&s))
+                        .unwrap_or(false)
+                }) {
                     arr.push(json!(s));
                 }
             }
         }
     }
-    let contributions: Vec<serde_json::Value> = order.into_iter().filter_map(|v| by_vid.remove(&v)).collect();
+    let contributions: Vec<serde_json::Value> = order
+        .into_iter()
+        .filter_map(|v| by_vid.remove(&v))
+        .collect();
     let done_sessions = sqlx::query("SELECT video_id, title FROM parliament_sessions WHERE status='done' ORDER BY updated_at DESC")
         .fetch_all(&state.database_pool).await.unwrap_or_default();
     let silent: Vec<serde_json::Value> = done_sessions.iter()
         .filter(|r| !spoke_in.contains(&r.get::<String, _>("video_id")))
         .map(|r| json!({ "video_id": r.get::<String,_>("video_id"), "title": r.try_get::<String,_>("title").unwrap_or_default() }))
         .collect();
-    Json(json!({ "english": en, "nepali": np, "district": dist, "party": party, "image": image, "gov_role": gov_role, "portfolio": portfolio, "topics": all_topics, "contributions": contributions, "silent_sessions": silent }))
+    Json(
+        json!({ "english": en, "nepali": np, "district": dist, "party": party, "image": image, "gov_role": gov_role, "portfolio": portfolio, "topics": all_topics, "contributions": contributions, "silent_sessions": silent }),
+    )
 }
 
 /// The Parliament analytics page — Sessions & Members tabs, with MP and session detail
@@ -9541,9 +10761,10 @@ pub async fn parliament_page_handler(State(_state): State<AppState>) -> impl Int
 <!--NAV-->
 <div class="wrap">
   <div style="display:flex;align-items:center;gap:12px"><h1 style="margin:0">🏛️ Parliament</h1><span data-fresh="parliament" style="margin-left:auto;font-size:12px;color:#9ca3af">Updated —</span><button onclick="refreshOne('parliament',this)" title="Refresh parliament data (re-scrape sessions + live)" style="background:#eef2ff;color:#4338ca;border:none;border-radius:8px;padding:8px 12px;cursor:pointer;font-weight:600;font-size:14px">↻</button></div>
-  <div class="sub">House of Representatives — session analysis &amp; member activity. Civic information; session attributions are best-effort from auto-captions.</div>
+  <div class="sub">Official meetings and attendance from the Federal Parliament, with transcript analysis from session recordings.</div>
   <div class="tabs">
-    <button class="tab active" data-tab="sessions">Sessions</button>
+    <button class="tab active" data-tab="official">Official activity</button>
+    <button class="tab" data-tab="sessions">Session analysis</button>
     <button class="tab" data-tab="bills">Bills</button>
     <button class="tab" data-tab="members">Members</button>
   </div>
@@ -9552,7 +10773,7 @@ pub async fn parliament_page_handler(State(_state): State<AppState>) -> impl Int
 <script>
 /*MD_JS*/
 const view = document.getElementById('view');
-let tab = (function(){ try{ return localStorage.getItem('mdParlTab')||'sessions'; }catch(e){ return 'sessions'; } })();
+let tab = (function(){ try{ return localStorage.getItem('mdParlTab')||'official'; }catch(e){ return 'official'; } })();
 function badgeBillsTab(n){
   const b=document.querySelector('.tab[data-tab="bills"]'); if(!b) return;
   b.innerHTML='Bills'+(n>0?' <span style="background:#dc2626;color:#fff;font-size:10px;font-weight:700;padding:0 6px;border-radius:9px;margin-left:2px;vertical-align:middle">'+n+'</span>':'');
@@ -9569,12 +10790,57 @@ function q(name){ return new URLSearchParams(location.search).get(name); }
 function go(params){ const u=new URL(location); u.search=''; for(const k in params){ if(params[k]) u.searchParams.set(k,params[k]); } history.pushState({},'',u); route(); }
 
 async function route(){
-  const mp=q('mp'), session=q('session');
+  const mp=q('mp'), session=q('session'), meeting=q('meeting');
   if(mp) return renderMp(mp);
   if(session) return renderSession(session);
+  if(meeting) return renderOfficialMeeting(meeting);
   document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active', t.dataset.tab===tab));
   if(tab==='bills') return renderBills();
-  return tab==='members' ? renderMembers() : renderSessions();
+  if(tab==='members') return renderMembers();
+  return tab==='sessions' ? renderSessions() : renderOfficial();
+}
+
+async function renderOfficial(){
+  view.innerHTML='<div class="muted">Loading official meetings…</div>';
+  let d={meetings:[]}, sessionData={sessions:[]};
+  try{
+    const results=await Promise.all([fetch('/api/parliament/official/meetings'),fetch('/api/parliament/sessions')]);
+    d=await results[0].json(); sessionData=await results[1].json();
+  }catch(e){}
+  const meetings=d.meetings||[];
+  if(!meetings.length){
+    view.innerHTML='<div class="card"><b>Official meeting data is not cached yet.</b><div class="muted" style="margin:5px 0 9px">The first refresh reads recent meetings from the new Federal Parliament portal. Existing session analysis and bills remain available in their tabs.</div><button class="btn" onclick="refreshOfficial(this)">Fetch official meetings</button></div>';
+    return;
+  }
+  view.innerHTML='<div class="row" style="margin-bottom:10px"><div class="muted">Recent sittings from both houses and parliamentary committees. Attendance is official portal data and may be corrected during the trial.</div><button class="btn ghost" onclick="refreshOfficial(this)">↻ Refresh</button></div>'+ 
+    meetings.map(m=>{
+      const session=(sessionData.sessions||[]).find(s=>m.video_id&&s.video_id===m.video_id);
+      const att=m.total!=null?('<span class="badge" style="background:#ecfdf5;color:#047857">'+esc(m.present||0)+'/'+esc(m.total)+' present</span>'):'';
+      const analyze=m.video_id?('<a class="btn" href="#" onclick="go({session:\''+m.video_id+'\'});return false">'+(session&&session.status==='done'?'View analysis ›':'Analyze recording ›')+'</a>'):
+        '';
+      const analysisNote=session?('<div class="muted" style="margin-top:5px">Session analysis: '+esc(session.status==='done'?'ready':session.status==='running'?'in progress':'not started')+'</div>'):'';
+      return '<div class="card"><div class="row"><div style="min-width:0"><div><span class="chip">'+esc(m.chamber||m.type)+'</span> '+att+'</div><div style="font-weight:650;margin-top:6px">'+esc(m.title)+'</div><div class="muted">'+esc(m.bs_date||'')+(m.date?' · '+esc(m.date):'')+(m.duration?' · '+esc(m.duration):'')+'</div>'+analysisNote+'</div><div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end"><a class="btn ghost" href="#" onclick="go({meeting:\''+m.id+'\'});return false">Attendance ›</a>'+analyze+'</div></div></div>';
+    }).join('');
+}
+async function refreshOfficial(btn){
+  btn.disabled=true; btn.textContent='Refreshing…';
+  await fetch('/api/parliament/official/refresh',{method:'POST'});
+  setTimeout(renderOfficial,7000);
+}
+async function renderOfficialMeeting(id){
+  view.innerHTML='<div class="muted">Loading official record…</div>';
+  const d=await (await fetch('/api/parliament/official/meeting?id='+encodeURIComponent(id))).json();
+  const m=d.meeting;
+  if(!m){ view.innerHTML='<div class="card muted">Official meeting not found.</div>'; return; }
+  let html='<div class="muted" style="margin-bottom:8px"><a href="#" onclick="tab=\'official\';go({});return false">‹ official activity</a></div>';
+  html+='<div class="card"><div class="row"><div><span class="chip">'+esc(m.chamber||m.type)+'</span><h2 style="margin:7px 0 2px;font-size:20px">'+esc(m.title)+'</h2><div class="muted">'+esc(m.bs_date||'')+(m.date?' · '+esc(m.date):'')+(m.duration?' · '+esc(m.duration):'')+'</div></div><a class="btn ghost" href="'+esc(m.source_url)+'" target="_blank" rel="noopener">↗ Parliament source</a></div>'+(m.summary?'<p>'+esc(m.summary)+'</p>':'')+'</div>';
+  if(m.total!=null) html+='<div class="card"><b>Official attendance</b><div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap"><span class="badge" style="background:#ecfdf5;color:#047857">Present '+esc(m.present||0)+'</span><span class="badge" style="background:#fff7ed;color:#c2410c">Absent '+esc(m.absent||0)+'</span><span class="badge">Total '+esc(m.total)+'</span></div><div class="muted" style="margin-top:7px">Trial portal data. Parliament may correct these records.</div></div>';
+  if(m.video_id) html+='<div class="card"><a class="btn" href="#" onclick="go({session:\''+m.video_id+'\'});return false">Analyze this meeting recording ›</a></div>';
+  if(m.attendance&&m.attendance.length){
+    html+='<div class="card"><div class="row"><b>Member register</b><input id="attq" placeholder="Search member…" style="max-width:240px"></div><div id="attlist" style="margin-top:8px"></div></div>';
+  }
+  view.innerHTML=html;
+  if(m.attendance&&m.attendance.length){ const draw=()=>{ const s=(document.getElementById('attq').value||'').toLowerCase(); document.getElementById('attlist').innerHTML=m.attendance.filter(a=>!s||a.name.toLowerCase().includes(s)).map(a=>'<div style="display:flex;justify-content:space-between;padding:6px 0;border-top:1px solid #f3f4f6"><span>'+esc(a.name)+'</span><span style="color:'+(a.status==='present'?'#047857':'#c2410c')+'">'+(a.status==='present'?'Present':'Absent')+'</span></div>').join(''); }; document.getElementById('attq').addEventListener('input',draw); draw(); }
 }
 
 async function renderSessions(){
@@ -9582,10 +10848,15 @@ async function renderSessions(){
   // Embedded live player at the top when a session is streaming (watch it here).
   let live='';
   try{ const lv=await (await fetch('/api/nepse/parliament-live')).text(); if(lv && lv.trim()) live=lv; }catch(e){}
-  const d=await (await fetch('/api/parliament/sessions')).json();
-  const list=(!d.sessions || !d.sessions.length)
+  const results=await Promise.all([fetch('/api/parliament/sessions'),fetch('/api/parliament/official/meetings')]);
+  const d=await results[0].json();
+  const official=await results[1].json();
+  const officialByVideo=new Map((official.meetings||[]).filter(m=>m.video_id).map(m=>[m.video_id,m]));
+  const sessions=d.sessions||[];
+  const list=(!sessions.length)
     ? '<div class="card muted">No completed parliament sessions ingested yet — they arrive from the Parliament YouTube feed.</div>'
-    : d.sessions.map(s=>{
+    : sessions.map(s=>{
+        const officialMeeting=officialByVideo.get(s.video_id);
         const enc=encodeURIComponent(s.url);
         const watch='https://www.youtube.com/watch?v='+s.video_id;
         let action;
@@ -9595,8 +10866,9 @@ async function renderSessions(){
         // Every session points to its YouTube video (covers live/ongoing sittings) plus a
         // transcript viewer. Failed rows explain why (usually: captions not ready yet).
         const reason=(s.status==='failed'&&s.error)?'<div class="muted" style="color:#b45309;font-size:12px;margin-top:3px">⚠ '+esc(s.error)+'</div>':'';
+        const officialLink=officialMeeting?'<div class="muted" style="margin-top:5px">Official record: <a href="#" onclick="go({meeting:\''+officialMeeting.id+'\'});return false">'+esc(officialMeeting.chamber||'Parliament')+' · '+esc(officialMeeting.bs_date||'')+' ›</a></div>':'';
         return '<div class="card"><div class="row">'
-          +'<div><div style="font-weight:600">'+esc(s.title)+'</div><div class="muted">'+esc(s.date||'')+'</div>'+reason+'</div>'
+          +'<div><div style="font-weight:600">'+esc(s.title)+'</div><div class="muted">'+esc(s.date||'')+'</div>'+officialLink+reason+'</div>'
           +'<div style="display:flex;flex-direction:column;gap:6px;align-items:flex-end">'
           +'<a class="btn ghost" href="'+watch+'" target="_blank" rel="noopener">▶ YouTube</a>'
           +action
@@ -9691,15 +10963,25 @@ async function speakerExcerpt(el){
 async function analyze(encUrl,btn){ btn.disabled=true; btn.textContent='Starting…'; await fetch('/api/parliament/session/analyze?url='+encUrl,{method:'POST'}); setTimeout(renderSessions,1500); }
 async function recheck(vid,btn){ btn.disabled=true; btn.textContent='Re-checking… (fetching the order paper)'; await fetch('/api/parliament/session/validate?video='+encodeURIComponent(vid),{method:'POST'}); setTimeout(()=>go({session:vid}),14000); }
 async function reanalyze(vid){ if(window.__pstart)window.__pstart[vid]=0; await fetch('/api/parliament/session/analyze?url='+encodeURIComponent('https://www.youtube.com/watch?v='+vid),{method:'POST'}); go({session:vid}); }
+function officialAttendanceHtml(m,vid){
+  if(!m || m.total==null) return '';
+  const key='att-'+String(vid||m.id).replace(/[^a-zA-Z0-9_-]/g,'');
+  const rows=(m.attendance||[]).map(a=>'<div data-attendee="'+esc((a.name||'').toLowerCase())+'" style="display:flex;justify-content:space-between;padding:6px 0;border-top:1px solid #f3f4f6"><span>'+esc(a.name)+'</span><span style="color:'+(a.status==='present'?'#047857':'#c2410c')+'">'+(a.status==='present'?'Present':'Absent')+'</span></div>').join('');
+  return '<div class="card"><div class="row"><div><b>Official attendance</b><div class="muted">Present '+esc(m.present||0)+' · Absent '+esc(m.absent||0)+' · Total '+esc(m.total)+'</div></div><a class="btn ghost" href="'+esc(m.source_url||'')+'" target="_blank" rel="noopener">↗ Source</a></div>'+(rows?'<details style="margin-top:10px"><summary style="cursor:pointer;font-weight:600">Member register</summary><input placeholder="Search member…" style="margin:9px 0;width:min(100%,260px)" oninput="filterAttendance(this,\''+key+'\')"><div id="'+key+'">'+rows+'</div></details>':'')+'</div>';
+}
+function filterAttendance(input,id){ const q=(input.value||'').toLowerCase(); document.querySelectorAll('#'+id+' [data-attendee]').forEach(el=>{ el.style.display=!q||el.dataset.attendee.includes(q)?'flex':'none'; }); }
 
 async function renderSession(vid){
   const poll=async()=>{
     const d=await (await fetch('/api/parliament/session?video='+encodeURIComponent(vid))).json();
+    let official=null;
+    try{ official=(await (await fetch('/api/parliament/official/meeting?video='+encodeURIComponent(vid))).json()).meeting; }catch(e){}
     const enc=encodeURIComponent('https://www.youtube.com/watch?v='+vid);
     const watch='https://www.youtube.com/watch?v='+vid;
     let html='<div class="muted" style="margin-bottom:8px"><a href="#" onclick="go({});return false">‹ all sessions</a></div>';
     html+='<h2 style="font-size:18px">'+esc(d.title||'Session')+'</h2>';
     html+='<div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap"><a class="btn ghost" href="'+watch+'" target="_blank" rel="noopener">▶ Watch on YouTube</a><a href="#" onclick="toggleTr(\''+vid+'\',\''+enc+'\',this);return false" class="btn ghost">📄 View full transcript</a>'+(d.status==='done'?'<button class="btn ghost" onclick="reanalyze(\''+vid+'\')">↻ Re-analyze</button>':'')+'</div>';
+    if(official) html+='<div class="card"><div class="row"><div><b>Official meeting record</b><div class="muted">'+esc(official.chamber)+' · '+esc(official.bs_date||official.date||'')+'</div></div><a class="btn ghost" href="#" onclick="go({meeting:\''+official.id+'\'});return false">Official record ›</a></div></div>'+officialAttendanceHtml(official,vid);
     html+='<div id="tr-'+vid+'" style="display:none;max-height:340px;overflow:auto;white-space:pre-wrap;font-size:12px;line-height:1.5;color:#374151;margin-bottom:10px;border:1px solid #f3f4f6;border-radius:8px;padding:10px"></div>';
     // Analysis is always on-demand — never auto-started. Offer an Analyze button when a
     // session hasn't been analyzed yet (e.g. arrived here via a news-page link).
@@ -9884,19 +11166,24 @@ async function refreshRoster(btn){ btn.disabled=true; btn.textContent='Refreshin
 
 async function renderMp(id){
   view.innerHTML='<div class="muted">Loading…</div>';
-  const d=await (await fetch('/api/parliament/mp?id='+encodeURIComponent(id))).json();
+  const results=await Promise.all([fetch('/api/parliament/mp?id='+encodeURIComponent(id)).then(r=>r.json()),fetch('/api/parliament/official/member?id='+encodeURIComponent(id)).then(r=>r.json()).catch(()=>({official:null}))]);
+  const d=results[0], official=results[1].official;
   let html='<div class="muted" style="margin-bottom:8px"><a href="#" onclick="tab=\'members\';go({});return false">‹ members</a></div>';
   const col=partyColor(d.party);
   const img=d.image?'<img src="'+esc(d.image)+'" onerror="this.style.display=\'none\'" style="width:64px;height:64px;border-radius:50%;object-fit:cover;background:#e5e7eb;flex:0 0 auto">':'';
   const gb=govBadge(d);
   html+='<div style="display:flex;gap:14px;align-items:center;margin-top:4px">'+img+'<div><h2 style="font-size:20px;margin:0">'+esc(d.english)+'</h2><div class="muted">'+esc(d.nepali)+' · '+esc(d.district)+'</div><div style="margin-top:5px"><span class="badge" style="background:'+col+'1f;color:'+col+'">'+esc(d.party)+'</span>'+(gb?' '+gb:'')+'</div></div></div>';
+  if(official&&official.total){
+    html+='<div class="card" style="margin-top:12px"><b>Official attendance</b><div style="font-size:24px;font-weight:700;margin-top:5px">'+esc(official.rate)+'%</div><div class="muted">Present '+esc(official.present)+' of '+esc(official.total)+' recorded meetings · absent '+esc(official.absent)+'</div><div style="margin-top:8px">'+(official.recent||[]).map(m=>'<div class="row" style="padding:5px 0;border-top:1px solid #f3f4f6"><a href="#" onclick="go({meeting:\''+m.id+'\'});return false">'+esc(m.title)+'</a><span style="color:'+(m.status==='present'?'#047857':'#c2410c')+'">'+(m.status==='present'?'Present':'Absent')+'</span></div>').join('')+'</div></div>';
+  }
+  if(official&&official.committees&&official.committees.length) html+='<div class="card"><b>Committee memberships</b>'+(official.committees.map(c=>'<div style="padding:7px 0;border-top:1px solid #f3f4f6"><a href="'+esc(c.source_url)+'" target="_blank" rel="noopener">'+esc(c.title)+'</a>'+(c.role?' <span class="muted">· '+esc(c.role)+'</span>':'')+'</div>').join(''))+'</div>';
   if(d.topics && d.topics.length) html+='<div class="card" style="margin-top:12px"><b>Topics raised (across analyzed sessions)</b><div style="margin-top:6px">'+d.topics.map(t=>'<span class="chip">'+esc(t)+'</span>').join('')+'</div></div>';
   if(d.contributions && d.contributions.length){
     html+='<div class="card"><b>Timeline — sessions they spoke in</b>';
     html+=d.contributions.map(c=>'<div style="padding:8px 0;border-top:1px solid #f3f4f6"><div class="row"><a href="#" onclick="go({session:\''+c.video_id+'\'});return false">'+esc(c.title||c.video_id)+'</a><span class="muted">'+esc(c.date||'')+'</span></div><div style="margin-top:4px">'+(c.topics||[]).map(t=>'<span class="chip">'+esc(t)+'</span>').join('')+'</div>'+(c.summary?'<div class="muted">'+esc(c.summary)+'</div>':'')+'</div>').join('');
     html+='</div>';
   } else html+='<div class="card muted">No attributed contributions in analyzed sessions yet.</div>';
-  if(d.silent_sessions && d.silent_sessions.length) html+='<div class="card"><b>Analyzed sessions where not attributed</b><div class="muted" style="margin-top:4px">'+d.silent_sessions.map(s=>'<div><a href="#" onclick="go({session:\''+s.video_id+'\'});return false">'+esc(s.title||s.video_id)+'</a></div>').join('')+'</div></div>';
+  if(d.silent_sessions && d.silent_sessions.length) html+='<div class="card"><b>No attributed speech in these analyzed sessions</b><div class="muted" style="margin-top:4px">This is transcript matching, not an attendance record.</div><div class="muted" style="margin-top:4px">'+d.silent_sessions.map(s=>'<div><a href="#" onclick="go({session:\''+s.video_id+'\'});return false">'+esc(s.title||s.video_id)+'</a></div>').join('')+'</div></div>';
   view.innerHTML=html;
 }
 
@@ -9915,17 +11202,23 @@ route();
 /// Uppercase tokens in the question that look like tickers (minus common words).
 fn detect_tickers(question: &str) -> Vec<String> {
     const STOP: [&str; 14] = [
-        "NEPSE", "EOD", "EOW", "RSI", "LTP", "PL", "AI", "NPR", "MIH", "IPO", "SMA", "USD", "CEO", "GDP",
+        "NEPSE", "EOD", "EOW", "RSI", "LTP", "PL", "AI", "NPR", "MIH", "IPO", "SMA", "USD", "CEO",
+        "GDP",
     ];
     let mut seen = std::collections::BTreeSet::new();
     let mut out = Vec::new();
     let mut cur = String::new();
-    let flush = |cur: &mut String, out: &mut Vec<String>, seen: &mut std::collections::BTreeSet<String>| {
-        if cur.len() >= 2 && cur.len() <= 8 && !STOP.contains(&cur.as_str()) && seen.insert(cur.clone()) {
-            out.push(cur.clone());
-        }
-        cur.clear();
-    };
+    let flush =
+        |cur: &mut String, out: &mut Vec<String>, seen: &mut std::collections::BTreeSet<String>| {
+            if cur.len() >= 2
+                && cur.len() <= 8
+                && !STOP.contains(&cur.as_str())
+                && seen.insert(cur.clone())
+            {
+                out.push(cur.clone());
+            }
+            cur.clear();
+        };
     for ch in question.chars() {
         if ch.is_ascii_uppercase() || (ch.is_ascii_digit() && !cur.is_empty()) {
             cur.push(ch);
@@ -9965,10 +11258,18 @@ async fn assemble_ask_context(pool: &sqlx::PgPool, question: &str) -> String {
         if let Some(conf) = v.get("confidence") {
             ctx.push_str(&format!(
                 "- Confidence: market {}, opportunity {}, risk {}, deployment {}\n",
-                conf.get("market_confidence").and_then(|x| x.as_str()).unwrap_or("?"),
-                conf.get("opportunity_confidence").and_then(|x| x.as_str()).unwrap_or("?"),
-                conf.get("risk_level").and_then(|x| x.as_str()).unwrap_or("?"),
-                conf.get("capital_deployment").and_then(|x| x.as_str()).unwrap_or("?"),
+                conf.get("market_confidence")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("?"),
+                conf.get("opportunity_confidence")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("?"),
+                conf.get("risk_level")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("?"),
+                conf.get("capital_deployment")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("?"),
             ));
         }
     }
@@ -10004,7 +11305,9 @@ async fn assemble_ask_context(pool: &sqlx::PgPool, question: &str) -> String {
         let mut fl: Vec<String> = Vec::new();
         for sym in fundamentals_symbols(pool).await {
             if let Some((eps, pe, pbv, div)) = read_fund_cache(pool, &sym).await {
-                fl.push(format!("{sym}: EPS {eps:.1}, P/E {pe:.1}, PBV {pbv:.2}, Div {div:.1}%"));
+                fl.push(format!(
+                    "{sym}: EPS {eps:.1}, P/E {pe:.1}, PBV {pbv:.2}, Div {div:.1}%"
+                ));
             }
         }
         if !fl.is_empty() {
@@ -10050,7 +11353,11 @@ async fn assemble_ask_context(pool: &sqlx::PgPool, question: &str) -> String {
             .filter(|s| s.len() >= 2)
             .map(|s| s.to_string())
             .collect();
-        let mut known: Vec<String> = read_portfolio(pool).await.into_iter().map(|h| h.symbol).collect();
+        let mut known: Vec<String> = read_portfolio(pool)
+            .await
+            .into_iter()
+            .map(|h| h.symbol)
+            .collect();
         known.extend(read_nepse_watchlist(pool).await);
         for sym in known {
             if qtokens.contains(&sym) && !tickers.iter().any(|t| t.eq_ignore_ascii_case(&sym)) {
@@ -10062,8 +11369,17 @@ async fn assemble_ask_context(pool: &sqlx::PgPool, question: &str) -> String {
     // MIH can actually compare candidates instead of saying "not in context".
     let ql = question.to_lowercase();
     let buy_intent = [
-        "buy", "purchase", "add ", "deploy", "invest", "accumulate", "candidate",
-        "what should i", "which stock", "what to", "pick",
+        "buy",
+        "purchase",
+        "add ",
+        "deploy",
+        "invest",
+        "accumulate",
+        "candidate",
+        "what should i",
+        "which stock",
+        "what to",
+        "pick",
     ]
     .iter()
     .any(|k| ql.contains(k));
@@ -10075,12 +11391,19 @@ async fn assemble_ask_context(pool: &sqlx::PgPool, question: &str) -> String {
         }
     }
     if !tickers.is_empty() {
-        let mut known: std::collections::BTreeSet<String> =
-            read_portfolio(pool).await.into_iter().map(|h| h.symbol).collect();
+        let mut known: std::collections::BTreeSet<String> = read_portfolio(pool)
+            .await
+            .into_iter()
+            .map(|h| h.symbol)
+            .collect();
         for w in read_nepse_watchlist(pool).await {
             known.insert(w);
         }
-        let mut ordered: Vec<String> = tickers.iter().filter(|t| known.contains(*t)).cloned().collect();
+        let mut ordered: Vec<String> = tickers
+            .iter()
+            .filter(|t| known.contains(*t))
+            .cloned()
+            .collect();
         for t in &tickers {
             if !known.contains(t) {
                 ordered.push(t.clone());
@@ -10156,7 +11479,11 @@ pub async fn news_ask_handler(
             let s: String = r.get("source_name");
             let t: String = r.get("title");
             let e: String = r.get("excerpt");
-            if e.is_empty() { format!("- [{s}] {t}") } else { format!("- [{s}] {t} — {e}") }
+            if e.is_empty() {
+                format!("- [{s}] {t}")
+            } else {
+                format!("- [{s}] {t} — {e}")
+            }
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -10184,31 +11511,54 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
     compute_portfolio_summary(&state.database_pool).await;
     let watchlist = read_nepse_watchlist(&state.database_pool).await;
     let body = nepse_plugin::details_body(&state.database_pool, &watchlist).await;
+    let watchlist_body = nepse_plugin::details_watchlist_body(&state.database_pool, &watchlist).await;
     let news = read_news_section(&state.database_pool).await;
     // Permanent portfolio block (cached; refreshed on ledger change or via lookup refresh).
     let portfolio = {
         let holdings = read_portfolio(&state.database_pool).await;
         if holdings.is_empty() {
-            String::new()
+            r#"<section class="np-block np-primary"><h2>💼 Portfolio</h2>
+              <p class="np-note">No open holdings were found. Add a transaction or import your portfolio in <a href="/settings">Settings → NEPSE Portfolio</a>.</p>
+              <a class="np-aibtn" style="display:inline-block;text-decoration:none;margin-top:4px" href="/settings">Open portfolio settings →</a>
+            </section>"#.to_string()
         } else {
             // Prefer the deep-cached portfolio (with hold/add/cut signals) if the
-            // user has run it; otherwise the fast non-deep view.
-            let frag = match cache_get_latest(&state.database_pool, "portfolio::deep").await {
-                Some(h) => h,
-                None => lookup_cached(&state.database_pool, "portfolio", "", false, false, false).await,
+            // user has run it; otherwise use the fast cached view. Never invoke MIH
+            // inline here: a cold cache would otherwise block the first page response
+            // for up to the subprocess timeout.
+            let (frag, pending) = match cache_get_latest(&state.database_pool, "portfolio::deep").await {
+                Some(h) => (h, false),
+                None => match cache_get_latest(&state.database_pool, "portfolio::std").await {
+                    Some(h) => (h, false),
+                    None => (
+                        r#"<div id="portfolio-analysis-pending" class="np-analysis-loading">
+                          <div class="np-spinner"></div><div><b>Preparing your portfolio read…</b><p class="np-note">This runs in the background and will appear here automatically.</p></div>
+                        </div>"#.to_string(),
+                        true,
+                    ),
+                },
             };
             format!(
-                r#"<section class="np-block"><h2>💼 Portfolio</h2>
+                r#"<section class="np-block np-portfolio-card" data-portfolio-pending="{pending}"><div class="np-card-head"><div><h2>💼 Portfolio</h2><p class="np-note">Your holdings, cached signals, and next actions.</p></div><span class="np-live-pill">{status}</span></div>
                 <div class="np-summary-bar"><button type="button" id="ps-btn" class="np-aibtn">📊 Per-stock signals</button></div>
-                <div id="ps-result"></div>{}</section>"#,
-                frag
+                <div id="ps-result"></div><div id="portfolio-analysis">{frag}</div></section>"#,
+                pending = if pending { "true" } else { "false" },
+                status = if pending { "UPDATING" } else { "READY" },
+                frag = frag
             )
         }
     };
     // Recommended actions (last trim + rebalance).
     let actions = render_actions_section(&state.database_pool).await;
     // Portfolio performance metrics (value / return / daily / XIRR).
-    let metrics = render_portfolio_metrics(&state.database_pool).await;
+    let metrics = {
+        let rendered = render_portfolio_metrics(&state.database_pool).await;
+        if rendered.is_empty() {
+            r#"<div class="np-note">Portfolio metrics will appear here after you add an open holding.</div>"#.to_string()
+        } else {
+            rendered
+        }
+    };
     // Investable-cash card: sells top it up automatically; also editable here.
     let cash = read_cash(&state.database_pool).await;
     let cash_card = format!(
@@ -10252,6 +11602,22 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
   .np-refresh-all {{ margin-left:auto; background:#7c3aed; color:#fff; border:none; border-radius:8px; padding:8px 14px; cursor:pointer; font-weight:600; font-size:13px; }}
   .np-refresh-all:disabled {{ opacity:.6; cursor:default; }}
   .np-container {{ max-width:900px; margin:20px auto; padding:0 16px; }}
+  .np-intro {{ margin:0 0 16px; color:#6b7280; font-size:13px; line-height:1.5; }}
+  .np-section-label {{ margin:24px 2px 8px; color:#6b7280; font-size:11px; text-transform:uppercase; letter-spacing:.08em; font-weight:800; }}
+  .np-collapsible {{ margin-bottom:16px; }}
+  .np-collapsible > summary {{ cursor:pointer; list-style:none; background:#fff; border-radius:10px; padding:14px 18px; box-shadow:0 1px 3px rgba(0,0,0,.08); color:#111827; font-size:15px; font-weight:750; }}
+  .np-collapsible > summary::-webkit-details-marker {{ display:none; }}
+  .np-collapsible > summary::before {{ content:'▸'; color:#7c3aed; margin-right:8px; }}
+  .np-collapsible[open] > summary::before {{ content:'▾'; }}
+  .np-collapsible > .np-block {{ margin-top:10px; }}
+  .np-primary {{ border:1px solid #ede9fe; border-top:4px solid #7c3aed; }}
+  .np-portfolio-card {{ border-top:3px solid #7c3aed; }}
+  .np-card-head {{ display:flex; align-items:flex-start; justify-content:space-between; gap:12px; }}
+  .np-card-head h2 {{ margin-bottom:2px; }}
+  .np-live-pill {{ flex:0 0 auto; color:#166534; background:#dcfce7; border-radius:999px; padding:4px 8px; font-size:10px; font-weight:800; letter-spacing:.06em; }}
+  .np-analysis-loading {{ display:flex; gap:12px; align-items:center; padding:14px; background:#faf5ff; border:1px solid #ede9fe; border-radius:8px; }}
+  .np-spinner {{ width:18px; height:18px; border:3px solid #ddd6fe; border-top-color:#7c3aed; border-radius:50%; animation:np-spin .8s linear infinite; }}
+  @keyframes np-spin {{ to {{ transform:rotate(360deg); }} }}
   .np-lookup {{ background:#fff; border-radius:10px; padding:14px 16px; margin-bottom:18px; box-shadow:0 1px 3px rgba(0,0,0,.08); }}
   .np-lookup select, .np-lookup input[type="text"] {{ padding:9px 11px; border:1px solid #d1d5db; border-radius:8px; font-size:14px; background:#fff; }}
   .np-lookup-row {{ display:flex; gap:8px; align-items:center; flex-wrap:nowrap; }}
@@ -10370,6 +11736,7 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
     .np-txn-form, .np-cash-row, .np-lookup-row {{ flex-direction:column; align-items:stretch; }}
     .np-txn-form input, .np-txn-form select, .np-cash-row input, .np-lookup select, .np-lookup input[type="text"] {{ width:100%; }}
     .np-cashbtn, .np-txn-form button {{ min-height:44px; }}
+    .np-card-head {{ flex-direction:column; }}
   }}
   .np-txn-form select, .np-txn-form input {{ padding:8px 10px; border:1px solid #d1d5db; border-radius:8px; font-size:14px; }}
   .np-txn-form input {{ width:120px; }}
@@ -10379,8 +11746,11 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
   {nav}
   <div class="np-top"><h1>📈 NEPSE — Full Analysis</h1><span data-fresh="nepse" style="margin-left:auto;font-size:12px;color:#9ca3af">Updated —</span><button onclick="refreshOne('nepse',this)" title="Refresh NEPSE data only" style="background:#e5e7eb;color:#374151;border:none;border-radius:8px;padding:8px 12px;cursor:pointer;font-weight:600;font-size:14px">↻</button><button id="refresh-all" class="np-refresh-all" style="margin-left:0" title="Refresh all data">🔄 Refresh all</button></div>
   <div class="np-container">
+    <p class="np-intro">A compact market read first. Portfolio health comes next. Deeper research and data-entry tools stay grouped below.</p>
     <!-- Primary interactive tools, pinned to the top and shown side by side. -->
-    <div class="np-toolsrow" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:18px;align-items:start;margin-bottom:18px;">
+    <details class="np-collapsible np-tools">
+      <summary>Research tools <span class="np-note">Look up a stock, run MIH analysis, or ask a question</span></summary>
+    <div class="np-toolsrow" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:18px;align-items:start;margin-top:10px;">
       <div class="np-lookup" style="min-width:0;margin-bottom:0;">
         <form id="lk-form">
           <div class="np-lookup-row">
@@ -10418,28 +11788,41 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
     <!-- Lookup / Ask output renders full-width below the compact two-column tools. -->
     <div id="lk-result"></div>
     <div id="ask-answer" class="np-summary" style="margin-bottom:18px;"></div>
+    </details>
     <!-- Lead with today's market read (index + badges + collapsed 9-question analysis). -->
+    <div class="np-section-label">Today</div>
     {body}
     <!-- Price alerts (hidden until one triggers) sit high so they're seen. -->
     <section class="np-block" id="alerts-block" style="display:none;"><h2>🔔 Alerts</h2><div id="alerts-list"></div></section>
     <!-- Your portfolio cluster. -->
-    <section class="np-block"><h2>📊 Portfolio performance</h2><div id="metrics-wrap">{metrics}</div></section>
+    <div class="np-section-label">Your portfolio</div>
+    <section class="np-block np-primary"><h2>📊 Portfolio performance</h2><div id="metrics-wrap">{metrics}</div></section>
     {portfolio}
-    {actions}
+    <div class="np-section-label">Weekly and watchlist research</div>
+    {watchlist_body}
+    <details class="np-collapsible"><summary>Portfolio research <span class="np-note">Actions, allocation, sectors, and valuation</span></summary>
+      {profit_calculator}
+      {actions}
     <section class="np-block" id="alloc-block"><h2>🥧 Portfolio allocation</h2>
       <div id="alloc-body"><p class="np-note">Loading allocation…</p></div></section>
     <section class="np-block" id="sector-block"><h2>🏦 Sector allocation</h2>
       <div id="sector-body"><p class="np-note">Loading sectors…</p></div></section>
     <section class="np-block" id="fund-block"><h2>📐 Fundamentals — holdings &amp; watchlist</h2>
       <div id="fund-body"><p class="np-note">Loading fundamentals…</p></div></section>
-    <section class="np-block" id="index-chart-block"><h2>📉 NEPSE Index — history</h2>
-      <div id="index-chart"><p class="np-note">Loading chart…</p></div></section>
+    </details>
     <!-- Context. -->
-    {news}
+    <details class="np-collapsible"><summary>Market context <span class="np-note">Index history and news</span></summary>
+      <section class="np-block" id="index-chart-block"><h2>📉 NEPSE Index — history</h2>
+        <div id="index-chart"><p class="np-note">Loading chart…</p></div></section>
+      {news}
+    </details>
     <!-- Data entry sits near the bottom. -->
-    {cash_card}
-    {txn_form}
+    <details class="np-collapsible"><summary>Cash and transactions <span class="np-note">Update your ledger without crowding the market read</span></summary>
+      {cash_card}
+      {txn_form}
+    </details>
     <!-- Daily Brief last — heavy AI synthesis, not needed at first glance. -->
+    <details class="np-collapsible"><summary>Daily Brief <span class="np-note">AI synthesis of the market and portfolio</span></summary>
     <section class="np-block" id="brief-block"><h2>📋 Daily Brief</h2>
       <p class="np-note">The detailed NEPSE companion to the homepage brief: market trend, sectors, portfolio context, and only the news or policy that can affect them.</p>
       <div class="np-summary-bar">
@@ -10448,9 +11831,56 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
       </div>
       <div id="brief-result" class="np-summary"></div>
     </section>
+    </details>
   </div>
   <script>
     {MD_JS}
+    // A cold portfolio cache should recover without a manual lookup. The server
+    // keeps the page fast; this client job fills the analysis card when ready.
+    (function () {{
+      const card = document.getElementById('portfolio-analysis-pending');
+      const target = document.getElementById('portfolio-analysis');
+      if (!card || !target) return;
+      fetch('/api/nepse/lookup/start?kind=portfolio&deep=0')
+        .then(r => r.json())
+        .then(start => {{
+          if (start.done) {{ target.innerHTML = start.html || '<div class="error">Portfolio analysis returned no result.</div>'; return; }}
+          let tries = 0;
+          const poll = setInterval(() => {{
+            if (++tries > 180) {{ clearInterval(poll); card.innerHTML = '<div class="error">Portfolio analysis is taking longer than expected. Use Research tools to retry.</div>'; return; }}
+            fetch('/api/nepse/lookup/status?job=' + encodeURIComponent(start.job_id))
+              .then(r => r.json())
+              .then(result => {{
+                if (!result.done) return;
+                clearInterval(poll);
+                target.innerHTML = result.html || '<div class="error">Portfolio analysis returned no result.</div>';
+              }})
+              .catch(() => {{}});
+          }}, 1000);
+        }})
+        .catch(() => {{ card.innerHTML = '<div class="error">Could not start portfolio analysis. Use Research tools to retry.</div>'; }});
+    }})();
+
+    // Refresh only the cheap portfolio valuation during NEPSE trading hours.
+    // The endpoint uses the existing short-lived quote cache, so this does not
+    // start a heavy MIH analysis on every interval.
+    (function () {{
+      const metrics = document.getElementById('metrics-wrap');
+      if (!metrics) return;
+      function marketOpen() {{
+        const now = new Date();
+        const day = now.getDay();
+        const minutes = now.getHours() * 60 + now.getMinutes();
+        return day >= 0 && day <= 4 && minutes >= 11 * 60 && minutes < 15 * 60;
+      }}
+      async function refreshValue() {{
+        if (!marketOpen()) return;
+        try {{ const r = await fetch('/api/nepse/metrics'); if (r.ok) metrics.innerHTML = await r.text(); }} catch (_) {{}}
+      }}
+      refreshValue();
+      setInterval(refreshValue, 2 * 60 * 1000);
+    }})();
+
     // NEPSE index history chart (inline SVG, from our stored EOD snapshots).
     (async function () {{
       const el = document.getElementById('index-chart');
@@ -10510,6 +11940,7 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
       let poll = null, lastBrief = null;
       function attemptHtml(attempt, generating) {{
         if (generating || !attempt || !attempt.status || attempt.status === 'generating') return '';
+        const esc = s => String(s == null ? '' : s).replace(/[&<>]/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;'}}[c]));
         const when = attempt.at ? ' · ' + esc(attempt.at) : '';
         if (attempt.status === 'failed') return '<div style="background:#fee2e2;color:#991b1b;border-radius:8px;padding:8px 12px;font-size:12px;margin-bottom:10px"><b>Last attempt failed</b>' + when + '<br>' + esc(attempt.error || 'Unknown error') + '</div>';
         return '<div style="color:#166534;font-size:12px;margin-bottom:8px">✓ Last attempt succeeded' + when + '</div>';
@@ -10835,6 +12266,8 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
 </body></html>"##,
         body = body,
         portfolio = portfolio,
+        watchlist_body = watchlist_body,
+        profit_calculator = include_str!("../../templates/nepse-targets.html"),
         actions = actions,
         news = news,
         nav = nav_bar("nepse")
@@ -10859,7 +12292,9 @@ async fn cache_get(pool: &sqlx::PgPool, key: &str) -> Option<String> {
     .await
     .ok()??;
     let v: serde_json::Value = row.get("value");
-    v.get("html").and_then(|h| h.as_str()).map(|s| s.to_string())
+    v.get("html")
+        .and_then(|h| h.as_str())
+        .map(|s| s.to_string())
 }
 
 /// Latest cached fragment for a key, ignoring TTL (for "use last deep run").
@@ -10875,7 +12310,9 @@ async fn cache_get_latest(pool: &sqlx::PgPool, key: &str) -> Option<String> {
     .await
     .ok()??;
     let v: serde_json::Value = row.get("value");
-    v.get("html").and_then(|h| h.as_str()).map(|s| s.to_string())
+    v.get("html")
+        .and_then(|h| h.as_str())
+        .map(|s| s.to_string())
 }
 
 async fn cache_put(pool: &sqlx::PgPool, key: &str, html: &str) {
@@ -10918,7 +12355,11 @@ async fn lookup_cached(
     // no-loss only affects trim/rebalance; fold into the key so both variants cache.
     let nl = no_loss && matches!(kind, "trim" | "rebalance");
     let mut key = match budget {
-        Some(b) => format!("{kind}:{arg}:{}:b{:.0}", if deep { "deep" } else { "std" }, b),
+        Some(b) => format!(
+            "{kind}:{arg}:{}:b{:.0}",
+            if deep { "deep" } else { "std" },
+            b
+        ),
         None => format!("{kind}:{arg}:{}", if deep { "deep" } else { "std" }),
     };
     if nl {
@@ -10952,9 +12393,18 @@ pub async fn nepse_lookup_handler(
 ) -> impl IntoResponse {
     let kind = params.get("kind").map(String::as_str).unwrap_or("");
     let arg = sanitize_lookup_arg(params.get("arg").map(String::as_str).unwrap_or(""));
-    let deep = params.get("deep").map(|v| v == "1" || v == "true").unwrap_or(false);
-    let no_loss = params.get("noloss").map(|v| v == "1" || v == "true").unwrap_or(false);
-    let refresh = params.get("refresh").map(|v| v == "1" || v == "true").unwrap_or(false);
+    let deep = params
+        .get("deep")
+        .map(|v| v == "1" || v == "true")
+        .unwrap_or(false);
+    let no_loss = params
+        .get("noloss")
+        .map(|v| v == "1" || v == "true")
+        .unwrap_or(false);
+    let refresh = params
+        .get("refresh")
+        .map(|v| v == "1" || v == "true")
+        .unwrap_or(false);
     Html(lookup_cached(&state.database_pool, kind, &arg, deep, no_loss, refresh).await)
 }
 
@@ -10991,17 +12441,34 @@ pub async fn nepse_lookup_start_handler(
     State(state): State<AppState>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
-    let kind = params.get("kind").map(String::as_str).unwrap_or("").to_string();
+    let kind = params
+        .get("kind")
+        .map(String::as_str)
+        .unwrap_or("")
+        .to_string();
     let arg = sanitize_lookup_arg(params.get("arg").map(String::as_str).unwrap_or(""));
-    let deep = params.get("deep").map(|v| v == "1" || v == "true").unwrap_or(false);
-    let no_loss = params.get("noloss").map(|v| v == "1" || v == "true").unwrap_or(false);
-    let refresh = params.get("refresh").map(|v| v == "1" || v == "true").unwrap_or(false);
+    let deep = params
+        .get("deep")
+        .map(|v| v == "1" || v == "true")
+        .unwrap_or(false);
+    let no_loss = params
+        .get("noloss")
+        .map(|v| v == "1" || v == "true")
+        .unwrap_or(false);
+    let refresh = params
+        .get("refresh")
+        .map(|v| v == "1" || v == "true")
+        .unwrap_or(false);
 
     // Mirror lookup_cached's key so the fast-path cache check matches its stored entry.
     let mut key = format!("{kind}:{arg}:{}", if deep { "deep" } else { "std" });
     if kind == "thesis" {
         if let Some(b) = Some(read_cash(&state.database_pool).await).filter(|c| *c > 0.0) {
-            key = format!("{kind}:{arg}:{}:b{:.0}", if deep { "deep" } else { "std" }, b);
+            key = format!(
+                "{kind}:{arg}:{}:b{:.0}",
+                if deep { "deep" } else { "std" },
+                b
+            );
         }
     }
     if no_loss && matches!(kind.as_str(), "trim" | "rebalance") {
@@ -11030,10 +12497,20 @@ pub async fn nepse_lookup_start_handler(
         // spawning another mih subprocess.
         if let Some((id, _)) = m.iter().find(|(_, j)| !j.done && j.key == key) {
             let id = id.clone();
-            return Json(json!({ "done": false, "job_id": id, "slow": slow, "holdings": holdings }));
+            return Json(
+                json!({ "done": false, "job_id": id, "slow": slow, "holdings": holdings }),
+            );
         }
         let id = uuid::Uuid::new_v4().to_string();
-        m.insert(id.clone(), LookupJob { done: false, html: None, key: key.clone(), created: std::time::Instant::now() });
+        m.insert(
+            id.clone(),
+            LookupJob {
+                done: false,
+                html: None,
+                key: key.clone(),
+                created: std::time::Instant::now(),
+            },
+        );
         id
     };
 
@@ -11065,7 +12542,9 @@ pub async fn nepse_lookup_status_handler(
             Json(json!({ "done": true, "html": html }))
         }
         Some(_) => Json(json!({ "done": false })),
-        None => Json(json!({ "done": true, "html": "<div class=\"error\">Job expired — try again.</div>" })),
+        None => Json(
+            json!({ "done": true, "html": "<div class=\"error\">Job expired — try again.</div>" }),
+        ),
     }
 }
 
@@ -11077,35 +12556,35 @@ pub async fn plugin_data_handler(
     // For now, return placeholder data
     // In a real implementation, this would call plugin-specific data endpoints
     match plugin_name.as_str() {
-        "gold-silver" => {
+        "gold-silver" => Json(json!({
+            "plugin": "gold-silver",
+            "data": {
+                "gold_price_per_tola": "150000.00",
+                "silver_price_per_tola": "2200.00",
+                "currency": "NPR",
+                "last_updated": chrono::Utc::now()
+            }
+        }))
+        .into_response(),
+        "forex" => Json(json!({
+            "plugin": "forex",
+            "data": {
+                "USD_NPR": {
+                    "buy": "132.50",
+                    "sell": "133.10"
+                },
+                "last_updated": chrono::Utc::now()
+            }
+        }))
+        .into_response(),
+        _ => (
+            StatusCode::NOT_FOUND,
             Json(json!({
-                "plugin": "gold-silver",
-                "data": {
-                    "gold_price_per_tola": "150000.00",
-                    "silver_price_per_tola": "2200.00",
-                    "currency": "NPR",
-                    "last_updated": chrono::Utc::now()
-                }
-            })).into_response()
-        }
-        "forex" => {
-            Json(json!({
-                "plugin": "forex",
-                "data": {
-                    "USD_NPR": {
-                        "buy": "132.50",
-                        "sell": "133.10"
-                    },
-                    "last_updated": chrono::Utc::now()
-                }
-            })).into_response()
-        }
-        _ => {
-            (StatusCode::NOT_FOUND, Json(json!({
                 "error": "Plugin not found",
                 "plugin": plugin_name
-            }))).into_response()
-        }
+            })),
+        )
+            .into_response(),
     }
 }
 
@@ -11118,11 +12597,16 @@ pub async fn get_plugin_config_handler(
         Some(config) => Json(json!({
             "plugin": plugin_name,
             "config": config
-        })).into_response(),
-        None => (StatusCode::NOT_FOUND, Json(json!({
-            "error": "Plugin not found or not configured",
-            "plugin": plugin_name
-        }))).into_response()
+        }))
+        .into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "error": "Plugin not found or not configured",
+                "plugin": plugin_name
+            })),
+        )
+            .into_response(),
     }
 }
 
@@ -11132,18 +12616,30 @@ pub async fn update_plugin_config_handler(
     Path(plugin_name): Path<String>,
     Json(config): Json<modular_dash_plugins::PluginConfig>,
 ) -> Response {
-    match state.plugin_manager.update_plugin_config(&plugin_name, config).await {
+    match state
+        .plugin_manager
+        .update_plugin_config(&plugin_name, config)
+        .await
+    {
         Ok(_) => Json(json!({
             "success": true,
             "message": "Plugin configuration updated",
             "plugin": plugin_name
-        })).into_response(),
+        }))
+        .into_response(),
         Err(e) => {
-            error!("Failed to update plugin config for '{}': {}", plugin_name, e);
-            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
-                "error": e.to_string(),
-                "plugin": plugin_name
-            }))).into_response()
+            error!(
+                "Failed to update plugin config for '{}': {}",
+                plugin_name, e
+            );
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "error": e.to_string(),
+                    "plugin": plugin_name
+                })),
+            )
+                .into_response()
         }
     }
 }
@@ -11154,10 +12650,14 @@ pub async fn plugin_refresh_handler(
     Path(plugin_name): Path<String>,
 ) -> Response {
     if !state.plugin_manager.is_plugin_loaded(&plugin_name).await {
-        return (StatusCode::NOT_FOUND, Json(json!({
-            "error": "Plugin not found",
-            "plugin": plugin_name
-        }))).into_response();
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "error": "Plugin not found",
+                "plugin": plugin_name
+            })),
+        )
+            .into_response();
     }
 
     // Re-fetch fresh data from the plugin's upstream source before the widget is
@@ -11169,20 +12669,29 @@ pub async fn plugin_refresh_handler(
             "message": "Plugin refreshed successfully",
             "plugin": plugin_name,
             "timestamp": chrono::Utc::now()
-        })).into_response(),
+        }))
+        .into_response(),
         Err(e) => {
             error!("Failed to refresh plugin '{}': {}", plugin_name, e);
-            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
-                "error": e.to_string(),
-                "plugin": plugin_name
-            }))).into_response()
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "error": e.to_string(),
+                    "plugin": plugin_name
+                })),
+            )
+                .into_response()
         }
     }
 }
 
 /// Get all forex rates
 pub async fn forex_rates_handler(State(state): State<AppState>) -> impl IntoResponse {
-    let rates = state.plugin_manager.get_data_store().get_all_forex_rates().await;
+    let rates = state
+        .plugin_manager
+        .get_data_store()
+        .get_all_forex_rates()
+        .await;
 
     Json(json!({
         "forex_rates": rates,
@@ -11193,7 +12702,11 @@ pub async fn forex_rates_handler(State(state): State<AppState>) -> impl IntoResp
 
 /// Get all price data
 pub async fn price_data_handler(State(state): State<AppState>) -> impl IntoResponse {
-    let prices = state.plugin_manager.get_data_store().get_all_price_data().await;
+    let prices = state
+        .plugin_manager
+        .get_data_store()
+        .get_all_price_data()
+        .await;
 
     Json(json!({
         "price_data": prices,
@@ -11204,14 +12717,19 @@ pub async fn price_data_handler(State(state): State<AppState>) -> impl IntoRespo
 
 /// Get user preferences
 pub async fn user_preferences_handler(State(state): State<AppState>) -> impl IntoResponse {
-    match state.plugin_manager.get_data_store().get_user_preferences(1).await {
+    match state
+        .plugin_manager
+        .get_data_store()
+        .get_user_preferences(1)
+        .await
+    {
         Some(prefs) => Json(json!({
             "user_preferences": prefs
         })),
         None => Json(json!({
             "user_preferences": null,
             "message": "Using default preferences"
-        }))
+        })),
     }
 }
 
@@ -11220,16 +12738,26 @@ pub async fn update_user_preferences_handler(
     State(state): State<AppState>,
     Json(preferences): Json<modular_dash_plugins::UserPreferences>,
 ) -> Response {
-    match state.plugin_manager.get_data_store().set_user_preferences(1, preferences).await {
+    match state
+        .plugin_manager
+        .get_data_store()
+        .set_user_preferences(1, preferences)
+        .await
+    {
         Ok(_) => Json(json!({
             "success": true,
             "message": "User preferences updated"
-        })).into_response(),
+        }))
+        .into_response(),
         Err(e) => {
             error!("Failed to update user preferences: {}", e);
-            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
-                "error": e.to_string()
-            }))).into_response()
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "error": e.to_string()
+                })),
+            )
+                .into_response()
         }
     }
 }
@@ -11243,21 +12771,17 @@ pub async fn static_file_handler(
     match file_path.as_str() {
         "app.css" => {
             let css = include_str!("../../static/app.css");
-            (
-                [("content-type", "text/css")],
-                css
-            ).into_response()
+            ([("content-type", "text/css")], css).into_response()
         }
         "app.js" => {
             let js = include_str!("../../static/app.js");
-            (
-                [("content-type", "application/javascript")],
-                js
-            ).into_response()
+            ([("content-type", "application/javascript")], js).into_response()
         }
-        _ => {
-            (StatusCode::NOT_FOUND, "File not found").into_response()
+        "nepse-targets.js" => {
+            let js = include_str!("../../static/nepse-targets.js");
+            ([("content-type", "application/javascript")], js).into_response()
         }
+        _ => (StatusCode::NOT_FOUND, "File not found").into_response(),
     }
 }
 
@@ -11267,14 +12791,22 @@ pub async fn update_purchase_prices_handler(
     Json(updates): Json<HashMap<String, String>>,
 ) -> Response {
     // Get current user preferences or create default
-    let mut user_prefs = state.plugin_manager.get_data_store().get_user_preferences(1).await
+    let mut user_prefs = state
+        .plugin_manager
+        .get_data_store()
+        .get_user_preferences(1)
+        .await
         .unwrap_or_else(|| modular_dash_plugins::UserPreferences::default());
 
     // Update the widget_layout with purchase prices
     let mut layout = if user_prefs.widget_layout.is_null() {
         serde_json::Map::new()
     } else {
-        user_prefs.widget_layout.as_object().unwrap_or(&serde_json::Map::new()).clone()
+        user_prefs
+            .widget_layout
+            .as_object()
+            .unwrap_or(&serde_json::Map::new())
+            .clone()
     };
 
     // Update purchase prices in the layout
@@ -11287,136 +12819,26 @@ pub async fn update_purchase_prices_handler(
     user_prefs.widget_layout = serde_json::Value::Object(layout);
     user_prefs.updated_at = chrono::Utc::now();
 
-    match state.plugin_manager.get_data_store().set_user_preferences(1, user_prefs).await {
+    match state
+        .plugin_manager
+        .get_data_store()
+        .set_user_preferences(1, user_prefs)
+        .await
+    {
         Ok(_) => Json(json!({
             "success": true,
             "message": "Purchase prices updated successfully"
-        })).into_response(),
+        }))
+        .into_response(),
         Err(e) => {
             error!("Failed to update purchase prices: {}", e);
-            (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
-                "error": e.to_string()
-            }))).into_response()
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "error": e.to_string()
+                })),
+            )
+                .into_response()
         }
-    }
-}
-
-#[cfg(test)]
-mod news_topic_tests {
-    use super::*;
-
-    fn story_on(day: &str, id: i32, title: &str, embedding: Option<Vec<f32>>) -> NewsTopicStory {
-        NewsTopicStory {
-            id,
-            title: title.to_string(),
-            day: day.to_string(),
-            language: news_language(title),
-            embedding,
-        }
-    }
-
-    fn story(id: i32, title: &str, embedding: Option<Vec<f32>>) -> NewsTopicStory {
-        story_on("2026-09-07", id, title, embedding)
-    }
-
-    #[test]
-    fn embedding_topics_group_related_vectors() {
-        let rows = vec![
-            story(1, "Flooding closes roads", Some(vec![1.0, 0.0])),
-            story(2, "Flood response expands", Some(vec![0.98, 0.02])),
-            story(3, "Banks publish earnings", Some(vec![0.0, 1.0])),
-            story(4, "Bank profits rise", Some(vec![0.02, 0.98])),
-        ];
-
-        let topics = build_embedding_topics(&rows, 0.8);
-
-        assert_eq!(topics.len(), 2);
-        assert_eq!(topics[0]["story_ids"], json!([1, 2]));
-        assert_eq!(topics[1]["story_ids"], json!([3, 4]));
-    }
-
-    #[test]
-    fn embedding_topics_leave_singletons_and_missing_vectors_ungrouped() {
-        let rows = vec![
-            story(1, "One embedded story", Some(vec![1.0, 0.0])),
-            story(2, "No embedding", None),
-        ];
-
-        assert!(build_embedding_topics(&rows, 0.8).is_empty());
-    }
-
-    #[test]
-    fn topic_fingerprint_changes_when_embeddings_arrive() {
-        let before = vec![story(1, "Flooding closes roads", None)];
-        let after = vec![story(1, "Flooding closes roads", Some(vec![1.0, 0.0]))];
-
-        assert_ne!(
-            news_topic_fingerprint(&before, 0.46),
-            news_topic_fingerprint(&after, 0.46)
-        );
-    }
-
-    #[test]
-    fn news_language_detects_nepali_and_english_titles() {
-        assert_eq!(news_language("बाढीले सडक बन्द"), NewsLanguage::Nepali);
-        assert_eq!(news_language("Flooding closes roads"), NewsLanguage::English);
-        assert_eq!(news_language("नेपालमा AI सम्बन्धी बहस"), NewsLanguage::Nepali);
-    }
-
-    #[test]
-    fn embedding_topics_never_mix_nepali_and_english() {
-        let rows = vec![
-            story(1, "Flooding closes roads", Some(vec![1.0, 0.0])),
-            story(2, "Flood response expands", Some(vec![0.99, 0.01])),
-            story(3, "बाढीले सडक बन्द", Some(vec![1.0, 0.0])),
-            story(4, "बाढी उद्धार विस्तार", Some(vec![0.99, 0.01])),
-        ];
-
-        let topics = build_embedding_topics(&rows, 0.8);
-
-        assert_eq!(topics.len(), 2);
-        assert_eq!(topics[0]["language"], "english");
-        assert_eq!(topics[0]["story_ids"], json!([1, 2]));
-        assert_eq!(topics[1]["language"], "nepali");
-        assert_eq!(topics[1]["story_ids"], json!([3, 4]));
-    }
-
-    #[test]
-    fn embedding_topics_never_cross_nepal_days() {
-        let rows = vec![
-            story_on("2026-09-07", 1, "Flooding closes roads", Some(vec![1.0, 0.0])),
-            story_on("2026-09-07", 2, "Flood response expands", Some(vec![0.99, 0.01])),
-            story_on("2026-09-06", 3, "Flooding continues", Some(vec![1.0, 0.0])),
-            story_on("2026-09-06", 4, "Flood rescue continues", Some(vec![0.99, 0.01])),
-        ];
-
-        let topics = build_embedding_topics(&rows, 0.8);
-
-        assert_eq!(topics.len(), 2);
-        assert_eq!(topics[0]["day"], "2026-09-07");
-        assert_eq!(topics[0]["story_ids"], json!([1, 2]));
-        assert_eq!(topics[1]["day"], "2026-09-06");
-        assert_eq!(topics[1]["story_ids"], json!([3, 4]));
-    }
-
-    #[test]
-    fn embedding_topics_return_more_than_twelve_valid_groups() {
-        let mut rows = Vec::new();
-        for group in 0..13usize {
-            let mut embedding = vec![0.0; 13];
-            embedding[group] = 1.0;
-            rows.push(story(
-                (group * 2 + 1) as i32,
-                &format!("Topic {group} report A"),
-                Some(embedding.clone()),
-            ));
-            rows.push(story(
-                (group * 2 + 2) as i32,
-                &format!("Topic {group} report B"),
-                Some(embedding),
-            ));
-        }
-
-        assert_eq!(build_embedding_topics(&rows, 0.9).len(), 13);
     }
 }

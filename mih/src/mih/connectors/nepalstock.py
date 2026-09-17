@@ -108,6 +108,12 @@ class NepalstockProvider:
             "previous_close": previous_close,
             "percentage_change": pct_change,
             "total_trade_quantity": quantity or 0.0,
+            # Session detail only the live feed carries; None on price/volume fallback.
+            "open": _as_float(row.get("openPrice")),
+            "high": _as_float(row.get("highPrice")),
+            "low": _as_float(row.get("lowPrice")),
+            "turnover": _as_float(row.get("totalTradeValue") or row.get("turnover")),
+            "last_updated": str(row.get("lastUpdatedDateTime") or row.get("lastUpdatedTime") or "").strip(),
         }
 
     def fetch_market_quotes(self) -> FetchResult:
@@ -270,6 +276,113 @@ class NepalstockProvider:
             dataset="market_index",
             fetched_at=fetched_at,
             is_partial=not data,
+            warnings=warnings,
+        )
+
+    def fetch_all_indices(self) -> FetchResult:
+        """Every benchmark index (NEPSE, Sensitive, Float, Sensitive Float) with
+        value, change, day range and 52-week range."""
+        fetched_at = datetime.now(timezone.utc).isoformat()
+        warnings: list[str] = []
+        indices: list[dict[str, Any]] = []
+        try:
+            rows = self._client.getNepseIndex()
+            candidates = rows if isinstance(rows, list) else list(rows.values()) if isinstance(rows, dict) else []
+            for row in candidates:
+                if not isinstance(row, dict):
+                    continue
+                name = str(row.get("index") or row.get("name") or "").strip()
+                if not name:
+                    continue
+                current = _as_float(row.get("currentValue") or row.get("current_value"))
+                change = _as_float(row.get("change"))
+                # The feed's "close" is the *previous* session's close; its
+                # "previousClose" is unreliable (mirrors the current value when
+                # the market is closed). Derive from change when absent.
+                previous = _as_float(row.get("close"))
+                if previous is None and current is not None and change is not None:
+                    previous = current - change
+                indices.append(
+                    {
+                        "name": name,
+                        "current_value": current,
+                        "change": change,
+                        "per_change": _as_float(row.get("perChange") or row.get("per_change")),
+                        "high": _as_float(row.get("high")),
+                        "low": _as_float(row.get("low")),
+                        "previous_close": previous,
+                        "fifty_two_week_high": _as_float(row.get("fiftyTwoWeekHigh")),
+                        "fifty_two_week_low": _as_float(row.get("fiftyTwoWeekLow")),
+                    }
+                )
+        except Exception as exc:
+            warnings.append(f"nepse index endpoint failed ({exc})")
+        # Headline index first, the rest in feed order.
+        indices.sort(key=lambda i: 0 if i["name"].upper() == "NEPSE INDEX" else 1)
+        if not indices:
+            warnings.append("no benchmark indices returned from Nepalstock")
+        return FetchResult(
+            data=indices,
+            provider=self.name,
+            dataset="all_indices",
+            fetched_at=fetched_at,
+            is_partial=not indices,
+            warnings=warnings,
+        )
+
+    # Substring (lowercased) -> canonical market-summary key. Ordered so the
+    # more specific "float market cap" matches before plain "market cap".
+    _SUMMARY_KEYS = [
+        ("float market cap", "total_float_market_cap"),
+        ("market cap", "total_market_cap"),
+        ("turnover", "total_turnover"),
+        ("traded shares", "total_traded_shares"),
+        ("transaction", "total_transactions"),
+        ("scrips traded", "total_scrips_traded"),
+    ]
+    # Capitalization is calculated after market close and may be absent intraday.
+    _REQUIRED_SUMMARY_KEYS = (
+        "total_turnover",
+        "total_traded_shares",
+        "total_transactions",
+        "total_scrips_traded",
+    )
+
+    def fetch_market_summary(self) -> FetchResult:
+        """Session aggregates: turnover, traded shares, transactions, scrips
+        traded, market cap and float market cap."""
+        fetched_at = datetime.now(timezone.utc).isoformat()
+        warnings: list[str] = []
+        summary: dict[str, float] = {}
+        try:
+            rows: Any = self._client.getSummary()
+            items: list[tuple[str, Any]] = []
+            if isinstance(rows, list):
+                items = [(str(r.get("detail") or ""), r.get("value")) for r in rows if isinstance(r, dict)]
+            elif isinstance(rows, dict):
+                items = [(str(k), v) for k, v in rows.items()]
+            for label, raw in items:
+                value = _as_float(raw)
+                if value is None:
+                    continue
+                low = label.lower()
+                for needle, key in self._SUMMARY_KEYS:
+                    if needle in low and key not in summary:
+                        summary[key] = value
+                        break
+        except Exception as exc:
+            warnings.append(f"market summary endpoint failed ({exc})")
+        missing = [key for key in self._REQUIRED_SUMMARY_KEYS if key not in summary]
+        if summary and missing:
+            warnings.append("market summary missing fields: " + ", ".join(sorted(missing)))
+        if not summary:
+            warnings.append("no market summary returned from Nepalstock")
+        return FetchResult(
+            data=summary,
+            provider=self.name,
+            dataset="market_summary",
+            fetched_at=fetched_at,
+            is_partial=bool(missing),
             warnings=warnings,
         )
 

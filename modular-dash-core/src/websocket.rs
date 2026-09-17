@@ -1,10 +1,10 @@
 //! WebSocket handler for real-time dashboard updates
 
+use axum::extract::ws::{Message, WebSocket};
 use axum::{
     extract::{State, WebSocketUpgrade},
     response::Response,
 };
-use axum::extract::ws::{Message, WebSocket};
 use futures::{sink::SinkExt, stream::StreamExt};
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -14,10 +14,7 @@ use tracing::{error, info, warn};
 use crate::AppState;
 
 /// WebSocket upgrade handler
-pub async fn websocket_handler(
-    State(state): State<AppState>,
-    ws: WebSocketUpgrade,
-) -> Response {
+pub async fn websocket_handler(State(state): State<AppState>, ws: WebSocketUpgrade) -> Response {
     ws.on_upgrade(move |socket| handle_websocket(socket, state))
 }
 
@@ -26,15 +23,21 @@ async fn handle_websocket(socket: WebSocket, state: AppState) {
     let connection_id = uuid::Uuid::new_v4().to_string();
     info!("New WebSocket connection: {}", connection_id);
 
-    let (mut sender, mut receiver): (futures::stream::SplitSink<WebSocket, Message>, futures::stream::SplitStream<WebSocket>) = socket.split();
+    let (mut sender, mut receiver): (
+        futures::stream::SplitSink<WebSocket, Message>,
+        futures::stream::SplitStream<WebSocket>,
+    ) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
 
     // Subscribe to plugin events
     let event_bus = state.plugin_manager.get_event_bus();
-    let mut event_receiver = match event_bus.subscribe(
-        connection_id.clone(),
-        vec!["*".to_string()], // Subscribe to all events
-    ).await {
+    let mut event_receiver = match event_bus
+        .subscribe(
+            connection_id.clone(),
+            vec!["*".to_string()], // Subscribe to all events
+        )
+        .await
+    {
         Ok(receiver) => receiver,
         Err(e) => {
             error!("Failed to subscribe to events: {}", e);
@@ -48,7 +51,8 @@ async fn handle_websocket(socket: WebSocket, state: AppState) {
         "status": "connected",
         "connection_id": connection_id,
         "timestamp": chrono::Utc::now()
-    }).to_string();
+    })
+    .to_string();
 
     if let Err(e) = tx.send(welcome_msg) {
         error!("Failed to send welcome message: {}", e);
@@ -61,7 +65,10 @@ async fn handle_websocket(socket: WebSocket, state: AppState) {
     let outgoing_task = tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
             if sender.send(Message::Text(msg)).await.is_err() {
-                warn!("Failed to send message to WebSocket client: {}", connection_id_clone);
+                warn!(
+                    "Failed to send message to WebSocket client: {}",
+                    connection_id_clone
+                );
                 break;
             }
         }
@@ -75,7 +82,8 @@ async fn handle_websocket(socket: WebSocket, state: AppState) {
                 "type": "event",
                 "data": event,
                 "timestamp": chrono::Utc::now()
-            }).to_string();
+            })
+            .to_string();
 
             if let Err(_) = tx_clone2.send(event_msg) {
                 break;
@@ -94,7 +102,8 @@ async fn handle_websocket(socket: WebSocket, state: AppState) {
             let heartbeat_msg = json!({
                 "type": "heartbeat",
                 "timestamp": chrono::Utc::now()
-            }).to_string();
+            })
+            .to_string();
 
             if let Err(_) = tx_clone3.send(heartbeat_msg) {
                 break;
@@ -122,8 +131,10 @@ async fn handle_websocket(socket: WebSocket, state: AppState) {
             }
             Ok(Message::Ping(ping)) => {
                 // Respond to ping
-                if let Err(e) = tx.send(format!("{{\"type\":\"pong\",\"data\":\"{}\"}}",
-                    String::from_utf8_lossy(&ping))) {
+                if let Err(e) = tx.send(format!(
+                    "{{\"type\":\"pong\",\"data\":\"{}\"}}",
+                    String::from_utf8_lossy(&ping)
+                )) {
                     error!("Failed to send pong response: {}", e);
                 }
             }
@@ -160,7 +171,8 @@ async fn handle_websocket_message(
             let pong_msg = json!({
                 "type": "pong",
                 "timestamp": chrono::Utc::now()
-            }).to_string();
+            })
+            .to_string();
             sender.send(pong_msg)?;
         }
 
@@ -172,7 +184,8 @@ async fn handle_websocket_message(
                     "plugin": plugin,
                     "status": "subscribed",
                     "timestamp": chrono::Utc::now()
-                }).to_string();
+                })
+                .to_string();
                 sender.send(response)?;
             }
         }
@@ -188,29 +201,40 @@ async fn handle_websocket_message(
                             "plugin": "health",
                             "data": health,
                             "timestamp": chrono::Utc::now()
-                        }).to_string();
+                        })
+                        .to_string();
                         sender.send(response)?;
                     }
 
                     "forex" => {
-                        let forex_rates = state.plugin_manager.get_data_store().get_all_forex_rates().await;
+                        let forex_rates = state
+                            .plugin_manager
+                            .get_data_store()
+                            .get_all_forex_rates()
+                            .await;
                         let response = json!({
                             "type": "data",
                             "plugin": "forex",
                             "data": forex_rates,
                             "timestamp": chrono::Utc::now()
-                        }).to_string();
+                        })
+                        .to_string();
                         sender.send(response)?;
                     }
 
                     "prices" => {
-                        let price_data = state.plugin_manager.get_data_store().get_all_price_data().await;
+                        let price_data = state
+                            .plugin_manager
+                            .get_data_store()
+                            .get_all_price_data()
+                            .await;
                         let response = json!({
                             "type": "data",
                             "plugin": "prices",
                             "data": price_data,
                             "timestamp": chrono::Utc::now()
-                        }).to_string();
+                        })
+                        .to_string();
                         sender.send(response)?;
                     }
 
@@ -220,7 +244,8 @@ async fn handle_websocket_message(
                             "message": "Unknown plugin",
                             "plugin": plugin,
                             "timestamp": chrono::Utc::now()
-                        }).to_string();
+                        })
+                        .to_string();
                         sender.send(error_response)?;
                     }
                 }
@@ -234,7 +259,8 @@ async fn handle_websocket_message(
                     "type": "widget_refresh",
                     "plugin": plugin,
                     "timestamp": chrono::Utc::now()
-                }).to_string();
+                })
+                .to_string();
                 sender.send(response)?;
             }
         }
@@ -245,7 +271,8 @@ async fn handle_websocket_message(
                 "type": "error",
                 "message": "Unknown message type",
                 "timestamp": chrono::Utc::now()
-            }).to_string();
+            })
+            .to_string();
             sender.send(error_response)?;
         }
     }

@@ -32,6 +32,7 @@ cargo run --package modular-dash-core --bin modular-dash
 - **Portfolio tracking** — a full **buy/sell/bonus/right transaction ledger** (CSV import or manual), from which holdings + weighted-average cost are derived. Live P/L, **daily gain, realized P/L, and XIRR**, per-holding signals, and an investable-**cash** balance that sells top up automatically.
 - **Trim / Rebalance / Thesis** — on-demand MIH analysis with a **"no loss-taking"** mode (hold underwater names for a breakeven exit instead of cutting).
 - **Price alerts** — thresholds per ticker with live WebSocket toasts.
+- **Target price and sale profit** — set a net-profit percentage for every holding, or try a sell price and quantity to see profit in NPR and percent. Includes estimated buying costs, broker commission, SEBON fees, DP charges, and capital gains tax. Adjust buying costs and tax rates per stock.
 - **NEPSE index history chart** — an inline chart built from stored daily snapshots.
 
 ### 📰 News, policy & parliament
@@ -120,6 +121,9 @@ MIH_PROVIDER_MODE=live            # `live` = real NEPSE data, `demo` = offline f
 OLLAMA_URL=http://host.docker.internal:11434
 OLLAMA_SUMMARY_MODEL=minimax-m3:cloud
 NEPSE_ENABLED=true                # requires the `mih` binary on PATH
+DATABASE_POOL_SIZE=5              # lower for single-user deployments
+NEWS_SCRAPE_INTERVAL=900          # seconds between upstream news scrapes
+NEWS_EMBED_CAP=100                # max Ollama embeddings per scrape
 ```
 
 ## 🗄️ Database
@@ -132,7 +136,7 @@ committed `.sqlx/` cache — regenerate it per-crate after changing any `query!`
 ## 🐳 Docker services
 - **app** — the dashboard (bundles the `mih` binary)
 - **postgres** — PostgreSQL 15
-- **redis** — cache service
+- **redis** — optional cache service (`docker compose --profile cache up -d`)
 
 ## 🔒 Notes
 - This is a personal dashboard: NEPSE data is unofficial, and nothing here is investment advice.

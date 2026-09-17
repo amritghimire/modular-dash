@@ -13,12 +13,15 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data/pgdata
     ports:
-      - "5432:5432"
+      - "5434:5432"  # 5432 may be used by another local stack
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d modular_dash"]
       interval: 10s
       timeout: 5s
       retries: 5
+    cpus: "0.5"
+    mem_limit: 512m
+    pids_limit: 64
     networks:
       - modular-dash-network
 
@@ -26,7 +29,7 @@ services:
   redis:
     image: redis:7-alpine
     container_name: modular-dash-cache
-    command: redis-server --appendonly yes
+    command: redis-server --appendonly no --maxmemory 64mb --maxmemory-policy allkeys-lru
     volumes:
       - redis_data:/data
     ports:
@@ -38,6 +41,8 @@ services:
       retries: 5
     networks:
       - modular-dash-network
+    profiles:
+      - cache
 
   # ModularDash Application
   app:
@@ -82,7 +87,9 @@ services:
       WS_BUFFER_SIZE: "1000"
 
       # Database Pool Configuration
-      DATABASE_POOL_SIZE: "10"
+      DATABASE_POOL_SIZE: "5"
+      NEWS_SCRAPE_INTERVAL: "900"   # 15 minutes
+      NEWS_EMBED_CAP: "100"         # bound Ollama work per scrape
 
       # Local Ollama on the host (optional — AI features degrade gracefully if absent).
       OLLAMA_URL: "http://host.docker.internal:11434"
@@ -99,8 +106,9 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      redis:
-        condition: service_healthy
+    cpus: "1.0"
+    mem_limit: 768m
+    pids_limit: 128
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://localhost:8080/health || exit 1"]
