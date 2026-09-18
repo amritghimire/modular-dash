@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import os
 from datetime import datetime, timezone
 
 from mih.config import Settings
@@ -103,6 +105,9 @@ class ProviderRouter:
             )
 
     def fetch_index_history(self) -> FetchResult:
+        supplied = _supplied_index_history()
+        if supplied is not None:
+            return supplied
         try:
             return self._primary().fetch_index_history()
         except Exception as exc:  # noqa: BLE001 - degrade rather than crash the command
@@ -143,3 +148,50 @@ class ProviderRouter:
             "primary_live_provider": self._primary().name,
             "history_provider": self.demo.name if self.settings.provider_mode == "demo" else self.merolagani.name,
         }
+
+
+def _supplied_index_history() -> FetchResult | None:
+    """Index closes handed to us through ``MIH_INDEX_HISTORY_FILE``.
+
+    The daily graph endpoint often returns too few points to place a session
+    against its 5 and 20 session trend, which left that question unanswerable.
+    A caller that already keeps its own session history can pass it here as
+    ``[{"date": "YYYY-MM-DD", "close": 2647.22}, ...]``.
+
+    A missing or unreadable file is not an error: the live connector still runs.
+    """
+    path = os.environ.get("MIH_INDEX_HISTORY_FILE", "").strip()
+    if not path:
+        return None
+    try:
+        with open(path, encoding="utf-8") as handle:
+            raw = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(raw, list):
+        return None
+
+    by_date: dict[str, float] = {}
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        date = str(item.get("date") or "").strip()[:10]
+        try:
+            close = float(item.get("close"))
+        except (TypeError, ValueError):
+            continue
+        # One close per session, last write wins.
+        if date and close > 0:
+            by_date[date] = close
+    if len(by_date) < 2:
+        return None
+
+    series = [{"date": date, "close": by_date[date]} for date in sorted(by_date)]
+    return FetchResult(
+        data=series,
+        provider="supplied",
+        dataset="index_history",
+        fetched_at=datetime.now(timezone.utc).isoformat(),
+        is_partial=False,
+        warnings=[f"index history supplied by the caller ({len(series)} sessions)"],
+    )

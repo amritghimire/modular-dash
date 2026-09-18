@@ -90,6 +90,9 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
             max-width: 1200px;
             margin: 0 auto;
             padding: 8px 24px 40px;
+            /* Cards take their own height. Stretching them to match the tallest in
+               the row left short widgets padded out with empty space. */
+            align-items: start;
         }
         .widget {
             background: #ffffff;
@@ -109,17 +112,19 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
         .widget h2 {
             font-size: 1.4rem;
             color: #2d3748;
-            margin-bottom: 20px;
-            padding-bottom: 12px;
+            margin-bottom: 14px;
+            padding-bottom: 10px;
             border-bottom: 2px solid #e2e8f0;
             display: flex;
             align-items: center;
             justify-content: space-between;
+            gap: 10px;
         }
         .widget h2 .title-content {
             display: flex;
             align-items: center;
             gap: 8px;
+            min-width: 0;
         }
         /* Clickable widget titles link to their detail page but read as headings. */
         .widget h2 a.title-content { color: inherit; text-decoration: none; }
@@ -142,15 +147,15 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
         .glance-upd:hover { background:#f3f4f6; color:#111827; }
         .price-grid {
             display: grid;
-            gap: 16px;
+            gap: 10px;
         }
         .price-item {
             display: flex;
             justify-content: between;
             align-items: center;
-            padding: 16px;
+            padding: 10px 14px;
             background: #f8fafc;
-            border-radius: 12px;
+            border-radius: 10px;
             border-left: 4px solid;
         }
         .price-item.gold { border-left-color: #f6ad55; }
@@ -208,10 +213,10 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
         .trend.stable { color: #718096; }
         .last-updated {
             text-align: center;
-            margin-top: 20px;
+            margin-top: 12px;
             font-size: 0.85rem;
             color: #718096;
-            padding-top: 16px;
+            padding-top: 10px;
             border-top: 1px solid #e2e8f0;
         }
         .loading {
@@ -377,6 +382,23 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
             <h2><a class="title-content" href="/news" title="Open all news">📰 News at a Glance <span style="opacity:.4">›</span></a><button class="widget-refresh" onclick="refreshWidget('news-widget','news')" title="Refresh news">↻</button></h2>
             <div hx-get="/api/plugins/news/widget" hx-trigger="load, refresh, every NEWS_REFRESH_SECONDSs">
                 <div class="loading">Loading news...</div>
+            </div>
+        </div>
+
+        <!-- 5b. Nepal Situation → detail page -->
+        <div class="widget full-width" id="situation-widget">
+            <h2><a class="title-content" href="/country-situation" title="Open the Nepal situation room">🇳🇵 Nepal Situation <span style="opacity:.4">›</span></a></h2>
+            <div hx-get="/api/country-situation/widget" hx-trigger="load, refresh, every 1800s">
+                <div class="loading">Loading situation signals...</div>
+            </div>
+        </div>
+
+        <!-- 5c. Bank deposit rates → selection page -->
+        <div class="widget full-width" id="bank-rates-widget">
+            <h2><a class="title-content" href="/bank-rates" title="Choose the banks you follow">🏦 Bank Rates <span style="opacity:.4">›</span></a>
+                <button class="widget-refresh" onclick="refreshWidget('bank-rates-widget','bank-rates')" title="Refresh">↻</button></h2>
+            <div hx-get="/api/plugins/bank-rates/widget" hx-trigger="load, refresh, every 3600s">
+                <div class="loading">Loading bank rates...</div>
             </div>
         </div>
 
@@ -2066,7 +2088,7 @@ pub async fn news_read_topic_handler(
     }
 }
 
-async fn read_preference_value(pool: &sqlx::PgPool, key: &str) -> Option<serde_json::Value> {
+pub(crate) async fn read_preference_value(pool: &sqlx::PgPool, key: &str) -> Option<serde_json::Value> {
     use sqlx::Row;
     sqlx::query("SELECT value FROM user_preferences WHERE user_id = 1 AND key = $1")
         .bind(key)
@@ -2077,7 +2099,7 @@ async fn read_preference_value(pool: &sqlx::PgPool, key: &str) -> Option<serde_j
         .ok()
 }
 
-async fn save_preference_value(pool: &sqlx::PgPool, key: &str, value: serde_json::Value) {
+pub(crate) async fn save_preference_value(pool: &sqlx::PgPool, key: &str, value: serde_json::Value) {
     let _ = sqlx::query(
         "INSERT INTO user_preferences (user_id, key, value) VALUES (1, $1, $2)
          ON CONFLICT (user_id, key) DO UPDATE SET value = $2, updated_at = NOW()",
@@ -2224,6 +2246,12 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
         .story .title a { color: #1f2937; text-decoration: none; }
         .story .title a:hover { text-decoration: underline; }
         .story .excerpt { font-size: 13px; color: #4b5563; margin-bottom: 6px; line-height: 1.45; }
+        .tmark { border: 0; background: none; padding: 0; margin-left: 6px; font-size: 11.5px; line-height: 1; cursor: pointer; opacity: .4; vertical-align: middle; }
+        .tmark:hover, .tmark.on { opacity: .95; }
+        .tmark.failed { cursor: help; opacity: .22; filter: grayscale(1); }
+        .story .translation { margin: 0 0 6px; padding-left: 9px; border-left: 2px solid #ddd6fe; }
+        .story .translation .excerpt { color: #6b7280; margin-bottom: 4px; }
+        .story .translation .excerpt:last-child { margin-bottom: 0; }
         .story mark { background: #fde68a; color: inherit; padding: 0 1px; border-radius: 3px; }
         .story .meta { display: flex; gap: 12px; font-size: 12px; color: #6b7280; flex-wrap: wrap; align-items: center; }
         .source { font-weight: 600; color: #7c3aed; }
@@ -2283,7 +2311,9 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
     <script>
         /*MD_JS*/
         let ALL = [], SOURCES = [], TOPICS = [], COUNTS = {all:0, unread:0, new:0};
-        let active = 'all', readFilter = 'unread', viewMode = 'timeline', offset = 0, hasMore = false, searchQ = '', newSince = '';
+        let active = 'all', readFilter = 'unread', offset = 0, hasMore = false, searchQ = '', newSince = '';
+        // Whichever tab you left on is the one you come back to.
+        let viewMode = (function () { try { return localStorage.getItem('mdNewsView') === 'topics' ? 'topics' : 'timeline'; } catch (e) { return 'timeline'; } })();
         let requestVersion = 0, pageController = null, firstLoad = true;
         const PAGE = 100;
         async function askNews() {
@@ -2396,8 +2426,22 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
                 ? '<span class="also">also on ' + n.also.map(a => '<a class="alsolink" href="' + esc(a.url) + '" target="_blank" rel="noopener">' + esc(a.name) + '</a>').join(', ') + '</span>'
                 : '';
             const excerpt = n.excerpt ? '<div class="excerpt">' + hl(n.excerpt) + '</div>' : '';
-            const translatedTitle = n.translated_title ? '<div class="excerpt">' + hl(n.translated_title) + '</div>' : '';
-            const translatedExcerpt = n.translated_excerpt ? '<div class="excerpt">' + hl(n.translated_excerpt) + '</div>' : '';
+            // The English translation is redundant next to the original, so it stays behind a
+            // small globe. A muted globe means a Nepali story the translator hasn't reached yet.
+            const translatedText = (n.translated_title || '') + ' ' + (n.translated_excerpt || '');
+            const hasTranslation = !!(n.translated_title || n.translated_excerpt);
+            const hit = !!searchQ && translatedText.toLowerCase().includes(searchQ.toLowerCase());
+            const translation = hasTranslation
+                ? '<div class="translation"' + (hit ? '' : ' hidden') + '>' +
+                    (n.translated_title ? '<div class="excerpt">' + hl(n.translated_title) + '</div>' : '') +
+                    (n.translated_excerpt ? '<div class="excerpt">' + hl(n.translated_excerpt) + '</div>' : '') + '</div>'
+                : '';
+            const tmark = hasTranslation
+                ? '<button class="tmark' + (hit ? ' on' : '') + '" data-translation-toggle title="' +
+                    (hit ? 'Hide the English translation' : 'English translation — click to show') + '">🌐</button>'
+                : (n.language === 'nepali'
+                    ? '<span class="tmark failed" title="No English translation yet — it will appear once the translator catches up">🌐</span>'
+                    : '');
             const comments = (n.comments && n.comments !== n.url)
                 ? '<a class="comments" href="' + esc(n.comments) + '" target="_blank" rel="noopener">💬 comments</a>'
                 : '';
@@ -2415,7 +2459,7 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
             const classify = n.section === 'uncategorized'
                 ? '<button class="classify-story" data-classify-id="' + n.id + '">＋ Classify</button>' : '';
             return '<div class="' + cls + '" data-url="' + esc(n.url) + '">' +
-                '<div class="title"><a href="' + esc(n.url) + '" target="_blank" rel="noopener">' + badge + hl(n.title) + '</a></div>' + translatedTitle + excerpt + translatedExcerpt +
+                '<div class="title"><a href="' + esc(n.url) + '" target="_blank" rel="noopener">' + badge + hl(n.title) + '</a>' + tmark + '</div>' + excerpt + translation +
                 '<div class="meta"><span class="source">' + esc(n.source_name) + '</span>' + comments + alsoLinks + '<span class="date">' + esc(n.date || '') + '</span>' + classify + '</div>' + bill + session +
                 '</div>';
         }
@@ -2557,7 +2601,20 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
         }
         function wireFilter() {
             document.querySelectorAll('.nf[data-f]').forEach(b => b.onclick = () => { readFilter = b.dataset.f; fetchPage(true); });
-            document.querySelectorAll('.nf[data-view]').forEach(b => b.onclick = () => { viewMode = b.dataset.view; fetchPage(true); });
+            document.querySelectorAll('.nf[data-view]').forEach(b => b.onclick = () => {
+                viewMode = b.dataset.view;
+                try { localStorage.setItem('mdNewsView', viewMode); } catch (e) {}
+                fetchPage(true);
+            });
+            document.querySelectorAll('[data-translation-toggle]').forEach(b => b.onclick = e => {
+                e.preventDefault(); e.stopPropagation();
+                const box = b.closest('.story').querySelector('.translation');
+                if (!box) return;
+                const show = box.hidden;
+                box.hidden = !show;
+                b.classList.toggle('on', show);
+                b.title = show ? 'Hide the English translation' : 'English translation — click to show';
+            });
             document.querySelectorAll('[data-section-more]').forEach(b => b.onclick = () => loadSection(b.dataset.sectionMore));
             document.querySelectorAll('[data-section-jump]').forEach(b => b.onclick = () => {
                 const group = document.getElementById('section-' + b.dataset.sectionJump);
@@ -3660,7 +3717,8 @@ fn parse_portfolio_csv(text: &str) -> Vec<PortfolioHolding> {
         _ => return vec![],
     };
     let mut out = Vec::new();
-    for line in lines {
+    let mut undated: Vec<String> = Vec::new();
+    for (line_no, line) in lines.enumerate() {
         let f: Vec<&str> = line.split(',').collect();
         if f.len() <= si.max(qi).max(ci) {
             continue;
@@ -3688,11 +3746,29 @@ fn parse_portfolio_csv(text: &str) -> Vec<PortfolioHolding> {
 /// shares, price 0), everything else→buy at the stated price. Purchase type and
 /// DP preferences are retained for the profit calculator. Column order is inferred
 /// from the header.
-fn parse_transactions_csv(text: &str) -> Vec<Transaction> {
+/// A transaction date must be a real `YYYY-MM-DD` and cannot be in the future.
+///
+/// The profit calculator works the holding period out of this date, and that
+/// period picks the capital gains rate and the deposit comparison. A missing or
+/// wrong date silently changes both, so it is rejected at the door rather than
+/// patched up later.
+pub(crate) fn valid_txn_date(raw: &str) -> Option<String> {
+    let text = raw.trim();
+    let date = chrono::NaiveDate::parse_from_str(text.get(0..10)?, "%Y-%m-%d").ok()?;
+    let npt = chrono::FixedOffset::east_opt(5 * 3600 + 45 * 60)?;
+    if date > chrono::Utc::now().with_timezone(&npt).date_naive() {
+        return None;
+    }
+    Some(date.format("%Y-%m-%d").to_string())
+}
+
+/// Parsed rows plus a description of every row rejected for a bad date, so the
+/// caller can name them instead of dropping them quietly.
+fn parse_transactions_csv(text: &str) -> (Vec<Transaction>, Vec<String>) {
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
     let header = match lines.next() {
         Some(h) => h,
-        None => return vec![],
+        None => return (vec![], vec![]),
     };
     let cols: Vec<String> = header.split(',').map(norm_header).collect();
     let idx = |name: &str| cols.iter().position(|c| c == name);
@@ -3704,13 +3780,14 @@ fn parse_transactions_csv(text: &str) -> Vec<Transaction> {
         idx("price"),
     ) {
         (Some(a), Some(b), Some(c), Some(d)) => (a, b, c, d),
-        _ => return vec![],
+        _ => return (vec![], vec![]),
     };
     let di = idx("date");
     let yi = idx("type"); // ipo|secondary|bonus|right
     let dpi = idx("include_dp_charge");
     let mut out = Vec::new();
-    for line in lines {
+    let mut undated: Vec<String> = Vec::new();
+    for (line_no, line) in lines.enumerate() {
         let f: Vec<&str> = line.split(',').collect();
         if f.len() <= si.max(ti).max(qi).max(pi) {
             continue;
@@ -3727,10 +3804,19 @@ fn parse_transactions_csv(text: &str) -> Vec<Transaction> {
         if symbol.is_empty() || q <= 0.0 {
             continue;
         }
-        let date = di
+        let raw_date = di
             .and_then(|i| f.get(i))
             .map(|s| s.trim().to_string())
             .unwrap_or_default();
+        let Some(date) = valid_txn_date(&raw_date) else {
+            undated.push(format!(
+                "line {}: {} has {}",
+                line_no + 2,
+                symbol,
+                if raw_date.is_empty() { "no date".to_string() } else { format!("date '{raw_date}'") }
+            ));
+            continue;
+        };
         let kind = if ttype == "sell" {
             "sell"
         } else if subtype == "bonus" {
@@ -3756,12 +3842,65 @@ fn parse_transactions_csv(text: &str) -> Vec<Transaction> {
             include_dp_charge,
         });
     }
-    out
+    (out, undated)
 }
 
 #[cfg(test)]
 mod profit_import_tests {
     use super::*;
+
+    #[test]
+    fn refresh_flag_accepts_what_browsers_send() {
+        // `?refresh=1` is what the shows page sends. Serde's bool rejects it with
+        // "provided string was not `true` or `false`", which failed the request.
+        for on in ["1", "true", "TRUE", "yes", "on", "", " 1 "] {
+            assert!(truthy(on), "{on:?} should read as on");
+        }
+        for off in ["0", "false", "no", "off", "nonsense"] {
+            assert!(!truthy(off), "{off:?} should read as off");
+        }
+    }
+
+    #[test]
+    fn transaction_dates_must_be_real_and_not_in_the_future() {
+        assert_eq!(valid_txn_date("2024-03-05").as_deref(), Some("2024-03-05"));
+        assert_eq!(valid_txn_date("  2024-03-05  ").as_deref(), Some("2024-03-05"));
+        // Timestamps are accepted; only the date part matters.
+        assert_eq!(
+            valid_txn_date("2024-03-05T10:00:00Z").as_deref(),
+            Some("2024-03-05")
+        );
+        for bad in ["", "   ", "not-a-date", "2024-13-01", "2024-02-30", "05/03/2024", "2024-3-5"] {
+            assert_eq!(valid_txn_date(bad), None, "{bad}");
+        }
+        let next_year = (chrono::Utc::now() + chrono::Duration::days(400))
+            .format("%Y-%m-%d")
+            .to_string();
+        assert_eq!(valid_txn_date(&next_year), None, "future dates are rejected");
+    }
+
+    #[test]
+    fn csv_import_names_the_rows_with_a_bad_date() {
+        let (parsed, undated) = parse_transactions_csv(
+            "symbol,transaction_type,date,quantity,price\n\
+             NABIL,buy,2026-01-01,10,100\n\
+             ADBL,buy,,5,200\n\
+             CIT,buy,31-12-2025,5,200\n",
+        );
+        assert_eq!(parsed.len(), 1, "only the dated row survives");
+        assert_eq!(undated.len(), 2);
+        assert!(undated[0].contains("ADBL") && undated[0].contains("no date"), "{:?}", undated[0]);
+        assert!(undated[1].contains("CIT") && undated[1].contains("31-12-2025"), "{:?}", undated[1]);
+        // Line numbers point at the file, counting the header.
+        assert!(undated[0].starts_with("line 3"), "{:?}", undated[0]);
+
+        // A CSV with no date column at all rejects every row rather than importing undated.
+        let (rows, missing) = parse_transactions_csv(
+            "symbol,transaction_type,quantity,price\nNABIL,buy,10,100\n",
+        );
+        assert!(rows.is_empty());
+        assert_eq!(missing.len(), 1);
+    }
 
     #[test]
     fn older_transactions_still_deserialize() {
@@ -3775,13 +3914,14 @@ mod profit_import_tests {
 
     #[test]
     fn imports_keep_purchase_types_and_dp_choices_after_storage() {
-        let parsed = parse_transactions_csv(
+        let (parsed, undated) = parse_transactions_csv(
             "symbol,transaction_type,date,quantity,price,type,include_dp_charge\n\
              NABIL,buy,2026-01-01,10,100,ipo,false\n\
              NABIL,buy,2026-02-01,10,500,secondary,true\n\
              NABIL,buy,2026-03-01,5,100,right,no\n\
              NABIL,buy,2026-04-01,5,100,bonus,\n",
         );
+        assert!(undated.is_empty());
         let stored: Vec<Transaction> =
             serde_json::from_value(serde_json::to_value(&parsed).unwrap()).unwrap();
         assert_eq!(stored.len(), 4);
@@ -3914,7 +4054,27 @@ pub async fn set_transactions_csv_handler(
     State(state): State<AppState>,
     Json(body): Json<CsvBody>,
 ) -> impl IntoResponse {
-    let txns = parse_transactions_csv(&body.csv);
+    let (txns, undated) = parse_transactions_csv(&body.csv);
+    if !undated.is_empty() {
+        // Importing the good rows would replace the whole ledger and lose the rest
+        // without saying so, so refuse and name what to fix.
+        let shown: Vec<String> = undated.iter().take(10).cloned().collect();
+        let more = undated.len().saturating_sub(shown.len());
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            Json(json!({
+                "ok": false,
+                "error": format!(
+                    "{} row(s) have a missing or invalid date. Every transaction needs a real date \
+                     (YYYY-MM-DD, not in the future) so holding periods and tax rates are right.",
+                    undated.len()
+                ),
+                "rows": shown,
+                "more": more,
+            })),
+        )
+            .into_response();
+    }
     if txns.is_empty() {
         return (
             axum::http::StatusCode::BAD_REQUEST,
@@ -3955,13 +4115,20 @@ pub async fn add_transaction_handler(
         )
             .into_response();
     }
+    let Some(date) = valid_txn_date(&t.date) else {
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "error": "A date is required (YYYY-MM-DD, not in the future). The holding period sets the capital gains rate and the deposit comparison."})),
+        )
+            .into_response();
+    };
     let price = if kind == "bonus" { 0.0 } else { t.price };
     let new_txn = Transaction {
         kind,
         symbol: sym,
         quantity: t.quantity,
         price,
-        date: t.date,
+        date,
         acquisition_type: if matches!(t.acquisition_type.as_str(), "ipo" | "right" | "wacc") {
             t.acquisition_type
         } else {
@@ -4043,7 +4210,7 @@ pub async fn set_cash_handler(
     }
 }
 
-fn esc_html(s: &str) -> String {
+pub(crate) fn esc_html(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -4263,7 +4430,7 @@ fn summary_model() -> String {
     std::env::var("OLLAMA_SUMMARY_MODEL").unwrap_or_else(|_| "minimax-m3:cloud".to_string())
 }
 
-fn ollama_url() -> String {
+pub(crate) fn ollama_url() -> String {
     std::env::var("OLLAMA_URL").unwrap_or_else(|_| "http://host.docker.internal:11434".to_string())
 }
 
@@ -4332,7 +4499,7 @@ const HOLDINGS_JS: &str = r#"
 })();
 "#;
 
-const MD_JS: &str = r#"
+pub(crate) const MD_JS: &str = r#"
 // Per-plugin refresh + "Updated …" freshness labels (shared across pages).
 async function refreshOne(key, btn){
   if(btn){ btn.disabled=true; btn.dataset._o=btn.textContent; btn.textContent='⏳'; }
@@ -4411,7 +4578,7 @@ const LLM_HTML_HINT: &str = "\n\nOUTPUT FORMAT — your answer is an HTML fragme
 
 /// The LLM model to use: a user-selected one (Settings, stored as `nepse_ollama_model`)
 /// takes precedence over the `OLLAMA_SUMMARY_MODEL` env default.
-async fn resolved_model(pool: &sqlx::PgPool) -> String {
+pub(crate) async fn resolved_model(pool: &sqlx::PgPool) -> String {
     use sqlx::Row;
     if let Ok(Some(row)) =
         sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2")
@@ -4541,7 +4708,7 @@ async fn ollama_generate(url: &str, model: &str, prompt: &str) -> Result<String,
     ollama_generate_to(url, model, prompt, 240).await
 }
 
-async fn ollama_generate_to(
+pub(crate) async fn ollama_generate_to(
     url: &str,
     model: &str,
     prompt: &str,
@@ -4554,7 +4721,7 @@ async fn ollama_generate_to(
 
 /// Like `ollama_generate_to` but WITHOUT the HTML-output hint — for prompts that must
 /// return machine-readable output (e.g. strict JSON extraction).
-async fn ollama_generate_raw(
+pub(crate) async fn ollama_generate_raw(
     url: &str,
     model: &str,
     prompt: &str,
@@ -5215,10 +5382,31 @@ pub struct TvSearchQuery {
     q: Option<String>,
 }
 
+/// Read the truthy spellings a browser actually sends. Serde's bool only accepts
+/// the words `true` and `false`, so `?refresh=1` failed the whole request with
+/// "provided string was not `true` or `false`".
+fn loose_bool<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize;
+    let raw = Option::<String>::deserialize(deserializer)?;
+    Ok(raw.as_deref().map(truthy))
+}
+
+/// The spellings that count as on. A bare `?refresh=` means the flag is present.
+fn truthy(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "" | "1" | "true" | "yes" | "on"
+    )
+}
+
 #[derive(Deserialize, Default)]
 pub struct TvShowsQuery {
     /// When true, refresh stale episode caches before returning. The default
     /// deliberately serves the database snapshot immediately.
+    #[serde(default, deserialize_with = "loose_bool")]
     refresh: Option<bool>,
 }
 
@@ -5612,7 +5800,9 @@ pub async fn tv_shows_widget_handler(State(state): State<AppState>) -> impl Into
         ));
     }
 
-    let shown = items.len().min(6);
+    // Two rows keeps this card the same height as the weather card beside it.
+    // The rest are one click away.
+    let shown = items.len().min(2);
     let mut lis = String::new();
     for (air, aired, name, code, ep_name, image) in items.iter().take(shown) {
         let air_npt = air.with_timezone(&npt);
@@ -5659,18 +5849,19 @@ pub async fn tv_shows_widget_handler(State(state): State<AppState>) -> impl Into
         r#"<div class="tvw-list">{lis}</div>{more}
         <style>
         .tvw-list {{ display:flex; flex-direction:column; }}
-        .tvw-item {{ display:flex; align-items:center; gap:10px; padding:8px 4px; border-bottom:1px solid #f0f0f0; }}
-        .tvw-item img {{ width:34px; height:48px; object-fit:cover; border-radius:4px; background:#e5e7eb; flex:none; }}
+        .tvw-item {{ display:flex; align-items:center; gap:9px; padding:6px 4px; border-bottom:1px solid #f0f0f0; }}
+        .tvw-item:last-child {{ border-bottom:0; }}
+        .tvw-item img {{ width:28px; height:40px; object-fit:cover; border-radius:4px; background:#e5e7eb; flex:none; }}
         .tvw-info {{ flex:1; min-width:0; }}
-        .tvw-nm {{ font-weight:600; font-size:13.5px; color:#1f2937; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
-        .tvw-ep {{ font-size:12px; color:#6b7280; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
+        .tvw-nm {{ font-weight:600; font-size:13px; line-height:1.3; color:#1f2937; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
+        .tvw-ep {{ font-size:11.5px; line-height:1.3; color:#6b7280; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
         .tvw-cd {{ font-size:11px; font-weight:700; padding:3px 9px; border-radius:999px; white-space:nowrap; flex:none; }}
         .tvw-cd.tvw-now {{ background:#dcfce7; color:#166534; }}
         .tvw-cd.tvw-today {{ background:#fef3c7; color:#92400e; }}
         .tvw-cd.tvw-soon {{ background:#ede9fe; color:#6d28d9; }}
         .tvw-cd.tvw-later {{ background:#f3f4f6; color:#6b7280; }}
         .tvw-item.tvw-today, .tvw-item.tvw-now {{ background:#fffbeb22; }}
-        .tvw-all {{ display:inline-block; margin-top:10px; font-size:13px; font-weight:600; color:#7c3aed; text-decoration:none; }}
+        .tvw-all {{ display:inline-block; margin-top:7px; font-size:12.5px; font-weight:600; color:#7c3aed; text-decoration:none; }}
         </style>"#,
     ))
 }
@@ -5824,7 +6015,7 @@ const TV_PAGE_HTML: &str = r##"
 
         async function loadShows(refresh = false) {
             try {
-                const r = await fetch('/api/shows' + (refresh ? '?refresh=1' : ''));
+                const r = await fetch('/api/shows' + (refresh ? '?refresh=true' : ''));
                 const d = await r.json();
                 SHOWS = d.shows || [];
             } catch (e) { document.getElementById('grid').innerHTML = '<div class="state">Failed to load.</div>'; return; }
@@ -5875,11 +6066,12 @@ const TV_PAGE_HTML: &str = r##"
 </html>
 "##;
 
-fn nav_bar(active: &str) -> String {
+pub(crate) fn nav_bar(active: &str) -> String {
     let items = [
         ("/", "home", "Dashboard"),
         ("/nepse", "nepse", "NEPSE"),
         ("/news", "news", "News"),
+        ("/country-situation", "situation", "Situation"),
         ("/shows", "tv", "TV Shows"),
         ("/gov-notices", "gov", "Gov Notices"),
         ("/parliament", "parliament", "Parliament"),
@@ -5918,7 +6110,7 @@ fn npt_hhmm() -> String {
 }
 
 /// Current Nepal date-time as e.g. "Aug 01, 2026 20:00 NPT" — for "generated at" labels.
-fn npt_now_str() -> String {
+pub(crate) fn npt_now_str() -> String {
     use chrono::{FixedOffset, Utc};
     let npt = FixedOffset::east_opt(5 * 3600 + 45 * 60).unwrap();
     Utc::now()
@@ -7320,9 +7512,19 @@ function daysLeft(iso){ if(!iso) return null; const ms=new Date(iso)-new Date();
 function checkCoupon(){
   const q=digits(document.getElementById('coupon-in').value);
   const out=document.getElementById('coupon-result');
-  if(q.length<6){ out.innerHTML='<span class="muted">Enter your full coupon number.</span>'; return; }
+  if(!q){ out.innerHTML='<span class="muted">Start typing your coupon number to search.</span>'; return; }
+  const matches=[];
   let hit=null;
-  for(const d of DRAWS){ for(const w of (d.winners||[])){ if(digits(w.coupon)===q || digits(w.official_id)===q){ hit={d,w}; break; } } if(hit) break; }
+  for(const d of DRAWS){ for(const w of (d.winners||[])){ 
+    const coupon=digits(w.coupon), official=digits(w.official_id);
+    if((coupon && coupon.startsWith(q)) || (official && official.startsWith(q))) matches.push({d,w});
+    if(coupon===q || official===q){ hit={d,w}; break; }
+  } if(hit) break; }
+  if(!hit && matches.length){
+    const shown=matches.slice(0,6).map(({w})=>esc(w.coupon||w.official_id||'')).join(', ');
+    out.innerHTML='<div style="background:#eef2ff;border:1px solid #c7d2fe;border-radius:10px;padding:10px 12px;color:#3730a3"><b>Matching prize coupon'+(matches.length===1?'':'s')+'</b><div class="muted" style="margin-top:4px">'+shown+(matches.length>6?'…':'')+'</div><div style="margin-top:4px;font-size:12px">Keep typing to narrow the search.</div></div>';
+    return;
+  }
   if(hit){
     const d=hit.d, dl=daysLeft(d.claim_deadline);
     const open=d.claim_open && (dl===null||dl>=0);
@@ -7331,6 +7533,8 @@ function checkCoupon(){
       +'<div class="muted" style="margin-top:4px">'+esc(d.title_en||'')+'</div>'
       +'<div style="margin-top:6px">Claim by <b>'+fmtDate(d.claim_deadline)+'</b> '+(open?('<span class="badge b-open">'+(dl!=null?dl+' days left':'open')+'</span>'):'<span class="badge b-closed">claim window closed</span>')+'</div>'
       +'<div class="muted" style="margin-top:6px">Claim at your tax office / via prize.ird.gov.np with the original bill.</div></div>';
+  } else if(q.length<12) {
+    out.innerHTML='<span class="muted">No listed prize coupon starts with <b>'+esc(q)+'</b> yet.</span>';
   } else {
     out.innerHTML='<div style="background:#f9fafb;border:1px solid #e5e7eb;border-radius:10px;padding:12px 14px"><b>Not a winner</b> in the currently listed draws. New draws are added each period — check back, or verify on <a href="https://prize.ird.gov.np" target="_blank" rel="noopener">prize.ird.gov.np</a>.</div>';
   }
@@ -7356,6 +7560,8 @@ async function load(){
     el.innerHTML='<h2 style="font-size:16px;margin:6px 0 8px">Latest draws</h2>'+DRAWS.map(drawCard).join('');
   }catch(e){ document.getElementById('draws').innerHTML='<div class="card muted">Could not load prize draws.</div>'; }
 }
+let couponTimer;
+document.getElementById('coupon-in').addEventListener('input',()=>{ clearTimeout(couponTimer); couponTimer=setTimeout(checkCoupon,120); });
 document.getElementById('coupon-in').addEventListener('keydown',e=>{ if(e.key==='Enter') checkCoupon(); });
 load();
 </script>

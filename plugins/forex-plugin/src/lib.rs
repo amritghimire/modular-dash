@@ -533,129 +533,88 @@ impl ForexPlugin {
     }
 
     /// Render weekly progression chart
+    /// A single sparkline of the week's buy rate, with the range beside it.
+    ///
+    /// This replaced a chip per day. Seven chips wrapped onto two rows and made
+    /// the card taller than what it was showing deserved.
     fn render_weekly_progression(&self, weekly_data: &[(String, Decimal, Decimal)]) -> String {
         if weekly_data.is_empty() {
             return String::new();
         }
 
-        let mut progression_html = String::from(r#"
-            <div class="weekly-progression">
-                <div class="progression-header">
-                    <span class="progression-title">📈 Week</span>
-                    <span class="progression-range">₨{} - ₨{}</span>
-                </div>
-                <div class="progression-mini-chart">
-        "#);
-
-        // Calculate min/max for range display
-        let all_rates: Vec<f64> = weekly_data
+        let buys: Vec<f64> = weekly_data
             .iter()
-            .flat_map(|(_, buy, sell)| vec![buy.to_f64().unwrap_or(0.0), sell.to_f64().unwrap_or(0.0)])
+            .map(|(_, buy, _)| buy.to_f64().unwrap_or(0.0))
             .collect();
+        let min_rate = buys.iter().fold(f64::INFINITY, |a, &b| a.min(b));
+        let max_rate = buys.iter().fold(f64::NEG_INFINITY, |a, &b| a.max(b));
+        // A flat week still draws a line, down the middle rather than at the floor.
+        let span = if (max_rate - min_rate).abs() < f64::EPSILON {
+            1.0
+        } else {
+            max_rate - min_rate
+        };
+        let last = buys.len().saturating_sub(1).max(1) as f64;
+        let points = buys
+            .iter()
+            .enumerate()
+            .map(|(i, rate)| {
+                let x = if buys.len() == 1 {
+                    50.0
+                } else {
+                    i as f64 / last * 100.0
+                };
+                let y = 21.0 - (rate - min_rate) / span * 18.0;
+                format!("{x:.1},{y:.1}")
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        let colour = if buys.last() >= buys.first() {
+            "#15803d"
+        } else {
+            "#b91c1c"
+        };
+        // Every reading stays on hover, so the detail is not lost.
+        let tip = weekly_data
+            .iter()
+            .map(|(date, buy, sell)| {
+                format!(
+                    "{date}  buy ₨{} / sell ₨{}",
+                    format_rate_clean(*buy),
+                    format_rate_clean(*sell)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("&#10;");
 
-        let min_rate = all_rates.iter().fold(f64::INFINITY, |a, &b| a.min(b));
-        let max_rate = all_rates.iter().fold(f64::NEG_INFINITY, |a, &b| a.max(b));
-
-        // Add range to header
-        progression_html = progression_html.replace("{}", &format!("{:.2}", min_rate));
-        progression_html = progression_html.replace("{}", &format!("{:.2}", max_rate));
-
-        // Create compact sparkline-style visualization
-        for (i, (date, buy_rate, sell_rate)) in weekly_data.iter().enumerate() {
-            let buy_f64 = buy_rate.to_f64().unwrap_or(0.0);
-            let is_weekend = i == 0 || i == weekly_data.len() - 1; // Mark first/last as potential weekend
-
-            // Determine trend vs previous day
-            let trend_icon = if i > 0 {
-                let prev_buy = weekly_data[i-1].1.to_f64().unwrap_or(0.0);
-                if buy_f64 > prev_buy + 0.1 { "📈" }
-                else if buy_f64 < prev_buy - 0.1 { "📉" }
-                else { "➡️" }
-            } else { "➡️" };
-
-            progression_html.push_str(&format!(
-                r#"<div class="day-mini {}" title="{}: ₨{} → ₨{}">
-                    <div class="rate-row">{} <span class="rate-mini">{:.2}</span></div>
-                    <div class="date-mini">{}</div>
-                </div>"#,
-                if is_weekend { "weekend" } else { "weekday" },
-                date,
-                format_rate_clean(*buy_rate),
-                format_rate_clean(*sell_rate),
-                trend_icon,
-                buy_f64,
-                date
-            ));
-        }
-
-        progression_html.push_str(r#"
-                </div>
-                <style>
-                .weekly-progression {
-                    margin: 8px 0;
-                    padding: 8px;
-                    background: rgba(0,0,0,0.02);
-                    border-radius: 6px;
-                    font-size: 12px;
-                }
-                .progression-header {
-                    display: flex;
-                    justify-content: space-between;
-                    align-items: center;
-                    margin-bottom: 4px;
-                }
-                .progression-title {
-                    font-weight: 600;
-                    color: #374151;
-                }
-                .progression-range {
-                    font-size: 10px;
-                    color: #6b7280;
-                }
-                .progression-mini-chart {
-                    display: flex;
-                    gap: 2px;
-                    flex-wrap: wrap;
-                }
-                .day-mini {
-                    padding: 3px 4px;
-                    border-radius: 3px;
-                    background: #f8fafc;
-                    font-size: 10px;
-                    display: flex;
-                    flex-direction: column;
-                    align-items: center;
-                    gap: 1px;
-                    cursor: pointer;
-                    transition: background 0.2s;
-                    min-width: 45px;
-                }
-                .day-mini:hover {
-                    background: #e2e8f0;
-                }
-                .day-mini.weekend {
-                    background: #fef3c7;
-                }
-                .rate-row {
-                    display: flex;
-                    align-items: center;
-                    gap: 2px;
-                }
-                .rate-mini {
-                    font-weight: 500;
-                    color: #1f2937;
-                }
-                .date-mini {
-                    font-size: 8px;
-                    color: #6b7280;
-                    font-weight: 400;
-                    margin-top: 1px;
-                }
-                </style>
+        format!(
+            r#"
+            <div class="weekly-progression" title="{tip}">
+                <span class="progression-title">📈 Week</span>
+                <svg class="progression-spark" viewBox="0 0 100 24" preserveAspectRatio="none" aria-hidden="true">
+                    <polyline points="{points}" fill="none" stroke="{colour}" stroke-width="1.6"
+                              stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+                </svg>
+                <span class="progression-range">₨{min_rate:.2} – ₨{max_rate:.2}</span>
             </div>
-        "#);
-
-        progression_html
+            <style>
+            .weekly-progression {{
+                margin: 8px 0;
+                padding: 6px 8px;
+                background: rgba(0,0,0,0.02);
+                border-radius: 6px;
+                font-size: 12px;
+                display: flex;
+                align-items: center;
+                gap: 9px;
+                cursor: help;
+            }}
+            .progression-title {{ color: #374151; font-weight: 600; flex: none; }}
+            .progression-spark {{ flex: 1; min-width: 0; height: 24px; }}
+            .progression-range {{ color: #6b7280; font-size: 10px; white-space: nowrap; flex: none; }}
+            </style>
+            "#
+        )
     }
 
     pub fn render_forex_widget(&self, rates: &[ForexRate], weekly_data: &[(String, Decimal, Decimal)]) -> String {

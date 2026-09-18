@@ -38,6 +38,9 @@ pub async fn run_migrations(pool: &PgPool) -> Result<()> {
     // Create plugin-specific tables
     create_plugin_tables(pool).await?;
 
+    // Create the country situation room's event/evidence/signal tables
+    create_situation_tables(pool).await?;
+
     // Create indexes for performance
     create_indexes(pool).await?;
 
@@ -534,6 +537,138 @@ async fn create_plugin_tables(pool: &PgPool) -> Result<()> {
     Ok(())
 }
 
+/// Tables behind the Nepal situation room: each analysis run, the events it found,
+/// the source rows backing every event, the per-dimension signals, and the stored
+/// snapshot the page renders. Events and evidence outlive a run (they accumulate);
+/// signals and snapshots belong to the run that produced them, so an older snapshot
+/// stays readable when a newer run fails.
+pub(crate) async fn create_situation_tables(pool: &PgPool) -> Result<()> {
+    info!("Creating country situation tables...");
+
+    // One row per analysis attempt. `input_counts` records how much evidence each
+    // source contributed, so a thin snapshot can be explained rather than guessed at.
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS country_analysis_runs (
+            id             BIGSERIAL PRIMARY KEY,
+            window_start   DATE NOT NULL,
+            window_end     DATE NOT NULL,
+            status         TEXT NOT NULL DEFAULT 'running',
+            trigger        TEXT NOT NULL DEFAULT 'manual',
+            model          TEXT NULL,
+            prompt_version TEXT NULL,
+            started_at     TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+            completed_at   TIMESTAMP WITH TIME ZONE NULL,
+            error          TEXT NULL,
+            input_counts   JSONB NOT NULL DEFAULT '{}'::jsonb
+        )
+    "#,
+    )
+    .execute(pool)
+    .await?;
+
+    // A deduplicated real-world development. `event_key` is derived from the grouped
+    // evidence, so re-running analysis updates an event instead of duplicating it.
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS country_events (
+            id            BIGSERIAL PRIMARY KEY,
+            event_key     TEXT NOT NULL UNIQUE,
+            title         TEXT NOT NULL,
+            summary       TEXT NULL,
+            dimension     TEXT NOT NULL,
+            event_date    DATE NULL,
+            importance    DOUBLE PRECISION NOT NULL DEFAULT 0,
+            confidence    DOUBLE PRECISION NOT NULL DEFAULT 0,
+            disputed      BOOLEAN NOT NULL DEFAULT FALSE,
+            extraction    JSONB NOT NULL DEFAULT '{}'::jsonb,
+            first_seen_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+            updated_at    TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+        )
+    "#,
+    )
+    .execute(pool)
+    .await?;
+
+    // The source rows an event rests on. `relation` separates a corroborating report
+    // from an official record and from a source that disputes the others.
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS country_event_evidence (
+            event_id     BIGINT NOT NULL REFERENCES country_events(id) ON DELETE CASCADE,
+            source_kind  TEXT NOT NULL,
+            source_id    TEXT NOT NULL,
+            source_key   TEXT NOT NULL DEFAULT '',
+            source_name  TEXT NOT NULL DEFAULT '',
+            source_url   TEXT NULL,
+            title        TEXT NOT NULL DEFAULT '',
+            relation     TEXT NOT NULL DEFAULT 'supports',
+            confidence   DOUBLE PRECISION NOT NULL DEFAULT 0,
+            event_date   DATE NULL,
+            published_at TIMESTAMP WITH TIME ZONE NULL,
+            observed_at  TIMESTAMP WITH TIME ZONE NULL,
+            PRIMARY KEY (event_id, source_kind, source_id)
+        )
+    "#,
+    )
+    .execute(pool)
+    .await?;
+
+    // Outlets the news clusterer folded into this row. Stored so a period recomputed from
+    // these tables counts the same distinct sources the original run did.
+    sqlx::query(
+        "ALTER TABLE country_event_evidence
+         ADD COLUMN IF NOT EXISTS also_outlets JSONB NOT NULL DEFAULT '[]'::jsonb",
+    )
+    .execute(pool)
+    .await?;
+
+    // One signal per dimension per window. The window is part of the key because the
+    // page shows 1d / 7d / 30d / 90d side by side from a single run.
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS country_signals (
+            run_id         BIGINT NOT NULL REFERENCES country_analysis_runs(id) ON DELETE CASCADE,
+            dimension      TEXT NOT NULL,
+            window_days    INTEGER NOT NULL,
+            direction      TEXT NOT NULL,
+            score          DOUBLE PRECISION NULL,
+            previous_score DOUBLE PRECISION NULL,
+            confidence     DOUBLE PRECISION NOT NULL DEFAULT 0,
+            evidence_count INTEGER NOT NULL DEFAULT 0,
+            event_count    INTEGER NOT NULL DEFAULT 0,
+            coverage       JSONB NOT NULL DEFAULT '{}'::jsonb,
+            explanation    TEXT NULL,
+            PRIMARY KEY (run_id, dimension, window_days)
+        )
+    "#,
+    )
+    .execute(pool)
+    .await?;
+
+    // The rendered result. Kept per run so a country read stays comparable over time
+    // even after the underlying source rows are refreshed.
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS country_snapshots (
+            id                 BIGSERIAL PRIMARY KEY,
+            run_id             BIGINT NOT NULL REFERENCES country_analysis_runs(id) ON DELETE CASCADE,
+            period_start       DATE NOT NULL,
+            period_end         DATE NOT NULL,
+            brief_markdown     TEXT NULL,
+            brief_source       TEXT NOT NULL DEFAULT 'deterministic',
+            structured_summary JSONB NOT NULL DEFAULT '{}'::jsonb,
+            created_at         TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+        )
+    "#,
+    )
+    .execute(pool)
+    .await?;
+
+    info!("Country situation tables created successfully");
+    Ok(())
+}
+
 /// Create database indexes for performance
 async fn create_indexes(pool: &PgPool) -> Result<()> {
     info!("Creating database indexes...");
@@ -651,6 +786,41 @@ async fn create_indexes(pool: &PgPool) -> Result<()> {
     sqlx::query("CREATE INDEX IF NOT EXISTS idx_price_targets_enabled ON price_targets(enabled) WHERE enabled = true")
         .execute(pool)
         .await?;
+
+    // Country situation indexes
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_country_events_dim_date
+         ON country_events(dimension, event_date DESC NULLS LAST)",
+    )
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_country_events_updated ON country_events(updated_at DESC)",
+    )
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_country_evidence_source
+         ON country_event_evidence(source_kind, source_id)",
+    )
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_country_runs_status
+         ON country_analysis_runs(status, started_at DESC)",
+    )
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_country_snapshots_created
+         ON country_snapshots(created_at DESC)",
+    )
+    .execute(pool)
+    .await?;
 
     info!("Database indexes created successfully");
     Ok(())

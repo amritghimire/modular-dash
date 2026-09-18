@@ -38,6 +38,7 @@ currency-analysis-plugin = { path = "../plugins/currency-analysis-plugin" }
 gov-notices-plugin = { path = "../plugins/gov-notices-plugin" }
 news-plugin = { path = "../plugins/news-plugin" }
 nepse-plugin = { path = "../plugins/nepse-plugin" }
+bank-rates-plugin = { path = "../plugins/bank-rates-plugin" }
 
 # Additional dependencies
 futures = { workspace = true }

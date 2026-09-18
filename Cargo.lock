@@ -212,6 +212,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "bank-rates-plugin"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "modular-dash-plugins",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "base64"
 version = "0.21.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1668,6 +1684,7 @@ dependencies = [
  "anyhow",
  "askama",
  "axum",
+ "bank-rates-plugin",
  "chrono",
  "config",
  "currency-analysis-plugin",

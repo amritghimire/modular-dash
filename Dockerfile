@@ -30,6 +30,7 @@ COPY plugins/currency-analysis-plugin/Cargo.toml ./plugins/currency-analysis-plu
 COPY plugins/gov-notices-plugin/Cargo.toml ./plugins/gov-notices-plugin/
 COPY plugins/news-plugin/Cargo.toml ./plugins/news-plugin/
 COPY plugins/nepse-plugin/Cargo.toml ./plugins/nepse-plugin/
+COPY plugins/bank-rates-plugin/Cargo.toml ./plugins/bank-rates-plugin/
 
 # Create dummy source files to cache dependencies
 RUN mkdir -p modular-dash-core/src \
@@ -39,7 +40,8 @@ RUN mkdir -p modular-dash-core/src \
     plugins/currency-analysis-plugin/src \
     plugins/gov-notices-plugin/src \
     plugins/news-plugin/src \
-    plugins/nepse-plugin/src
+    plugins/nepse-plugin/src \
+    plugins/bank-rates-plugin/src
 RUN echo 'fn main() {}' > modular-dash-core/src/main.rs
 RUN echo '' > modular-dash-plugins/src/lib.rs
 RUN echo '' > plugins/gold-silver-plugin/src/lib.rs
@@ -48,6 +50,7 @@ RUN echo '' > plugins/currency-analysis-plugin/src/lib.rs
 RUN echo '' > plugins/gov-notices-plugin/src/lib.rs
 RUN echo '' > plugins/news-plugin/src/lib.rs
 RUN echo '' > plugins/nepse-plugin/src/lib.rs
+RUN echo '' > plugins/bank-rates-plugin/src/lib.rs
 
 # Build dependencies
 RUN cargo build --release --package modular-dash-core --bin modular-dash

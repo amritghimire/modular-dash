@@ -1,0 +1,444 @@
+{
+ "success": true,
+ "category_name_english": "Saving Account",
+ "last_modified_date": "2026-09-17T14:19:42.000000Z",
+ "type": "deposit",
+ "class": {
+  "A": "Commercial Bank",
+  "B": "Development Bank",
+  "C": "Finance",
+  "D": "Micro-Finance"
+ },
+ "products": [
+  {
+   "name": "Gorkha Regiment",
+   "institute_code": "Everest Bank",
+   "institute_name": "Everest Bank",
+   "interest": "3.75%",
+   "minimum_balance": "0",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Green Future Saving",
+   "institute_code": "NIMB",
+   "institute_name": "Nepal Investment Mega Bank",
+   "interest": "3.75%",
+   "minimum_balance": "0",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Silver Savings",
+   "institute_code": "Kumari Bank",
+   "institute_name": "Kumari Bank",
+   "interest": "3.31%",
+   "minimum_balance": "0",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Subidha Savings",
+   "institute_code": "Himalayan",
+   "institute_name": "Himalayan Bank",
+   "interest": "3.25%",
+   "minimum_balance": "0",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Exclusive Privilege Savings",
+   "institute_code": "Himalayan",
+   "institute_name": "Himalayan Bank",
+   "interest": "3.25%",
+   "minimum_balance": "0",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Saathi Savings",
+   "institute_code": "NIC Asia",
+   "institute_name": "NIC ASIA Bank",
+   "interest": "3.25%",
+   "minimum_balance": "0",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Professional Account",
+   "institute_code": "Siddhartha",
+   "institute_name": "Siddhartha Bank",
+   "interest": "3.05%",
+   "minimum_balance": "0",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Horizon Platinum",
+   "institute_code": "Siddhartha",
+   "institute_name": "Siddhartha Bank",
+   "interest": "3.05%",
+   "minimum_balance": "0",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Priority Savings",
+   "institute_code": "Siddhartha",
+   "institute_name": "Siddhartha Bank",
+   "interest": "3.05%",
+   "minimum_balance": "0",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Platinum Plus",
+   "institute_code": "Siddhartha",
+   "institute_name": "Siddhartha Bank",
+   "interest": "3.05%",
+   "minimum_balance": "0",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Platinum Savings",
+   "institute_code": "Krishi Bikas",
+   "institute_name": "Agricultural Dev. Bank",
+   "interest": "3.04%",
+   "minimum_balance": "0",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Jeevan Suraksya Savings",
+   "institute_code": "Prime Bank",
+   "institute_name": "Prime Commercial Bank",
+   "interest": "3.02%",
+   "minimum_balance": "0",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Pioneer Savings",
+   "institute_code": "Nepal Bank",
+   "institute_name": "Nepal Bank Ltd.",
+   "interest": "3.01%",
+   "minimum_balance": "0",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Super Premium Savings",
+   "institute_code": "Himalayan",
+   "institute_name": "Himalayan Bank",
+   "interest": "3.00%",
+   "minimum_balance": "0",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Satabdi Savings",
+   "institute_code": "Prabhu Bank",
+   "institute_name": "Prabhu Bank",
+   "interest": "3.00%",
+   "minimum_balance": "0",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Hybrid Savings",
+   "institute_code": "Prabhu Bank",
+   "institute_name": "Prabhu Bank",
+   "interest": "3.00%",
+   "minimum_balance": "0",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Green Savings",
+   "institute_code": "Kumari Bank",
+   "institute_name": "Kumari Bank",
+   "interest": "2.91%",
+   "minimum_balance": "0",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Samriddhi Savings",
+   "institute_code": "Krishi Bikas",
+   "institute_name": "Agricultural Dev. Bank",
+   "interest": "2.81%",
+   "minimum_balance": "0",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Special Savings",
+   "institute_code": "RBB",
+   "institute_name": "Rastriya Banijya Bank",
+   "interest": "2.80%",
+   "minimum_balance": "5,000",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Sunaulo Savings",
+   "institute_code": "RBB",
+   "institute_name": "Rastriya Banijya Bank",
+   "interest": "2.80%",
+   "minimum_balance": "0",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Diamond Saving",
+   "institute_code": "RBB",
+   "institute_name": "Rastriya Banijya Bank",
+   "interest": "2.80%",
+   "minimum_balance": "5,000",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Karmayogi Savings Account",
+   "institute_code": "RBB",
+   "institute_name": "Rastriya Banijya Bank",
+   "interest": "2.80%",
+   "minimum_balance": "0",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Mahalaxmi Savings Account",
+   "institute_code": "RBB",
+   "institute_name": "Rastriya Banijya Bank",
+   "interest": "2.80%",
+   "minimum_balance": "5,000",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Teachers Saving Account",
+   "institute_code": "RBB",
+   "institute_name": "Rastriya Banijya Bank",
+   "interest": "2.80%",
+   "minimum_balance": "500",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Shashastra Prahari Savings",
+   "institute_code": "RBB",
+   "institute_name": "Rastriya Banijya Bank",
+   "interest": "2.80%",
+   "minimum_balance": "0",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Prahari Savings Account",
+   "institute_code": "RBB",
+   "institute_name": "Rastriya Banijya Bank",
+   "interest": "2.80%",
+   "minimum_balance": "0",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Dirghayu Savings",
+   "institute_code": "RBB",
+   "institute_name": "Rastriya Banijya Bank",
+   "interest": "2.80%",
+   "minimum_balance": "1,000",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Muaabja Savings",
+   "institute_code": "RBB",
+   "institute_name": "Rastriya Banijya Bank",
+   "interest": "2.80%",
+   "minimum_balance": "0",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Bhukampa Pidit Rahat",
+   "institute_code": "RBB",
+   "institute_name": "Rastriya Banijya Bank",
+   "interest": "2.80%",
+   "minimum_balance": "0",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Samriddhi Savings",
+   "institute_code": "RBB",
+   "institute_name": "Rastriya Banijya Bank",
+   "interest": "2.80%",
+   "minimum_balance": "0",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Dhukka Saving",
+   "institute_code": "Nabil Bank",
+   "institute_name": "Nabil Bank",
+   "interest": "2.80%",
+   "minimum_balance": "0",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Super Savings",
+   "institute_code": "Nabil Bank",
+   "institute_name": "Nabil Bank",
+   "interest": "2.80%",
+   "minimum_balance": "0",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Premium Savings",
+   "institute_code": "Himalayan",
+   "institute_name": "Himalayan Bank",
+   "interest": "2.80%",
+   "minimum_balance": "0",
+   "max_tenure": "-"
+  },
+  {
+   "name": "PMS Savings",
+   "institute_code": "Himalayan",
+   "institute_name": "Himalayan Bank",
+   "interest": "2.80%",
+   "minimum_balance": "0",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Savings Gorkha",
+   "institute_code": "Nepal SBI",
+   "institute_name": "Nepal SBI Bank",
+   "interest": "2.80%",
+   "minimum_balance": "0",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Premium Saving",
+   "institute_code": "Nepal SBI",
+   "institute_name": "Nepal SBI Bank",
+   "interest": "2.80%",
+   "minimum_balance": "0",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Savings-Gorkha Serving",
+   "institute_code": "Nepal SBI",
+   "institute_name": "Nepal SBI Bank",
+   "interest": "2.80%",
+   "minimum_balance": "0",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Savings A/C-All Other",
+   "institute_code": "Nepal SBI",
+   "institute_name": "Nepal SBI Bank",
+   "interest": "2.80%",
+   "minimum_balance": "0",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Savings-Diplomat Embassy",
+   "institute_code": "Nepal SBI",
+   "institute_name": "Nepal SBI Bank",
+   "interest": "2.80%",
+   "minimum_balance": "0",
+   "max_tenure": "-"
+  },
+  {
+   "name": "Rakshak Bachat",
+   "institute_code": "Nepal SBI",
+   "institute_name": "Nepal SBI Bank",
+   "interest": "2.80%",
+   "minimum_balance": "0",
+   "max_tenure": "-"
+  }
+ ],
+ "institutes": [
+  {
+   "id": 19,
+   "name": "Agricultural Dev. Bank",
+   "type": "Commercial Bank",
+   "code": "Krishi Bikas",
+   "website": null,
+   "phone": null,
+   "additional_info": null,
+   "current_base_rate": "4.6600",
+   "risk_rate": "4.0700",
+   "is_active": 1,
+   "created_at": "2021-03-09T11:25:52.000000Z",
+   "updated_at": "2026-09-16T13:00:55.000000Z",
+   "deleted_at": null,
+   "class": "A",
+   "is_old_data": 1,
+   "is_npa_old_data": 0
+  },
+  {
+   "id": 60,
+   "name": "Best Finance Co.",
+   "type": "Finance",
+   "code": "Best Finance",
+   "website": null,
+   "phone": null,
+   "additional_info": null,
+   "current_base_rate": "8.1000",
+   "risk_rate": "10.7000",
+   "is_active": 1,
+   "created_at": "2021-03-30T06:06:01.000000Z",
+   "updated_at": "2026-09-16T13:03:39.000000Z",
+   "deleted_at": null,
+   "class": "C",
+   "is_old_data": 1,
+   "is_npa_old_data": 0
+  },
+  {
+   "id": 64,
+   "name": "Central Finance Ltd",
+   "type": "Finance",
+   "code": "Central Fin",
+   "website": null,
+   "phone": null,
+   "additional_info": null,
+   "current_base_rate": "6.3100",
+   "risk_rate": "10.1200",
+   "is_active": 1,
+   "created_at": "2021-03-30T06:08:40.000000Z",
+   "updated_at": "2026-09-17T14:18:22.000000Z",
+   "deleted_at": null,
+   "class": "C",
+   "is_old_data": 0,
+   "is_npa_old_data": 0
+  },
+  {
+   "id": 21,
+   "name": "Citizens Bank Int'l",
+   "type": "Commercial Bank",
+   "code": "Citizens Bank",
+   "website": null,
+   "phone": null,
+   "additional_info": null,
+   "current_base_rate": "5.0700",
+   "risk_rate": "5.8800",
+   "is_active": 1,
+   "created_at": "2021-03-09T11:29:58.000000Z",
+   "updated_at": "2026-09-16T13:01:08.000000Z",
+   "deleted_at": null,
+   "class": "A",
+   "is_old_data": 1,
+   "is_npa_old_data": 0
+  },
+  {
+   "id": 43,
+   "name": "Corporate Bikas Bank",
+   "type": "Development Bank",
+   "code": "Corporate Dev",
+   "website": null,
+   "phone": null,
+   "additional_info": null,
+   "current_base_rate": "7.7100",
+   "risk_rate": "6.2400",
+   "is_active": 1,
+   "created_at": "2021-03-30T04:19:49.000000Z",
+   "updated_at": "2026-09-16T13:02:15.000000Z",
+   "deleted_at": null,
+   "class": "B",
+   "is_old_data": 1,
+   "is_npa_old_data": 0
+  },
+  {
+   "id": 11,
+   "name": "Everest Bank",
+   "type": "Commercial Bank",
+   "code": "Everest Bank",
+   "website": "https://www.everestbankltd.com",
+   "phone": null,
+   "additional_info": null,
+   "current_base_rate": "4.2500",
+   "risk_rate": "0.4900",
+   "is_active": 1,
+   "created_at": "2021-03-09T10:39:45.000000Z",
+   "updated_at": "2026-09-16T13:00:15.000000Z",
+   "deleted_at": null,
+   "class": "A",
+   "is_old_data": 1,
+   "is_npa_old_data": 0
+  }
+ ]
+}

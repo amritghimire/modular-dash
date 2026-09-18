@@ -15,12 +15,13 @@ use std::time::Duration;
 
 use anyhow::Result;
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, FixedOffset, Utc};
 use sqlx::PgPool;
 use tracing::{info, warn};
 
 use modular_dash_plugins::*;
 
+mod index_history;
 mod mih_client;
 mod models;
 
@@ -33,6 +34,13 @@ const DATA_TYPE: &str = "eod";
 const EOW_DATA_TYPE: &str = "eow";
 const PULSE_DATA_TYPE: &str = "pulse";
 const DEFAULT_INTERVAL_SECS: u64 = 3600; // NEPSE is EOD-oriented; hourly is plenty.
+
+fn local_timestamp(ts: DateTime<Utc>) -> String {
+    let npt = FixedOffset::east_opt(5 * 3600 + 45 * 60).unwrap();
+    ts.with_timezone(&npt)
+        .format("%b %d %Y, %H:%M NPT")
+        .to_string()
+}
 
 pub struct NepsePlugin {
     context: Option<PluginContext>,
@@ -144,7 +152,14 @@ impl Default for NepsePlugin {
 /// Fetch a fresh EOD report (and each watchlist stock) and persist; publish a
 /// DataFetchError on failure but keep going so one bad ticker can't sink the rest.
 async fn fetch_and_store(pool: &PgPool, mode: &str, watchlist: &[String], bus: &EventBus) {
-    match mih_client::run_mih(&["prepare", "eod", "--json"], mode).await {
+    // Hand mih the session closes it cannot fetch for itself, so the report can
+    // place today against the 5 and 20 session trend instead of saying it cannot.
+    let history = index_history::write_for_mih(pool).await;
+    let env: Vec<(&str, String)> = history
+        .as_ref()
+        .map(|path| vec![(index_history::ENV_VAR, path.to_string_lossy().into_owned())])
+        .unwrap_or_default();
+    match mih_client::run_mih_with_env(&["prepare", "eod", "--json"], mode, &env).await {
         Ok(report) => match store_report(pool, DATA_TYPE, &report).await {
             Ok(()) => info!(
                 "nepse: stored EOD report (market={}, deploy={})",
@@ -855,7 +870,7 @@ fn render_pulse(
         nq = r.question_results.len(),
         qa = qa,
         command = html_escape(&r.command),
-        ts = ts.format("%b %d %Y, %H:%M UTC"),
+        ts = local_timestamp(ts),
     )
 }
 

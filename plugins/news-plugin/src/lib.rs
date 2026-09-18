@@ -146,6 +146,38 @@ fn translation_cap() -> i64 {
         .unwrap_or(20)
 }
 
+/// New arrivals get their own, bigger batch so a scrape is translated in one go
+/// instead of trickling out 50 at a time behind the archive.
+fn fresh_cap() -> i64 {
+    std::env::var("NEWS_TRANSLATION_FRESH_CAP")
+        .ok()
+        .and_then(|value| value.parse::<i64>().ok())
+        .filter(|&value| value > 0)
+        .unwrap_or(100)
+}
+
+/// How recently a story must have been seen to count as a new arrival. Wide enough
+/// to cover several scrapes, so a stalled translator still treats them as fresh.
+const FRESH_WINDOW: &str = "6 hours";
+
+/// Give up on a batch only after this many calls fail back to back. One bad story
+/// gets skipped; a dead model still stops the batch quickly.
+const MAX_CONSECUTIVE_FAILURES: u32 = 3;
+
+/// Pause between translation batches while there is still a backlog to chew through.
+const TRANSLATE_NEXT: Duration = Duration::from_secs(30);
+/// Pause when nothing is waiting — just long enough to pick up the next scrape's stories.
+const TRANSLATE_IDLE: Duration = Duration::from_secs(300);
+/// Pause after Ollama refuses or times out, so a dead model doesn't get hammered.
+const TRANSLATE_BACKOFF: Duration = Duration::from_secs(600);
+
+/// What one translation batch achieved, which is also how long to wait before the next.
+enum Translated {
+    Some,
+    NothingPending,
+    OllamaUnavailable,
+}
+
 impl NewsPlugin {
     pub fn new() -> Self {
         // Some Nepali news sites have flaky TLS chains; accept invalid certs
@@ -495,16 +527,44 @@ impl NewsPlugin {
             }
         }
         info!("news: fetched {} items; embedding + clustering", total);
-        self.translate_missing(pool).await;
         self.embed_missing(pool).await;
         if let Err(e) = self.recluster(pool).await {
             warn!("news: reclustering failed: {}", e);
         }
     }
 
-    /// Translate new items and gradually backfill old ones. Rows are oldest-first so
-    /// the existing archive gets one bounded pass without delaying every scrape.
-    async fn translate_missing(&self, pool: &PgPool) {
+    /// Rows still waiting on a translation, newest first. `fresh_only` narrows this
+    /// to stories seen in the last few hours — what a scrape just brought in.
+    async fn pending_translations(
+        pool: &PgPool,
+        fresh_only: bool,
+        limit: i64,
+    ) -> Result<Vec<sqlx::postgres::PgRow>, sqlx::Error> {
+        let window = if fresh_only {
+            format!("AND first_seen_at > NOW() - INTERVAL '{FRESH_WINDOW}'")
+        } else {
+            String::new()
+        };
+        sqlx::query(&format!(
+            "SELECT id, title, excerpt
+             FROM news_items
+             WHERE translated_at IS NULL
+               AND is_primary = TRUE
+               AND (title || ' ' || COALESCE(excerpt, '')) ~ '[ऀ-ॿ]'
+               {window}
+             ORDER BY COALESCE(published_at, first_seen_at) DESC, id DESC
+             LIMIT $1"
+        ))
+        .bind(limit)
+        .fetch_all(pool)
+        .await
+    }
+
+    /// Translate whatever is still in Nepali, one bounded batch at a time. Stories
+    /// that just arrived are taken first and in a bigger batch, so today's news is
+    /// never stuck behind the archive; only once they are done does the backlog get
+    /// a turn, draining backwards from the most recent.
+    async fn translate_missing(pool: &PgPool, ollama: &ollama::Ollama) -> Translated {
         use sqlx::Row;
 
         let model = sqlx::query(
@@ -521,53 +581,51 @@ impl NewsPlugin {
         })
         .or_else(|| std::env::var("OLLAMA_SUMMARY_MODEL").ok())
         .unwrap_or_else(|| "minimax-m3:cloud".to_string());
-        let rows = match sqlx::query(
-            "WITH pending AS (
-                 SELECT id, title, excerpt, first_seen_at
-                 FROM news_items
-                 WHERE translated_at IS NULL
-                   AND is_primary = TRUE
-                   AND (title || ' ' || COALESCE(excerpt, '')) ~ '[ऀ-ॿ]'
-             ), selected_recent AS (
-                 SELECT id, title, excerpt, first_seen_at
-                 FROM pending
-                 WHERE first_seen_at > NOW() - INTERVAL '1 day'
-                 ORDER BY first_seen_at DESC, id DESC
-                 LIMIT GREATEST($1 / 4, 1)
-             ), selected_backlog AS (
-                 SELECT p.id, p.title, p.excerpt, p.first_seen_at
-                 FROM pending p
-                 WHERE p.id NOT IN (SELECT id FROM selected_recent)
-                 ORDER BY p.id ASC
-                 LIMIT $1 - GREATEST($1 / 4, 1)
-             )
-             SELECT id, title, excerpt FROM selected_recent
-             UNION ALL
-             SELECT id, title, excerpt FROM selected_backlog",
-        )
-        .bind(translation_cap())
-        .fetch_all(pool)
-        .await
-        {
+
+        let mut rows = match Self::pending_translations(pool, true, fresh_cap()).await {
             Ok(rows) => rows,
             Err(error) => {
                 warn!("news: translation query failed: {}", error);
-                return;
+                return Translated::NothingPending;
             }
         };
+        let fresh = !rows.is_empty();
+        if !fresh {
+            rows = match Self::pending_translations(pool, false, translation_cap()).await {
+                Ok(rows) => rows,
+                Err(error) => {
+                    warn!("news: translation query failed: {}", error);
+                    return Translated::NothingPending;
+                }
+            };
+        }
+        if rows.is_empty() {
+            return Translated::NothingPending;
+        }
 
-        let mut done = 0;
+        let (mut done, mut skipped, mut failures) = (0, 0, 0);
         for row in rows {
             let id: i32 = row.get("id");
             let title: String = row.get("title");
             let excerpt: Option<String> = row.get("excerpt");
-            let Some((translated_title, translated_excerpt)) = self
-                .ollama
-                .translate(&model, &title, excerpt.as_deref())
-                .await
+            let Some((translated_title, translated_excerpt)) =
+                ollama.translate(&model, &title, excerpt.as_deref()).await
             else {
-                break;
+                // Skip this one rather than abandoning the batch: a single story the
+                // model chokes on would otherwise be picked first every time and wedge
+                // the whole queue. Only a run of failures means Ollama is really gone.
+                failures += 1;
+                skipped += 1;
+                if failures >= MAX_CONSECUTIVE_FAILURES {
+                    warn!(
+                        "news: {} translations failed in a row; backing off ({} done)",
+                        failures, done
+                    );
+                    return Translated::OllamaUnavailable;
+                }
+                continue;
             };
+            failures = 0;
             if sqlx::query(
                 "UPDATE news_items SET translated_title = $2, translated_excerpt = $3, translated_at = NOW() WHERE id = $1",
             )
@@ -581,9 +639,20 @@ impl NewsPlugin {
                 done += 1;
             }
         }
-        if done > 0 {
-            info!("news: translated {} stories", done);
+        if done == 0 {
+            return Translated::NothingPending;
         }
+        info!(
+            "news: translated {} {} stories{}",
+            done,
+            if fresh { "new" } else { "archived" },
+            if skipped > 0 {
+                format!(" ({skipped} skipped)")
+            } else {
+                String::new()
+            }
+        );
+        Translated::Some
     }
 
     async fn upsert(pool: &PgPool, it: &Item) -> Result<()> {
@@ -937,6 +1006,21 @@ impl DashboardPlugin for NewsPlugin {
             loop {
                 ticker.tick().await;
                 plugin.scrape_all(&pool).await;
+            }
+        });
+
+        // Translation runs on its own clock so a slow model never holds up the
+        // scrape, and so the backlog keeps draining between scrapes.
+        let translate_pool = context.database_pool.clone();
+        tokio::spawn(async move {
+            let ollama = ollama::Ollama::new(ollama_base(), embed_model());
+            loop {
+                let wait = match NewsPlugin::translate_missing(&translate_pool, &ollama).await {
+                    Translated::Some => TRANSLATE_NEXT,
+                    Translated::NothingPending => TRANSLATE_IDLE,
+                    Translated::OllamaUnavailable => TRANSLATE_BACKOFF,
+                };
+                tokio::time::sleep(wait).await;
             }
         });
 

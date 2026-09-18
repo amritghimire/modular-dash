@@ -1,0 +1,18 @@
+[package]
+name = "bank-rates-plugin"
+version = "0.1.0"
+edition = "2021"
+description = "Nepali bank deposit rate plugin for ModularDash"
+
+[dependencies]
+modular-dash-plugins = { path = "../../modular-dash-plugins" }
+
+anyhow.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx = { workspace = true }
+tokio.workspace = true
+tracing.workspace = true

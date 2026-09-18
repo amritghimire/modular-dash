@@ -90,6 +90,7 @@ services:
       DATABASE_POOL_SIZE: "5"
       NEWS_SCRAPE_INTERVAL: "900"   # 15 minutes
       NEWS_EMBED_CAP: "100"         # bound Ollama work per scrape
+      NEWS_TRANSLATION_CAP: "50"    # stories per background translation batch
 
       # Local Ollama on the host (optional — AI features degrade gracefully if absent).
       OLLAMA_URL: "http://host.docker.internal:11434"

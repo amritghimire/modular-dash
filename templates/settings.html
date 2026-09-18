@@ -185,7 +185,7 @@
                 <input type="text" id="tx-symbol" placeholder="Symbol" style="flex:1; min-width:110px;">
                 <input type="number" id="tx-qty" placeholder="Quantity" step="any" style="width:110px;">
                 <input type="number" id="tx-price" placeholder="Price" step="any" style="width:110px;">
-                <input type="date" id="tx-date" style="padding:8px; border:1px solid #d1d5db; border-radius:6px;">
+                <input type="date" id="tx-date" required title="Required: the holding period sets the capital gains rate and the bank comparison" style="padding:8px; border:1px solid #d1d5db; border-radius:6px;">
                 <button type="button" id="tx-add" class="btn btn-secondary">Record</button>
             </div>
 
@@ -495,6 +495,11 @@
             } catch (e) { alert('Error importing transactions'); }
             finally { btn.disabled = false; btn.textContent = 'Import transactions (replace all)'; }
         });
+        // Default to today so a required date is one less thing to fill in.
+        (function () {
+            const box = document.getElementById('tx-date');
+            if (box && !box.value) box.value = new Date().toISOString().slice(0, 10);
+        })();
         document.getElementById('tx-add').addEventListener('click', async () => {
             const kind = document.getElementById('tx-kind').value;
             const symbol = document.getElementById('tx-symbol').value.trim();
@@ -502,6 +507,10 @@
             const price = parseFloat(document.getElementById('tx-price').value) || 0;
             const date = document.getElementById('tx-date').value;
             if (!symbol || !(quantity > 0)) { alert('Symbol and a positive quantity are required'); return; }
+            // The holding period drives the capital gains rate and the deposit
+            // comparison, so a transaction without a date is not accepted.
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { alert('A date is required for every transaction.'); return; }
+            if (date > new Date().toISOString().slice(0, 10)) { alert('The date cannot be in the future.'); return; }
             try {
                 const r = await fetch('/api/nepse/transactions', {
                     method: 'POST', headers: { 'Content-Type': 'application/json' },

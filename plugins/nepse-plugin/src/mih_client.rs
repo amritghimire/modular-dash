@@ -13,20 +13,34 @@ const MIH_TIMEOUT: Duration = Duration::from_secs(60);
 /// Invoke `mih <args> --json` and parse the resulting IntelligenceReport.
 /// `provider_mode` is forwarded as `MIH_PROVIDER_MODE` ("live" or "demo").
 pub async fn run_mih(args: &[&str], provider_mode: &str) -> anyhow::Result<IntelligenceReport> {
-    run_mih_json(args, provider_mode).await
+    run_mih_json(args, provider_mode, &[]).await
+}
+
+/// As `run_mih`, with extra environment for the subprocess. Used to hand `mih`
+/// the index history it cannot fetch for itself.
+pub async fn run_mih_with_env(
+    args: &[&str],
+    provider_mode: &str,
+    env: &[(&str, String)],
+) -> anyhow::Result<IntelligenceReport> {
+    run_mih_json(args, provider_mode, env).await
 }
 
 /// Invoke `mih prepare pulse --json` and parse the MarketPulse payload.
 pub async fn run_mih_pulse(provider_mode: &str) -> anyhow::Result<MarketPulse> {
-    run_mih_json(&["prepare", "pulse", "--json"], provider_mode).await
+    run_mih_json(&["prepare", "pulse", "--json"], provider_mode, &[]).await
 }
 
 async fn run_mih_json<T: serde::de::DeserializeOwned>(
     args: &[&str],
     provider_mode: &str,
+    env: &[(&str, String)],
 ) -> anyhow::Result<T> {
     let mut cmd = Command::new("mih");
     cmd.args(args).env("MIH_PROVIDER_MODE", provider_mode);
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
 
     // trim / rebalance / --deep fetch per-holding history (rate-limited to
     // 0.5 req/s), so a book of ~20+ names needs far longer than the default.

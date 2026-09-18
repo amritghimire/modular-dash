@@ -1,0 +1,772 @@
+{
+ "success": true,
+ "category_name_english": "Fixed Deposit",
+ "last_modified_date": "2026-09-17T14:19:42.000000Z",
+ "type": "deposit",
+ "class": {
+  "A": "Commercial Bank",
+  "B": "Development Bank",
+  "C": "Finance",
+  "D": "Micro-Finance"
+ },
+ "products": [
+  {
+   "name": "Fixed Deposit-Above10Y",
+   "institute_code": "Prabhu Bank",
+   "institute_name": "Prabhu Bank",
+   "interest": "4.55%",
+   "minimum_balance": "0",
+   "max_tenure": "10.08 years"
+  },
+  {
+   "name": "Fixed Deposit-Above5Y",
+   "institute_code": "Sanima Bank",
+   "institute_name": "Sanima Bank",
+   "interest": "4.50%",
+   "minimum_balance": "0",
+   "max_tenure": "5.08 years"
+  },
+  {
+   "name": "Fixed Deposit-5Y&above",
+   "institute_code": "NMB Bank",
+   "institute_name": "NMB Bank",
+   "interest": "4.50%",
+   "minimum_balance": "0",
+   "max_tenure": "5 years"
+  },
+  {
+   "name": "Fixed Deposit-3Y&above",
+   "institute_code": "Machhapuchhre",
+   "institute_name": "Machhapuchhre Bank",
+   "interest": "4.50%",
+   "minimum_balance": "0",
+   "max_tenure": "3 years"
+  },
+  {
+   "name": "Fixed Deposit-Above5Y",
+   "institute_code": "NIMB",
+   "institute_name": "Nepal Investment Mega Bank",
+   "interest": "4.50%",
+   "minimum_balance": "0",
+   "max_tenure": "5.08 years"
+  },
+  {
+   "name": "FD-Above10Y",
+   "institute_code": "Nabil Bank",
+   "institute_name": "Nabil Bank",
+   "interest": "4.25%",
+   "minimum_balance": "0",
+   "max_tenure": "10.08 years"
+  },
+  {
+   "name": "Fixed Deposit-Above10Y",
+   "institute_code": "Nepal Bank",
+   "institute_name": "Nepal Bank Ltd.",
+   "interest": "4.15%",
+   "minimum_balance": "0",
+   "max_tenure": "10.08 years"
+  },
+  {
+   "name": "Fixed Deposit-4Y&above",
+   "institute_code": "Krishi Bikas",
+   "institute_name": "Agricultural Dev. Bank",
+   "interest": "4.15%",
+   "minimum_balance": "0",
+   "max_tenure": "4 years"
+  },
+  {
+   "name": "Fixed Deposit-3Y&above",
+   "institute_code": "Nepal SBI",
+   "institute_name": "Nepal SBI Bank",
+   "interest": "4.10%",
+   "minimum_balance": "0",
+   "max_tenure": "3 years"
+  },
+  {
+   "name": "Fixed Deposit-Above5Y",
+   "institute_code": "RBB",
+   "institute_name": "Rastriya Banijya Bank",
+   "interest": "4.00%",
+   "minimum_balance": "0",
+   "max_tenure": "5.08 years"
+  },
+  {
+   "name": "Fixed Deposit->5Yto10Y",
+   "institute_code": "Himalayan",
+   "institute_name": "Himalayan Bank",
+   "interest": "4.00%",
+   "minimum_balance": "0",
+   "max_tenure": "5.08 years"
+  },
+  {
+   "name": "Fixed Deposit-5Y&above",
+   "institute_code": "NIC Asia",
+   "institute_name": "NIC ASIA Bank",
+   "interest": "4.00%",
+   "minimum_balance": "0",
+   "max_tenure": "5 years"
+  },
+  {
+   "name": "Fixed Deposit->3Yto10Y",
+   "institute_code": "Prabhu Bank",
+   "institute_name": "Prabhu Bank",
+   "interest": "4.00%",
+   "minimum_balance": "0",
+   "max_tenure": "3.08 years"
+  },
+  {
+   "name": "Fixed Deposit-5Y&above",
+   "institute_code": "Laxmi Sunrise",
+   "institute_name": "Laxmi Sunrise",
+   "interest": "4.00%",
+   "minimum_balance": "0",
+   "max_tenure": "5 years"
+  },
+  {
+   "name": "Fixed Deposit-2Y&above",
+   "institute_code": "Prime Bank",
+   "institute_name": "Prime Commercial Bank",
+   "interest": "4.00%",
+   "minimum_balance": "0",
+   "max_tenure": "2 years"
+  },
+  {
+   "name": "Fixed Deposit-5Y&above",
+   "institute_code": "Global IME",
+   "institute_name": "Global IME Bank",
+   "interest": "4.00%",
+   "minimum_balance": "0",
+   "max_tenure": "5 years"
+  },
+  {
+   "name": "Fixed Deposit-2Y&above",
+   "institute_code": "Citizens Bank",
+   "institute_name": "Citizens Bank Int'l",
+   "interest": "3.85%",
+   "minimum_balance": "0",
+   "max_tenure": "2 years"
+  },
+  {
+   "name": "Fixed Deposit-Above5Y",
+   "institute_code": "Siddhartha",
+   "institute_name": "Siddhartha Bank",
+   "interest": "3.76%",
+   "minimum_balance": "0",
+   "max_tenure": "5.08 years"
+  },
+  {
+   "name": "Fixed Deposit-Above3Y",
+   "institute_code": "Everest Bank",
+   "institute_name": "Everest Bank",
+   "interest": "3.75%",
+   "minimum_balance": "0",
+   "max_tenure": "3.08 years"
+  },
+  {
+   "name": "Fixed Deposit-Above5Y",
+   "institute_code": "SCB",
+   "institute_name": "Standard Chartered Bank",
+   "interest": "3.75%",
+   "minimum_balance": "0",
+   "max_tenure": "5.08 years"
+  },
+  {
+   "name": "Fixed Deposit->5Yto10Y",
+   "institute_code": "Nepal Bank",
+   "institute_name": "Nepal Bank Ltd.",
+   "interest": "3.75%",
+   "minimum_balance": "0",
+   "max_tenure": "5.08 years"
+  },
+  {
+   "name": "FD->5Yto10Y",
+   "institute_code": "Nabil Bank",
+   "institute_name": "Nabil Bank",
+   "interest": "3.75%",
+   "minimum_balance": "0",
+   "max_tenure": "5.08 years"
+  },
+  {
+   "name": "Fixed Deposit-2Yto<5Y",
+   "institute_code": "Laxmi Sunrise",
+   "institute_name": "Laxmi Sunrise",
+   "interest": "3.50%",
+   "minimum_balance": "0",
+   "max_tenure": "2 years"
+  },
+  {
+   "name": "Fixed Deposit-3Yto<5Y",
+   "institute_code": "NMB Bank",
+   "institute_name": "NMB Bank",
+   "interest": "3.50%",
+   "minimum_balance": "0",
+   "max_tenure": "3 years"
+  },
+  {
+   "name": "Fixed Deposit-3Yto5Y",
+   "institute_code": "RBB",
+   "institute_name": "Rastriya Banijya Bank",
+   "interest": "3.50%",
+   "minimum_balance": "0",
+   "max_tenure": "3 years"
+  },
+  {
+   "name": "Fixed Deposit->2Yto5Y",
+   "institute_code": "Sanima Bank",
+   "institute_name": "Sanima Bank",
+   "interest": "3.50%",
+   "minimum_balance": "0",
+   "max_tenure": "2.08 years"
+  },
+  {
+   "name": "Fixed Deposit-3Yto<5Y",
+   "institute_code": "Global IME",
+   "institute_name": "Global IME Bank",
+   "interest": "3.50%",
+   "minimum_balance": "0",
+   "max_tenure": "3 years"
+  },
+  {
+   "name": "Fixed Deposit->2Yto5Y",
+   "institute_code": "Himalayan",
+   "institute_name": "Himalayan Bank",
+   "interest": "3.50%",
+   "minimum_balance": "0",
+   "max_tenure": "2.08 years"
+  },
+  {
+   "name": "Fixed Deposit-2Y&above",
+   "institute_code": "Kumari Bank",
+   "institute_name": "Kumari Bank",
+   "interest": "3.43%",
+   "minimum_balance": "0",
+   "max_tenure": "2 years"
+  },
+  {
+   "name": "Fixed Deposit-2Yto<3Y",
+   "institute_code": "Nepal SBI",
+   "institute_name": "Nepal SBI Bank",
+   "interest": "3.40%",
+   "minimum_balance": "0",
+   "max_tenure": "2 years"
+  },
+  {
+   "name": "Fixed Deposit->2Yto5Y",
+   "institute_code": "Nepal Bank",
+   "institute_name": "Nepal Bank Ltd.",
+   "interest": "3.30%",
+   "minimum_balance": "0",
+   "max_tenure": "2.08 years"
+  },
+  {
+   "name": "Fixed Deposit->2Yto5Y",
+   "institute_code": "Nabil Bank",
+   "institute_name": "Nabil Bank",
+   "interest": "3.25%",
+   "minimum_balance": "0",
+   "max_tenure": "2.08 years"
+  },
+  {
+   "name": "Fixed Deposit-2Yto3Y",
+   "institute_code": "RBB",
+   "institute_name": "Rastriya Banijya Bank",
+   "interest": "3.25%",
+   "minimum_balance": "0",
+   "max_tenure": "2 years"
+  },
+  {
+   "name": "Fixed Deposit->2Yto5Y",
+   "institute_code": "NIMB",
+   "institute_name": "Nepal Investment Mega Bank",
+   "interest": "3.25%",
+   "minimum_balance": "0",
+   "max_tenure": "2.08 years"
+  },
+  {
+   "name": "Fixed Deposit-1Yto<2Y",
+   "institute_code": "Nepal SBI",
+   "institute_name": "Nepal SBI Bank",
+   "interest": "3.20%",
+   "minimum_balance": "0",
+   "max_tenure": "1 year"
+  },
+  {
+   "name": "Fixed Deposit-1Yto2Y",
+   "institute_code": "RBB",
+   "institute_name": "Rastriya Banijya Bank",
+   "interest": "3.15%",
+   "minimum_balance": "0",
+   "max_tenure": "1 year"
+  },
+  {
+   "name": "Fixed Deposit->1Yto3Y",
+   "institute_code": "Prabhu Bank",
+   "institute_name": "Prabhu Bank",
+   "interest": "3.10%",
+   "minimum_balance": "0",
+   "max_tenure": "1.08 years"
+  },
+  {
+   "name": "Fixed Deposit->2Yto5Y",
+   "institute_code": "Siddhartha",
+   "institute_name": "Siddhartha Bank",
+   "interest": "3.05%",
+   "minimum_balance": "0",
+   "max_tenure": "2.08 years"
+  },
+  {
+   "name": "Fixed Deposit->2Yto<5Y",
+   "institute_code": "NIC Asia",
+   "institute_name": "NIC ASIA Bank",
+   "interest": "3.01%",
+   "minimum_balance": "0",
+   "max_tenure": "2.08 years"
+  },
+  {
+   "name": "Fixed Deposit-1Yto2Y",
+   "institute_code": "NIMB",
+   "institute_name": "Nepal Investment Mega Bank",
+   "interest": "3.00%",
+   "minimum_balance": "0",
+   "max_tenure": "1 year"
+  },
+  {
+   "name": "Fixed Deposit-1Yto<2Y",
+   "institute_code": "Prime Bank",
+   "institute_name": "Prime Commercial Bank",
+   "interest": "3.00%",
+   "minimum_balance": "0",
+   "max_tenure": "1 year"
+  },
+  {
+   "name": "Fixed Deposit-1Yto2Y",
+   "institute_code": "Himalayan",
+   "institute_name": "Himalayan Bank",
+   "interest": "3.00%",
+   "minimum_balance": "0",
+   "max_tenure": "1 year"
+  },
+  {
+   "name": "Fixed Deposit-6Mto<3Y",
+   "institute_code": "Machhapuchhre",
+   "institute_name": "Machhapuchhre Bank",
+   "interest": "3.00%",
+   "minimum_balance": "0",
+   "max_tenure": "6 months"
+  },
+  {
+   "name": "Fixed Deposit-2Yto<3Y",
+   "institute_code": "Global IME",
+   "institute_name": "Global IME Bank",
+   "interest": "3.00%",
+   "minimum_balance": "0",
+   "max_tenure": "2 years"
+  },
+  {
+   "name": "Fixed Deposit->1Yto2Y",
+   "institute_code": "Nepal Bank",
+   "institute_name": "Nepal Bank Ltd.",
+   "interest": "3.00%",
+   "minimum_balance": "0",
+   "max_tenure": "1.08 years"
+  },
+  {
+   "name": "Fixed Deposit-6Mto<1Y",
+   "institute_code": "Nepal SBI",
+   "institute_name": "Nepal SBI Bank",
+   "interest": "3.00%",
+   "minimum_balance": "0",
+   "max_tenure": "6 months"
+  },
+  {
+   "name": "Fixed Deposit-6Mto1Y",
+   "institute_code": "RBB",
+   "institute_name": "Rastriya Banijya Bank",
+   "interest": "3.00%",
+   "minimum_balance": "0",
+   "max_tenure": "6 months"
+  },
+  {
+   "name": "Fixed Deposit->1Yto2Y",
+   "institute_code": "Nabil Bank",
+   "institute_name": "Nabil Bank",
+   "interest": "3.00%",
+   "minimum_balance": "0",
+   "max_tenure": "1.08 years"
+  },
+  {
+   "name": "Fixed Deposit-3Y",
+   "institute_code": "Krishi Bikas",
+   "institute_name": "Agricultural Dev. Bank",
+   "interest": "3.00%",
+   "minimum_balance": "0",
+   "max_tenure": "3 years"
+  },
+  {
+   "name": "Fixed Deposit-1Yto<2Y",
+   "institute_code": "Laxmi Sunrise",
+   "institute_name": "Laxmi Sunrise",
+   "interest": "3.00%",
+   "minimum_balance": "0",
+   "max_tenure": "1 year"
+  },
+  {
+   "name": "Fixed Deposit-3Mto<1Y",
+   "institute_code": "NIMB",
+   "institute_name": "Nepal Investment Mega Bank",
+   "interest": "2.90%",
+   "minimum_balance": "0",
+   "max_tenure": "3 months"
+  },
+  {
+   "name": "Fixed Deposit-6Mto<1Y",
+   "institute_code": "Prime Bank",
+   "institute_name": "Prime Commercial Bank",
+   "interest": "2.90%",
+   "minimum_balance": "0",
+   "max_tenure": "6 months"
+  },
+  {
+   "name": "Fixed Deposit-1Yto<2Y",
+   "institute_code": "Citizens Bank",
+   "institute_name": "Citizens Bank Int'l",
+   "interest": "2.90%",
+   "minimum_balance": "0",
+   "max_tenure": "1 year"
+  },
+  {
+   "name": "Fixed Deposit-9M",
+   "institute_code": "Himalayan",
+   "institute_name": "Himalayan Bank",
+   "interest": "2.90%",
+   "minimum_balance": "0",
+   "max_tenure": "9 months"
+  },
+  {
+   "name": "Fixed Deposit-6Mto<1Y",
+   "institute_code": "Laxmi Sunrise",
+   "institute_name": "Laxmi Sunrise",
+   "interest": "2.90%",
+   "minimum_balance": "0",
+   "max_tenure": "6 months"
+  },
+  {
+   "name": "Fixed Deposit-6Mto<1Y",
+   "institute_code": "Citizens Bank",
+   "institute_name": "Citizens Bank Int'l",
+   "interest": "2.85%",
+   "minimum_balance": "0",
+   "max_tenure": "6 months"
+  },
+  {
+   "name": "Fixed Deposit-2Y",
+   "institute_code": "Krishi Bikas",
+   "institute_name": "Agricultural Dev. Bank",
+   "interest": "2.85%",
+   "minimum_balance": "0",
+   "max_tenure": "2 years"
+  },
+  {
+   "name": "Fixed Depsit- >1Yto2Y",
+   "institute_code": "Sanima Bank",
+   "institute_name": "Sanima Bank",
+   "interest": "2.85%",
+   "minimum_balance": "0",
+   "max_tenure": "1.08 years"
+  },
+  {
+   "name": "Fixed Deposit-6Mto1Y",
+   "institute_code": "Nabil Bank",
+   "institute_name": "Nabil Bank",
+   "interest": "2.85%",
+   "minimum_balance": "0",
+   "max_tenure": "6 months"
+  },
+  {
+   "name": "Fixed Deposit-3Mto<6M",
+   "institute_code": "Nepal SBI",
+   "institute_name": "Nepal SBI Bank",
+   "interest": "2.82%",
+   "minimum_balance": "0",
+   "max_tenure": "3 months"
+  },
+  {
+   "name": "Fixed Deposit-3M",
+   "institute_code": "Himalayan",
+   "institute_name": "Himalayan Bank",
+   "interest": "2.80%",
+   "minimum_balance": "0",
+   "max_tenure": "3 months"
+  },
+  {
+   "name": "Fixed Deposit-6M",
+   "institute_code": "Himalayan",
+   "institute_name": "Himalayan Bank",
+   "interest": "2.80%",
+   "minimum_balance": "0",
+   "max_tenure": "6 months"
+  },
+  {
+   "name": "Fixed Deposit-3Mto1Y",
+   "institute_code": "Sanima Bank",
+   "institute_name": "Sanima Bank",
+   "interest": "2.80%",
+   "minimum_balance": "0",
+   "max_tenure": "3 months"
+  },
+  {
+   "name": "Fixed Deposit-3Mto<6M",
+   "institute_code": "Nabil Bank",
+   "institute_name": "Nabil Bank",
+   "interest": "2.80%",
+   "minimum_balance": "0",
+   "max_tenure": "3 months"
+  },
+  {
+   "name": "Fixed Deposit-3Mto6M",
+   "institute_code": "RBB",
+   "institute_name": "Rastriya Banijya Bank",
+   "interest": "2.80%",
+   "minimum_balance": "0",
+   "max_tenure": "3 months"
+  },
+  {
+   "name": "Fixed Deposit-3Mto<6M",
+   "institute_code": "Laxmi Sunrise",
+   "institute_name": "Laxmi Sunrise",
+   "interest": "2.80%",
+   "minimum_balance": "0",
+   "max_tenure": "3 months"
+  },
+  {
+   "name": "Fixed Deposit-3Mto<6M",
+   "institute_code": "Prime Bank",
+   "institute_name": "Prime Commercial Bank",
+   "interest": "2.80%",
+   "minimum_balance": "0",
+   "max_tenure": "3 months"
+  },
+  {
+   "name": "Fixed Deposit->1Yto<2Y",
+   "institute_code": "Global IME",
+   "institute_name": "Global IME Bank",
+   "interest": "2.80%",
+   "minimum_balance": "0",
+   "max_tenure": "1.08 years"
+  },
+  {
+   "name": "Fixed Deposit-3Mto<6M",
+   "institute_code": "Citizens Bank",
+   "institute_name": "Citizens Bank Int'l",
+   "interest": "2.80%",
+   "minimum_balance": "0",
+   "max_tenure": "3 months"
+  },
+  {
+   "name": "Fixed Depsit-3Mto1Y",
+   "institute_code": "Krishi Bikas",
+   "institute_name": "Agricultural Dev. Bank",
+   "interest": "2.77%",
+   "minimum_balance": "0",
+   "max_tenure": "3 months"
+  },
+  {
+   "name": "Fixed Deposit-3Mto<6M",
+   "institute_code": "Machhapuchhre",
+   "institute_name": "Machhapuchhre Bank",
+   "interest": "2.76%",
+   "minimum_balance": "0",
+   "max_tenure": "3 months"
+  },
+  {
+   "name": "Fixed Deposit-3Mto1Y",
+   "institute_code": "Nepal Bank",
+   "institute_name": "Nepal Bank Ltd.",
+   "interest": "2.76%",
+   "minimum_balance": "0",
+   "max_tenure": "3 months"
+  },
+  {
+   "name": "Fixed Deposit-3Mto1Y",
+   "institute_code": "Global IME",
+   "institute_name": "Global IME Bank",
+   "interest": "2.76%",
+   "minimum_balance": "0",
+   "max_tenure": "3 months"
+  },
+  {
+   "name": "Fixed Deposit-3Mto3Y",
+   "institute_code": "Everest Bank",
+   "institute_name": "Everest Bank",
+   "interest": "2.75%",
+   "minimum_balance": "0",
+   "max_tenure": "3 months"
+  },
+  {
+   "name": "Fixed Deposit-3Mto2Y",
+   "institute_code": "NIC Asia",
+   "institute_name": "NIC ASIA Bank",
+   "interest": "2.75%",
+   "minimum_balance": "0",
+   "max_tenure": "3 months"
+  },
+  {
+   "name": "Fixed Deposit-6Mto5Y",
+   "institute_code": "SCB",
+   "institute_name": "Standard Chartered Bank",
+   "interest": "2.75%",
+   "minimum_balance": "0",
+   "max_tenure": "6 months"
+  },
+  {
+   "name": "FD-6Mto1Y",
+   "institute_code": "Prabhu Bank",
+   "institute_name": "Prabhu Bank",
+   "interest": "2.75%",
+   "minimum_balance": "0",
+   "max_tenure": "6 months"
+  },
+  {
+   "name": "Fixed Deposit-3Mto<2Y",
+   "institute_code": "Kumari Bank",
+   "institute_name": "Kumari Bank",
+   "interest": "2.75%",
+   "minimum_balance": "0",
+   "max_tenure": "3 months"
+  },
+  {
+   "name": "Fixed Deposit-1Yto<3Y",
+   "institute_code": "NMB Bank",
+   "institute_name": "NMB Bank",
+   "interest": "2.75%",
+   "minimum_balance": "0",
+   "max_tenure": "1 year"
+  },
+  {
+   "name": "Fixed Deposit-3Mto<1Y",
+   "institute_code": "NMB Bank",
+   "institute_name": "NMB Bank",
+   "interest": "2.75%",
+   "minimum_balance": "0",
+   "max_tenure": "3 months"
+  },
+  {
+   "name": "Fixed Deposit-3Mto2Y",
+   "institute_code": "Siddhartha",
+   "institute_name": "Siddhartha Bank",
+   "interest": "2.75%",
+   "minimum_balance": "0",
+   "max_tenure": "3 months"
+  }
+ ],
+ "institutes": [
+  {
+   "id": 19,
+   "name": "Agricultural Dev. Bank",
+   "type": "Commercial Bank",
+   "code": "Krishi Bikas",
+   "website": null,
+   "phone": null,
+   "additional_info": null,
+   "current_base_rate": "4.6600",
+   "risk_rate": "4.0700",
+   "is_active": 1,
+   "created_at": "2021-03-09T11:25:52.000000Z",
+   "updated_at": "2026-09-16T13:00:55.000000Z",
+   "deleted_at": null,
+   "class": "A",
+   "is_old_data": 1,
+   "is_npa_old_data": 0
+  },
+  {
+   "id": 60,
+   "name": "Best Finance Co.",
+   "type": "Finance",
+   "code": "Best Finance",
+   "website": null,
+   "phone": null,
+   "additional_info": null,
+   "current_base_rate": "8.1000",
+   "risk_rate": "10.7000",
+   "is_active": 1,
+   "created_at": "2021-03-30T06:06:01.000000Z",
+   "updated_at": "2026-09-16T13:03:39.000000Z",
+   "deleted_at": null,
+   "class": "C",
+   "is_old_data": 1,
+   "is_npa_old_data": 0
+  },
+  {
+   "id": 64,
+   "name": "Central Finance Ltd",
+   "type": "Finance",
+   "code": "Central Fin",
+   "website": null,
+   "phone": null,
+   "additional_info": null,
+   "current_base_rate": "6.3100",
+   "risk_rate": "10.1200",
+   "is_active": 1,
+   "created_at": "2021-03-30T06:08:40.000000Z",
+   "updated_at": "2026-09-17T14:18:22.000000Z",
+   "deleted_at": null,
+   "class": "C",
+   "is_old_data": 0,
+   "is_npa_old_data": 0
+  },
+  {
+   "id": 21,
+   "name": "Citizens Bank Int'l",
+   "type": "Commercial Bank",
+   "code": "Citizens Bank",
+   "website": null,
+   "phone": null,
+   "additional_info": null,
+   "current_base_rate": "5.0700",
+   "risk_rate": "5.8800",
+   "is_active": 1,
+   "created_at": "2021-03-09T11:29:58.000000Z",
+   "updated_at": "2026-09-16T13:01:08.000000Z",
+   "deleted_at": null,
+   "class": "A",
+   "is_old_data": 1,
+   "is_npa_old_data": 0
+  },
+  {
+   "id": 43,
+   "name": "Corporate Bikas Bank",
+   "type": "Development Bank",
+   "code": "Corporate Dev",
+   "website": null,
+   "phone": null,
+   "additional_info": null,
+   "current_base_rate": "7.7100",
+   "risk_rate": "6.2400",
+   "is_active": 1,
+   "created_at": "2021-03-30T04:19:49.000000Z",
+   "updated_at": "2026-09-16T13:02:15.000000Z",
+   "deleted_at": null,
+   "class": "B",
+   "is_old_data": 1,
+   "is_npa_old_data": 0
+  },
+  {
+   "id": 11,
+   "name": "Everest Bank",
+   "type": "Commercial Bank",
+   "code": "Everest Bank",
+   "website": "https://www.everestbankltd.com",
+   "phone": null,
+   "additional_info": null,
+   "current_base_rate": "4.2500",
+   "risk_rate": "0.4900",
+   "is_active": 1,
+   "created_at": "2021-03-09T10:39:45.000000Z",
+   "updated_at": "2026-09-16T13:00:15.000000Z",
+   "deleted_at": null,
+   "class": "A",
+   "is_old_data": 1,
+   "is_npa_old_data": 0
+  }
+ ]
+}

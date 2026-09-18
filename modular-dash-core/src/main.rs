@@ -12,6 +12,7 @@ use axum::{
 use modular_dash_plugins::PluginManager;
 
 // Import our plugins
+extern crate bank_rates_plugin;
 extern crate currency_analysis_plugin;
 extern crate forex_plugin;
 extern crate gold_silver_plugin;
@@ -22,14 +23,17 @@ use tokio::net::TcpListener;
 use tracing::{info, Level};
 use tracing_subscriber;
 
+mod bank_rates;
 mod config;
 mod database;
 mod handlers;
 mod news;
 mod parliament;
+mod situation;
 mod websocket;
 
 use config::AppConfig;
+use bank_rates::{bank_rates_handler, bank_rates_page_handler, bank_rates_selection_handler};
 use handlers::*;
 use news::{
     news_classification_suggestions_handler, news_classify_handler, news_list_handler,
@@ -238,6 +242,61 @@ async fn main() -> Result<()> {
         }
     }
 
+    // The situation worker is an in-process task too, so a restart orphans a run left in
+    // 'running'. Reset those to 'failed' so the page offers Re-run instead of a spinner
+    // that never resolves.
+    {
+        let pool = state.database_pool.clone();
+        let n = situation::recover_interrupted_runs(&pool).await;
+        if n > 0 {
+            tracing::warn!(
+                "reset {n} orphaned country analysis run(s) from 'running' to 'failed' after restart"
+            );
+        }
+    }
+
+    // Country situation: build a snapshot at ~6 AM Nepal time (00:15 UTC) so the morning
+    // read covers the previous day, and once shortly after startup when the stored
+    // snapshot is more than a day old.
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(45)).await;
+            let stale: bool = sqlx::query_scalar(
+                "SELECT COALESCE(MAX(created_at) < NOW() - INTERVAL '24 hours', TRUE)
+                 FROM country_snapshots",
+            )
+            .fetch_one(&state.database_pool)
+            .await
+            .unwrap_or(true);
+            if stale {
+                situation::run_analysis(&state, "startup", None, None).await;
+            }
+
+            use chrono::{Datelike, Duration, TimeZone, Utc};
+            loop {
+                let now = Utc::now();
+                let today_target = Utc
+                    .with_ymd_and_hms(now.year(), now.month(), now.day(), 0, 15, 0)
+                    .single();
+                let next = match today_target {
+                    Some(t) if t > now => t,
+                    Some(t) => t + Duration::days(1),
+                    None => now + Duration::days(1),
+                };
+                let wait = (next - now)
+                    .to_std()
+                    .unwrap_or(std::time::Duration::from_secs(3600));
+                info!(
+                    "country situation analysis scheduled in {}s (next 06:00 NPT)",
+                    wait.as_secs()
+                );
+                tokio::time::sleep(wait).await;
+                situation::run_analysis(&state, "scheduled", None, None).await;
+            }
+        });
+    }
+
     // IRD bill-lottery prizes: fetch on startup, then refresh every 6 hours (new draws are
     // published per period; the API is cheap and civic).
     {
@@ -358,6 +417,39 @@ async fn main() -> Result<()> {
             "/api/nepse/session-transcript",
             get(session_transcript_handler),
         )
+        .route("/country-situation", get(situation::situation_page_handler))
+        .route(
+            "/api/country-situation",
+            get(situation::situation_json_handler),
+        )
+        .route(
+            "/api/country-situation/run",
+            post(situation::situation_run_handler),
+        )
+        .route(
+            "/api/country-situation/period",
+            get(situation::situation_period_handler),
+        )
+        .route(
+            "/api/country-situation/events",
+            get(situation::situation_events_handler),
+        )
+        .route(
+            "/api/country-situation/watchlist",
+            get(situation::situation_watchlist_get_handler),
+        )
+        .route(
+            "/api/country-situation/watchlist",
+            post(situation::situation_watchlist_set_handler),
+        )
+        .route(
+            "/api/country-situation/export",
+            get(situation::situation_export_handler),
+        )
+        .route(
+            "/api/country-situation/widget",
+            get(situation::situation_widget_handler),
+        )
         .route("/parliament", get(parliament_page_handler))
         .route("/ird-prizes", get(ird_prizes_page_handler))
         .route("/api/ird-prizes", get(ird_prizes_json_handler))
@@ -435,6 +527,9 @@ async fn main() -> Result<()> {
         )
         .route("/api/purchase-prices", post(update_purchase_prices_handler))
         // Currency Analysis API routes
+        .route("/api/bank-rates", get(bank_rates_handler))
+        .route("/api/bank-rates/selection", post(bank_rates_selection_handler))
+        .route("/bank-rates", get(bank_rates_page_handler))
         .route("/api/gov-notices", get(gov_notices_list_handler))
         .route("/api/gov-notices/seen", post(gov_notices_seen_handler))
         .route("/api/gov-notices/read", post(gov_notices_read_handler))
@@ -539,6 +634,18 @@ async fn load_builtin_plugins(plugin_manager: &PluginManager) -> Result<()> {
     let news_plugin = Box::new(news_plugin::NewsPlugin::new());
     plugin_manager.load_plugin(news_plugin, cfg(3600)).await?;
 
+    // Bank deposit rates — plugin owns a 12 hour timer, so cfg(0) here.
+    let bank_rates_enabled = std::env::var("BANK_RATES_ENABLED")
+        .map(|v| v != "false" && v != "0")
+        .unwrap_or(true);
+    if bank_rates_enabled {
+        info!("Loading bank-rates plugin...");
+        let bank_rates_plugin = Box::new(bank_rates_plugin::BankRatesPlugin::new());
+        plugin_manager.load_plugin(bank_rates_plugin, cfg(0)).await?;
+    } else {
+        info!("bank-rates plugin disabled via BANK_RATES_ENABLED");
+    }
+
     // NEPSE market-intelligence plugin (MIH-backed). Gated on NEPSE_ENABLED so it
     // can be turned off where the `mih` binary is not installed.
     let nepse_enabled = std::env::var("NEPSE_ENABLED")
@@ -554,6 +661,6 @@ async fn load_builtin_plugins(plugin_manager: &PluginManager) -> Result<()> {
         info!("NEPSE plugin disabled via NEPSE_ENABLED");
     }
 
-    info!("Built-in plugins loaded successfully: gold-silver, forex, currency-analysis, gov-notices, news, nepse");
+    info!("Built-in plugins loaded successfully: gold-silver, forex, currency-analysis, gov-notices, news, nepse, bank-rates");
     Ok(())
 }

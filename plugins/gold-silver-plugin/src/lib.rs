@@ -368,41 +368,27 @@ impl GoldSilverPlugin {
             </div>
             <style>
                 .metal-progression {{
-                    margin: 8px 0;
-                    padding: 8px;
+                    margin: 10px 0 0;
+                    padding: 8px 10px;
                     background: rgba(0,0,0,0.02);
                     border-radius: 6px;
                     font-size: 12px;
                 }}
                 .metal-progression-title {{
-                    margin-bottom: 6px;
+                    margin-bottom: 2px;
                     color: #374151;
                     font-weight: 600;
                 }}
-                .metal-progression-row + .metal-progression-row {{ margin-top: 8px; }}
-                .metal-progression-header {{
+                .mp-row {{
                     display: flex;
-                    justify-content: space-between;
-                    margin-bottom: 4px;
-                }}
-                .metal-progression-label {{ color: #4b5563; font-weight: 600; }}
-                .metal-progression-range {{ color: #6b7280; font-size: 10px; }}
-                .metal-progression-days {{ display: flex; flex-wrap: wrap; gap: 2px; }}
-                .metal-progression-day {{
-                    display: flex;
-                    min-width: 52px;
-                    padding: 3px 4px;
-                    flex-direction: column;
                     align-items: center;
-                    gap: 1px;
-                    background: #f8fafc;
-                    border-radius: 3px;
-                    cursor: pointer;
-                    font-size: 10px;
+                    gap: 9px;
+                    padding: 3px 0;
+                    cursor: help;
                 }}
-                .metal-progression-day:hover {{ background: #e2e8f0; }}
-                .metal-progression-value {{ color: #1f2937; font-weight: 500; }}
-                .metal-progression-date {{ color: #6b7280; font-size: 8px; }}
+                .mp-name {{ color: #4b5563; font-weight: 600; width: 44px; flex: none; }}
+                .mp-spark {{ flex: 1; min-width: 0; height: 24px; }}
+                .mp-range {{ color: #6b7280; font-size: 10px; white-space: nowrap; flex: none; }}
             </style>
             "#,
             render_metal_progression_row("Gold", &gold),
@@ -936,55 +922,75 @@ fn decimal_from_json(value: &serde_json::Value) -> Option<Decimal> {
         .or_else(|| value.as_f64().and_then(Decimal::from_f64_retain))
 }
 
+/// One compact line per metal: name, a sparkline of the week, and the range.
+///
+/// This replaced a chip per day. Eight chips per metal wrapped onto several rows
+/// and made the card twice as tall as its neighbours for information that reads
+/// better as a shape.
 fn render_metal_progression_row(metal: &str, history: &[(&str, Decimal)]) -> String {
     if history.is_empty() {
         return String::new();
     }
+    let as_f64 = |value: Decimal| value.to_string().parse::<f64>().unwrap_or(0.0);
+    let values: Vec<f64> = history.iter().map(|(_, price)| as_f64(*price)).collect();
+    let min = values.iter().cloned().fold(f64::INFINITY, f64::min);
+    let max = values.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
 
-    let min = history
+    // Flat weeks still draw a line, down the middle rather than at the floor.
+    let span = if (max - min).abs() < f64::EPSILON {
+        1.0
+    } else {
+        max - min
+    };
+    let last = values.len().saturating_sub(1).max(1) as f64;
+    let points: Vec<String> = values
         .iter()
-        .map(|(_, price)| *price)
-        .min()
-        .unwrap_or_default();
-    let max = history
-        .iter()
-        .map(|(_, price)| *price)
-        .max()
-        .unwrap_or_default();
-    let mut days = String::new();
+        .enumerate()
+        .map(|(i, value)| {
+            let x = if values.len() == 1 {
+                50.0
+            } else {
+                i as f64 / last * 100.0
+            };
+            let y = 21.0 - (value - min) / span * 18.0;
+            format!("{x:.1},{y:.1}")
+        })
+        .collect();
+    let rising = values.last() >= values.first();
+    let colour = if rising { "#15803d" } else { "#b91c1c" };
 
-    for (index, (date, price)) in history.iter().enumerate() {
-        let arrow = match index.checked_sub(1).map(|previous| history[previous].1) {
-            Some(previous) if *price > previous => "📈",
-            Some(previous) if *price < previous => "📉",
-            _ => "➡️",
-        };
-        days.push_str(&format!(
-            r#"<div class="metal-progression-day" title="{}: ₨{}">
-                <div>{} <span class="metal-progression-value">{}</span></div>
-                <div class="metal-progression-date">{}</div>
-            </div>"#,
-            date,
-            format_price_clean(*price),
-            arrow,
-            format_price_clean(*price),
-            date,
-        ));
-    }
+    // Every reading stays available on hover, so nothing is lost by not printing them.
+    let tip = history
+        .iter()
+        .map(|(date, price)| format!("{date}  ₨{}", format_price_clean(*price)))
+        .collect::<Vec<_>>()
+        .join("\n");
 
     format!(
-        r#"<div class="metal-progression-row">
-            <div class="metal-progression-header">
-                <span class="metal-progression-label">{}</span>
-                <span class="metal-progression-range">₨{} - ₨{}</span>
-            </div>
-            <div class="metal-progression-days">{}</div>
+        r#"<div class="mp-row" title="{tip}">
+            <span class="mp-name">{metal}</span>
+            <svg class="mp-spark" viewBox="0 0 100 24" preserveAspectRatio="none" aria-hidden="true">
+                <polyline points="{points}" fill="none" stroke="{colour}" stroke-width="1.6"
+                          stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+            </svg>
+            <span class="mp-range">₨{low} – ₨{high}</span>
         </div>"#,
-        metal,
-        format_price_clean(min),
-        format_price_clean(max),
-        days,
+        tip = html_escape(&tip),
+        metal = metal,
+        points = points.join(" "),
+        colour = colour,
+        low = format_price_clean(history.iter().map(|(_, p)| *p).min().unwrap_or_default()),
+        high = format_price_clean(history.iter().map(|(_, p)| *p).max().unwrap_or_default()),
     )
+}
+
+fn html_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\n', "&#10;")
 }
 
 impl Default for GoldSilverPlugin {
@@ -1051,10 +1057,18 @@ mod tests {
         let html = GoldSilverPlugin::render_weekly_progression(&history);
 
         assert!(html.contains("📈 Week"));
-        assert!(html.contains("₨300,000 - ₨304,300"));
-        assert!(html.contains("₨4,725 - ₨4,800"));
-        assert!(html.contains("📈 <span class=\"metal-progression-value\">304,300"));
-        assert!(html.contains("📉 <span class=\"metal-progression-value\">4,725"));
+        // One compact row per metal, with the range and a sparkline.
+        assert!(html.contains("₨300,000 – ₨304,300"), "gold range");
+        assert!(html.contains("₨4,725 – ₨4,800"), "silver range");
+        assert_eq!(html.matches("<polyline").count(), 2, "one sparkline per metal");
+        assert_eq!(html.matches(r#"class="mp-row""#).count(), 2);
+        // Gold rose over the week and silver fell, so the lines differ in colour.
+        assert!(html.contains("#15803d"), "gold line is a gain");
+        assert!(html.contains("#b91c1c"), "silver line is a loss");
+        // Every reading is still reachable on hover.
+        assert!(html.contains("09/07  ₨304,300"), "hover keeps the detail");
+        // The old chip markup is gone.
+        assert!(!html.contains("metal-progression-day"));
     }
 
     #[test]
