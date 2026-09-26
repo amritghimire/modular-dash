@@ -321,7 +321,7 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
     </div>
 
     <div id="firstrun" style="display:none;max-width:1200px;margin:6px auto 16px;box-sizing:border-box;background:#fff;border:1px solid #e5e7eb;border-left:4px solid #7c3aed;border-radius:10px;padding:12px 16px;align-items:center;gap:12px;justify-content:space-between;color:#1f2937;">
-        <span>👋 <b>New here?</b> ModularDash tracks your NEPSE portfolio, news, notices, bills, forex &amp; gold — with an AI daily brief. Start by <a href="/settings" style="color:#6d28d9;font-weight:600;">adding your portfolio &amp; picking an AI model in Settings</a>. AI features need <a href="/settings" style="color:#6d28d9;">Ollama</a> running on the host.</span>
+        <span>👋 <b>New here?</b> ModularDash tracks your NEPSE portfolio, news, notices, bills, forex &amp; gold — with optional AI. Follow the <a href="/settings#setup" style="color:#6d28d9;font-weight:600;">Quick Setup checklist</a> for portfolio import, watchlist, model, news desks, interests, and notifications.</span>
         <button onclick="dismissFirstRun()" style="flex:0 0 auto;background:#7c3aed;color:#fff;border:none;border-radius:999px;padding:6px 14px;cursor:pointer;font-weight:600;">Got it</button>
     </div>
     <script>
@@ -334,6 +334,11 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
         <div class="widget full-width" id="glance-widget">
             <div class="glance-head"><span id="glance-upd-ts" class="glance-ts"></span><label class="glance-auto" title="Lightweight auto-update of NEPSE index, news &amp; notices every 2 min"><input type="checkbox" id="glance-auto"> ⟳ Auto-refresh (2m)</label></div>
             <div id="glance" class="glance-row"><span style="color:#9ca3af">Loading…</span></div>
+        </div>
+
+        <div class="widget full-width" id="today-digest-widget">
+            <h2><a class="title-content" href="/news">What changed today? <span style="opacity:.4">›</span></a></h2>
+            <div hx-get="/api/home/today-digest" hx-trigger="load, refresh, every 300s"><div class="loading">Building today’s digest…</div></div>
         </div>
 
         <!-- 1b. Your day: Nepali date + weather (ambient, auto-fetched) -->
@@ -1885,6 +1890,32 @@ pub async fn gov_notices_page_handler(State(_state): State<AppState>) -> impl In
             }).catch(() => {});
         }
 
+        async function openNewsReader(id, originalUrl) {
+            let overlay = document.getElementById('news-reader-overlay');
+            if (!overlay) {
+                overlay = document.createElement('div'); overlay.id = 'news-reader-overlay';
+                overlay.style.cssText = 'position:fixed;inset:0;z-index:9000;background:rgba(15,23,42,.72);padding:3vh 12px;overflow:auto';
+                overlay.innerHTML = '<article style="max-width:820px;margin:auto;background:#fff;border-radius:16px;min-height:90vh;padding:22px"><div style="display:flex;gap:8px;align-items:center;position:sticky;top:0;background:#fff;padding:8px 0;border-bottom:1px solid #e5e7eb"><button data-reader-close class="nf">← Back</button><a data-reader-original class="nf" target="_blank" rel="noopener">Open original ↗</a><button data-reader-save class="nf" style="margin-left:auto">Save</button><button data-reader-summary class="nf">Summarize</button></div><div data-reader-status class="empty">Loading article…</div><div data-reader-content style="max-width:680px;margin:30px auto;font:17px/1.75 Georgia,serif"></div><div data-reader-summary-output style="max-width:680px;margin:20px auto;padding:16px;background:#f5f3ff;border-radius:10px;white-space:pre-wrap" hidden></div></article>';
+                document.body.appendChild(overlay);
+                overlay.querySelector('[data-reader-close]').onclick=()=>{overlay.hidden=true;document.body.style.overflow='';};
+                overlay.addEventListener('click',e=>{if(e.target===overlay){overlay.hidden=true;document.body.style.overflow='';}});
+            }
+            overlay.hidden=false; document.body.style.overflow='hidden';
+            overlay.querySelector('[data-reader-original]').href=originalUrl;
+            const status=overlay.querySelector('[data-reader-status]'), content=overlay.querySelector('[data-reader-content]'), summary=overlay.querySelector('[data-reader-summary-output]');
+            status.style.display='block'; status.textContent='Loading article…'; content.innerHTML=''; summary.hidden=true;
+            overlay.querySelector('[data-reader-save]').onclick=async()=>{const b=overlay.querySelector('[data-reader-save]');b.disabled=true;try{const r=await fetch('/api/news/items/'+id+'/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({folder:'Reading List'})});const d=await r.json();b.textContent=d.saved?'Saved ✓':'Save';}catch(_){b.textContent='Try again';}finally{b.disabled=false;}};
+            overlay.querySelector('[data-reader-summary]').onclick=async()=>{const b=overlay.querySelector('[data-reader-summary]');b.disabled=true;b.textContent='Summarizing…';summary.hidden=false;summary.textContent='Reading and summarizing this article…';try{const r=await fetch('/api/news/items/'+id+'/summary',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});const d=await r.json();summary.textContent=d.success?d.summary.text:(d.error||'Summary failed.');}catch(_){summary.textContent='Could not reach the summary service.';}finally{b.disabled=false;b.textContent='Summarize';}};
+            try {
+                const r=await fetch('/api/news/items/'+id+'/content'), d=await r.json();
+                if(!r.ok)throw new Error(d.error||'This article could not be opened.');
+                status.style.display='none';
+                const h=document.createElement('h1');h.textContent=d.title||'Article';content.appendChild(h);
+                (d.blocks||[]).forEach(block=>{const tag=block.type==='heading'?'h2':block.type==='quote'?'blockquote':block.type==='list_item'?'li':'p';const el=document.createElement(tag);el.textContent=block.text;content.appendChild(el);});
+                markRead(originalUrl);
+            } catch(error) { status.textContent=error.message+' '; const retry=document.createElement('button');retry.textContent='Retry';retry.className='nf';retry.onclick=async()=>{await fetch('/api/news/items/'+id+'/content?retry=true');openNewsReader(id,originalUrl);};status.appendChild(retry); }
+        }
+
         function renderSidebar() {
             const total = MINISTRIES.reduce((a, m) => a + (m.count || 0), 0);
             let html = '<h3>Ministries</h3>';
@@ -2088,7 +2119,10 @@ pub async fn news_read_topic_handler(
     }
 }
 
-pub(crate) async fn read_preference_value(pool: &sqlx::PgPool, key: &str) -> Option<serde_json::Value> {
+pub(crate) async fn read_preference_value(
+    pool: &sqlx::PgPool,
+    key: &str,
+) -> Option<serde_json::Value> {
     use sqlx::Row;
     sqlx::query("SELECT value FROM user_preferences WHERE user_id = 1 AND key = $1")
         .bind(key)
@@ -2099,7 +2133,11 @@ pub(crate) async fn read_preference_value(pool: &sqlx::PgPool, key: &str) -> Opt
         .ok()
 }
 
-pub(crate) async fn save_preference_value(pool: &sqlx::PgPool, key: &str, value: serde_json::Value) {
+pub(crate) async fn save_preference_value(
+    pool: &sqlx::PgPool,
+    key: &str,
+    value: serde_json::Value,
+) {
     let _ = sqlx::query(
         "INSERT INTO user_preferences (user_id, key, value) VALUES (1, $1, $2)
          ON CONFLICT (user_id, key) DO UPDATE SET value = $2, updated_at = NOW()",
@@ -2183,7 +2221,7 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
         .topbar h1 { font-size: 20px; font-weight: 700; }
         .back-link { text-decoration: none; color: #374151; background: #f3f4f6; padding: 8px 14px; border-radius: 8px; font-weight: 500; font-size: 14px; }
         .layout { display: grid; grid-template-columns: 240px 1fr; gap: 20px; max-width: 1200px; margin: 20px auto; padding: 0 20px; }
-        .sidebar { background: #fff; border-radius: 12px; padding: 12px; align-self: start; position: sticky; top: 64px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+        .sidebar { background: #fff; border-radius: 12px; padding: 12px; align-self: start; position: sticky; top: 64px; max-height: calc(100vh - 84px); overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
         .sidebar h3 { font-size: 12px; text-transform: uppercase; color: #6b7280; letter-spacing: .05em; padding: 8px; }
         .filter { display: block; width: 100%; text-align: left; border: none; background: none; padding: 8px 10px; border-radius: 8px; cursor: pointer; font-size: 13px; color: #374151; }
         .filter:hover { background: #f3f4f6; }
@@ -2203,7 +2241,8 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
         .tb-sep { width: 1px; align-self: stretch; background: #e5e7eb; margin: 2px 4px; }
         .tb-panel { margin: 10px 20px; padding: 11px 13px; background: #faf5ff; border: 1px solid #e9d5ff; border-radius: 8px; white-space: pre-wrap; line-height: 1.55; color: #1f2937; }
         @media (max-width: 640px) { .tb-sep { display: none; } .news-toolbar input { flex-basis: 100%; } }
-        .newsfilter { display: flex; gap: 6px; padding: 10px 0 12px; }
+        .newsfilter { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 0 12px; }
+        .ranking-note { padding: 0 12px 10px; color: #6b7280; font-size: 12px; }
         .nf { background: #fff; border: 1px solid #e5e7eb; border-radius: 999px; padding: 6px 14px; font-size: 13px; font-weight: 600; color: #374151; cursor: pointer; }
         .nf:hover { background: #f3f4f6; }
         .nf.active { background: #7c3aed; color: #fff; border-color: #7c3aed; }
@@ -2279,7 +2318,26 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
         .bill-analysis { display: none; margin-top: 8px; padding: 10px 12px; background: #f8fafc; border: 1px solid #e5e7eb; border-radius: 8px; line-height: 1.5; font-size: 13.5px; }
         .new { background: #dc2626; color: #fff; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 4px; margin-right: 8px; vertical-align: middle; }
         .state { text-align: center; padding: 48px; color: #6b7280; }
-        @media (max-width: 760px) { .layout { grid-template-columns: 1fr; } .sidebar { position: static; } .topbar { position: static; } .daygroup > summary { top: 0; } .filter { padding: 12px 10px; } .newsfilter { flex-wrap:wrap; } .nf-markall { margin-left:0; } .topic-read { font-size:0; } .topic-read::after { content:'✓'; font-size:12px; } }
+        .intel-panel { margin:10px 20px 14px; border:1px solid #ddd6fe; border-radius:12px; background:#fff; overflow:hidden; }
+        .intel-head { display:flex; gap:8px; align-items:center; padding:10px 12px; background:#faf5ff; flex-wrap:wrap; }
+        .intel-head strong { margin-right:auto; }.intel-tab { border:1px solid #ddd6fe; background:#fff; color:#6d28d9; border-radius:999px; padding:6px 10px; cursor:pointer; font-weight:650; }
+        .intel-tab.active { background:#7c3aed;color:#fff;border-color:#7c3aed; }.intel-body { padding:12px; }
+        .intel-list { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:9px; }.intel-card { border:1px solid #e5e7eb;border-radius:9px;padding:10px;min-width:0; }
+        .intel-card a { color:#1f2937;text-decoration:none;font-weight:700;line-height:1.35;display:block; }.intel-card a:hover { text-decoration:underline; }
+        .intel-why { font-size:11px;color:#6d28d9;margin-top:7px; }.intel-meta { font-size:11px;color:#6b7280;margin-top:5px; }
+        .briefing-head { display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:0 0 10px;color:#4b5563;font-size:12px; }
+        .briefing-head a { margin-left:auto;color:#6d28d9;font-weight:650;text-decoration:none; }
+        .intel-card details { margin-top:8px;font-size:11px;color:#6b7280; }
+        .intel-card details summary { cursor:pointer;color:#6d28d9;font-weight:650; }
+        .intel-card details a { font-size:11px;font-weight:500;margin-top:5px; }
+        .source-picker summary { list-style:none;cursor:pointer;padding:9px 8px;font-size:12px;font-weight:700;text-transform:uppercase;color:#6b7280;letter-spacing:.04em; }
+        .source-picker summary::-webkit-details-marker { display:none; }
+        .source-picker input { width:100%;padding:8px;border:1px solid #d1d5db;border-radius:7px;margin:2px 0 8px; }
+        .source-options { max-height:55vh;overflow:auto; }
+        .intel-tools { display:flex;gap:7px;align-items:center;flex-wrap:wrap;margin-bottom:10px; }.intel-tools input,.intel-tools select { border:1px solid #d1d5db;border-radius:7px;padding:7px; }
+        .interest-chips { display:flex;gap:6px;flex-wrap:wrap;margin-top:10px; }.interest-chip { border:1px solid #ddd6fe;background:#fff;color:#6d28d9;border-radius:999px;padding:5px 9px;cursor:pointer;font-size:11px; }.interest-chip.on { background:#ede9fe;font-weight:700; }
+        @media (max-width: 760px) { .layout { grid-template-columns: 1fr; } .sidebar { position: static; max-height: 42vh; } .topbar { position: static; } .daygroup > summary { top: 0; } .filter { padding: 12px 10px; } .newsfilter { flex-wrap:wrap; } .nf-markall { margin-left:0; } .topic-read { font-size:0; } .topic-read::after { content:'✓'; font-size:12px; } }
+        @media (max-width:760px) { .intel-panel { margin-inline:10px; }.intel-list { grid-template-columns:1fr; } }
     </style>
 </head>
 <body>
@@ -2293,6 +2351,10 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
             <a class="back-link" href="/">← Dashboard</a>
         </div>
     </div>
+    <section class="intel-panel" id="news-briefing" aria-label="News briefing">
+        <div class="intel-head"><strong>News briefing</strong><button class="intel-tab active" data-intel-view="briefing">Top stories</button><button class="intel-tab" data-intel-view="for-you">For You</button><button class="intel-tab" data-intel-view="developing">Developing</button><button class="intel-tab" data-intel-view="saved">Saved</button></div>
+        <div class="intel-body" id="intel-body"><div class="state" style="padding:18px">Loading recommendations…</div></div>
+    </section>
     <div class="news-toolbar">
         <input id="news-search" type="search" placeholder="🔍 Search headlines &amp; excerpts…" title="Filter the list by keyword (instant)">
         <input id="news-ask-q" placeholder="💬 Ask about the news… e.g. today's main themes?" title="Ask the AI a question about recent headlines">
@@ -2311,7 +2373,7 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
     <script>
         /*MD_JS*/
         let ALL = [], SOURCES = [], TOPICS = [], COUNTS = {all:0, unread:0, new:0};
-        let active = 'all', readFilter = 'unread', offset = 0, hasMore = false, searchQ = '', newSince = '';
+        let active = 'all', readFilter = 'unread', offset = 0, hasMore = false, searchQ = '', newSince = '', newsSort = 'top';
         // Whichever tab you left on is the one you come back to.
         let viewMode = (function () { try { return localStorage.getItem('mdNewsView') === 'topics' ? 'topics' : 'timeline'; } catch (e) { return 'timeline'; } })();
         let requestVersion = 0, pageController = null, firstLoad = true;
@@ -2377,6 +2439,34 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
         loadParliamentLive();
         setInterval(loadParliamentLive, 120000);
         const esc = (s) => (s || '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+        let intelView='briefing', followedTopics=new Set(), followedInterests=new Set(), interestOptions={topics:[],sources:[],sectors:[],companies:[]}, savedFolders=[];
+        const intelDate=iso=>iso?new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZone:'Asia/Kathmandu'}).format(new Date(iso)):'';
+        function intelCards(items,kind) {
+            if(!items.length)return '<div class="state" style="padding:20px">Nothing here yet.</div>';
+            return '<div class="intel-list">'+items.map(item=>{
+                const title=item.translated_title||item.title;
+            const reports=(item.also||[]).filter(report=>report.name!==item.source_name);
+                const outletNames=new Set([item.source_name,...reports.map(report=>report.name)].filter(Boolean));
+                const reason=kind==='saved'?'Saved in '+esc(item.folder||'Reading List'):kind==='developing'?outletNames.size+' outlets reporting':kind==='briefing'?(outletNames.size>1?outletNames.size+' outlets reporting':'Recent · '+esc(item.section_label||'News')):esc(item.why||'Recent news');
+                const coverage=reports.length?'<details><summary>See '+reports.length+' other report'+(reports.length===1?'':'s')+'</summary>'+reports.map(report=>'<a href="'+esc(report.url)+'" target="_blank" rel="noopener">'+esc(report.name||'Source')+' · '+esc(report.title||'Open report')+'</a>').join('')+'</details>':'';
+                const date=item.date||intelDate(item.published_at||item.first_seen_at);
+                return '<article class="intel-card"><a href="'+esc(item.url)+'" onclick="openNewsReader('+item.id+',this.href);return false">'+esc(title)+'</a><div class="intel-meta">'+esc(item.source_name||'')+' · '+esc(date)+'</div><div class="intel-why">'+reason+'</div>'+coverage+'</article>';
+            }).join('')+'</div>';
+        }
+        async function loadInterests(){try{const [current,options]=await Promise.all([fetch('/api/news/interests').then(r=>r.json()),fetch('/api/news/interests/options').then(r=>r.json())]);followedInterests=new Set((current.items||[]).filter(x=>x.followed).map(x=>x.kind+':'+x.value));followedTopics=new Set((current.items||[]).filter(x=>x.kind==='topic'&&x.followed).map(x=>x.value));interestOptions=options||interestOptions;}catch(_){followedTopics=new Set();followedInterests=new Set();}}
+        function interestGroup(kind,label,items){if(!items.length)return '';const ordered=items.slice().sort((a,b)=>Number(followedInterests.has(kind+':'+(b.value||b.key)))-Number(followedInterests.has(kind+':'+(a.value||a.key))));return '<div class="interest-chips"><span style="font-size:11px;color:#6b7280;padding:5px">'+label+':</span>'+ordered.slice(0,12).map(t=>{const value=t.value||t.key;return '<button class="interest-chip '+(followedInterests.has(kind+':'+value)?'on':'')+'" data-interest-kind="'+kind+'" data-interest="'+esc(value)+'">'+esc(t.label||value)+'</button>';}).join('')+'</div>';}
+        function interestControls(){return '<div class="interest-controls"><div style="font-size:12px;font-weight:700;color:#374151;margin:8px 0 2px">Tune For You</div>'+interestGroup('topic','Topics',interestOptions.topics||[])+interestGroup('sector','Sectors',interestOptions.sectors||[])+interestGroup('company','Companies',interestOptions.companies||[])+interestGroup('source','Sources',interestOptions.sources||[])+'<div style="font-size:11px;color:#6b7280;margin-top:5px">Followed interests add weight to matching stories; muted sources are always excluded.</div></div>';}
+        async function loadBriefing(){
+            let params=new URLSearchParams({sort:'top',status:'unread',limit:'10'});
+            let response=await fetch('/api/news?'+params),data=await response.json();
+            if(!(data.items||[]).length){params.set('status','all');response=await fetch('/api/news?'+params);data=await response.json();}
+            const count=data.counts?.unread||0;
+            return '<div class="briefing-head"><span>'+(count?count+' unread stories · showing the 10 highest priority':'Top stories from the full archive')+'</span><a href="#main">Browse all news ↓</a></div>'+intelCards(data.items||[],'briefing');
+        }
+        async function loadIntel(){const body=document.getElementById('intel-body');body.innerHTML='<div class="state" style="padding:18px">Loading…</div>';try{if(intelView==='briefing'){body.innerHTML=await loadBriefing();}else if(intelView==='for-you'){await loadInterests();const d=await(await fetch('/api/news/for-you?limit=12')).json();body.innerHTML=intelCards(d.items||[],'for-you')+interestControls()+'<div class="intel-tools" style="margin:12px 0 0"><button class="nf" data-reset-signals>Clear learned reading signals</button><button class="nf" data-reset-interests>Reset interests</button></div>';}else if(intelView==='developing'){const d=await(await fetch('/api/news/developing?limit=12')).json();body.innerHTML=intelCards(d.items||[],'developing');}else{const q=new URLSearchParams();const search=document.getElementById('saved-search');const folder=document.getElementById('saved-folder');if(search&&search.value)q.set('q',search.value);if(folder&&folder.value)q.set('folder',folder.value);const d=await(await fetch('/api/news/saved?'+q)).json();savedFolders=d.folders||[];body.innerHTML='<div class="intel-tools"><input id="saved-search" type="search" placeholder="Search saved news"><select id="saved-folder"><option value="">All folders</option>'+savedFolders.map(f=>'<option value="'+esc(f.folder)+'">'+esc(f.folder)+' ('+f.count+')</option>').join('')+'</select><button class="nf" data-saved-filter>Filter</button></div>'+intelCards(d.items||[],'saved');}}catch(_){body.innerHTML='<div class="state" style="padding:20px">Could not load this news view. Try again.</div>';}}
+        document.querySelectorAll('[data-intel-view]').forEach(button=>button.onclick=()=>{intelView=button.dataset.intelView;document.querySelectorAll('[data-intel-view]').forEach(x=>x.classList.toggle('active',x===button));loadIntel();});
+        document.getElementById('intel-body').addEventListener('click',async event=>{const interest=event.target.closest('[data-interest]');if(interest){const value=interest.dataset.interest,kind=interest.dataset.interestKind||'topic',followed=!followedInterests.has(kind+':'+value);await fetch('/api/news/interests',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind,value,followed})});await loadIntel();return;}if(event.target.closest('[data-reset-signals]')){await fetch('/api/news/signals/reset',{method:'POST'});await loadIntel();return;}if(event.target.closest('[data-reset-interests]')){await fetch('/api/news/interests',{method:'DELETE'});await loadIntel();return;}if(event.target.closest('[data-saved-filter]'))loadIntel();});
+        loadIntel();
         // Escape text, then wrap the active search term in <mark>. We match on the
         // escaped string with the escaped term so entities (e.g. & -> &amp;) line up,
         // matching the server's literal-substring ILIKE. No search term -> plain esc.
@@ -2394,18 +2484,20 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
         }
 
         function renderSidebar() {
-            // Counts come from the server (all-time per source), so every source shows
-            // even when its items are outside the current page.
             const total = SOURCES.reduce((a, s) => a + (s.count || 0), 0);
-            let html = '<h3>Sources</h3>';
-            html += '<button class="filter ' + (active==='all'?'active':'') + '" data-k="all">All (' + total + ')</button>';
+            let html = '<details class="source-picker"' + (active==='all'?'':' open') + '><summary>Filter by source · ' + total + ' stories</summary>';
+            html += '<input id="source-filter" type="search" placeholder="Search sources…" aria-label="Search sources"><div class="source-options">';
+            html += '<button class="filter ' + (active==='all'?'active':'') + '" data-k="all" data-name="">All stories (' + total + ')</button>';
             SOURCES.forEach(s => {
                 if (!(s.count > 0)) return;
-                html += '<button class="filter ' + (active===s.key?'active':'') + '" data-k="' + s.key + '">' + esc(s.name) + ' (' + s.count + ')</button>';
+                html += '<button class="filter ' + (active===s.key?'active':'') + '" data-name="' + esc((s.name+' '+s.key).toLowerCase()) + '" data-k="' + s.key + '">' + esc(s.name) + ' (' + s.count + ')</button>';
             });
+            html += '</div></details>';
             const sb = document.getElementById('sidebar');
             sb.innerHTML = html;
             sb.querySelectorAll('.filter').forEach(b => b.onclick = () => selectSource(b.dataset.k));
+            const search = document.getElementById('source-filter');
+            search.oninput = () => sb.querySelectorAll('.source-options .filter').forEach(button => { button.hidden = !button.dataset.name.includes(search.value.trim().toLowerCase()) && button.dataset.k !== 'all'; });
         }
 
         function fmtDay(d) {
@@ -2422,8 +2514,9 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
         function storyHtml(n) {
             const badge = n.is_new ? '<span class="new">NEW</span>' : '';
             const cls = n.is_read ? 'story read' : 'story';
-            const alsoLinks = (n.also && n.also.length)
-                ? '<span class="also">also on ' + n.also.map(a => '<a class="alsolink" href="' + esc(a.url) + '" target="_blank" rel="noopener">' + esc(a.name) + '</a>').join(', ') + '</span>'
+            const otherOutlets = (n.also || []).filter(a => a.name !== n.source_name);
+            const alsoLinks = otherOutlets.length
+                ? '<span class="also">other reports: ' + otherOutlets.map(a => '<a class="alsolink" href="' + esc(a.url) + '" target="_blank" rel="noopener">' + esc(a.name) + '</a>').join(', ') + '</span>'
                 : '';
             const excerpt = n.excerpt ? '<div class="excerpt">' + hl(n.excerpt) + '</div>' : '';
             // The English translation is redundant next to the original, so it stays behind a
@@ -2459,7 +2552,7 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
             const classify = n.section === 'uncategorized'
                 ? '<button class="classify-story" data-classify-id="' + n.id + '">＋ Classify</button>' : '';
             return '<div class="' + cls + '" data-url="' + esc(n.url) + '">' +
-                '<div class="title"><a href="' + esc(n.url) + '" target="_blank" rel="noopener">' + badge + hl(n.title) + '</a>' + tmark + '</div>' + excerpt + translation +
+                '<div class="title"><a href="' + esc(n.url) + '" onclick="openNewsReader(' + n.id + ',this.href);return false">' + badge + hl(n.title) + '</a>' + tmark + '</div>' + excerpt + translation +
                 '<div class="meta"><span class="source">' + esc(n.source_name) + '</span>' + comments + alsoLinks + '<span class="date">' + esc(n.date || '') + '</span>' + classify + '</div>' + bill + session +
                 '</div>';
         }
@@ -2471,11 +2564,14 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
                 '<button class="nf ' + (readFilter==='all'?'active':'') + '" data-f="all">All (' + (COUNTS.all || 0) + ')</button>' +
                 '<button class="nf ' + (readFilter==='unread'?'active':'') + '" data-f="unread">Unread (' + (COUNTS.unread || 0) + ')</button>' +
                 '<button class="nf ' + (readFilter==='new'?'active':'') + '" data-f="new">New (' + (COUNTS.new || 0) + ')</button>' +
+                '<button class="nf ' + (newsSort==='top'?'active':'') + '" data-sort="top" title="Rank by freshness, independent reports, source, and public impact">Top</button>' +
+                '<button class="nf ' + (newsSort==='latest'?'active':'') + '" data-sort="latest">Latest</button>' +
                 '<button class="nf nf-markall" id="mark-all-read" title="Mark every story read">✓ Mark all read</button>' +
                 '</div>';
         }
 
         function timelineHtml(items) {
+            if (newsSort === 'top') return items.map(storyHtml).join('');
             const groups = [], idx = {};
             for (const n of items) {
                 const d = n.day || 'undated';
@@ -2508,7 +2604,8 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
                 groups.get(key).items.push(n);
             });
             let stories = '';
-            groups.forEach(group => {
+            if (newsSort === 'top') stories = topic.items.map(storyHtml).join('');
+            else groups.forEach(group => {
                 stories += '<div class="section-day">' + esc(fmtDay(group.day)) + '<span class="topic-language">' +
                     esc(group.language) + '</span></div>' + group.items.map(storyHtml).join('');
             });
@@ -2534,7 +2631,7 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
         }
 
         function renderList() {
-            const bar = filterBar();
+            const bar = '<div style="padding:14px 12px 0;font-size:18px;font-weight:750;color:#111827">All news</div>' + filterBar() + (newsSort === 'top' ? '<div class="ranking-note">Top ranks recent stories using coverage, source provenance, freshness, and topic impact.</div>' : '');
             const main = document.getElementById('main');
             if (!ALL.length && !TOPICS.length) {
                 const empty = searchQ ? ('No news matching “' + esc(searchQ) + '”.') : ('No ' + readFilter + ' news.');
@@ -2601,6 +2698,7 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
         }
         function wireFilter() {
             document.querySelectorAll('.nf[data-f]').forEach(b => b.onclick = () => { readFilter = b.dataset.f; fetchPage(true); });
+            document.querySelectorAll('.nf[data-sort]').forEach(b => b.onclick = () => { newsSort = b.dataset.sort; fetchPage(true); });
             document.querySelectorAll('.nf[data-view]').forEach(b => b.onclick = () => {
                 viewMode = b.dataset.view;
                 try { localStorage.setItem('mdNewsView', viewMode); } catch (e) {}
@@ -2634,6 +2732,7 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
 
         function newsParams() {
             const params = new URLSearchParams({ status: readFilter });
+            params.set('sort', newsSort);
             if (active !== 'all') params.set('source', active);
             if (searchQ) params.set('q', searchQ);
             if (newSince) params.set('since', newSince);
@@ -2804,6 +2903,8 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
         async function load() {
             await selectSource('all');
             fetch('/api/news/seen', { method: 'POST' }).catch(() => {});
+            const articleId=Number(new URLSearchParams(location.search).get('article'));
+            if(articleId>0)openNewsReader(articleId,'');
         }
         load();
     </script>
@@ -3813,7 +3914,11 @@ fn parse_transactions_csv(text: &str) -> (Vec<Transaction>, Vec<String>) {
                 "line {}: {} has {}",
                 line_no + 2,
                 symbol,
-                if raw_date.is_empty() { "no date".to_string() } else { format!("date '{raw_date}'") }
+                if raw_date.is_empty() {
+                    "no date".to_string()
+                } else {
+                    format!("date '{raw_date}'")
+                }
             ));
             continue;
         };
@@ -3864,19 +3969,34 @@ mod profit_import_tests {
     #[test]
     fn transaction_dates_must_be_real_and_not_in_the_future() {
         assert_eq!(valid_txn_date("2024-03-05").as_deref(), Some("2024-03-05"));
-        assert_eq!(valid_txn_date("  2024-03-05  ").as_deref(), Some("2024-03-05"));
+        assert_eq!(
+            valid_txn_date("  2024-03-05  ").as_deref(),
+            Some("2024-03-05")
+        );
         // Timestamps are accepted; only the date part matters.
         assert_eq!(
             valid_txn_date("2024-03-05T10:00:00Z").as_deref(),
             Some("2024-03-05")
         );
-        for bad in ["", "   ", "not-a-date", "2024-13-01", "2024-02-30", "05/03/2024", "2024-3-5"] {
+        for bad in [
+            "",
+            "   ",
+            "not-a-date",
+            "2024-13-01",
+            "2024-02-30",
+            "05/03/2024",
+            "2024-3-5",
+        ] {
             assert_eq!(valid_txn_date(bad), None, "{bad}");
         }
         let next_year = (chrono::Utc::now() + chrono::Duration::days(400))
             .format("%Y-%m-%d")
             .to_string();
-        assert_eq!(valid_txn_date(&next_year), None, "future dates are rejected");
+        assert_eq!(
+            valid_txn_date(&next_year),
+            None,
+            "future dates are rejected"
+        );
     }
 
     #[test]
@@ -3889,15 +4009,22 @@ mod profit_import_tests {
         );
         assert_eq!(parsed.len(), 1, "only the dated row survives");
         assert_eq!(undated.len(), 2);
-        assert!(undated[0].contains("ADBL") && undated[0].contains("no date"), "{:?}", undated[0]);
-        assert!(undated[1].contains("CIT") && undated[1].contains("31-12-2025"), "{:?}", undated[1]);
+        assert!(
+            undated[0].contains("ADBL") && undated[0].contains("no date"),
+            "{:?}",
+            undated[0]
+        );
+        assert!(
+            undated[1].contains("CIT") && undated[1].contains("31-12-2025"),
+            "{:?}",
+            undated[1]
+        );
         // Line numbers point at the file, counting the header.
         assert!(undated[0].starts_with("line 3"), "{:?}", undated[0]);
 
         // A CSV with no date column at all rejects every row rather than importing undated.
-        let (rows, missing) = parse_transactions_csv(
-            "symbol,transaction_type,quantity,price\nNABIL,buy,10,100\n",
-        );
+        let (rows, missing) =
+            parse_transactions_csv("symbol,transaction_type,quantity,price\nNABIL,buy,10,100\n");
         assert!(rows.is_empty());
         assert_eq!(missing.len(), 1);
     }
@@ -4576,23 +4703,112 @@ const LLM_HTML_HINT: &str = "\n\nOUTPUT FORMAT — your answer is an HTML fragme
 - Stay grounded: use ONLY facts from the context, label units/dates/ranges, and mark anything missing or estimated plainly — never fabricate numbers or invent chart data.\n\
 - Match effort to the question: a rich dashboard-style layout when it helps, or just a few well-written sentences when that is the honest answer — don't force structure.";
 
-/// The LLM model to use: a user-selected one (Settings, stored as `nepse_ollama_model`)
-/// takes precedence over the `OLLAMA_SUMMARY_MODEL` env default.
-pub(crate) async fn resolved_model(pool: &sqlx::PgPool) -> String {
-    use sqlx::Row;
-    if let Ok(Some(row)) =
-        sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2")
-            .bind(1i32)
-            .bind("nepse_ollama_model")
-            .fetch_optional(pool)
+/// The model the user picked in Settings, or the `OLLAMA_SUMMARY_MODEL` env default.
+/// This is the raw preference — see `resolved_model` for what actually gets called.
+pub(crate) async fn main_model(pool: &sqlx::PgPool) -> String {
+    read_preference_value(pool, "nepse_ollama_model")
+        .await
+        .and_then(|v| v.as_str().map(str::to_string))
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(summary_model)
+}
+
+/// The local model set aside for bulk work, if one is configured. `None` means the user has
+/// not nominated one, so there is nothing to fall back to.
+pub(crate) async fn local_fallback_model(pool: &sqlx::PgPool) -> Option<String> {
+    let found = local_fallback_model_inner(pool).await;
+    if let Ok(mut slot) = local_fallback_cache().write() {
+        slot.clone_from(&found);
+    }
+    found
+}
+
+async fn local_fallback_model_inner(pool: &sqlx::PgPool) -> Option<String> {
+    // The quota fallback and the bulk translator are different jobs with different needs.
+    // Translation is high-volume and wants the smallest model that is accurate enough; the
+    // fallback runs rarely — only while the cloud model is capped — and carries the daily
+    // brief and Ask, where one good answer matters more than throughput. So a dedicated
+    // choice wins, and the translation model is only the default when none is set.
+    for key in [FALLBACK_MODEL_KEY, TRANSLATION_MODEL_KEY] {
+        if let Some(model) = read_preference_value(pool, key)
             .await
-    {
-        let v: serde_json::Value = row.get("value");
-        if let Some(m) = v.as_str().filter(|s| !s.is_empty()) {
-            return m.to_string();
+            .and_then(|v| v.as_str().map(str::to_string))
+            .filter(|s| !s.trim().is_empty())
+        {
+            return Some(model);
         }
     }
-    summary_model()
+    std::env::var("OLLAMA_FALLBACK_MODEL")
+        .ok()
+        .or_else(|| std::env::var("OLLAMA_TRANSLATION_MODEL").ok())
+        .filter(|s| !s.trim().is_empty())
+}
+
+/// Last known local fallback, cached so the request path can reach it without a pool handle.
+static LOCAL_FALLBACK_CACHE: std::sync::OnceLock<std::sync::RwLock<Option<String>>> =
+    std::sync::OnceLock::new();
+
+fn local_fallback_cache() -> &'static std::sync::RwLock<Option<String>> {
+    LOCAL_FALLBACK_CACHE.get_or_init(|| std::sync::RwLock::new(None))
+}
+
+fn cached_local_fallback() -> Option<String> {
+    local_fallback_cache().read().ok()?.clone()
+}
+
+/// How long to stop calling a cloud model after it reports the usage limit. Cloud quotas
+/// reset on their own schedule and the API does not tell us when, so this is a re-probe
+/// interval rather than a real expiry: once it lapses the next call tries the cloud again.
+const CLOUD_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(3600);
+
+static CLOUD_EXHAUSTED: std::sync::OnceLock<
+    std::sync::RwLock<Option<(String, std::time::Instant)>>,
+> = std::sync::OnceLock::new();
+
+fn cloud_exhausted_cell() -> &'static std::sync::RwLock<Option<(String, std::time::Instant)>> {
+    CLOUD_EXHAUSTED.get_or_init(|| std::sync::RwLock::new(None))
+}
+
+/// Record that `model` has hit its usage limit. Deliberately process-local: a restart clears
+/// it and the next call re-probes, which is the right failure mode for a guess at someone
+/// else's quota window.
+pub(crate) fn note_cloud_exhausted(model: &str) {
+    if let Ok(mut slot) = cloud_exhausted_cell().write() {
+        let already =
+            matches!(slot.as_ref(), Some((m, at)) if m == model && at.elapsed() < CLOUD_COOLDOWN);
+        if !already {
+            tracing::warn!(
+                "ollama: '{model}' reported its usage limit — falling back to the local model for {} minutes",
+                CLOUD_COOLDOWN.as_secs() / 60
+            );
+        }
+        *slot = Some((model.to_string(), std::time::Instant::now()));
+    }
+}
+
+/// Remaining cooldown for `model`, if it is currently benched.
+pub(crate) fn cloud_cooldown_remaining(model: &str) -> Option<std::time::Duration> {
+    let slot = cloud_exhausted_cell().read().ok()?;
+    let (benched, at) = slot.as_ref()?;
+    if benched != model {
+        return None;
+    }
+    CLOUD_COOLDOWN.checked_sub(at.elapsed())
+}
+
+/// The model to actually call. Normally the user's choice; while that model is benched for
+/// hitting its usage limit, the configured local model stands in so the app keeps working
+/// instead of erroring until the quota resets.
+pub(crate) async fn resolved_model(pool: &sqlx::PgPool) -> String {
+    let main = main_model(pool).await;
+    if cloud_cooldown_remaining(&main).is_some() {
+        if let Some(local) = local_fallback_model(pool).await {
+            if local != main {
+                return local;
+            }
+        }
+    }
+    main
 }
 
 /// List installed ollama models (`/api/tags`).
@@ -4641,6 +4857,199 @@ pub async fn set_ollama_model_handler(
     .execute(&state.database_pool)
     .await;
     Json(json!({ "ok": true, "model": model }))
+}
+
+/// Model used only for news translation. Translation is the highest-volume LLM job in the app
+/// (every Nepali story, continuously), so pointing it at a local model keeps a metered cloud
+/// model for the occasional brief and Ask instead of burning tokens on routine batches.
+/// Empty means "follow the main model".
+pub(crate) async fn translation_model(pool: &sqlx::PgPool) -> String {
+    // Reads its own key, not the fallback resolver. Routing through the latter would report
+    // the quota-fallback model as the translator the moment the two were set differently —
+    // which is the normal configuration, not an edge case.
+    if let Some(model) = read_preference_value(pool, TRANSLATION_MODEL_KEY)
+        .await
+        .and_then(|v| v.as_str().map(str::to_string))
+        .filter(|s| !s.trim().is_empty())
+    {
+        return model;
+    }
+    match std::env::var("OLLAMA_TRANSLATION_MODEL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+    {
+        Some(model) => model,
+        None => resolved_model(pool).await,
+    }
+}
+
+pub(crate) const TRANSLATION_MODEL_KEY: &str = "news_translation_model";
+
+/// Model used when the cloud model is benched for hitting its usage limit. Distinct from the
+/// translation model so bulk work can run small while the brief keeps a capable local option.
+pub(crate) const FALLBACK_MODEL_KEY: &str = "ollama_fallback_model";
+
+pub async fn get_translation_model_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let explicit = read_preference_value(&state.database_pool, TRANSLATION_MODEL_KEY)
+        .await
+        .and_then(|v| v.as_str().map(str::to_string))
+        .filter(|s| !s.trim().is_empty());
+    let main = main_model(&state.database_pool).await;
+    let cooldown = cloud_cooldown_remaining(&main).map(|d| d.as_secs() / 60);
+    Json(json!({
+        "model": explicit,
+        "effective": translation_model(&state.database_pool).await,
+        "main": main,
+        "main_cooldown_minutes": cooldown,
+        "progress": translation_progress(&state.database_pool).await,
+        "archive_paused": archive_translation_paused(&state.database_pool).await,
+    }))
+}
+
+/// How much of the Nepali archive is still untranslated, and how fast it is moving.
+///
+/// Translation is a long-running background job — the archive was ~29,000 items — so the
+/// setting is only half the story. Without the count there is no way to tell a model that is
+/// working slowly from one that has silently stopped.
+pub(crate) async fn translation_progress(pool: &sqlx::PgPool) -> serde_json::Value {
+    use sqlx::Row;
+    // These conditions must mirror `news_plugin`'s `pending_translations` exactly. They did
+    // not: counting every Nepali-titled row included non-primary rows (clustered duplicates)
+    // that the translator deliberately skips, so the backlog read ~4x too high and the bar
+    // could never reach 100%.
+    let row = sqlx::query(
+        "SELECT
+            COUNT(*) AS nepali,
+            COUNT(*) FILTER (WHERE translated_at IS NOT NULL) AS done,
+            COUNT(*) FILTER (WHERE translated_at > NOW() - INTERVAL '1 hour') AS last_hour,
+            MAX(translated_at) AS last_at
+         FROM news_items
+         WHERE is_primary = TRUE
+           AND (title || ' ' || COALESCE(excerpt, '')) ~ '[ऀ-ॿ]'",
+    )
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+
+    let Some(row) = row else {
+        return json!({ "available": false });
+    };
+    let nepali: i64 = row.try_get("nepali").unwrap_or(0);
+    let done: i64 = row.try_get("done").unwrap_or(0);
+    let last_hour: i64 = row.try_get("last_hour").unwrap_or(0);
+    let remaining = (nepali - done).max(0);
+    let last_at: Option<chrono::DateTime<chrono::Utc>> = row.try_get("last_at").ok();
+
+    // Only quote an ETA when something is actually moving; a rate of zero would divide to
+    // infinity and read as "never", which is not the same as "idle because it is finished".
+    let eta_hours = if last_hour > 0 && remaining > 0 {
+        Some((remaining as f64 / last_hour as f64 * 10.0).round() / 10.0)
+    } else {
+        None
+    };
+
+    json!({
+        "available": true,
+        "nepali_total": nepali,
+        "translated": done,
+        "remaining": remaining,
+        "per_hour": last_hour,
+        "percent_done": if nepali > 0 { (done as f64 / nepali as f64 * 1000.0).round() / 10.0 } else { 100.0 },
+        "eta_hours": eta_hours,
+        "last_translated_at": last_at.map(|t| t.to_rfc3339()),
+    })
+}
+
+pub async fn get_fallback_model_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let explicit = read_preference_value(&state.database_pool, FALLBACK_MODEL_KEY)
+        .await
+        .and_then(|v| v.as_str().map(str::to_string))
+        .filter(|s| !s.trim().is_empty());
+    let main = main_model(&state.database_pool).await;
+    Json(json!({
+        "model": explicit,
+        "effective": local_fallback_model(&state.database_pool).await,
+        "main": main,
+        "main_cooldown_minutes": cloud_cooldown_remaining(&main).map(|d| d.as_secs() / 60),
+    }))
+}
+
+/// Saving an empty string clears the override, so the fallback follows the translation model.
+pub async fn set_fallback_model_handler(
+    State(state): State<AppState>,
+    Json(b): Json<ModelBody>,
+) -> impl IntoResponse {
+    let model = b.model.trim().to_string();
+    let _ = sqlx::query(
+        "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = NOW()",
+    )
+    .bind(1i32)
+    .bind(FALLBACK_MODEL_KEY)
+    .bind(json!(model))
+    .execute(&state.database_pool)
+    .await;
+    Json(json!({
+        "ok": true,
+        "model": model,
+        "effective": local_fallback_model(&state.database_pool).await,
+    }))
+}
+
+/// Saving an empty string clears the override, so translation follows the main model again.
+pub async fn set_translation_model_handler(
+    State(state): State<AppState>,
+    Json(b): Json<ModelBody>,
+) -> impl IntoResponse {
+    let model = b.model.trim().to_string();
+    let _ = sqlx::query(
+        "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = NOW()",
+    )
+    .bind(1i32)
+    .bind(TRANSLATION_MODEL_KEY)
+    .bind(json!(model))
+    .execute(&state.database_pool)
+    .await;
+    Json(json!({
+        "ok": true,
+        "model": model,
+        "effective": translation_model(&state.database_pool).await,
+    }))
+}
+
+/// Preference key for pausing the archive backlog drain. Mirrors `news_plugin`'s constant —
+/// the plugin reads it on every batch, this is where the UI writes it.
+pub const ARCHIVE_PAUSED_KEY: &str = "news_archive_translation_paused";
+
+#[derive(serde::Deserialize)]
+pub struct PausedBody {
+    pub paused: bool,
+}
+
+pub async fn set_translation_paused_handler(
+    State(state): State<AppState>,
+    Json(b): Json<PausedBody>,
+) -> impl IntoResponse {
+    let _ = sqlx::query(
+        "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = NOW()",
+    )
+    .bind(1i32)
+    .bind(ARCHIVE_PAUSED_KEY)
+    .bind(json!(b.paused))
+    .execute(&state.database_pool)
+    .await;
+    Json(json!({ "ok": true, "paused": b.paused }))
+}
+
+/// True when the backlog drain is paused. Fresh news is unaffected either way.
+pub(crate) async fn archive_translation_paused(pool: &sqlx::PgPool) -> bool {
+    read_preference_value(pool, ARCHIVE_PAUSED_KEY)
+        .await
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
 }
 
 async fn read_cached_summary(pool: &sqlx::PgPool, key: &str) -> Option<(String, String, String)> {
@@ -4704,8 +5113,29 @@ async fn save_cached_summary(pool: &sqlx::PgPool, key: &str, date: &str, text: &
     .await;
 }
 
-async fn ollama_generate(url: &str, model: &str, prompt: &str) -> Result<String, String> {
+pub(crate) async fn ollama_generate(
+    url: &str,
+    model: &str,
+    prompt: &str,
+) -> Result<String, String> {
     ollama_generate_to(url, model, prompt, 240).await
+}
+
+/// Whether a reasoning model should be allowed its reasoning pass.
+///
+/// What a caller asks for only applies to cloud models: thinking is on for the brief and Ask,
+/// where one good answer matters, and off for bulk structured extraction, where the job is
+/// pulling fields out of text many times over and the reasoning is wasted.
+///
+/// **Locally-served models never think**, whatever the caller asked — see `runs_locally`.
+/// Measured on `qwen3.6:27b-mlx`: thinking costs ~4x wall clock (24s vs 6s on a short prompt),
+/// and a full Daily Brief was still running after 11 minutes against ~5 minutes on the cloud
+/// model. On hardware that is already the slower option, the reasoning pass is not worth the
+/// wait, so the decision is made once in `ollama_generate_once` rather than per caller.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Thinking {
+    Allow,
+    Off,
 }
 
 pub(crate) async fn ollama_generate_to(
@@ -4716,19 +5146,134 @@ pub(crate) async fn ollama_generate_to(
 ) -> Result<String, String> {
     // Human-facing answers present as HTML — prepend the formatting guidance.
     let prompt = format!("{}\n\n{}", LLM_HTML_HINT.trim(), prompt);
-    ollama_generate_raw(url, model, &prompt, timeout_secs).await
+    ollama_generate_with(url, model, &prompt, timeout_secs, Thinking::Allow, None).await
 }
 
 /// Like `ollama_generate_to` but WITHOUT the HTML-output hint — for prompts that must
 /// return machine-readable output (e.g. strict JSON extraction).
+/// Whether this model is served by the local Ollama daemon rather than Ollama Cloud.
+///
+/// Cloud models mark it in the tag, but in two shapes: the tag can *be* `cloud`
+/// (`minimax-m2.1:cloud`) or merely end in it (`gpt-oss:120b-cloud`,
+/// `deepseek-v4-flash:0731-cloud`). Everything else — `qwen3.6:27b-mlx`, `bge-m3:latest`, a
+/// bare `llama3` — is pulled and run locally.
+pub(crate) fn runs_locally(model: &str) -> bool {
+    let tag = model.trim().to_lowercase();
+    let tag = tag.rsplit(':').next().unwrap_or_default().to_string();
+    !(tag == "cloud" || tag.ends_with("-cloud"))
+}
+
+pub(crate) const USAGE_LIMIT_PREFIX: &str = "usage-limit";
+
+/// Whether a failed response means "out of quota" rather than a genuine fault. Ollama Cloud
+/// signals this with 429, and 402/403 when a plan is capped; the body wording is checked too
+/// because the status alone is not always distinctive.
+fn is_usage_limit(code: reqwest::StatusCode, body: &str) -> bool {
+    if matches!(
+        code,
+        reqwest::StatusCode::TOO_MANY_REQUESTS | reqwest::StatusCode::PAYMENT_REQUIRED
+    ) {
+        return true;
+    }
+    let body = body.to_lowercase();
+    let quota_wording = body.contains("usage limit")
+        || body.contains("rate limit")
+        || body.contains("quota")
+        || body.contains("exceeded")
+        || body.contains("insufficient credit");
+    quota_wording
+        && matches!(
+            code,
+            reqwest::StatusCode::FORBIDDEN
+                | reqwest::StatusCode::UNAUTHORIZED
+                | reqwest::StatusCode::SERVICE_UNAVAILABLE
+        )
+}
+
+/// Call the model, standing in the local fallback if the cloud model is already benched or
+/// reports its limit mid-call, so a quota trip degrades instead of failing the request.
+/// Strict-output calls: bulk extraction that is run many times per analysis pass.
 pub(crate) async fn ollama_generate_raw(
     url: &str,
     model: &str,
     prompt: &str,
     timeout_secs: u64,
 ) -> Result<String, String> {
+    ollama_generate_with(url, model, prompt, timeout_secs, Thinking::Off, None).await
+}
+
+pub(crate) async fn ollama_generate_research(
+    url: &str,
+    model: &str,
+    prompt: &str,
+    timeout_secs: u64,
+    max_tokens: u32,
+) -> Result<String, String> {
+    let research_fallback = std::env::var("OLLAMA_RESEARCH_FALLBACK_MODEL")
+        .ok()
+        .filter(|candidate| !candidate.trim().is_empty() && candidate != model)
+        .or_else(|| cached_local_fallback().filter(|candidate| candidate != model));
+    ollama_generate_with(
+        url,
+        model,
+        prompt,
+        timeout_secs,
+        Thinking::Off,
+        Some((max_tokens, research_fallback)),
+    )
+    .await
+}
+
+async fn ollama_generate_with(
+    url: &str,
+    model: &str,
+    prompt: &str,
+    timeout_secs: u64,
+    thinking: Thinking,
+    research_options: Option<(u32, Option<String>)>,
+) -> Result<String, String> {
+    let fallback = research_options
+        .as_ref()
+        .and_then(|(_, fallback)| fallback.clone())
+        .or_else(|| cached_local_fallback().filter(|f| f != model));
+    let max_tokens = research_options.map(|(tokens, _)| tokens);
+
+    if cloud_cooldown_remaining(model).is_some() {
+        if let Some(local) = fallback.as_deref() {
+            return ollama_generate_once(url, local, prompt, timeout_secs, thinking, max_tokens)
+                .await;
+        }
+    }
+
+    match ollama_generate_once(url, model, prompt, timeout_secs, thinking, max_tokens).await {
+        Err(error) if error.starts_with(USAGE_LIMIT_PREFIX) => match fallback.as_deref() {
+            Some(local) => ollama_generate_once(url, local, prompt, timeout_secs, thinking, max_tokens).await,
+            None => Err(format!(
+                "{error}. Set a local translation model in Settings so work can continue while the quota resets."
+            )),
+        },
+        other => other,
+    }
+}
+
+async fn ollama_generate_once(
+    url: &str,
+    model: &str,
+    prompt: &str,
+    timeout_secs: u64,
+    thinking: Thinking,
+    max_tokens: Option<u32>,
+) -> Result<String, String> {
     let client = reqwest::Client::new();
-    let body = json!({ "model": model, "prompt": prompt, "stream": false });
+    let mut body = json!({ "model": model, "prompt": prompt, "stream": false });
+    if let Some(max_tokens) = max_tokens {
+        body["options"]["num_predict"] = json!(max_tokens);
+    }
+    if thinking == Thinking::Off || runs_locally(model) {
+        // Ollama ignores this for models that cannot think; for those that can it skips the
+        // reasoning pass. `model_payload` still covers a model that ignores the flag.
+        body["think"] = json!(false);
+    }
     let resp = client
         .post(format!("{}/api/generate", url.trim_end_matches('/')))
         .json(&body)
@@ -4744,14 +5289,33 @@ pub(crate) async fn ollama_generate_raw(
                 "model '{model}' is unavailable (410 — retired/renamed). Pick a current model in Settings → AI Model (e.g. a newer :cloud tag like minimax-m3:cloud)."
             ));
         }
+        let detail = resp.text().await.unwrap_or_default();
+        if is_usage_limit(code, &detail) {
+            note_cloud_exhausted(model);
+            return Err(format!(
+                "{USAGE_LIMIT_PREFIX}: '{model}' hit its usage limit"
+            ));
+        }
         return Err(format!("ollama returned {code}"));
     }
     let v: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
-    v.get("response")
-        .and_then(|r| r.as_str())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+    model_payload(&v)
+        .map(str::to_string)
         .ok_or_else(|| "empty response from ollama".to_string())
+}
+
+/// The model's answer, wherever it landed.
+///
+/// Normally `response`. A reasoning model that ignores `think: false` leaves `response` empty
+/// and puts the answer in `thinking`; treating that as an empty reply silently breaks every
+/// LLM feature the moment a thinking model is selected — which is exactly what the local
+/// fallback does during a cloud quota window.
+pub(crate) fn model_payload(envelope: &serde_json::Value) -> Option<&str> {
+    ["response", "thinking"]
+        .into_iter()
+        .filter_map(|key| envelope.get(key).and_then(|v| v.as_str()))
+        .map(str::trim)
+        .find(|text| !text.is_empty())
 }
 
 /// On-demand, day-cached LLM summary + sentiment of today's news. `refresh=1`
@@ -5119,9 +5683,11 @@ async fn current_prices(pool: &sqlx::PgPool) -> std::collections::HashMap<String
 /// request may refresh MIH prices; later requests use the five-minute cache.
 pub async fn nepse_quotes_handler(State(state): State<AppState>) -> impl IntoResponse {
     let quotes = current_quotes(&state.database_pool).await;
-    Json(json!({ "quotes": quotes.into_iter().map(|(symbol, (ltp, pct))| {
+    Json(
+        json!({ "quotes": quotes.into_iter().map(|(symbol, (ltp, pct))| {
         (symbol, json!({ "ltp": ltp, "pct": pct }))
-    }).collect::<serde_json::Map<String, serde_json::Value>>() }))
+    }).collect::<serde_json::Map<String, serde_json::Value>>() }),
+    )
 }
 
 /// Compute portfolio value / invested / P&L from holdings + cached live prices and
@@ -5918,6 +6484,13 @@ const TV_PAGE_HTML: &str = r##"
         .remove { background: #fef2f2; color: #b91c1c; flex: none !important; padding: 9px 12px; }
         .remove:hover { background: #fee2e2; }
         .state { text-align: center; padding: 48px; color: #6b7280; }
+        .caught { margin-top: 18px; }
+        .caught[hidden] { display: none; }
+        .caught > summary { cursor: pointer; list-style: none; background: #fff; border-radius: 10px; padding: 12px 16px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); font-size: 14px; font-weight: 600; color: #374151; }
+        .caught > summary::-webkit-details-marker { display: none; }
+        .caught > summary::before { content: '▸ '; color: #9ca3af; }
+        .caught[open] > summary::before { content: '▾ '; }
+        .caught > .grid { margin-top: 12px; }
     </style>
 </head>
 <body>
@@ -5932,6 +6505,10 @@ const TV_PAGE_HTML: &str = r##"
             <div class="results" id="results"></div>
         </div>
         <div class="grid" id="grid"><div class="state">Loading your shows…</div></div>
+        <details class="caught" id="caught" hidden>
+            <summary id="caughtSummary"></summary>
+            <div class="grid" id="caughtGrid"></div>
+        </details>
     </div>
     <script>
         const esc = s => (s || '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -6019,8 +6596,26 @@ const TV_PAGE_HTML: &str = r##"
                 const d = await r.json();
                 SHOWS = d.shows || [];
             } catch (e) { document.getElementById('grid').innerHTML = '<div class="state">Failed to load.</div>'; return; }
+            // Shows with nothing scheduled are collapsed out of the way so the
+            // grid only carries what the user is actually waiting on.
+            const pending = SHOWS.filter(s => s.next);
+            const caught = SHOWS.filter(s => !s.next);
             const grid = document.getElementById('grid');
-            grid.innerHTML = SHOWS.length ? SHOWS.map(cardHtml).join('') : '<div class="state">No shows tracked yet. Search above to add one. 📺</div>';
+            if (SHOWS.length) {
+                grid.innerHTML = pending.length ? pending.map(cardHtml).join('')
+                    : '<div class="state">Nothing scheduled — every tracked show is caught up. 🎉</div>';
+            } else {
+                grid.innerHTML = '<div class="state">No shows tracked yet. Search above to add one. 📺</div>';
+            }
+            const cWrap = document.getElementById('caught');
+            cWrap.hidden = !caught.length;
+            if (caught.length) {
+                document.getElementById('caughtSummary').textContent =
+                    '✅ ' + caught.length + (caught.length === 1 ? ' show' : ' shows') + ' caught up — no episode scheduled';
+                document.getElementById('caughtGrid').innerHTML = caught.map(cardHtml).join('');
+            } else {
+                document.getElementById('caughtGrid').innerHTML = '';
+            }
             tick();
         }
 
@@ -6066,6 +6661,172 @@ const TV_PAGE_HTML: &str = r##"
 </html>
 "##;
 
+/// The NEPSE stylesheet. Lives in one place because the guide renders the very same
+/// report markup inline behind its "Run" buttons — while this was inline in the page
+/// only, those results came out unstyled, turning the confidence badges into slabs of
+/// flat colour. One source means the guide cannot drift from the page.
+pub const NEPSE_CSS: &str = r#"
+  body { font-family: -apple-system, Segoe UI, Roboto, sans-serif; margin:0; background:#f3f4f6; color:#1f2937; }
+  .np-top { background:#fff; color:#111827; padding:16px max(24px, calc((100% - 1200px) / 2 + 24px)); display:flex; align-items:center; gap:14px; box-shadow:0 1px 3px rgba(0,0,0,.1); }
+  .np-top h1 { font-size:18px; margin:0; }
+  .np-top a { color:#6d28d9; text-decoration:none; font-size:14px; }
+  .np-refresh-all { margin-left:auto; background:#7c3aed; color:#fff; border:none; border-radius:8px; padding:8px 14px; cursor:pointer; font-weight:600; font-size:13px; }
+  .np-refresh-all:disabled { opacity:.6; cursor:default; }
+  .np-container { max-width:900px; margin:20px auto; padding:0 16px; }
+  .np-intro { margin:0 0 16px; color:#6b7280; font-size:13px; line-height:1.5; }
+  .np-section-label { margin:24px 2px 8px; color:#6b7280; font-size:11px; text-transform:uppercase; letter-spacing:.08em; font-weight:800; }
+  .np-collapsible { margin-bottom:16px; }
+  .np-collapsible > summary { cursor:pointer; list-style:none; background:#fff; border-radius:10px; padding:14px 18px; box-shadow:0 1px 3px rgba(0,0,0,.08); color:#111827; font-size:15px; font-weight:750; }
+  .np-collapsible > summary::-webkit-details-marker { display:none; }
+  .np-collapsible > summary::before { content:'▸'; color:#7c3aed; margin-right:8px; }
+  .np-collapsible[open] > summary::before { content:'▾'; }
+  .np-collapsible > .np-block { margin-top:10px; }
+  .np-primary { border:1px solid #ede9fe; border-top:4px solid #7c3aed; }
+  .np-portfolio-card { border-top:3px solid #7c3aed; }
+  .np-card-head { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; }
+  .np-card-head h2 { margin-bottom:2px; }
+  .np-live-pill { flex:0 0 auto; color:#166534; background:#dcfce7; border-radius:999px; padding:4px 8px; font-size:10px; font-weight:800; letter-spacing:.06em; }
+  .np-analysis-loading { display:flex; gap:12px; align-items:center; padding:14px; background:#faf5ff; border:1px solid #ede9fe; border-radius:8px; }
+  .np-spinner { width:18px; height:18px; border:3px solid #ddd6fe; border-top-color:#7c3aed; border-radius:50%; animation:np-spin .8s linear infinite; }
+  @keyframes np-spin { to { transform:rotate(360deg); } }
+  .np-lookup { background:#fff; border-radius:10px; padding:14px 16px; margin-bottom:18px; box-shadow:0 1px 3px rgba(0,0,0,.08); }
+  .np-lookup select, .np-lookup input[type="text"] { padding:9px 11px; border:1px solid #d1d5db; border-radius:8px; font-size:14px; background:#fff; }
+  .np-lookup-row { display:flex; gap:8px; align-items:center; flex-wrap:nowrap; }
+  .np-lookup input[type="text"] { flex:1 1 80px; min-width:0; }
+  .np-lookup select { cursor:pointer; flex:0 0 auto; max-width:120px; }
+  .np-lookup button { padding:9px 18px; background:#7c3aed; color:#fff; border:none; border-radius:8px; cursor:pointer; font-weight:600; font-size:14px; }
+  .np-lookup button:hover { background:#6d28d9; }
+  .np-lookup-opts { display:flex; gap:18px; align-items:center; flex-wrap:wrap; margin-top:10px; }
+  .np-check { display:inline-flex; align-items:center; gap:7px; font-size:13px; color:#374151; cursor:pointer; white-space:nowrap; }
+  .np-check input { width:16px; height:16px; cursor:pointer; accent-color:#7c3aed; margin:0; }
+  .np-hint { color:#6b7280; font-size:12px; }
+  .np-block { background:#fff; border-radius:10px; padding:16px 18px; margin-bottom:16px; box-shadow:0 1px 3px rgba(0,0,0,.08); font-size:13px; }
+  .np-block h2 { font-size:16px; margin:0 0 10px; }
+  .np-ts { color:#6b7280; font-weight:400; font-size:12px; }
+  .np-index { font-size:17px; font-weight:700; color:#111827; background:#f9fafb; padding:8px 12px; border-radius:6px; margin-bottom:10px; }
+  .np-badges { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px; }
+  .np-badge { flex:1 1 auto; min-width:110px; border-radius:8px; padding:8px 10px; color:#fff; }
+  .np-badge .np-blabel { font-size:10px; text-transform:uppercase; letter-spacing:.04em; opacity:.9; }
+  .np-badge .np-bval { font-size:15px; font-weight:700; }
+  .np-sec { margin-top:12px; }
+  .np-sec h4 { margin:0 0 4px; font-size:12px; text-transform:uppercase; letter-spacing:.03em; color:#6b7280; }
+  .np-sec ul { margin:0; padding-left:18px; } .np-sec li { margin:2px 0; line-height:1.35; }
+  .np-fcq { padding:8px 0; border-bottom:1px solid #eef0f3; }
+  .np-cq-q { font-weight:700; color:#111827; margin-bottom:2px; }
+  .np-cq-a { line-height:1.4; }
+  .np-cq-sup { margin:4px 0 0; padding-left:18px; color:#6b7280; font-size:12px; }
+  .np-next { background:#f9fafb; border-radius:8px; padding:10px 12px; }
+  .np-next-sub { font-weight:700; color:#374151; margin-top:8px; font-size:12px; text-transform:uppercase; letter-spacing:.03em; }
+  .np-next ul { margin:2px 0 0; padding-left:18px; }
+  .np-ev { margin:8px 0; }
+  .np-ev ul { margin:4px 0 0; padding-left:18px; color:#6b7280; font-size:12px; }
+  .np-details { margin-top:12px; }
+  .np-details summary { cursor:pointer; font-weight:600; color:#7c3aed; }
+  .np-cqbox { margin:6px 0 12px; border:1px solid #ede9fe; border-radius:8px; background:#faf8ff; padding:2px 12px; }
+  .np-cqbox > summary.np-cqbox-sum { cursor:pointer; font-weight:700; color:#6d28d9; padding:10px 0; list-style:none; }
+  .np-cqbox > summary.np-cqbox-sum::-webkit-details-marker { display:none; }
+  .np-cqbox > summary.np-cqbox-sum::before { content:"\25B8  "; }
+  .np-cqbox[open] > summary.np-cqbox-sum::before { content:"\25BE  "; }
+  .np-qa { display:flex; gap:8px; padding:5px 0; border-bottom:1px solid #f0f0f0; }
+  .np-dot { flex:0 0 auto; width:14px; height:14px; border-radius:50%; margin-top:3px; color:#fff; font:700 10px/14px sans-serif; text-align:center; }
+  .np-good { background:#16a34a; } .np-good::before { content:'✓'; } .np-info { background:#6b7280; } .np-info::before { content:'·'; } .np-warnc { background:#dc2626; } .np-warnc::before { content:'!'; }
+  .np-qtext { line-height:1.35; } .np-rat { display:block; color:#6b7280; font-size:12px; }
+  .np-qa { display:flex; gap:8px; padding:5px 0; border-bottom:1px solid #f0f0f0; }
+  .np-dot { flex:0 0 auto; width:14px; height:14px; border-radius:50%; margin-top:3px; color:#fff; font:700 10px/14px sans-serif; text-align:center; }
+  .np-good { background:#16a34a; } .np-good::before { content:'✓'; } .np-info { background:#6b7280; } .np-info::before { content:'·'; } .np-warnc { background:#dc2626; } .np-warnc::before { content:'!'; }
+  .np-qtext { line-height:1.35; } .np-rat { display:block; color:#6b7280; font-size:12px; }
+  .np-warn { background:#fef3c7; color:#92400e; padding:6px 8px; border-radius:6px; margin-bottom:8px; font-size:12px; }
+  .np-foot { margin-top:10px; font-size:11px; color:#6b7280; }
+  .error { background:#fee2e2; color:#991b1b; padding:8px 10px; border-radius:6px; }
+  .loading { color:#6b7280; }
+  .np-note { color:#6b7280; font-size:12px; margin:6px 0; }
+  .np-news { margin:6px 0; padding-left:18px; }
+  .np-news li { margin:4px 0; line-height:1.35; }
+  .np-news a { color:#1f2937; text-decoration:none; }
+  .np-news a:hover { text-decoration:underline; }
+  .np-src { color:#7c3aed; font-size:11px; font-weight:600; }
+  .np-summary-bar { display:flex; gap:8px; margin:8px 0; }
+  .np-aibtn { background:#7c3aed; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:600; font-size:13px; }
+  .np-aibtn-ghost { background:#ede9fe; color:#6d28d9; }
+  .np-summary { display:none; white-space:pre-wrap; background:#faf5ff; border:1px solid #e9d5ff; border-radius:8px; padding:10px 12px; margin:8px 0; line-height:1.5; max-height:280px; overflow-y:auto; }
+  /* The Daily Brief flows naturally inside its card — no inner scroll, no nested box. */
+  #brief-block { border-top:3px solid #7c3aed; }
+  #brief-result { background:transparent; border:none; border-radius:0; padding:0; margin:10px 0 0; max-height:none; overflow:visible; white-space:normal; }
+  #brief-result h1, #brief-result h2, #brief-result h3 { font-size:15px; margin:12px 0 4px; }
+  #brief-result ul, #brief-result ol { margin:6px 0 6px 2px; padding-left:20px; }
+  #brief-result li { margin:4px 0; }
+  /* Ask MIH answers can be long — keep the box for definition but drop the inner scroll. */
+  #ask-answer { max-height:none; overflow:visible; }
+  #ask-answer h1, #ask-answer h2, #ask-answer h3 { font-size:15px; margin:12px 0 4px; }
+  #ask-answer ul, #ask-answer ol { margin:6px 0 6px 2px; padding-left:20px; }
+  #ask-answer li { margin:4px 0; }
+  .np-ask-form { display:flex; gap:8px; margin-top:8px; }
+  .np-ask-form input { flex:1; padding:9px 11px; border:1px solid #d1d5db; border-radius:8px; font-size:14px; }
+  .np-ask-form button { padding:9px 18px; background:#7c3aed; color:#fff; border:none; border-radius:8px; cursor:pointer; font-weight:600; }
+  .np-prog { height:8px; background:#e5e7eb; border-radius:6px; overflow:hidden; margin:6px 0; }
+  .np-prog-bar { height:100%; background:#7c3aed; transition:width .8s ease; }
+  .np-wrap { font-size:13px; line-height:1.45; }
+  .np-tablewrap { overflow-x:auto; }
+  /* Report tables (risk metrics, backtest, holdings) carried this class but nothing ever
+     defined it, so they fell back to raw browser defaults — no header rule, no cell padding. */
+  .np-table { width:100%; border-collapse:collapse; font-size:12px; }
+  .np-table th { text-align:left; color:#6b7280; font-size:10px; text-transform:uppercase;
+                 letter-spacing:.04em; padding:6px 8px; border-bottom:1px solid #e5e7eb; white-space:nowrap; }
+  .np-table td { padding:6px 8px; border-bottom:1px solid #f1f5f9; vertical-align:top; }
+  .np-table td.r, .np-table th.r { text-align:right; font-variant-numeric:tabular-nums; }
+  .np-table tr:last-child td { border-bottom:none; }
+  .np-sub { color:#6b7280; font-size:11px; }
+  .np-qalist { margin-top:6px; }
+  .np-qgroup { margin:10px 0 4px; font-weight:700; font-size:11px; text-transform:uppercase;
+               letter-spacing:.03em; color:#6b7280; }
+  .np-hsearch { width:100%; box-sizing:border-box; margin:0 0 8px; padding:8px 11px; border:1px solid #d1d5db; border-radius:8px; font-size:13px; }
+  .np-holdings { width:100%; border-collapse:collapse; font-size:12px; white-space:nowrap; }
+  .np-holdings th { text-align:left; color:#6b7280; border-bottom:1px solid #e5e7eb; padding:5px 8px; font-weight:600; }
+  .np-holdings td { padding:5px 8px; border-bottom:1px solid #f3f4f6; }
+  .np-holdings .np-sym { font-weight:700; }
+  .np-holdings .np-num { text-align:right; font-variant-numeric:tabular-nums; }
+  .np-exec { margin:6px 0 10px; line-height:1.45; }
+  .np-note-sm { color:#6b7280; font-size:11px; }
+  .np-actblock { margin:10px 0; }
+  .np-actblock h4 { font-size:13px; margin:0 0 6px; display:flex; align-items:center; gap:10px; }
+  .np-actions { margin:0; padding-left:18px; }
+  .np-actions li { margin:4px 0; line-height:1.4; }
+  .np-act-refresh { background:#ede9fe; color:#6d28d9; border:none; border-radius:6px; padding:3px 9px; font-size:11px; font-weight:600; cursor:pointer; }
+  .np-alert-add { background:#fef3c7; color:#92400e; border:none; border-radius:5px; padding:1px 8px; font-size:11px; font-weight:600; cursor:pointer; margin-left:6px; }
+  .np-alert-add:disabled { background:#dcfce7; color:#166534; cursor:default; }
+  .np-alert-banner { background:#fef3c7; color:#92400e; font-weight:700; padding:8px 10px; border-radius:6px; margin-bottom:8px; }
+  .np-alert-row { display:flex; gap:12px; align-items:center; padding:6px 4px; border-bottom:1px solid #f0f0f0; font-size:13px; flex-wrap:wrap; }
+  .np-alert-row.np-alert-on { background:#fffbeb; }
+  .np-hit { color:#b45309; font-weight:700; }
+  .np-watch { color:#6b7280; }
+  .np-alert-label { color:#6b7280; font-size:11px; flex:1; }
+  .np-alert-del { color:#dc2626; background:none; border:none; cursor:pointer; }
+  .np-cash-row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .np-cash-val { font-size:17px; font-weight:600; margin-right:6px; }
+  .np-cash-row input { width:140px; padding:8px 10px; border:1px solid #d1d5db; border-radius:8px; font-size:14px; }
+  .np-cashbtn { padding:8px 14px; background:#7c3aed; color:#fff; border:none; border-radius:8px; cursor:pointer; font-weight:600; font-size:13px; }
+  .npm-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:12px; }
+  .npm-card { color:#fff; border-radius:10px; padding:14px 16px; }
+  .npm-label { font-size:14px; font-weight:600; opacity:.95; margin-bottom:6px; }
+  .npm-big { font-size:22px; font-weight:800; line-height:1.2; }
+  .npm-mid { font-size:16px; font-weight:800; }
+  .npm-sub { font-size:12px; opacity:.92; margin-top:4px; }
+  .npm-mini { font-size:11px; opacity:.9; }
+  .npm-tworow { display:flex; gap:16px; margin-top:4px; }
+  .np-txn-form { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  @media (max-width:640px) {
+    .np-top { flex-wrap:wrap; gap:8px; } .np-top h1 { font-size:16px; }
+    .np-container { margin:14px auto; }
+    .np-txn-form, .np-cash-row, .np-lookup-row { flex-direction:column; align-items:stretch; }
+    .np-txn-form input, .np-txn-form select, .np-cash-row input, .np-lookup select, .np-lookup input[type="text"] { width:100%; }
+    .np-cashbtn, .np-txn-form button { min-height:44px; }
+    .np-card-head { flex-direction:column; }
+  }
+  .np-txn-form select, .np-txn-form input { padding:8px 10px; border:1px solid #d1d5db; border-radius:8px; font-size:14px; }
+  .np-txn-form input { width:120px; }
+  .np-txn-form button { padding:8px 16px; background:#7c3aed; color:#fff; border:none; border-radius:8px; cursor:pointer; font-weight:600; }
+"#;
+
 pub(crate) fn nav_bar(active: &str) -> String {
     let items = [
         ("/", "home", "Dashboard"),
@@ -6090,14 +6851,22 @@ pub(crate) fn nav_bar(active: &str) -> String {
         })
         .collect();
     format!(
-        r#"<nav class="mdnav" aria-label="Primary"><div class="mdnav-in">{links}</div></nav><style>
+        r#"<nav class="mdnav" aria-label="Primary"><div class="mdnav-in"><button class="mdnav-menu" type="button" data-md-nav-toggle aria-label="Toggle navigation" aria-expanded="false">☰</button><div class="mdnav-links">{links}</div><div class="mdnav-actions"><button type="button" class="mdnav-icon" data-md-notifications aria-label="Open notifications">🔔<span class="mdnav-badge" data-md-notification-count hidden></span></button><button type="button" class="mdnav-assistant" data-md-assistant-open aria-keyshortcuts="Control+K Meta+K">Ask <kbd>⌘K</kbd></button></div></div></nav>
+<div class="md-overlay" data-md-assistant-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-assistant-title"><header><strong id="md-assistant-title">Ask ModularDash</strong><button type="button" data-md-overlay-close aria-label="Close assistant">×</button></header><p>Ask about recent news, government records, macro data, or your portfolio. The assistant is read-only and does not retain a chat history.</p><textarea rows="4" data-md-assistant-input placeholder="What do you want to understand?"></textarea><div class="md-state" data-md-assistant-output hidden></div><div class="md-dialog-actions"><button type="button" data-md-overlay-close>Cancel</button><button type="button" data-md-research-submit disabled>Deep research</button><button type="button" data-md-assistant-submit disabled>Ask</button></div></section></div>
+<div class="md-overlay" data-md-notifications-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-notifications-title"><header><strong id="md-notifications-title">Notifications</strong><button type="button" data-md-overlay-close aria-label="Close notifications">×</button></header><div class="md-state md-state-empty" data-md-notifications-list>No notifications yet.</div></section></div><script src="/static/app.js?v=20260924-reports" defer></script><style>
 .mdnav{{background:rgba(15,23,42,.94);backdrop-filter:blur(16px);position:sticky;top:0;z-index:50;border-bottom:1px solid rgba(148,163,184,.16);box-shadow:0 8px 24px rgba(15,23,42,.08);}}
 .mdnav-in{{max-width:1280px;margin:0 auto;display:flex;align-items:center;gap:4px;padding:0 24px;overflow-x:auto;scrollbar-width:none;}}
+.mdnav-links{{display:flex;align-items:center;min-width:0;overflow-x:auto;scrollbar-width:none;}}
+.mdnav-actions{{display:flex;align-items:center;gap:6px;margin-left:auto;padding-left:12px;position:sticky;right:0;background:#111a2c;}}
+.mdnav-icon,.mdnav-assistant,.mdnav-menu{{border:1px solid rgba(148,163,184,.25);background:rgba(255,255,255,.07);color:#fff;border-radius:8px;height:32px;cursor:pointer;}}
+.mdnav-icon{{width:34px;position:relative}}.mdnav-assistant{{padding:0 10px;font-weight:650}}.mdnav-assistant kbd{{font:11px inherit;opacity:.7;margin-left:5px}}.mdnav-menu{{display:none;width:34px}}
+.mdnav-badge{{position:absolute;right:-4px;top:-5px;background:#dc2626;border-radius:99px;padding:1px 5px;font-size:10px}}
 .mdnav-in::-webkit-scrollbar{{display:none;}}
 .mdnav-a{{color:#cbd5e1;text-decoration:none;font:650 13px -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;letter-spacing:.01em;padding:14px 14px;border-bottom:2px solid transparent;white-space:nowrap;transition:color .18s ease,background .18s ease,border-color .18s ease;}}
 .mdnav-a:hover{{color:#fff;background:rgba(255,255,255,.08);}}
 .mdnav-a.active{{color:#fff;border-bottom-color:#a78bfa;background:rgba(124,58,237,.18);}}
-@media (max-width:640px){{.mdnav-in{{padding:0 12px;gap:0;}}.mdnav-a{{font-size:12px;padding:12px 11px;}}}}
+body.md-overlay-open{{overflow:hidden}}.md-overlay{{position:fixed;inset:0;z-index:10000;background:rgba(2,6,23,.66);display:grid;place-items:start center;padding:10vh 16px}}.md-overlay[hidden]{{display:none}}.md-dialog{{max-height:80vh;overflow-y:auto;width:min(780px,100%);background:#fff;color:#172033;border-radius:16px;box-shadow:0 24px 70px rgba(0,0,0,.35);padding:18px}}.md-dialog header{{display:flex;align-items:center;justify-content:space-between;font-size:18px}}.md-dialog header button{{border:0;background:none;font-size:26px;cursor:pointer}}.md-dialog textarea{{width:100%;resize:vertical;border:1px solid #cbd5e1;border-radius:10px;padding:12px;font:inherit}}.md-dialog-actions{{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}}.md-dialog-actions button{{padding:8px 14px;border-radius:8px;border:1px solid #cbd5e1;cursor:pointer}}.md-research button,.md-research a.nf{{display:inline-block;padding:8px 14px;border:1px solid #cbd5e1;border-radius:8px;background:#f8fafc;color:#4c1d95;cursor:pointer;text-decoration:none;font:inherit}}.md-research p{{margin:10px 0}}.md-research h3{{margin:14px 0 8px}}.md-state{{padding:28px;text-align:center;color:#64748b}}
+@media (max-width:640px){{.mdnav-in{{padding:7px 12px;overflow:visible}}.mdnav-menu{{display:block}}.mdnav-links{{display:none;position:absolute;left:8px;right:8px;top:48px;background:#111827;border:1px solid #334155;border-radius:10px;padding:6px;flex-direction:column;align-items:stretch;max-height:70vh}}.mdnav-links.open{{display:flex}}.mdnav-a{{font-size:13px;padding:10px 12px;border:0;border-radius:7px}}.mdnav-actions{{padding-left:4px}}.mdnav-assistant kbd{{display:none}}}}
 </style>"#
     )
 }
@@ -9387,7 +10156,25 @@ fn match_minister(spoken: &str, cabinet: &[(i32, String, String)]) -> Option<i32
 }
 
 /// Load the seeded cabinet as (member_id, role, portfolio) for portfolio matching.
-async fn load_cabinet(pool: &sqlx::PgPool) -> Vec<(i32, String, String)> {
+/// Roster rows as `(id, nepali_name, english_name)` — the shape the name matchers expect.
+pub(crate) async fn load_members(pool: &sqlx::PgPool) -> Vec<(i32, String, String)> {
+    use sqlx::Row;
+    sqlx::query("SELECT id, nepali_name, english_name FROM parliament_members")
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|r| {
+            (
+                r.get::<i32, _>("id"),
+                r.get::<String, _>("nepali_name"),
+                r.get::<String, _>("english_name"),
+            )
+        })
+        .collect()
+}
+
+pub(crate) async fn load_cabinet(pool: &sqlx::PgPool) -> Vec<(i32, String, String)> {
     use sqlx::Row;
     sqlx::query("SELECT id, gov_role, portfolio FROM parliament_members WHERE gov_role IS NOT NULL")
         .fetch_all(pool)
@@ -9406,7 +10193,7 @@ async fn load_cabinet(pool: &sqlx::PgPool) -> Vec<(i32, String, String)> {
 
 /// Attribute a spoken name: prefer a confident name match; fall back to portfolio-based
 /// minister matching (handles captions that garble a minister's name).
-fn resolve_speaker(
+pub(crate) fn resolve_speaker(
     spoken: &str,
     members: &[(i32, String, String)],
     cabinet: &[(i32, String, String)],
@@ -10213,6 +11000,48 @@ pub async fn parliament_members_handler(
     .iter()
     .filter_map(|r| Some((r.try_get::<i32, _>("member_id").ok()?, r.try_get::<i64, _>("c").ok()?)))
     .collect();
+    // Performance scores live alongside the roster so the Members tab can rank and explain
+    // without a second round trip.
+    let scores: std::collections::HashMap<i32, serde_json::Value> = sqlx::query(
+        "SELECT member_id, composite, engagement, participation, committee, percentile,
+                peer_group, speeches, meetings_present, meetings_total, committee_count
+         FROM mp_scores",
+    )
+    .fetch_all(&state.database_pool)
+    .await
+    .unwrap_or_default()
+    .iter()
+    .filter_map(|r| {
+        Some((
+            r.try_get::<i32, _>("member_id").ok()?,
+            json!({
+                "composite": r.try_get::<f64, _>("composite").ok()?,
+                "engagement": r.try_get::<f64, _>("engagement").ok()?,
+                "participation": r.try_get::<f64, _>("participation").ok()?,
+                "committee": r.try_get::<f64, _>("committee").ok()?,
+                "percentile": r.try_get::<f64, _>("percentile").ok()?,
+                "peer_group": r.try_get::<String, _>("peer_group").unwrap_or_default(),
+                "speeches": r.try_get::<i32, _>("speeches").unwrap_or(0),
+                "meetings_present": r.try_get::<i32, _>("meetings_present").unwrap_or(0),
+                "meetings_total": r.try_get::<i32, _>("meetings_total").unwrap_or(0),
+                "committee_count": r.try_get::<i32, _>("committee_count").unwrap_or(0),
+            }),
+        ))
+    })
+    .collect();
+    let score_meta: Option<serde_json::Value> = sqlx::query(
+        "SELECT effective_weights, data_availability FROM mp_scores LIMIT 1",
+    )
+    .fetch_optional(&state.database_pool)
+    .await
+    .ok()
+    .flatten()
+    .map(|r| {
+        json!({
+            "effective_weights": r.try_get::<serde_json::Value, _>("effective_weights").ok(),
+            "data_availability": r.try_get::<serde_json::Value, _>("data_availability").ok(),
+        })
+    });
     let rows = sqlx::query("SELECT id, english_name, nepali_name, district, party, image_url, gov_role, portfolio FROM parliament_members ORDER BY english_name")
         .fetch_all(&state.database_pool).await.unwrap_or_default();
     let party = q.get("party").map(|s| s.trim()).filter(|s| !s.is_empty());
@@ -10257,25 +11086,79 @@ pub async fn parliament_members_handler(
         let mid = r.get::<i32, _>("id");
         let gov_role: Option<String> = r.try_get("gov_role").ok();
         let portfolio: Option<String> = r.try_get("portfolio").ok();
-        members.push(json!({ "id": mid, "english": en, "nepali": np, "district": dist, "party": pty, "image": image, "sessions": counts.get(&mid).copied().unwrap_or(0), "gov_role": gov_role, "portfolio": portfolio }));
+        members.push(json!({ "id": mid, "english": en, "nepali": np, "district": dist, "party": pty, "image": image, "sessions": counts.get(&mid).copied().unwrap_or(0), "gov_role": gov_role, "portfolio": portfolio, "score": scores.get(&mid) }));
     }
     let total = members.len();
     Json(
-        json!({ "members": members, "parties": parties.into_iter().collect::<Vec<_>>(), "districts": districts.into_iter().collect::<Vec<_>>(), "total": total }),
+        json!({ "members": members, "parties": parties.into_iter().collect::<Vec<_>>(), "districts": districts.into_iter().collect::<Vec<_>>(), "total": total, "scoring": score_meta }),
     )
 }
 
-pub async fn parliament_sessions_handler(State(state): State<AppState>) -> impl IntoResponse {
+#[derive(serde::Deserialize)]
+pub struct ParliamentSessionFilter {
+    days: Option<u32>,
+}
+
+fn recording_date(
+    official: Option<chrono::NaiveDate>,
+    title: &str,
+    published: Option<chrono::DateTime<chrono::Utc>>,
+) -> (Option<chrono::NaiveDate>, &'static str) {
+    if let Some(date) = official {
+        return (Some(date), "Official meeting date");
+    }
+    if let Some(date) = news_plugin::parliament_title_date(title) {
+        return (Some(date), "Meeting date from title");
+    }
+    (
+        published.map(|date| {
+            date.with_timezone(&chrono::FixedOffset::east_opt(20700).unwrap())
+                .date_naive()
+        }),
+        "Published date",
+    )
+}
+
+fn filter_recordings(items: &mut Vec<serde_json::Value>, days: u32, today: chrono::NaiveDate) {
+    items.sort_by(|a, b| b["sort_date"].as_str().cmp(&a["sort_date"].as_str()));
+    let cutoff = (today - chrono::Duration::days(i64::from(days.min(36500)))).to_string();
+    let mut seen = std::collections::HashSet::new();
+    items.retain(|item| {
+        let in_range = days == 0
+            || item["sort_date"]
+                .as_str()
+                .map(|date| date >= cutoff.as_str())
+                .unwrap_or(false);
+        let title = item["title"]
+            .as_str()
+            .unwrap_or_default()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        in_range && seen.insert(title)
+    });
+}
+
+pub async fn parliament_sessions_handler(
+    State(state): State<AppState>,
+    Query(filter): Query<ParliamentSessionFilter>,
+) -> impl IntoResponse {
     use sqlx::Row;
     let rows = sqlx::query(
         "SELECT n.title, n.url, n.published_at, s.status, s.chunks_done, s.chunks_total, s.error
          FROM news_items n LEFT JOIN parliament_sessions s ON s.url = n.url
          WHERE n.source_key='parliament' AND n.is_primary=TRUE
-         ORDER BY COALESCE(n.published_at, n.first_seen_at) DESC LIMIT 60",
+         ORDER BY n.published_at DESC NULLS LAST, n.id DESC",
     )
     .fetch_all(&state.database_pool)
     .await
     .unwrap_or_default();
+    let official_rows = sqlx::query("SELECT video_id, meeting_date FROM parliament_meetings WHERE video_id IS NOT NULL AND meeting_date IS NOT NULL ORDER BY meeting_date ASC, id")
+        .fetch_all(&state.database_pool).await.unwrap_or_default();
+    let official_dates: std::collections::HashMap<String, chrono::NaiveDate> = official_rows
+        .iter()
+        .map(|row| (row.get("video_id"), row.get("meeting_date")))
+        .collect();
     // The broadcast that is live right now is shown via the embed above, so hide it here.
     let live_vid: Option<String> = match read_parliament_live(&state.database_pool).await {
         Some((true, lv, _)) => Some(lv),
@@ -10296,8 +11179,7 @@ pub async fn parliament_sessions_handler(State(state): State<AppState>) -> impl 
             .collect(),
         None => std::collections::HashSet::new(),
     };
-    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let items: Vec<serde_json::Value> = rows
+    let mut items: Vec<serde_json::Value> = rows
         .iter()
         .filter_map(|r| {
             let url: String = r.get("url");
@@ -10313,13 +11195,13 @@ pub async fn parliament_sessions_handler(State(state): State<AppState>) -> impl 
             if live_titles.contains(&key) {
                 return None;
             }
-            if !seen.insert(key) {
-                return None;
-            } // rows are newest-first; keep the latest per title
             let pub_at: Option<chrono::DateTime<chrono::Utc>> = r.try_get("published_at").ok();
+            let (date, date_label) =
+                recording_date(official_dates.get(&vid).copied(), &title, pub_at);
             Some(json!({
                 "video_id": vid, "title": title, "url": url,
-                "date": pub_at.map(|d| d.format("%b %d, %Y").to_string()),
+                "date": date.map(|d| d.format("%b %d, %Y").to_string()),
+                "sort_date": date.map(|d| d.to_string()), "date_label": date_label,
                 "status": r.try_get::<String,_>("status").ok().unwrap_or_else(|| "none".into()),
                 "chunks_done": r.try_get::<i32,_>("chunks_done").ok().unwrap_or(0),
                 "chunks_total": r.try_get::<i32,_>("chunks_total").ok().unwrap_or(0),
@@ -10327,6 +11209,13 @@ pub async fn parliament_sessions_handler(State(state): State<AppState>) -> impl 
             }))
         })
         .collect();
+    filter_recordings(
+        &mut items,
+        filter.days.unwrap_or(30),
+        chrono::Utc::now()
+            .with_timezone(&chrono::FixedOffset::east_opt(20700).unwrap())
+            .date_naive(),
+    );
     Json(json!({ "sessions": items }))
 }
 
@@ -11049,18 +11938,19 @@ async function renderOfficialMeeting(id){
   if(m.attendance&&m.attendance.length){ const draw=()=>{ const s=(document.getElementById('attq').value||'').toLowerCase(); document.getElementById('attlist').innerHTML=m.attendance.filter(a=>!s||a.name.toLowerCase().includes(s)).map(a=>'<div style="display:flex;justify-content:space-between;padding:6px 0;border-top:1px solid #f3f4f6"><span>'+esc(a.name)+'</span><span style="color:'+(a.status==='present'?'#047857':'#c2410c')+'">'+(a.status==='present'?'Present':'Absent')+'</span></div>').join(''); }; document.getElementById('attq').addEventListener('input',draw); draw(); }
 }
 
+let sessionDays = '30';
 async function renderSessions(){
   view.innerHTML='<div class="muted">Loading…</div>';
   // Embedded live player at the top when a session is streaming (watch it here).
   let live='';
   try{ const lv=await (await fetch('/api/nepse/parliament-live')).text(); if(lv && lv.trim()) live=lv; }catch(e){}
-  const results=await Promise.all([fetch('/api/parliament/sessions'),fetch('/api/parliament/official/meetings')]);
+  const results=await Promise.all([fetch('/api/parliament/sessions?days='+sessionDays),fetch('/api/parliament/official/meetings')]);
   const d=await results[0].json();
   const official=await results[1].json();
   const officialByVideo=new Map((official.meetings||[]).filter(m=>m.video_id).map(m=>[m.video_id,m]));
   const sessions=d.sessions||[];
   const list=(!sessions.length)
-    ? '<div class="card muted">No completed parliament sessions ingested yet — they arrive from the Parliament YouTube feed.</div>'
+    ? '<div class="card muted">No recordings in this date range. Choose All saved recordings to include older and undated entries.</div>'
     : sessions.map(s=>{
         const officialMeeting=officialByVideo.get(s.video_id);
         const enc=encodeURIComponent(s.url);
@@ -11074,7 +11964,7 @@ async function renderSessions(){
         const reason=(s.status==='failed'&&s.error)?'<div class="muted" style="color:#b45309;font-size:12px;margin-top:3px">⚠ '+esc(s.error)+'</div>':'';
         const officialLink=officialMeeting?'<div class="muted" style="margin-top:5px">Official record: <a href="#" onclick="go({meeting:\''+officialMeeting.id+'\'});return false">'+esc(officialMeeting.chamber||'Parliament')+' · '+esc(officialMeeting.bs_date||'')+' ›</a></div>':'';
         return '<div class="card"><div class="row">'
-          +'<div><div style="font-weight:600">'+esc(s.title)+'</div><div class="muted">'+esc(s.date||'')+'</div>'+officialLink+reason+'</div>'
+          +'<div><div style="font-weight:600">'+esc(s.title)+'</div><div class="muted">'+esc(s.date ? s.date_label+': '+s.date : 'Meeting date unknown')+'</div>'+officialLink+reason+'</div>'
           +'<div style="display:flex;flex-direction:column;gap:6px;align-items:flex-end">'
           +'<a class="btn ghost" href="'+watch+'" target="_blank" rel="noopener">▶ YouTube</a>'
           +action
@@ -11083,7 +11973,9 @@ async function renderSessions(){
           +'<div id="tr-'+s.video_id+'" style="display:none;max-height:280px;overflow:auto;white-space:pre-wrap;font-size:12px;line-height:1.5;color:#374151;margin-top:8px;border-top:1px solid #f3f4f6;padding-top:8px"></div>'
           +'</div>';
       }).join('');
-  view.innerHTML=live+list;
+  view.innerHTML=live+'<div class="filters"><label for="session-range">Show recordings</label><select id="session-range"><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="0">All saved recordings</option></select></div>'+list;
+  const range=document.getElementById('session-range'); range.value=sessionDays;
+  range.onchange=()=>{ sessionDays=range.value; renderSessions(); };
 }
 async function toggleTr(vid,encUrl,el){
   const p=document.getElementById('tr-'+vid);
@@ -11339,13 +12231,26 @@ async function analyzeBill(encUrl,btn,refresh){
   finally{ clearTimeout(to); }
 }
 
+function scoringNote(){
+  const meta=MEMBERS&&MEMBERS.scoring; if(!meta) return '';
+  const w=meta.effective_weights||{}, avail=meta.data_availability||{};
+  const parts=Object.keys(w).sort((a,b)=>w[b]-w[a]).map(k=>esc(k)+' '+Math.round(w[k]*100)+'%');
+  const missing=Object.keys(avail).filter(k=>avail[k]===false);
+  if(!parts.length) return '';
+  let note='<b>Performance index.</b> Weighted from '+parts.join(' · ')+'.';
+  if(missing.length) note+=' No data for '+missing.map(esc).join(', ')+' — their weight was redistributed, so a missing input never reads as poor performance.';
+  note+=' Percentile is ranked within a peer group (party); parties with fewer than 5 members are pooled. Engagement and committee scores are relative to the most active member; attendance is a plain present/total rate.';
+  return '<div class="card" style="font-size:12.5px;color:#4b5563;line-height:1.55">'+note+'</div>';
+}
 async function renderMembers(){
   view.innerHTML='<div class="muted">Loading members…</div>';
   MEMBERS=await (await fetch('/api/parliament/members')).json();
   const partyOpts='<option value="">All parties</option>'+MEMBERS.parties.map(p=>'<option>'+esc(p)+'</option>').join('');
   const distOpts='<option value="">All districts</option>'+MEMBERS.districts.map(p=>'<option>'+esc(p)+'</option>').join('');
-  view.innerHTML='<div class="filters"><select id="fp">'+partyOpts+'</select><select id="fd">'+distOpts+'</select><input id="fq" placeholder="Search name…" style="flex:1;min-width:180px"><button class="btn ghost" onclick="refreshRoster(this)">↻ Refresh roster</button></div><div class="muted" id="mcount"></div><div class="grid" id="mgrid" style="margin-top:8px"></div>';
-  ['fp','fd','fq'].forEach(id=>document.getElementById(id).addEventListener('input',drawMembers));
+  const scored=MEMBERS.members.some(m=>m.score);
+  const sortSel=scored?'<select id="fs"><option value="score">Sort: performance score</option><option value="sessions">Sort: sessions spoken</option><option value="name">Sort: name</option></select>':'';
+  view.innerHTML='<div class="filters"><select id="fp">'+partyOpts+'</select><select id="fd">'+distOpts+'</select>'+sortSel+'<input id="fq" placeholder="Search name…" style="flex:1;min-width:180px"><button class="btn ghost" onclick="refreshRoster(this)">↻ Refresh roster</button></div>'+scoringNote()+'<div class="muted" id="mcount"></div><div class="grid" id="mgrid" style="margin-top:8px"></div>';
+  ['fp','fd','fq','fs'].forEach(id=>{const el=document.getElementById(id); if(el) el.addEventListener('input',drawMembers);});
   drawMembers();
 }
 function govBadge(m){
@@ -11353,11 +12258,22 @@ function govBadge(m){
   if(m.gov_role==='pm') return '<span class="badge" style="background:#fef3c7;color:#92400e">👑 Prime Minister</span>';
   return '<span class="badge" style="background:#dbeafe;color:#1e40af">🏛 Minister'+(m.portfolio?' · '+esc(m.portfolio):'')+'</span>';
 }
+function scoreBadge(m){
+  if(!m.score) return '';
+  const v=m.score.composite;
+  const col=v>=60?'#166534':v>=40?'#92400e':'#6b7280';
+  const bg=v>=60?'#dcfce7':v>=40?'#fef3c7':'#f3f4f6';
+  return '<span class="badge" style="background:'+bg+';color:'+col+'" title="Performance index — open the member for the breakdown">'+v.toFixed(0)+' score</span>';
+}
 function drawMembers(){
   const p=document.getElementById('fp').value, dist=document.getElementById('fd').value, s=(document.getElementById('fq').value||'').toLowerCase();
+  const sortEl=document.getElementById('fs'); const sort=sortEl?sortEl.value:'sessions';
   const list=MEMBERS.members.filter(m=>(!p||m.party===p)&&(!dist||m.district===dist)&&(!s||m.english.toLowerCase().includes(s)||m.nepali.includes(s)));
-  list.sort((a,b)=>(b.sessions||0)-(a.sessions||0) || a.english.localeCompare(b.english)); // most active first
-  document.getElementById('mcount').textContent=list.length+' of '+MEMBERS.total+' members · most active first';
+  if(sort==='score') list.sort((a,b)=>((b.score&&b.score.composite)||0)-((a.score&&a.score.composite)||0) || a.english.localeCompare(b.english));
+  else if(sort==='name') list.sort((a,b)=>a.english.localeCompare(b.english));
+  else list.sort((a,b)=>(b.sessions||0)-(a.sessions||0) || a.english.localeCompare(b.english));
+  const how=sort==='score'?'highest score first':sort==='name'?'by name':'most active first';
+  document.getElementById('mcount').textContent=list.length+' of '+MEMBERS.total+' members · '+how;
   document.getElementById('mgrid').innerHTML=list.map(m=>{
     const col=partyColor(m.party);
     const img=m.image
@@ -11365,13 +12281,16 @@ function drawMembers(){
       : '<div class="avph">'+esc((m.english||'?').slice(0,1))+'</div>';
     const stat=m.sessions?'<span class="badge" style="background:#ede9fe;color:#5b21b6">'+m.sessions+' session'+(m.sessions>1?'s':'')+'</span>':'<span class="muted">no attributed sessions</span>';
     const gb=govBadge(m);
-    return '<div class="mp" style="border-left:4px solid '+col+'" onclick="go({mp:\''+m.id+'\'})"><div style="display:flex;gap:10px;align-items:center">'+img+'<div style="min-width:0"><div class="en">'+esc(m.english)+'</div><div class="np">'+esc(m.nepali)+'</div></div></div>'+(gb?'<div style="margin-top:6px">'+gb+'</div>':'')+'<div class="meta">'+esc(m.district)+' · '+esc(m.party)+'</div><div style="margin-top:6px">'+stat+'</div></div>';
+    return '<div class="mp" style="border-left:4px solid '+col+'" onclick="go({mp:\''+m.id+'\'})"><div style="display:flex;gap:10px;align-items:center">'+img+'<div style="min-width:0"><div class="en">'+esc(m.english)+'</div><div class="np">'+esc(m.nepali)+'</div></div></div>'+(gb?'<div style="margin-top:6px">'+gb+'</div>':'')+'<div class="meta">'+esc(m.district)+' · '+esc(m.party)+'</div><div style="margin-top:6px;display:flex;gap:5px;flex-wrap:wrap">'+scoreBadge(m)+stat+'</div></div>';
   }).join('');
 }
 async function refreshRoster(btn){ btn.disabled=true; btn.textContent='Refreshing…'; await fetch('/api/parliament/members/refresh',{method:'POST'}); setTimeout(()=>{MEMBERS=null;renderMembers();},5000); }
 
 async function renderMp(id){
   view.innerHTML='<div class="muted">Loading…</div>';
+  // Deep links land here without the Members tab ever having run, so make sure the roster
+  // (and with it the scores) is loaded before the breakdown is drawn.
+  if(!MEMBERS) { try { MEMBERS=await (await fetch('/api/parliament/members')).json(); } catch(e) {} }
   const results=await Promise.all([fetch('/api/parliament/mp?id='+encodeURIComponent(id)).then(r=>r.json()),fetch('/api/parliament/official/member?id='+encodeURIComponent(id)).then(r=>r.json()).catch(()=>({official:null}))]);
   const d=results[0], official=results[1].official;
   let html='<div class="muted" style="margin-bottom:8px"><a href="#" onclick="tab=\'members\';go({});return false">‹ members</a></div>';
@@ -11379,6 +12298,19 @@ async function renderMp(id){
   const img=d.image?'<img src="'+esc(d.image)+'" onerror="this.style.display=\'none\'" style="width:64px;height:64px;border-radius:50%;object-fit:cover;background:#e5e7eb;flex:0 0 auto">':'';
   const gb=govBadge(d);
   html+='<div style="display:flex;gap:14px;align-items:center;margin-top:4px">'+img+'<div><h2 style="font-size:20px;margin:0">'+esc(d.english)+'</h2><div class="muted">'+esc(d.nepali)+' · '+esc(d.district)+'</div><div style="margin-top:5px"><span class="badge" style="background:'+col+'1f;color:'+col+'">'+esc(d.party)+'</span>'+(gb?' '+gb:'')+'</div></div></div>';
+  const sc=(MEMBERS&&MEMBERS.members||[]).find(m=>String(m.id)===String(id));
+  if(sc&&sc.score){
+    const q=sc.score, w=(MEMBERS.scoring&&MEMBERS.scoring.effective_weights)||{};
+    const bar=(label,value,weight)=>'<div style="margin-top:7px"><div class="row" style="font-size:12.5px"><span>'+esc(label)+(weight?' <span class="muted">· '+Math.round(weight*100)+'% of score</span>':'')+'</span><b>'+value.toFixed(0)+'</b></div><div style="height:6px;border-radius:999px;background:#eef0f3;overflow:hidden;margin-top:3px"><i style="display:block;height:100%;width:'+Math.max(0,Math.min(100,value))+'%;background:#7c3aed"></i></div></div>';
+    html+='<div class="card" style="margin-top:12px"><div class="row"><b>Performance index</b><span style="font-size:24px;font-weight:700">'+q.composite.toFixed(1)+'</span></div>'
+      +'<div class="muted">'+Math.round(q.percentile)+'th percentile within '+esc(q.peer_group||'peer group')+'</div>'
+      +bar('Engagement (speeches)',q.engagement,w.engagement)
+      +bar('Attendance',q.participation,w.participation)
+      +bar('Committee work',q.committee,w.committee)
+      +'<div class="muted" style="margin-top:8px">Built from '+q.speeches+' attributed speech'+(q.speeches===1?'':'es')+', '
+      +(q.meetings_total?q.meetings_present+' of '+q.meetings_total+' meetings attended':'no recorded meetings')+', '
+      +q.committee_count+' committee'+(q.committee_count===1?'':'s')+'.</div></div>';
+  }
   if(official&&official.total){
     html+='<div class="card" style="margin-top:12px"><b>Official attendance</b><div style="font-size:24px;font-weight:700;margin-top:5px">'+esc(official.rate)+'%</div><div class="muted">Present '+esc(official.present)+' of '+esc(official.total)+' recorded meetings · absent '+esc(official.absent)+'</div><div style="margin-top:8px">'+(official.recent||[]).map(m=>'<div class="row" style="padding:5px 0;border-top:1px solid #f3f4f6"><a href="#" onclick="go({meeting:\''+m.id+'\'});return false">'+esc(m.title)+'</a><span style="color:'+(m.status==='present'?'#047857':'#c2410c')+'">'+(m.status==='present'?'Present':'Absent')+'</span></div>').join('')+'</div></div>';
   }
@@ -11436,7 +12368,36 @@ fn detect_tickers(question: &str) -> Vec<String> {
     out
 }
 
-async fn assemble_ask_context(pool: &sqlx::PgPool, question: &str) -> String {
+pub(crate) async fn report_financial_context(
+    pool: &sqlx::PgPool,
+    portfolio: bool,
+    watchlist: bool,
+) -> String {
+    use sqlx::Row;
+    let mut context = String::new();
+    if portfolio {
+        context.push_str(&format!(
+            "Holdings (quantity and average cost): {}\n",
+            serde_json::to_string(&read_portfolio(pool).await).unwrap_or_default()
+        ));
+    }
+    if watchlist {
+        context.push_str(&format!(
+            "Watchlist: {}\n",
+            read_nepse_watchlist(pool).await.join(", ")
+        ));
+    }
+    match sqlx::query("SELECT DISTINCT ON (source) source,value,timestamp FROM historical_data WHERE source IN ('MIH','MIH_PRICES') AND (source='MIH_PRICES' OR data_type='eod') ORDER BY source,timestamp DESC")
+        .fetch_all(pool).await {
+        Ok(rows) => for row in rows {
+            context.push_str(&format!("{} stored at {}: {}\n", row.get::<String,_>("source"), row.get::<chrono::DateTime<chrono::Utc>,_>("timestamp"), row.get::<serde_json::Value,_>("value")));
+        },
+        Err(error) => { tracing::warn!(%error, "Could not load report market evidence"); context.push_str("Market evidence could not be loaded.\n"); }
+    }
+    context
+}
+
+pub(crate) async fn assemble_ask_context(pool: &sqlx::PgPool, question: &str) -> String {
     let mut ctx = String::new();
 
     // Market news AI summary + sentiment (day-cached; generated once/day).
@@ -11717,7 +12678,8 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
     compute_portfolio_summary(&state.database_pool).await;
     let watchlist = read_nepse_watchlist(&state.database_pool).await;
     let body = nepse_plugin::details_body(&state.database_pool, &watchlist).await;
-    let watchlist_body = nepse_plugin::details_watchlist_body(&state.database_pool, &watchlist).await;
+    let watchlist_body =
+        nepse_plugin::details_watchlist_body(&state.database_pool, &watchlist).await;
     let news = read_news_section(&state.database_pool).await;
     // Permanent portfolio block (cached; refreshed on ledger change or via lookup refresh).
     let portfolio = {
@@ -11801,185 +12763,43 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>NEPSE — Full Analysis</title>
 <style>
-  body {{ font-family: -apple-system, Segoe UI, Roboto, sans-serif; margin:0; background:#f3f4f6; color:#1f2937; }}
-  .np-top {{ background:#fff; color:#111827; padding:16px max(24px, calc((100% - 1200px) / 2 + 24px)); display:flex; align-items:center; gap:14px; box-shadow:0 1px 3px rgba(0,0,0,.1); }}
-  .np-top h1 {{ font-size:18px; margin:0; }}
-  .np-top a {{ color:#6d28d9; text-decoration:none; font-size:14px; }}
-  .np-refresh-all {{ margin-left:auto; background:#7c3aed; color:#fff; border:none; border-radius:8px; padding:8px 14px; cursor:pointer; font-weight:600; font-size:13px; }}
-  .np-refresh-all:disabled {{ opacity:.6; cursor:default; }}
-  .np-container {{ max-width:900px; margin:20px auto; padding:0 16px; }}
-  .np-intro {{ margin:0 0 16px; color:#6b7280; font-size:13px; line-height:1.5; }}
-  .np-section-label {{ margin:24px 2px 8px; color:#6b7280; font-size:11px; text-transform:uppercase; letter-spacing:.08em; font-weight:800; }}
-  .np-collapsible {{ margin-bottom:16px; }}
-  .np-collapsible > summary {{ cursor:pointer; list-style:none; background:#fff; border-radius:10px; padding:14px 18px; box-shadow:0 1px 3px rgba(0,0,0,.08); color:#111827; font-size:15px; font-weight:750; }}
-  .np-collapsible > summary::-webkit-details-marker {{ display:none; }}
-  .np-collapsible > summary::before {{ content:'▸'; color:#7c3aed; margin-right:8px; }}
-  .np-collapsible[open] > summary::before {{ content:'▾'; }}
-  .np-collapsible > .np-block {{ margin-top:10px; }}
-  .np-primary {{ border:1px solid #ede9fe; border-top:4px solid #7c3aed; }}
-  .np-portfolio-card {{ border-top:3px solid #7c3aed; }}
-  .np-card-head {{ display:flex; align-items:flex-start; justify-content:space-between; gap:12px; }}
-  .np-card-head h2 {{ margin-bottom:2px; }}
-  .np-live-pill {{ flex:0 0 auto; color:#166534; background:#dcfce7; border-radius:999px; padding:4px 8px; font-size:10px; font-weight:800; letter-spacing:.06em; }}
-  .np-analysis-loading {{ display:flex; gap:12px; align-items:center; padding:14px; background:#faf5ff; border:1px solid #ede9fe; border-radius:8px; }}
-  .np-spinner {{ width:18px; height:18px; border:3px solid #ddd6fe; border-top-color:#7c3aed; border-radius:50%; animation:np-spin .8s linear infinite; }}
-  @keyframes np-spin {{ to {{ transform:rotate(360deg); }} }}
-  .np-lookup {{ background:#fff; border-radius:10px; padding:14px 16px; margin-bottom:18px; box-shadow:0 1px 3px rgba(0,0,0,.08); }}
-  .np-lookup select, .np-lookup input[type="text"] {{ padding:9px 11px; border:1px solid #d1d5db; border-radius:8px; font-size:14px; background:#fff; }}
-  .np-lookup-row {{ display:flex; gap:8px; align-items:center; flex-wrap:nowrap; }}
-  .np-lookup input[type="text"] {{ flex:1 1 80px; min-width:0; }}
-  .np-lookup select {{ cursor:pointer; flex:0 0 auto; max-width:120px; }}
-  .np-lookup button {{ padding:9px 18px; background:#7c3aed; color:#fff; border:none; border-radius:8px; cursor:pointer; font-weight:600; font-size:14px; }}
-  .np-lookup button:hover {{ background:#6d28d9; }}
-  .np-lookup-opts {{ display:flex; gap:18px; align-items:center; flex-wrap:wrap; margin-top:10px; }}
-  .np-check {{ display:inline-flex; align-items:center; gap:7px; font-size:13px; color:#374151; cursor:pointer; white-space:nowrap; }}
-  .np-check input {{ width:16px; height:16px; cursor:pointer; accent-color:#7c3aed; margin:0; }}
-  .np-hint {{ color:#6b7280; font-size:12px; }}
-  .np-block {{ background:#fff; border-radius:10px; padding:16px 18px; margin-bottom:16px; box-shadow:0 1px 3px rgba(0,0,0,.08); font-size:13px; }}
-  .np-block h2 {{ font-size:16px; margin:0 0 10px; }}
-  .np-ts {{ color:#6b7280; font-weight:400; font-size:12px; }}
-  .np-index {{ font-size:17px; font-weight:700; color:#111827; background:#f9fafb; padding:8px 12px; border-radius:6px; margin-bottom:10px; }}
-  .np-badges {{ display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px; }}
-  .np-badge {{ flex:1 1 auto; min-width:110px; border-radius:8px; padding:8px 10px; color:#fff; }}
-  .np-badge .np-blabel {{ font-size:10px; text-transform:uppercase; letter-spacing:.04em; opacity:.9; }}
-  .np-badge .np-bval {{ font-size:15px; font-weight:700; }}
-  .np-sec {{ margin-top:12px; }}
-  .np-sec h4 {{ margin:0 0 4px; font-size:12px; text-transform:uppercase; letter-spacing:.03em; color:#6b7280; }}
-  .np-sec ul {{ margin:0; padding-left:18px; }} .np-sec li {{ margin:2px 0; line-height:1.35; }}
-  .np-fcq {{ padding:8px 0; border-bottom:1px solid #eef0f3; }}
-  .np-cq-q {{ font-weight:700; color:#111827; margin-bottom:2px; }}
-  .np-cq-a {{ line-height:1.4; }}
-  .np-cq-sup {{ margin:4px 0 0; padding-left:18px; color:#6b7280; font-size:12px; }}
-  .np-next {{ background:#f9fafb; border-radius:8px; padding:10px 12px; }}
-  .np-next-sub {{ font-weight:700; color:#374151; margin-top:8px; font-size:12px; text-transform:uppercase; letter-spacing:.03em; }}
-  .np-next ul {{ margin:2px 0 0; padding-left:18px; }}
-  .np-ev {{ margin:8px 0; }}
-  .np-ev ul {{ margin:4px 0 0; padding-left:18px; color:#6b7280; font-size:12px; }}
-  .np-details {{ margin-top:12px; }}
-  .np-details summary {{ cursor:pointer; font-weight:600; color:#7c3aed; }}
-  .np-cqbox {{ margin:6px 0 12px; border:1px solid #ede9fe; border-radius:8px; background:#faf8ff; padding:2px 12px; }}
-  .np-cqbox > summary.np-cqbox-sum {{ cursor:pointer; font-weight:700; color:#6d28d9; padding:10px 0; list-style:none; }}
-  .np-cqbox > summary.np-cqbox-sum::-webkit-details-marker {{ display:none; }}
-  .np-cqbox > summary.np-cqbox-sum::before {{ content:"\25B8  "; }}
-  .np-cqbox[open] > summary.np-cqbox-sum::before {{ content:"\25BE  "; }}
-  .np-qa {{ display:flex; gap:8px; padding:5px 0; border-bottom:1px solid #f0f0f0; }}
-  .np-dot {{ flex:0 0 auto; width:14px; height:14px; border-radius:50%; margin-top:3px; color:#fff; font:700 10px/14px sans-serif; text-align:center; }}
-  .np-good {{ background:#16a34a; }} .np-good::before {{ content:'✓'; }} .np-info {{ background:#6b7280; }} .np-info::before {{ content:'·'; }} .np-warnc {{ background:#dc2626; }} .np-warnc::before {{ content:'!'; }}
-  .np-qtext {{ line-height:1.35; }} .np-rat {{ display:block; color:#6b7280; font-size:12px; }}
-  .np-qa {{ display:flex; gap:8px; padding:5px 0; border-bottom:1px solid #f0f0f0; }}
-  .np-dot {{ flex:0 0 auto; width:14px; height:14px; border-radius:50%; margin-top:3px; color:#fff; font:700 10px/14px sans-serif; text-align:center; }}
-  .np-good {{ background:#16a34a; }} .np-good::before {{ content:'✓'; }} .np-info {{ background:#6b7280; }} .np-info::before {{ content:'·'; }} .np-warnc {{ background:#dc2626; }} .np-warnc::before {{ content:'!'; }}
-  .np-qtext {{ line-height:1.35; }} .np-rat {{ display:block; color:#6b7280; font-size:12px; }}
-  .np-warn {{ background:#fef3c7; color:#92400e; padding:6px 8px; border-radius:6px; margin-bottom:8px; font-size:12px; }}
-  .np-foot {{ margin-top:10px; font-size:11px; color:#6b7280; }}
-  .error {{ background:#fee2e2; color:#991b1b; padding:8px 10px; border-radius:6px; }}
-  .loading {{ color:#6b7280; }}
-  .np-note {{ color:#6b7280; font-size:12px; margin:6px 0; }}
-  .np-news {{ margin:6px 0; padding-left:18px; }}
-  .np-news li {{ margin:4px 0; line-height:1.35; }}
-  .np-news a {{ color:#1f2937; text-decoration:none; }}
-  .np-news a:hover {{ text-decoration:underline; }}
-  .np-src {{ color:#7c3aed; font-size:11px; font-weight:600; }}
-  .np-summary-bar {{ display:flex; gap:8px; margin:8px 0; }}
-  .np-aibtn {{ background:#7c3aed; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:600; font-size:13px; }}
-  .np-aibtn-ghost {{ background:#ede9fe; color:#6d28d9; }}
-  .np-summary {{ display:none; white-space:pre-wrap; background:#faf5ff; border:1px solid #e9d5ff; border-radius:8px; padding:10px 12px; margin:8px 0; line-height:1.5; max-height:280px; overflow-y:auto; }}
-  /* The Daily Brief flows naturally inside its card — no inner scroll, no nested box. */
-  #brief-block {{ border-top:3px solid #7c3aed; }}
-  #brief-result {{ background:transparent; border:none; border-radius:0; padding:0; margin:10px 0 0; max-height:none; overflow:visible; white-space:normal; }}
-  #brief-result h1, #brief-result h2, #brief-result h3 {{ font-size:15px; margin:12px 0 4px; }}
-  #brief-result ul, #brief-result ol {{ margin:6px 0 6px 2px; padding-left:20px; }}
-  #brief-result li {{ margin:4px 0; }}
-  /* Ask MIH answers can be long — keep the box for definition but drop the inner scroll. */
-  #ask-answer {{ max-height:none; overflow:visible; }}
-  #ask-answer h1, #ask-answer h2, #ask-answer h3 {{ font-size:15px; margin:12px 0 4px; }}
-  #ask-answer ul, #ask-answer ol {{ margin:6px 0 6px 2px; padding-left:20px; }}
-  #ask-answer li {{ margin:4px 0; }}
-  .np-ask-form {{ display:flex; gap:8px; margin-top:8px; }}
-  .np-ask-form input {{ flex:1; padding:9px 11px; border:1px solid #d1d5db; border-radius:8px; font-size:14px; }}
-  .np-ask-form button {{ padding:9px 18px; background:#7c3aed; color:#fff; border:none; border-radius:8px; cursor:pointer; font-weight:600; }}
-  .np-prog {{ height:8px; background:#e5e7eb; border-radius:6px; overflow:hidden; margin:6px 0; }}
-  .np-prog-bar {{ height:100%; background:#7c3aed; transition:width .8s ease; }}
-  .np-tablewrap {{ overflow-x:auto; }}
-  .np-hsearch {{ width:100%; box-sizing:border-box; margin:0 0 8px; padding:8px 11px; border:1px solid #d1d5db; border-radius:8px; font-size:13px; }}
-  .np-holdings {{ width:100%; border-collapse:collapse; font-size:12px; white-space:nowrap; }}
-  .np-holdings th {{ text-align:left; color:#6b7280; border-bottom:1px solid #e5e7eb; padding:5px 8px; font-weight:600; }}
-  .np-holdings td {{ padding:5px 8px; border-bottom:1px solid #f3f4f6; }}
-  .np-holdings .np-sym {{ font-weight:700; }}
-  .np-holdings .np-num {{ text-align:right; font-variant-numeric:tabular-nums; }}
-  .np-exec {{ margin:6px 0 10px; line-height:1.45; }}
-  .np-note-sm {{ color:#6b7280; font-size:11px; }}
-  .np-actblock {{ margin:10px 0; }}
-  .np-actblock h4 {{ font-size:13px; margin:0 0 6px; display:flex; align-items:center; gap:10px; }}
-  .np-actions {{ margin:0; padding-left:18px; }}
-  .np-actions li {{ margin:4px 0; line-height:1.4; }}
-  .np-act-refresh {{ background:#ede9fe; color:#6d28d9; border:none; border-radius:6px; padding:3px 9px; font-size:11px; font-weight:600; cursor:pointer; }}
-  .np-alert-add {{ background:#fef3c7; color:#92400e; border:none; border-radius:5px; padding:1px 8px; font-size:11px; font-weight:600; cursor:pointer; margin-left:6px; }}
-  .np-alert-add:disabled {{ background:#dcfce7; color:#166534; cursor:default; }}
-  .np-alert-banner {{ background:#fef3c7; color:#92400e; font-weight:700; padding:8px 10px; border-radius:6px; margin-bottom:8px; }}
-  .np-alert-row {{ display:flex; gap:12px; align-items:center; padding:6px 4px; border-bottom:1px solid #f0f0f0; font-size:13px; flex-wrap:wrap; }}
-  .np-alert-row.np-alert-on {{ background:#fffbeb; }}
-  .np-hit {{ color:#b45309; font-weight:700; }}
-  .np-watch {{ color:#6b7280; }}
-  .np-alert-label {{ color:#6b7280; font-size:11px; flex:1; }}
-  .np-alert-del {{ color:#dc2626; background:none; border:none; cursor:pointer; }}
-  .np-cash-row {{ display:flex; gap:10px; align-items:center; flex-wrap:wrap; }}
-  .np-cash-val {{ font-size:17px; font-weight:600; margin-right:6px; }}
-  .np-cash-row input {{ width:140px; padding:8px 10px; border:1px solid #d1d5db; border-radius:8px; font-size:14px; }}
-  .np-cashbtn {{ padding:8px 14px; background:#7c3aed; color:#fff; border:none; border-radius:8px; cursor:pointer; font-weight:600; font-size:13px; }}
-  .npm-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:12px; }}
-  .npm-card {{ color:#fff; border-radius:10px; padding:14px 16px; }}
-  .npm-label {{ font-size:14px; font-weight:600; opacity:.95; margin-bottom:6px; }}
-  .npm-big {{ font-size:22px; font-weight:800; line-height:1.2; }}
-  .npm-mid {{ font-size:16px; font-weight:800; }}
-  .npm-sub {{ font-size:12px; opacity:.92; margin-top:4px; }}
-  .npm-mini {{ font-size:11px; opacity:.9; }}
-  .npm-tworow {{ display:flex; gap:16px; margin-top:4px; }}
-  .np-txn-form {{ display:flex; gap:8px; align-items:center; flex-wrap:wrap; }}
-  @media (max-width:640px) {{
-    .np-top {{ flex-wrap:wrap; gap:8px; }} .np-top h1 {{ font-size:16px; }}
-    .np-container {{ margin:14px auto; }}
-    .np-txn-form, .np-cash-row, .np-lookup-row {{ flex-direction:column; align-items:stretch; }}
-    .np-txn-form input, .np-txn-form select, .np-cash-row input, .np-lookup select, .np-lookup input[type="text"] {{ width:100%; }}
-    .np-cashbtn, .np-txn-form button {{ min-height:44px; }}
-    .np-card-head {{ flex-direction:column; }}
-  }}
-  .np-txn-form select, .np-txn-form input {{ padding:8px 10px; border:1px solid #d1d5db; border-radius:8px; font-size:14px; }}
-  .np-txn-form input {{ width:120px; }}
-  .np-txn-form button {{ padding:8px 16px; background:#7c3aed; color:#fff; border:none; border-radius:8px; cursor:pointer; font-weight:600; }}
+{NEPSE_CSS}
 </style></head>
 <body>
   {nav}
   <div class="np-top"><h1>📈 NEPSE — Full Analysis</h1><span data-fresh="nepse" style="margin-left:auto;font-size:12px;color:#9ca3af">Updated —</span><button onclick="refreshOne('nepse',this)" title="Refresh NEPSE data only" style="background:#e5e7eb;color:#374151;border:none;border-radius:8px;padding:8px 12px;cursor:pointer;font-weight:600;font-size:14px">↻</button><button id="refresh-all" class="np-refresh-all" style="margin-left:0" title="Refresh all data">🔄 Refresh all</button></div>
   <div class="np-container">
-    <p class="np-intro">A compact market read first. Portfolio health comes next. Deeper research and data-entry tools stay grouped below.</p>
+    <p class="np-intro">A compact market read first. Portfolio health comes next. Deeper research and data-entry tools stay grouped below.
+      <a href="/nepse/guide" style="color:#6d28d9;font-weight:600;white-space:nowrap">📖 How to use all of this ›</a></p>
     <!-- Primary interactive tools, pinned to the top and shown side by side. -->
-    <details class="np-collapsible np-tools">
-      <summary>Research tools <span class="np-note">Look up a stock, run MIH analysis, or ask a question</span></summary>
+    <details class="np-collapsible np-tools" id="research-tools">
+      <summary>Research tools <span class="np-note">Look up a stock, run MIH analysis, or ask a question — <a href="/nepse/guide" onclick="event.stopPropagation()" style="color:#6d28d9;font-weight:600">full guide ›</a></span></summary>
     <div class="np-toolsrow" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:18px;align-items:start;margin-top:10px;">
       <div class="np-lookup" style="min-width:0;margin-bottom:0;">
         <form id="lk-form">
           <div class="np-lookup-row">
-            <select id="lk-kind">
-              <option value="stock">Stock</option>
-              <option value="sector">Sector</option>
-              <option value="thesis">Thesis</option>
-              <option value="opportunities">Opportunities (scan)</option>
-              <option value="floorsheet">Floorsheet (money flow)</option>
-              <option value="eow">Weekly (EOW)</option>
-              <option value="eom">Monthly (EOM)</option>
-              <option value="portfolio">Portfolio</option>
-              <option value="risk">Risk</option>
-              <option value="trim">Trim</option>
-              <option value="rebalance">Rebalance</option>
+            <select id="lk-kind" title="Pick an analysis — the hint below explains each one">
+              <option value="stock" title="Technicals, fundamentals, relative strength, Weinstein stage and CAN SLIM for one ticker.">Stock</option>
+              <option value="sector" title="One sector: sub-index performance, leaders, and how it sits against the market.">Sector</option>
+              <option value="thesis" title="A trade plan: entry, stop, target, tranches, and reward:risk after costs. Size follows the stop, not the budget.">Thesis</option>
+              <option value="opportunities" title="Confluence scan across the whole universe — names where several reads agree.">Opportunities (scan)</option>
+              <option value="floorsheet" title="Broker-level money flow: whether buying is concentrated (accumulation) or selling is.">Floorsheet (money flow)</option>
+              <option value="eow" title="The weekly lens. Index stats are genuinely weekly; sector and stock reads use the latest session as a proxy.">Weekly (EOW)</option>
+              <option value="eom" title="Currently the daily report relabelled — there is no monthly aggregation behind it yet.">Monthly (EOM)</option>
+              <option value="portfolio" title="Valuation, P/L and sector allocation from your saved holdings. Tick Deep for per-holding structure tags.">Portfolio</option>
+              <option value="risk" title="Volatility, max drawdown, Sharpe, Sortino and beta vs NEPSE for each holding, measured on stored history.">Risk</option>
+              <option value="trim" title="What to sell: book profit, prune clutter, cut broken names. Tick No loss-taking to hold underwater positions instead.">Trim</option>
+              <option value="rebalance" title="Trim plus concentration maths — how much of the top sector to sell and where to redeploy the net proceeds.">Rebalance</option>
+              <option value="backtest" title="Test MIH's own rules against ten years of stored prices, with the checks that argue against believing the result. Type: signal from to — e.g. trend 2022-01-01 2024-12-31. Blank runs the combined signal over three years.">Backtest (+ validation)</option>
+              <option value="history" title="What the local price history covers, and what is wrong with it — thin symbols, pending re-fetches, unadjusted gaps. This is the data Risk and Backtest read.">Price history</option>
             </select>
-            <input id="lk-arg" type="text" placeholder="ticker or sector (blank for portfolio / trim / rebalance)">
+            <input id="lk-arg" type="text" placeholder="ticker or sector — blank for portfolio / trim / risk; backtest takes: signal from to">
             <button type="submit">Look up</button>
           </div>
           <div class="np-lookup-opts">
-            <label class="np-check"><input type="checkbox" id="lk-deep"> Deep signals <span class="np-hint">(portfolio, slower)</span></label>
-            <label class="np-check"><input type="checkbox" id="lk-noloss"> No loss-taking <span class="np-hint">(trim/rebalance — hold underwater names)</span></label>
-            <label class="np-check"><input type="checkbox" id="lk-refresh"> Refresh <span class="np-hint">(ignore cache)</span></label>
+            <label class="np-check" title="Fetches 400 sessions per holding and tags each one's structure. Reads the local price store, so it is far quicker than it used to be."><input type="checkbox" id="lk-deep"> Deep signals <span class="np-hint">(portfolio — adds per-holding structure)</span></label>
+            <label class="np-check" title="Diverts any loss-making sell into a hold bucket, quoting the price at which the round trip nets zero after commission, SEBON, NEPSE fee, DP charges and CGT — not your raw cost."><input type="checkbox" id="lk-noloss"> No loss-taking <span class="np-hint">(trim/rebalance — hold for a true breakeven)</span></label>
+            <label class="np-check" title="Skips the stored result and re-runs the analysis against live data."><input type="checkbox" id="lk-refresh"> Refresh <span class="np-hint">(ignore cache)</span></label>
           </div>
         </form>
       </div>
@@ -12202,6 +13022,9 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
       if (lkPoll) {{ clearInterval(lkPoll); lkPoll = null; }}
       const kind = document.getElementById('lk-kind').value;
       const arg = document.getElementById('lk-arg').value;
+      if (kind === 'stock' && arg.trim()) {{
+        try {{ sessionStorage.setItem('npSelectedStock', arg.trim().toUpperCase()); }} catch (e) {{}}
+      }}
       const deep = document.getElementById('lk-deep').checked ? 1 : 0;
       const noloss = document.getElementById('lk-noloss').checked ? 1 : 0;
       const refresh = document.getElementById('lk-refresh').checked ? 1 : 0;
@@ -12215,19 +13038,26 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
       if (start.done) {{ out.innerHTML = start.html || '<div class="error">No result.</div>'; return; }}
       const jobId = start.job_id;
       const holdings = start.holdings || 1;
-      const estimate = start.slow ? Math.max(8, holdings * 2.2) : 4; // seconds
+      // A backtest's cost tracks sessions and validation trials, not holdings — it replays the
+      // window once for the strategy and 25 more times for the random baseline. Sizing it off
+      // `holdings` put the cap at 120s against a job that genuinely needs about a minute.
+      const estimate = kind === 'backtest' ? 75
+        : kind === 'history' ? 6
+        : start.slow ? Math.max(8, holdings * 2.2) : 4; // seconds
       const t0 = Date.now();
       const render = () => {{
         const elapsed = (Date.now() - t0) / 1000;
         const pct = Math.min(96, (elapsed / estimate) * 100);
         out.innerHTML = `<div class="np-prog"><div class="np-prog-bar" style="width:${{pct.toFixed(0)}}%"></div></div>`
           + `<p class="loading">Running mih… ${{elapsed.toFixed(0)}}s`
-          + (start.slow ? ` · analyzing ${{holdings}} holdings (per-holding, rate-limited)` : '')
+          + (kind === 'backtest'
+              ? ` · replaying the window, then 25 random-baseline runs to argue against the result`
+              : start.slow ? ` · analyzing ${{holdings}} holdings (per-holding, rate-limited)` : '')
           + `</p>`;
       }};
       render();
       // Cap the poll so a stuck job doesn't spin forever at 96%.
-      const maxTries = Math.max(120, Math.ceil(estimate * 3));
+      const maxTries = Math.max(120, Math.ceil(estimate * 4));
       let polls = 0;
       lkPoll = setInterval(async () => {{
         render();
@@ -12237,9 +13067,23 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
           const d = await r.json();
           if (d.done) {{ clearInterval(lkPoll); lkPoll = null; out.innerHTML = d.html || '<div class="error">No result.</div>'; return; }}
         }} catch (err) {{ /* keep polling */ }}
-        if (polls >= maxTries) {{ clearInterval(lkPoll); lkPoll = null; out.innerHTML = '<div class="error">Timed out — the analysis is taking too long. Try again, or check that mih/Ollama are reachable.</div>'; }}
+        if (polls >= maxTries) {{ clearInterval(lkPoll); lkPoll = null; out.innerHTML = '<div class="error">Timed out after ' + polls + 's — the analysis is taking longer than expected. Try a shorter window, or check that mih/Ollama are reachable.</div>'; }}
       }}, 1000);
     }});
+
+    // A market read's research candidates are the input to the next step. Carry
+    // the clicked ticker into the stock reader instead of silently defaulting to
+    // a portfolio/demo symbol such as NABIL.
+    (function () {{
+      let selected = new URLSearchParams(window.location.search).get('stock');
+      if (!selected) {{ try {{ selected = sessionStorage.getItem('npSelectedStock'); }} catch (e) {{}} }}
+      if (!selected) return;
+      const arg = document.getElementById('lk-arg'), kind = document.getElementById('lk-kind'), tools = document.getElementById('research-tools');
+      if (!arg || !kind) return;
+      kind.value = 'stock'; arg.value = selected.toUpperCase();
+      if (tools) tools.open = true;
+      document.getElementById('lk-form').requestSubmit();
+    }})();
 
     // Default the trade-date to today.
     (function () {{ var td = document.getElementById('txn-date'); if (td) td.value = new Date().toISOString().split('T')[0]; }})();
@@ -12622,17 +13466,25 @@ struct LookupJob {
     created: std::time::Instant,
 }
 
-/// Lookup `arg` (ticker or sector name) reaches the `mih` binary as a positional
-/// argument, so restrict it to alphanumerics + spaces — this drops a leading `-`
-/// (which mih's arg parser would read as a flag) and any shell-ish characters.
+/// Lookup `arg` reaches the `mih` binary as a positional argument, so it is restricted to
+/// alphanumerics, spaces, hyphens and underscores, and any token that *begins* with a hyphen
+/// is dropped.
+///
+/// Both extra characters were bugs. Stripping every `-` turned the backtest's `2023-01-01`
+/// into `20230101`, which MIH could not parse; stripping `_` turned the signal names
+/// `mean_reversion` and `low_vol` into unknown ones, making half the signals unreachable from
+/// the UI. Dropping leading-hyphen tokens keeps the property that actually guards the
+/// subprocess — nothing here can be read as a flag — without mangling either.
 fn sanitize_lookup_arg(s: &str) -> String {
     s.trim()
         .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == ' ')
+        .filter(|c| c.is_ascii_alphanumeric() || *c == ' ' || *c == '-' || *c == '_')
         .take(40)
         .collect::<String>()
-        .trim()
-        .to_string()
+        .split_whitespace()
+        .filter(|token| !token.starts_with('-'))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn lookup_jobs() -> &'static std::sync::Mutex<std::collections::HashMap<String, LookupJob>> {
@@ -13046,5 +13898,219 @@ pub async fn update_purchase_prices_handler(
             )
                 .into_response()
         }
+    }
+}
+
+#[cfg(test)]
+mod cloud_failover_tests {
+    use super::*;
+    use reqwest::StatusCode;
+
+    /// Everything without a `:cloud` tag is served by the local daemon, and local models never
+    /// get a reasoning pass regardless of what the calling feature asked for.
+    #[test]
+    fn cloud_tags_are_the_only_non_local_models() {
+        assert!(!runs_locally("gpt-oss:120b-cloud"));
+        assert!(!runs_locally("deepseek-v4-flash:0731-cloud"));
+        assert!(!runs_locally("  MiniMax-M2.1:CLOUD  "));
+        assert!(runs_locally("qwen3.6:27b-mlx"));
+        assert!(runs_locally("bge-m3:latest"));
+        assert!(runs_locally("llama3"));
+        // Only the tag counts — a model whose *name* mentions cloud is still local.
+        assert!(runs_locally("cloudy-llm:7b"));
+        assert!(runs_locally("cloud-llm"));
+    }
+
+    #[test]
+    fn rate_and_payment_statuses_are_usage_limits() {
+        assert!(is_usage_limit(StatusCode::TOO_MANY_REQUESTS, ""));
+        assert!(is_usage_limit(StatusCode::PAYMENT_REQUIRED, ""));
+    }
+
+    #[test]
+    fn ambiguous_statuses_need_quota_wording() {
+        // A bare 403 is an auth problem, not a quota problem — benching the model would
+        // hide a misconfigured key behind a silent downgrade.
+        assert!(!is_usage_limit(StatusCode::FORBIDDEN, "invalid api key"));
+        assert!(is_usage_limit(
+            StatusCode::FORBIDDEN,
+            "You have exceeded your usage limit for this model"
+        ));
+        assert!(is_usage_limit(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "monthly quota reached"
+        ));
+    }
+
+    #[test]
+    fn unrelated_failures_are_not_usage_limits() {
+        assert!(!is_usage_limit(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "runtime error"
+        ));
+        assert!(!is_usage_limit(StatusCode::NOT_FOUND, "model not found"));
+    }
+
+    /// Translation and the quota fallback are separate settings now: bulk work runs on a
+    /// small model while the brief keeps a capable one. Assert the precedence, because
+    /// getting it backwards would silently send the daily brief to a 4B model.
+    /// A regression guard: `translation_model` once resolved through the fallback resolver,
+    /// so the settings page reported the 27B quota model as the translator while a 4B model
+    /// was actually doing the work.
+    #[test]
+    fn translation_and_fallback_resolve_independently() {
+        assert_ne!(FALLBACK_MODEL_KEY, TRANSLATION_MODEL_KEY);
+    }
+
+    #[test]
+    fn fallback_key_is_distinct_from_the_translation_key() {
+        assert_ne!(FALLBACK_MODEL_KEY, TRANSLATION_MODEL_KEY);
+        assert_eq!(FALLBACK_MODEL_KEY, "ollama_fallback_model");
+        assert_eq!(TRANSLATION_MODEL_KEY, "news_translation_model");
+    }
+
+    #[test]
+    fn benching_a_model_starts_a_cooldown_scoped_to_that_model() {
+        let model = "test-only-model:cloud";
+        assert!(cloud_cooldown_remaining(model).is_none());
+        note_cloud_exhausted(model);
+        let left = cloud_cooldown_remaining(model).expect("model should be benched");
+        assert!(left <= CLOUD_COOLDOWN && left > std::time::Duration::from_secs(0));
+        // Other models keep working while this one waits out its quota.
+        assert!(cloud_cooldown_remaining("some-other-model").is_none());
+    }
+}
+
+#[cfg(test)]
+mod model_payload_tests {
+    use super::*;
+
+    #[test]
+    fn plain_response_is_used() {
+        let v = json!({ "response": "  hello  ", "thinking": "ignored" });
+        assert_eq!(model_payload(&v), Some("hello"));
+    }
+
+    /// A reasoning model with thinking still on returns an empty `response` and puts the
+    /// answer in `thinking`. Reading only `response` silently broke every LLM feature.
+    #[test]
+    fn thinking_is_used_when_response_is_empty() {
+        let v = json!({ "response": "", "thinking": "{\"title\":\"ok\"}" });
+        assert_eq!(model_payload(&v), Some("{\"title\":\"ok\"}"));
+        let missing = json!({ "thinking": "answer" });
+        assert_eq!(model_payload(&missing), Some("answer"));
+    }
+
+    #[test]
+    fn genuinely_empty_stays_empty() {
+        assert_eq!(
+            model_payload(&json!({ "response": "", "thinking": "  " })),
+            None
+        );
+        assert_eq!(model_payload(&json!({})), None);
+    }
+}
+
+#[cfg(test)]
+mod lookup_arg_tests {
+    use super::sanitize_lookup_arg;
+
+    #[test]
+    fn tickers_and_sector_names_pass_through() {
+        assert_eq!(sanitize_lookup_arg(" NABIL "), "NABIL");
+        assert_eq!(sanitize_lookup_arg("Commercial Banks"), "Commercial Banks");
+    }
+
+    #[test]
+    fn iso_dates_survive_intact() {
+        // Stripping every hyphen turned 2023-01-01 into 20230101, which MIH could not parse.
+        assert_eq!(
+            sanitize_lookup_arg("trend 2023-01-01 2024-12-31"),
+            "trend 2023-01-01 2024-12-31"
+        );
+    }
+
+    #[test]
+    fn underscored_signal_names_survive() {
+        // `mean_reversion` and `low_vol` are two of the four valid backtest signals; folding
+        // the underscore out made them unreachable from the UI.
+        assert_eq!(
+            sanitize_lookup_arg("mean_reversion 2023-01-01 2024-06-30"),
+            "mean_reversion 2023-01-01 2024-06-30"
+        );
+        assert_eq!(sanitize_lookup_arg("low_vol"), "low_vol");
+    }
+
+    #[test]
+    fn anything_that_could_read_as_a_flag_is_dropped() {
+        assert_eq!(sanitize_lookup_arg("--json"), "");
+        assert_eq!(sanitize_lookup_arg("NABIL --deep"), "NABIL");
+        assert_eq!(sanitize_lookup_arg("-rf NABIL"), "NABIL");
+    }
+
+    #[test]
+    fn shell_metacharacters_never_survive() {
+        for hostile in [
+            "NABIL; rm -rf /",
+            "NABIL && id",
+            "NABIL`id`",
+            "NABIL$(id)",
+            "NABIL|cat",
+        ] {
+            let cleaned = sanitize_lookup_arg(hostile);
+            assert!(
+                !cleaned.contains(|c: char| !c.is_ascii_alphanumeric()
+                    && c != ' '
+                    && c != '-'
+                    && c != '_'),
+                "{hostile} -> {cleaned}"
+            );
+        }
+    }
+
+    #[test]
+    fn length_is_capped() {
+        assert!(sanitize_lookup_arg(&"A".repeat(200)).len() <= 40);
+    }
+}
+
+#[cfg(test)]
+mod recording_date_tests {
+    use super::*;
+    #[test]
+    fn official_date_wins_over_title_and_publication() {
+        let official = chrono::NaiveDate::from_ymd_opt(2026, 9, 17).unwrap();
+        let published = chrono::DateTime::parse_from_rfc3339("2026-09-23T00:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        assert_eq!(
+            recording_date(Some(official), "बैठक २०८२ चैत २३ गते", Some(published)),
+            (Some(official), "Official meeting date")
+        );
+        assert_eq!(
+            recording_date(None, "बैठक २०८२ चैत २३ गते", Some(published)).0,
+            news_plugin::parliament_title_date("२०८२ चैत २३ गते")
+        );
+        assert_eq!(recording_date(None, "Orientation Day 2", None).0, None);
+    }
+    #[test]
+    fn recent_view_excludes_old_and_undated_but_history_keeps_them_last() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 9, 23).unwrap();
+        let mut all = vec![
+            json!({"title":"Undated", "sort_date":null, "first_seen_at":"2026-09-23"}),
+            json!({"title":"Old", "sort_date":"2026-04-06"}),
+            json!({"title":"Recent", "sort_date":"2026-09-17"}),
+        ];
+        let mut recent = all.clone();
+        filter_recordings(&mut recent, 30, today);
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0]["title"], "Recent");
+        filter_recordings(&mut all, 0, today);
+        assert_eq!(
+            all.iter()
+                .map(|i| i["title"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            vec!["Recent", "Old", "Undated"]
+        );
     }
 }

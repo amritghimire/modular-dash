@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Query, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -19,6 +19,14 @@ pub struct NewsClassifyBody {
     pub key: Option<String>,
 }
 
+#[derive(Deserialize)]
+pub struct NewsSourcePreferenceBody {
+    pub source_key: String,
+    pub enabled: Option<bool>,
+    pub followed: Option<bool>,
+    pub muted: Option<bool>,
+}
+
 #[derive(Default, Deserialize)]
 pub struct NewsQuery {
     source: Option<String>,
@@ -28,6 +36,7 @@ pub struct NewsQuery {
     status: Option<String>,
     since: Option<String>,
     q: Option<String>,
+    sort: Option<String>,
 }
 
 struct Filter {
@@ -85,7 +94,7 @@ impl Filter {
     }
 
     fn push_where<'a>(&'a self, sql: &mut QueryBuilder<'a, Postgres>, with_status: bool) {
-        sql.push(" WHERE is_primary = TRUE");
+        sql.push(" WHERE is_primary = TRUE AND NOT EXISTS (SELECT 1 FROM news_source_preferences nsp WHERE nsp.user_id = 1 AND nsp.source_key = news_items.source_key AND nsp.muted)");
         if let Some(source) = &self.source {
             sql.push(" AND source_key = ").push_bind(source);
         }
@@ -117,18 +126,45 @@ impl Filter {
     }
 }
 
-const FIELDS: &str = "id, source_key, source_name, title, url, published_at, first_seen_at, excerpt, translated_title, translated_excerpt, also_sources, comments_url, read_at, section, section_label";
+const FIELDS: &str = "id, source_key, source_name, title, url, published_at, first_seen_at, excerpt, translated_title, translated_excerpt, also_sources, comments_url, read_at, section, section_label, desk";
 const ORDER: &str = " ORDER BY COALESCE(published_at, first_seen_at) DESC, id DESC";
+// Keep the score in SQL so LIMIT/OFFSET and section previews use the same order.
+// Source points reflect editorial or primary-source provenance, not a factuality verdict.
+const WEIGHT: &str = r#"(
+    GREATEST(-30, 8 - FLOOR(GREATEST(0,
+        EXTRACT(EPOCH FROM (NOW() - COALESCE(published_at, first_seen_at))) / 43200))::int)
+    + LEAST(3, (SELECT COUNT(DISTINCT report->>'name')::int
+        FROM jsonb_array_elements(COALESCE(also_sources, '[]'::jsonb)) AS reports(report)
+        WHERE report->>'name' IS DISTINCT FROM source_name)) * 4
+    + CASE
+        WHEN source_key IN ('nepal_gov','bills','bills_na','parliament') THEN 4
+        WHEN source_key IN ('bbc_nepali','bbc_world','guardian_world','guardian_tech',
+            'guardian_business','npr_world','npr_business','kathmandu_post','setopati',
+            'ekantipur','gorkhapatra','rising_nepal','nagarik','annapurna_post',
+            'bizmandu','mit_tech_review','ieee_spectrum') THEN 3
+        ELSE 1 END
+    + CASE WHEN section IN ('disasters','health','politics','business','world','infrastructure')
+        THEN 2 ELSE 0 END
+)"#;
+
+fn order(sort: Option<&str>) -> String {
+    if sort == Some("latest") {
+        ORDER.to_string()
+    } else {
+        format!(" ORDER BY {WEIGHT} DESC, COALESCE(published_at, first_seen_at) DESC, id DESC")
+    }
+}
 
 async fn list_rows(
     pool: &PgPool,
     filter: &Filter,
     limit: i64,
     offset: i64,
+    sort: Option<&str>,
 ) -> Result<(Vec<PgRow>, bool), sqlx::Error> {
     let mut sql = QueryBuilder::new(format!("SELECT {FIELDS} FROM news_items"));
     filter.push_where(&mut sql, true);
-    sql.push(ORDER)
+    sql.push(order(sort))
         .push(" LIMIT ")
         .push_bind(limit + 1)
         .push(" OFFSET ")
@@ -203,6 +239,7 @@ fn item_json(
         "source_name": row.get::<String, _>("source_name"),
         "language": sections::language(&title), "title": title, "url": url,
         "section": section, "section_label": label,
+        "desk": row.get::<String, _>("desk"),
         "day": effective.format("%Y-%m-%d").to_string(), "date": effective.format("%b %d, %H:%M NPT").to_string(),
         "excerpt": row.get::<Option<String>, _>("excerpt"), "also": row.get::<Option<Value>, _>("also_sources"),
         "translated_title": row.get::<Option<String>, _>("translated_title"),
@@ -213,9 +250,62 @@ fn item_json(
     })
 }
 
+pub async fn news_sources_handler(State(state): State<AppState>) -> Response {
+    let rows = sqlx::query("SELECT COALESCE(p.source_key, s.source_key) AS source_key, p.enabled, p.followed, p.muted, s.last_attempt_at, s.last_success_at, s.latest_article_at, COALESCE(s.consecutive_failures, 0) AS consecutive_failures, s.error_category FROM news_source_preferences p FULL JOIN news_source_status s ON s.source_key = p.source_key WHERE p.user_id = 1 OR p.user_id IS NULL")
+        .fetch_all(&state.database_pool).await;
+    let rows = match rows {
+        Ok(rows) => rows,
+        Err(error) => return failure(error),
+    };
+    let values = rows.into_iter().map(|row| (row.get::<String, _>("source_key"), row)).collect::<std::collections::HashMap<_, _>>();
+    let sources = news_plugin::FEEDS.iter().map(|feed| {
+        let row = values.get(feed.key);
+        json!({
+            "key": feed.key, "name": feed.name, "desk": feed.desk, "url": feed.url,
+            "enabled": row.and_then(|r| r.get::<Option<bool>, _>("enabled")).unwrap_or(feed.default_enabled),
+            "followed": row.and_then(|r| r.get::<Option<bool>, _>("followed")).unwrap_or(false),
+            "muted": row.and_then(|r| r.get::<Option<bool>, _>("muted")).unwrap_or(false),
+            "last_attempt_at": row.and_then(|r| r.get::<Option<DateTime<Utc>>, _>("last_attempt_at")),
+            "last_success_at": row.and_then(|r| r.get::<Option<DateTime<Utc>>, _>("last_success_at")),
+            "latest_article_at": row.and_then(|r| r.get::<Option<DateTime<Utc>>, _>("latest_article_at")),
+            "consecutive_failures": row.map(|r| r.get::<i32, _>("consecutive_failures")).unwrap_or(0),
+            "error_category": row.and_then(|r| r.get::<Option<String>, _>("error_category")),
+        })
+    }).collect::<Vec<_>>();
+    Json(json!({"success": true, "sources": sources})).into_response()
+}
+
+pub async fn news_source_preference_handler(State(state): State<AppState>, Json(body): Json<NewsSourcePreferenceBody>) -> Response {
+    let Some(feed) = news_plugin::feed_by_key(body.source_key.trim()) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({"success": false, "error": "Unknown news source"}))).into_response();
+    };
+    let followed = if body.muted == Some(true) { Some(false) } else { body.followed };
+    let muted = if body.followed == Some(true) { Some(false) } else { body.muted };
+    match sqlx::query("INSERT INTO news_source_preferences(user_id, source_key, enabled, followed, muted) VALUES(1,$1,COALESCE($2,$5),COALESCE($3,FALSE),COALESCE($4,FALSE)) ON CONFLICT(user_id, source_key) DO UPDATE SET enabled=COALESCE($2, news_source_preferences.enabled), followed=COALESCE($3, news_source_preferences.followed), muted=COALESCE($4, news_source_preferences.muted), updated_at=NOW() RETURNING enabled, followed, muted")
+        .bind(feed.key).bind(body.enabled).bind(followed).bind(muted).bind(feed.default_enabled).fetch_one(&state.database_pool).await {
+        Ok(row) => Json(json!({"success": true, "source_key": feed.key, "enabled": row.get::<bool, _>("enabled"), "followed": row.get::<bool, _>("followed"), "muted": row.get::<bool, _>("muted")})).into_response(),
+        Err(error) => failure(error),
+    }
+}
+
+pub async fn news_source_refresh_handler(State(state): State<AppState>, Path(key): Path<String>) -> Response {
+    if news_plugin::feed_by_key(&key).is_none() {
+        return (StatusCode::NOT_FOUND, Json(json!({"success": false, "error": "Unknown news source"}))).into_response();
+    }
+    match news_plugin::NewsPlugin::refresh_source(&state.database_pool, &key).await {
+        Ok(count) => {let _=sqlx::query("INSERT INTO activity_events(user_id,action_type,status,summary,target_url,source_refs) VALUES(1,'source_refresh','complete',$1,'/settings#news-sources',$2)").bind(format!("Refreshed {key}: {count} items")).bind(json!([{"source_key":&key}])).execute(&state.database_pool).await;Json(json!({"success": true, "source_key": key, "items": count})).into_response()},
+        Err(error) => {
+            tracing::warn!("news source refresh failed for {key}: {error:#}");
+            let _=sqlx::query("INSERT INTO activity_events(user_id,action_type,status,summary,target_url,source_refs) VALUES(1,'source_refresh','failed',$1,'/settings#news-sources',$2)").bind(format!("Source refresh failed for {key}")).bind(json!([{"source_key":key}])).execute(&state.database_pool).await;
+            (StatusCode::BAD_GATEWAY, Json(json!({"success": false, "error": "This source could not be refreshed. Check its health and try again."}))).into_response()
+        }
+    }
+}
+
 async fn section_rows(
     pool: &PgPool,
     filter: &Filter,
+    sort: Option<&str>,
 ) -> Result<(Vec<PgRow>, Vec<PgRow>), sqlx::Error> {
     let mut groups = QueryBuilder::new("SELECT section, MAX(section_label) AS section_label, COUNT(*) AS count, COUNT(DISTINCT source_key) AS source_count FROM news_items");
     filter.push_where(&mut groups, true);
@@ -224,10 +314,11 @@ async fn section_rows(
     );
     let groups = groups.build().fetch_all(pool).await?;
 
-    let mut previews = QueryBuilder::new(format!("WITH ranked AS (SELECT {FIELDS}, ROW_NUMBER() OVER (PARTITION BY section{ORDER}) AS section_rank FROM news_items"));
+    let selected_order = order(sort);
+    let mut previews = QueryBuilder::new(format!("WITH ranked AS (SELECT {FIELDS}, ROW_NUMBER() OVER (PARTITION BY section{selected_order}) AS section_rank FROM news_items"));
     filter.push_where(&mut previews, true);
     previews.push(format!(
-        ") SELECT {FIELDS} FROM ranked WHERE section_rank <= 3{ORDER}"
+        ") SELECT {FIELDS} FROM ranked WHERE section_rank <= 3 ORDER BY section, section_rank"
     ));
     let previews = previews.build().fetch_all(pool).await?;
     Ok((groups, previews))
@@ -257,7 +348,7 @@ pub async fn news_list_handler(
     let offset = q.offset.unwrap_or(0).max(0);
     let pool = &state.database_pool;
     match tokio::try_join!(
-        list_rows(pool, &filter, limit, offset),
+        list_rows(pool, &filter, limit, offset, q.sort.as_deref()),
         counts(pool, &filter),
         sources(pool),
         analyzed_bills(pool)
@@ -287,7 +378,7 @@ pub async fn news_topics_handler(
     };
     let pool = &state.database_pool;
     match tokio::try_join!(
-        section_rows(pool, &filter),
+        section_rows(pool, &filter, q.sort.as_deref()),
         counts(pool, &filter),
         sources(pool),
         analyzed_bills(pool)
@@ -420,7 +511,9 @@ mod tests {
             section TEXT NOT NULL DEFAULT 'uncategorized', section_version INTEGER NOT NULL DEFAULT 0,
             section_label TEXT NOT NULL DEFAULT 'Needs classification', section_locked BOOLEAN NOT NULL DEFAULT FALSE,
             translated_title TEXT, translated_excerpt TEXT,
-            also_sources JSONB, comments_url TEXT)").execute(&pool).await.unwrap();
+            also_sources JSONB, comments_url TEXT, desk TEXT NOT NULL DEFAULT 'nepal')").execute(&pool).await.unwrap();
+        sqlx::query("CREATE TEMP TABLE news_source_preferences (user_id INTEGER, source_key TEXT, muted BOOLEAN NOT NULL DEFAULT FALSE)")
+            .execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO news_items(id, title, url, source_key, source_name, published_at, first_seen_at, read_at)
             SELECT n, 'AI software update ' || n, 'https://example.com/' || n, 'hackernews', 'Hacker News',
                 NOW() - n * INTERVAL '1 day', NOW() - n * INTERVAL '1 day',
@@ -442,7 +535,7 @@ mod tests {
         assert_eq!(sections::backfill(&pool).await.unwrap(), 352);
         assert_eq!(sections::backfill(&pool).await.unwrap(), 0);
         let filter = Filter::new(&NewsQuery::default(), Utc::now()).unwrap();
-        let (groups, previews) = section_rows(&pool, &filter).await.unwrap();
+        let (groups, previews) = section_rows(&pool, &filter, Some("latest")).await.unwrap();
         assert_eq!(
             groups.iter().map(|r| r.get::<i64, _>("count")).sum::<i64>(),
             352
@@ -457,7 +550,7 @@ mod tests {
             Utc::now(),
         )
         .unwrap();
-        let (rows, more) = list_rows(&pool, &sports, 20, 0).await.unwrap();
+        let (rows, more) = list_rows(&pool, &sports, 20, 0, Some("latest")).await.unwrap();
         assert_eq!(rows.len(), 1);
         assert!(!more);
         assert_eq!(rows[0].get::<i32, _>("id"), 351);
@@ -469,9 +562,9 @@ mod tests {
             Utc::now(),
         )
         .unwrap();
-        let (first, more) = list_rows(&pool, &tech, 200, 0).await.unwrap();
+        let (first, more) = list_rows(&pool, &tech, 200, 0, Some("latest")).await.unwrap();
         assert!(more);
-        let (second, more) = list_rows(&pool, &tech, 200, 200).await.unwrap();
+        let (second, more) = list_rows(&pool, &tech, 200, 200, Some("latest")).await.unwrap();
         assert!(!more);
         let ids: std::collections::HashSet<i32> = first
             .iter()
@@ -536,8 +629,8 @@ mod tests {
         ];
         for (query, expected) in cases {
             let filter = Filter::new(&query, since).unwrap();
-            let (groups, _) = section_rows(&pool, &filter).await.unwrap();
-            let (rows, more) = list_rows(&pool, &filter, 500, 0).await.unwrap();
+            let (groups, _) = section_rows(&pool, &filter, Some("latest")).await.unwrap();
+            let (rows, more) = list_rows(&pool, &filter, 500, 0, Some("latest")).await.unwrap();
             assert_eq!(
                 groups.iter().map(|r| r.get::<i64, _>("count")).sum::<i64>(),
                 expected
@@ -545,6 +638,22 @@ mod tests {
             assert_eq!(rows.len() as i64, expected);
             assert!(!more);
         }
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires NEWS_TEST_DATABASE_URL; creates only connection-local temporary tables"]
+    async fn corroborated_story_ranks_before_newer_single_report() {
+        let pool = fixture().await;
+        sqlx::query("INSERT INTO news_items(id,title,url,source_key,source_name,published_at,first_seen_at,section,section_label,also_sources) VALUES
+            (353,'Policy report','https://example.com/353','setopati','Setopati',NOW()-INTERVAL '2 hours',NOW()-INTERVAL '2 hours','politics','Politics and government','[{\"name\":\"BBC Nepali\"},{\"name\":\"The Kathmandu Post\"}]'::jsonb),
+            (354,'Newer policy report','https://example.com/354','setopati','Setopati',NOW()-INTERVAL '1 hour',NOW()-INTERVAL '1 hour','politics','Politics and government',NULL)")
+            .execute(&pool).await.unwrap();
+        let filter = Filter::new(&NewsQuery { section: Some("politics".into()), ..Default::default() }, Utc::now()).unwrap();
+        let (ranked, _) = list_rows(&pool, &filter, 1, 0, Some("top")).await.unwrap();
+        let (latest, _) = list_rows(&pool, &filter, 1, 0, Some("latest")).await.unwrap();
+        assert_eq!(ranked[0].get::<i32, _>("id"), 353);
+        assert_eq!(latest[0].get::<i32, _>("id"), 354);
         pool.close().await;
     }
 

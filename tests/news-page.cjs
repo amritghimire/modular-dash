@@ -58,6 +58,8 @@ const payload = items => ({ success: true, counts, sources: [{ key: 'setopati', 
 
         await page.goto(origin + '/news');
         await page.locator('#section-sports .story').waitFor();
+        await page.locator('[data-sort="latest"]').click();
+        await page.locator('#section-sports .story').waitFor();
         assert.equal(await page.locator('.section-nav button').count(), 2);
         assert.equal(await page.locator('#section-sports .topic-title').textContent(), 'Sports');
         await page.locator('[data-section-more="sports"]').click();
@@ -86,6 +88,10 @@ const payload = items => ({ success: true, counts, sources: [{ key: 'setopati', 
         assert.equal(await page.locator('.daygroup').count(), 2);
         assert.equal(await page.locator('.daygroup').first().locator('.day-section').count(), 2);
         assert.equal(await page.locator('.daygroup').first().locator('[data-url="https://example.com/303"]').count(), 0);
+        await page.locator('[data-sort="top"]').click();
+        await page.locator('.story').first().waitFor();
+        assert.equal(await page.locator('.daygroup').count(), 0);
+        assert.equal(await page.locator('.story').first().getAttribute('data-url'), 'https://example.com/1');
         await page.locator('[data-view="topics"]').click();
         await page.locator('#section-sports .story').waitFor();
         await page.setViewportSize({ width: 390, height: 844 });

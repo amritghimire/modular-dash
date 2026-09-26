@@ -3380,6 +3380,19 @@ const SITUATION_PAGE_HTML: &str = r##"<!DOCTYPE html>
   .tools { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
   .tag { display:inline-flex; align-items:center; gap:5px; background:#f3f4f6; border-radius:999px; padding:3px 6px 3px 10px; font-size:12px; }
   .tag button { border:none; background:none; color:#6b7280; cursor:pointer; font-size:13px; line-height:1; }
+  .eco-sec { margin-top:12px; }
+  .eco-sec:first-child { margin-top:0; }
+  .eco-h { display:flex; justify-content:space-between; align-items:center; margin-bottom:5px; }
+  .eco-h b { font-size:13.5px; }
+  .eco-badge { color:#6d28d9; background:#f5f3ff; border-radius:999px; padding:2px 9px; font-size:10.5px; font-weight:700; }
+  .eco-t { width:100%; border-collapse:collapse; font-size:13px; }
+  .eco-t td { padding:7px 6px; border-bottom:1px solid #f1f2f4; vertical-align:top; }
+  .eco-t td.r { text-align:right; white-space:nowrap; }
+  .eco-n { color:#9ca3af; font-size:11px; }
+  .eco-blank { color:#c4c9d2; font-style:italic; }
+  .eco-tiles { display:flex; gap:9px; flex-wrap:wrap; margin-bottom:4px; }
+  .eco-tile { flex:1; min-width:112px; background:#fafafa; border-radius:9px; padding:9px 11px; }
+  .eco-tile .v { font-size:16px; font-weight:700; margin:2px 0; }
   @media (max-width:640px){ .wrap{padding:14px 12px 60px;} }
 </style></head>
 <body>
@@ -3418,6 +3431,17 @@ const SITUATION_PAGE_HTML: &str = r##"<!DOCTYPE html>
   </div>
 
   <div id="dimensions" class="grid"></div>
+
+  <div class="card" id="economy-card" style="display:none">
+    <div class="row"><h3 style="margin:0;font-size:16px">&#128200; Economy &mdash; measured indicators</h3>
+      <span class="muted">World Bank &middot; IMF &middot; NOC &middot; NRB</span></div>
+    <div class="muted" style="margin:6px 0 10px;max-width:78ch">Hard numbers behind the economy
+      dimension above, which is otherwise read from reporting alone. Fetched automatically;
+      anything marked <i>not tracked</i> has no automated source and is deliberately left blank
+      rather than maintained by hand. NRB figures are lifted from published prose, so a gap after
+      a reworded release is expected.</div>
+    <div id="economy"></div>
+  </div>
 
   <div class="card" id="brief-card" style="display:none">
     <div class="row"><h3 style="margin:0;font-size:16px">📋 Brief</h3><span id="brief-src" class="muted"></span></div>
@@ -3569,6 +3593,7 @@ async function load(){
   renderWatch();
   fillDimensionFilter();
   if (PERIOD) { renderDimensions(); renderBrief(); }
+  loadEconomy();
   // A run we requested keeps the page watching even before the server reports it, and
   // until a newer snapshot actually lands — five minutes is the backstop if it dies.
   if (RUN_STARTED_AT) {
@@ -3724,6 +3749,58 @@ function watchHit(event){
   const hay = [event.title, event.summary || '', JSON.stringify(event.entities || []),
     (event.evidence || []).map(v => (v.title || '') + ' ' + (v.source_name || '')).join(' ')].join(' ').toLowerCase();
   return WATCH.some(term => hay.includes(term.toLowerCase()));
+}
+
+// Measured macro indicators, shown under the dimensions so the economy reading has numbers
+// behind it. Independent of the analysis run: these come from their own fetch schedule, so a
+// failed or stale analysis never blanks them, and vice versa.
+async function loadEconomy(){
+  let eco;
+  try {
+    const res = await fetch('/api/economy');
+    eco = await res.json();
+  } catch (e) { return; }
+
+  const sections = (eco.sections || []).filter(s => (s.metrics || []).length);
+  const fuel = eco.fuel || null;
+  const hasAnyValue = sections.some(s => s.metrics.some(m => m.value)) || (fuel && fuel.petrol != null);
+  if (!hasAnyValue) return;
+
+  let html = '';
+  if (fuel) {
+    const tiles = [['Petrol', fuel.petrol, 'per litre'], ['Diesel', fuel.diesel, 'per litre'],
+                   ['Kerosene', fuel.kerosene, 'per litre'], ['LP Gas', fuel.lpg, 'per cylinder']]
+      .filter(t => t[1] != null)
+      .map(t => '<div class="eco-tile"><div class="eco-n">' + esc(t[0]) + '</div>' +
+                '<div class="v">NPR ' + Number(t[1]).toLocaleString() + '</div>' +
+                '<div class="eco-n">' + esc(t[2]) + '</div></div>').join('');
+    if (tiles) {
+      const when = fuel.effective_bs
+        ? 'Effective ' + esc(fuel.effective_bs) + ' BS' + (fuel.effective_ad ? ' (' + esc(fuel.effective_ad) + ')' : '')
+        : 'Nepal Oil Corporation';
+      html += '<div class="eco-sec"><div class="eco-h"><b>Fuel prices</b><span class="eco-badge">NOC</span></div>' +
+              '<div class="eco-tiles">' + tiles + '</div><div class="eco-n">' + when + '</div></div>';
+    }
+  }
+
+  for (const section of sections) {
+    const rows = section.metrics.map(m => {
+      const value = m.value
+        ? '<b>' + esc(m.value) + '</b>'
+        : '<span class="eco-blank">not tracked</span>';
+      const prov = m.source
+        ? esc(m.source) + (m.as_of ? ' &middot; ' + esc(m.as_of) : '')
+        : '&mdash;';
+      return '<tr><td>' + esc(m.label) + '<div class="eco-n">' + esc(m.note || '') + '</div></td>' +
+             '<td class="r">' + value + '</td><td class="eco-n">' + prov + '</td></tr>';
+    }).join('');
+    html += '<div class="eco-sec"><div class="eco-h"><b>' + esc(section.label) + '</b>' +
+            '<span class="eco-badge">' + esc(section.badge) + '</span></div>' +
+            '<table class="eco-t"><tbody>' + rows + '</tbody></table></div>';
+  }
+
+  setHtml('economy', html);
+  document.getElementById('economy-card').style.display = '';
 }
 
 async function loadEvents(){

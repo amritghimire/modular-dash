@@ -17,6 +17,7 @@ extern crate currency_analysis_plugin;
 extern crate forex_plugin;
 extern crate gold_silver_plugin;
 extern crate gov_notices_plugin;
+extern crate macro_plugin;
 extern crate nepse_plugin;
 extern crate news_plugin;
 use tokio::net::TcpListener;
@@ -26,9 +27,21 @@ use tracing_subscriber;
 mod bank_rates;
 mod config;
 mod database;
+mod economy;
+mod guide;
+mod intelligence;
 mod handlers;
+mod mp_score;
 mod news;
+mod news_reader;
+mod article_extract;
+mod notifications;
+mod operations;
 mod parliament;
+mod routines;
+mod assistant;
+mod research;
+mod backup;
 mod situation;
 mod websocket;
 
@@ -37,7 +50,7 @@ use bank_rates::{bank_rates_handler, bank_rates_page_handler, bank_rates_selecti
 use handlers::*;
 use news::{
     news_classification_suggestions_handler, news_classify_handler, news_list_handler,
-    news_topics_handler,
+    news_source_preference_handler, news_source_refresh_handler, news_sources_handler, news_topics_handler,
 };
 use websocket::websocket_handler;
 
@@ -67,6 +80,15 @@ async fn main() -> Result<()> {
     // Run migrations
     database::run_migrations(&pool).await?;
     info!("Database migrations completed");
+    research::recover(&pool).await?;
+    routines::recover(&pool).await?;
+    tokio::spawn(routines::scheduler(pool.clone()));
+
+    // Prime the local-model cache so the very first cloud usage-limit trip already has
+    // somewhere to fail over to.
+    if let Some(local) = handlers::local_fallback_model(&pool).await {
+        info!("Local fallback model for bulk work and quota trips: {local}");
+    }
 
     // Initialize plugin manager
     let plugin_manager = Arc::new(PluginManager::new(pool.clone()));
@@ -242,6 +264,24 @@ async fn main() -> Result<()> {
         }
     }
 
+    // Same hazard for the Daily Brief: generation is an in-process task guarded by a
+    // `..._gen` marker, so a restart mid-run leaves the marker set. The UI would then show
+    // "generating" forever AND every later run would be refused as "already in progress".
+    {
+        let pool = state.database_pool.clone();
+        let n = sqlx::query(
+            "DELETE FROM user_preferences WHERE user_id = 1 AND key IN
+             ('home_daily_brief_v6_gen', 'nepse_market_daily_brief_v4_gen')",
+        )
+        .execute(&pool)
+        .await
+        .map(|r| r.rows_affected())
+        .unwrap_or(0);
+        if n > 0 {
+            tracing::warn!("cleared {n} orphaned daily-brief generation marker(s) after restart");
+        }
+    }
+
     // The situation worker is an in-process task too, so a restart orphans a run left in
     // 'running'. Reset those to 'failed' so the page offers Re-run instead of a spinner
     // that never resolves.
@@ -310,6 +350,20 @@ async fn main() -> Result<()> {
         });
     }
 
+    // MP Performance Index: recompute daily. Pure SQL plus arithmetic, so the cost is trivial;
+    // the inputs only move when a roster refresh or session analysis lands.
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(86400));
+            tick.tick().await; // the startup task already scores once, after linking
+            loop {
+                tick.tick().await;
+                mp_score::recompute(&state.database_pool).await;
+            }
+        });
+    }
+
     // Ingest the parliament roster once if the table is empty (members serve 5 years).
     {
         let state = state.clone();
@@ -340,11 +394,24 @@ async fn main() -> Result<()> {
             .fetch_one(&pool)
             .await
             .unwrap_or(true);
-            if stale {
-                if let Err(error) = parliament::refresh_official(&pool).await {
-                    tracing::warn!("initial official parliament refresh failed: {error:#}");
+            // A successful refresh links the rows it just wrote. When we skip or fail the
+            // refresh we still have to link what is already stored — otherwise attendance and
+            // committee rows sit unscorable behind a network call that may never succeed.
+            let refreshed = if stale {
+                match parliament::refresh_official(&pool).await {
+                    Ok(_) => true,
+                    Err(error) => {
+                        tracing::warn!("initial official parliament refresh failed: {error:#}");
+                        false
+                    }
                 }
+            } else {
+                false
+            };
+            if !refreshed {
+                parliament::rematch_official_members(&pool).await;
             }
+            mp_score::recompute(&pool).await;
         });
     }
 
@@ -451,6 +518,21 @@ async fn main() -> Result<()> {
             get(situation::situation_widget_handler),
         )
         .route("/parliament", get(parliament_page_handler))
+        .route(
+            "/api/ollama/fallback-model",
+            get(handlers::get_fallback_model_handler).post(handlers::set_fallback_model_handler),
+        )
+        .route(
+            "/api/news/translation-model",
+            get(handlers::get_translation_model_handler)
+                .post(handlers::set_translation_model_handler),
+        )
+        .route(
+            "/api/news/translation-paused",
+            post(handlers::set_translation_paused_handler),
+        )
+        .route("/api/economy", get(economy::api_handler))
+        .route("/nepse/guide", get(guide::page_handler))
         .route("/ird-prizes", get(ird_prizes_page_handler))
         .route("/api/ird-prizes", get(ird_prizes_json_handler))
         .route("/api/ird-prizes/widget", get(ird_widget_handler))
@@ -534,6 +616,39 @@ async fn main() -> Result<()> {
         .route("/api/gov-notices/seen", post(gov_notices_seen_handler))
         .route("/api/gov-notices/read", post(gov_notices_read_handler))
         .route("/api/news", get(news_list_handler))
+        .route("/api/news/sources", get(news_sources_handler).put(news_source_preference_handler))
+        .route("/api/news/sources/:key/refresh", post(news_source_refresh_handler))
+        .route("/api/news/items/:id/content", get(news_reader::content_handler))
+        .route("/api/news/saved", get(news_reader::saved_handler))
+        .route("/api/news/items/:id/save", post(news_reader::save_handler))
+        .route("/api/news/items/:id/summary", post(news_reader::summary_handler))
+        .route("/api/news/items/:id/feedback", post(intelligence::feedback))
+        .route("/api/news/signals/reset", post(intelligence::reset))
+        .route("/api/news/interests", get(intelligence::interests).put(intelligence::set_interest).delete(intelligence::reset_interests))
+        .route("/api/news/interests/options", get(intelligence::interest_options))
+        .route("/api/news/for-you", get(intelligence::for_you))
+        .route("/api/news/developing", get(intelligence::developing))
+        .route("/api/notifications", get(notifications::list))
+        .route("/api/notifications/read-all", post(notifications::read_all))
+        .route("/api/notifications/:id/action", post(notifications::action))
+        .route("/api/routines", get(routines::list).post(routines::create))
+        .route("/api/routines/:id", put(routines::update).delete(routines::remove))
+        .route("/api/routines/:id/toggle", post(routines::toggle))
+        .route("/api/routines/:id/run", post(routines::run_now))
+        .route("/api/routines/:id/results", get(routines::results))
+        .route("/api/activity", get(operations::activity))
+        .route("/api/setup/status", get(operations::setup))
+        .route("/api/home/today-digest", get(operations::today_digest))
+        .route("/api/assistant/stream", post(assistant::stream))
+        .route("/api/assistant/permissions", get(assistant::get_permissions).put(assistant::set_permissions))
+        .route("/api/research", get(research::list).post(research::start))
+        .route("/api/research/:id", get(research::inspect))
+        .route("/api/research/:id/cancel", post(research::cancel))
+        .route("/api/research/:id/download", get(research::download))
+        .route("/api/backup/export", get(backup::export))
+        .route("/api/backup/inspect", post(backup::inspect))
+        .route("/api/backup/restore", post(backup::restore))
+        .route("/api/notifications/settings", get(notifications::settings).put(notifications::save_settings))
         .route("/api/news/topics", get(news_topics_handler))
         .route(
             "/api/news/classification-suggestions",
@@ -644,6 +759,18 @@ async fn load_builtin_plugins(plugin_manager: &PluginManager) -> Result<()> {
         plugin_manager.load_plugin(bank_rates_plugin, cfg(0)).await?;
     } else {
         info!("bank-rates plugin disabled via BANK_RATES_ENABLED");
+    }
+
+    // Macro indicators (World Bank, IMF, NOC fuel, NRB). Plugin owns its own timer, cfg(0).
+    let macro_enabled = std::env::var("MACRO_ENABLED")
+        .map(|v| v != "false" && v != "0")
+        .unwrap_or(true);
+    if macro_enabled {
+        info!("Loading macro plugin...");
+        let plugin = Box::new(macro_plugin::MacroPlugin::new());
+        plugin_manager.load_plugin(plugin, cfg(0)).await?;
+    } else {
+        info!("macro plugin disabled via MACRO_ENABLED");
     }
 
     // NEPSE market-intelligence plugin (MIH-backed). Gated on NEPSE_ENABLED so it

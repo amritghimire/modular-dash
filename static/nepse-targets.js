@@ -26,9 +26,10 @@
         return years >= 0 ? years : null;
     }
 
-    /// Capital gains tax follows the 365 day line: 10% short term, 7.5% beyond.
+    /// Capital gains tax follows the 365 day line: 5% short term, 3.75% beyond.
+    /// Kept in step with mih/src/mih/costs.py — the two must not drift.
     function cgtFor(years) {
-        return valid(years) && years > 1 ? 7.5 : 10;
+        return valid(years) && years > 1 ? 3.75 : 5;
     }
 
     /// What a deposit would have paid on the same money over the same time.
@@ -107,13 +108,19 @@
         };
     }
 
-    function fees(amount, includeDp = true) {
+    // Charges on one leg. `isSell` adds the DP name-transfer, which is sell-side only.
+    // Kept in step with mih/src/mih/costs.py — the two must not drift.
+    function fees(amount, includeDp = true, isSell = false) {
         if (!valid(amount) || amount <= 0) throw new Error('Trade value must be positive.');
         const rate = SLABS.find(([limit]) => amount <= limit)[1];
         const broker = money(Math.max(10, amount * rate));
         const sebon = money(amount * 0.00015);
+        // The NEPSE fee is levied on the broker commission, not on turnover.
+        const nepse = money(broker * 0.20);
         const dp = includeDp ? 25 : 0;
-        return { broker, sebon, dp, total: money(broker + sebon + dp) };
+        const nameTransfer = (includeDp && isSell) ? 5 : 0;
+        return { broker, sebon, nepse, dp, nameTransfer,
+            total: money(broker + sebon + nepse + dp + nameTransfer) };
     }
 
     // Replay purchase fees alongside the ledger's average cost. A sale removes
@@ -127,7 +134,7 @@
             const q = t.quantity;
             let entry = ledger.get(symbol);
             if (!entry) {
-                entry = { quantity: 0, broker: 0, sebon: 0, dp: 0, costBase: 0, costDays: 0, uncertain: false, invalid: false };
+                entry = { quantity: 0, broker: 0, sebon: 0, nepse: 0, dp: 0, costBase: 0, costDays: 0, uncertain: false, invalid: false };
                 ledger.set(symbol, entry);
             }
             if (!valid(q) || q <= 0 || !valid(t.price) || t.price < 0) {
@@ -136,7 +143,7 @@
             }
             if (kind === 'sell') {
                 const remaining = entry.quantity > 0 ? Math.max(0, 1 - q / entry.quantity) : 0;
-                for (const key of ['quantity', 'broker', 'sebon', 'dp', 'costBase', 'costDays']) entry[key] *= remaining;
+                for (const key of ['quantity', 'broker', 'sebon', 'nepse', 'dp', 'costBase', 'costDays']) entry[key] *= remaining;
             } else if (kind === 'bonus') {
                 entry.quantity += q;
             } else if (kind === 'buy') {
@@ -162,19 +169,19 @@
                 const includeDp = t.include_dp_charge !== false && (!date || !dpDays.has(dpKey));
                 const f = fees(money(q * t.price), includeDp);
                 if (includeDp && date) dpDays.add(dpKey);
-                for (const key of ['broker', 'sebon', 'dp']) entry[key] += f[key];
+                for (const key of ['broker', 'sebon', 'nepse', 'dp']) entry[key] += f[key];
             }
         }
         return holdings.map(h => {
             let cost = ledger.get(h.symbol);
             if (!cost || Math.abs(cost.quantity - h.quantity) > 1e-6) {
-                cost = { broker: 0, sebon: 0, dp: 0, costBase: 0, costDays: 0, uncertain: true };
+                cost = { broker: 0, sebon: 0, nepse: 0, dp: 0, costBase: 0, costDays: 0, uncertain: true };
                 // A legacy snapshot has no individual purchases to reconstruct.
                 if (valid(h.quantity) && valid(h.purchase_price) && h.quantity * h.purchase_price > 0) {
                     Object.assign(cost, fees(money(h.quantity * h.purchase_price)));
                 }
             }
-            const buyFees = money(cost.broker + cost.sebon + cost.dp);
+            const buyFees = money(cost.broker + cost.sebon + (cost.nepse || 0) + cost.dp);
             // Null when no dated, priced purchase survives: the period is unknown
             // rather than assumed, the way the server's XIRR skips undated rows.
             const acquiredDay = cost.costBase > 0 ? cost.costDays / cost.costBase : null;
@@ -191,7 +198,7 @@
         }
         const gross = money(quantity * price);
         if (gross > 1e12 || investment > 1e12) throw new Error('Trade value is too large.');
-        const charges = fees(gross);
+        const charges = fees(gross, true, true);
         const taxableGain = Math.max(0, money(gross - charges.total - investment));
         const tax = money(taxableGain * taxPercent / 100);
         const totalFees = money(charges.total + tax);

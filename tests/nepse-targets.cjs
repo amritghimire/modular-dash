@@ -9,34 +9,41 @@ test('equity commissions use the whole trade slab and the NPR 10 minimum', () =>
         [500000, 1650], [500001, 1550], [2000000, 6200],
         [2000001, 5400], [10000000, 27000], [10000001, 24000],
     ]) assert.equal(fees(amount).broker, expected, 'Trade value ' + amount);
-    assert.deepEqual(fees(50000), { broker: 180, sebon: 7.5, dp: 25, total: 212.5 });
+    // NEPSE levies its fee on the broker commission (20%), not on turnover; the DP name
+    // transfer is sell-side only.
+    assert.deepEqual(fees(50000),
+        { broker: 180, sebon: 7.5, nepse: 36, dp: 25, nameTransfer: 0, total: 248.5 });
+    assert.deepEqual(fees(50000, true, true),
+        { broker: 180, sebon: 7.5, nepse: 36, dp: 25, nameTransfer: 5, total: 253.5 });
 });
 
 test('worked sale includes purchase costs, selling fees and tax', () => {
-    // Buy 100 at 500: 50,000 + 180 broker + 7.50 SEBON + 25 DP.
-    // Sell at 600: 60,000 - 198 broker - 9 SEBON - 25 DP.
-    // Gain before tax = 9,555.50; 10% tax = 955.55; net gain = 8,599.95.
-    const result = sale({ quantity: 100, price: 600, investment: 50212.5, taxPercent: 10 });
-    assert.equal(result.profit, 8599.95);
-    assert.equal(result.tax, 955.55);
-    assert.equal(result.proceeds, 58812.45);
-    assert.equal(result.totalFees, 1187.55);
-    assert.equal(result.profitPercent, 8599.95 / 50212.5 * 100);
+    // Buy 100 at 500: 50,000 + 180 broker + 7.50 SEBON + 36 NEPSE + 25 DP = 50,248.50.
+    // Sell at 600: 60,000 - 198 broker - 9 SEBON - 39.60 NEPSE - 25 DP - 5 name transfer.
+    // Gain before tax = 9,474.90; 10% tax = 947.49; net gain = 8,527.41.
+    const result = sale({ quantity: 100, price: 600, investment: 50248.5, taxPercent: 10 });
+    assert.equal(result.profit, 8527.41);
+    assert.equal(result.tax, 947.49);
+    assert.equal(result.proceeds, 58775.91);
+    assert.equal(result.totalFees, 1224.09);
+    assert.equal(result.profitPercent, 8527.41 / 50248.5 * 100);
 });
 
 test('a loss has no capital gains tax', () => {
-    const result = sale({ quantity: 100, price: 400, investment: 50212.5, taxPercent: 10 });
+    const result = sale({ quantity: 100, price: 400, investment: 50248.5, taxPercent: 10 });
     assert.equal(result.tax, 0);
-    assert.equal(result.profit, -10387.5);
+    assert.equal(result.profit, -10457.3);
     assert.ok(result.profitPercent < 0);
 });
 
 test('partial sales allocate buying costs but still pay one full sell DP charge', () => {
-    const result = sale({ quantity: 20, price: 600, investment: 50212.5 * 0.2, taxPercent: 7.5 });
+    const result = sale({ quantity: 20, price: 600, investment: 50248.5 * 0.2, taxPercent: 7.5 });
     assert.equal(result.dp, 25);
     assert.equal(result.broker, 43.2);
-    assert.equal(result.tax, 141.56);
-    assert.equal(result.profit, 1745.94);
+    assert.equal(result.nepse, 8.64);          // 20% of the 43.20 commission
+    assert.equal(result.nameTransfer, 5);      // sell side only
+    assert.equal(result.tax, 140);
+    assert.equal(result.profit, 1726.66);
 });
 
 test('target prices reach the requested net return at the first 10-paisa price step', () => {
@@ -68,8 +75,8 @@ test('purchase costs follow multiple buys, partial sells and bonus shares', () =
         { kind: 'sell', symbol: 'NABIL', quantity: 50, price: 700 },
         { kind: 'bonus', symbol: 'NABIL', quantity: 15, price: 0 }];
     const [h] = purchaseCosts([{ symbol: 'NABIL', quantity: 165, purchase_price: 500 }], txns);
-    // (212.50 + 232) * 150 / 200 = 333.375, rounded once for the remaining holding.
-    assert.equal(h.buyFees, 333.38);
+    // (248.50 + 271.60) * 150 / 200 = 390.075, rounded once for the remaining holding.
+    assert.equal(h.buyFees, 390.08);
     assert.equal(h.uncertain, true);
 });
 
@@ -78,7 +85,8 @@ test('DP is charged once for a scrip on a purchase date, with explicit opt-out',
         buy(100, 500, { date: '2026-01-02', include_dp_charge: false })];
     const [h] = purchaseCosts([{ symbol: 'NABIL', quantity: 300, purchase_price: 500 }], txns);
     assert.equal(h.estimatedFees.dp, 25);
-    assert.equal(h.buyFees, 587.5);
+    // 248.50 with DP, then two buys of 223.50 without it.
+    assert.equal(h.buyFees, 695.5);
 });
 
 test('IPO, rights and imported WACC avoid extra secondary-market buy fees', () => {
@@ -93,7 +101,7 @@ test('a holdings-only import has a visible estimated acquisition cost', () => {
     const holdings = [{ symbol: 'NABIL', quantity: 100, purchase_price: 500 }];
     for (const txns of [[], [buy(100, 500, { acquisition_type: 'snapshot' })]]) {
         const [h] = purchaseCosts(holdings, txns);
-        assert.equal(h.buyFees, 212.5);
+        assert.equal(h.buyFees, 248.5);
         assert.equal(h.uncertain, true);
     }
 });
@@ -101,7 +109,8 @@ test('a holdings-only import has a visible estimated acquisition cost', () => {
 test('a full exit followed by a new purchase does not retain old acquisition fees', () => {
     const txns = [buy(100, 500), { kind: 'sell', symbol: 'NABIL', quantity: 100, price: 600 }, buy(10, 100)];
     const [h] = purchaseCosts([{ symbol: 'NABIL', quantity: 10, purchase_price: 100 }], txns);
-    assert.equal(h.buyFees, 35.15);
+    // 1,000 trade: commission floors at 10, +2 NEPSE fee, +0.15 SEBON, +25 DP.
+    assert.equal(h.buyFees, 37.15);
 });
 
 test('zero cost supports an amount profit but has no percentage target', () => {
@@ -161,10 +170,12 @@ test('holding period comes from dates and degrades when they are missing', () =>
 });
 
 test('capital gains tax follows the 365 day line', () => {
-    assert.equal(cgtFor(0.5), 10);
-    assert.equal(cgtFor(1), 10, 'exactly 365 days is still short term');
-    assert.equal(cgtFor(1.001), 7.5);
-    assert.equal(cgtFor(null), 10, 'unknown period keeps the short-term rate');
+    // 5% / 3.75% since 2026-09-20. Nepal has moved these three times, so the rates live in
+    // one function here and one constant in mih/src/mih/costs.py — nowhere else.
+    assert.equal(cgtFor(0.5), 5);
+    assert.equal(cgtFor(1), 5, 'exactly 365 days is still short term');
+    assert.equal(cgtFor(1.001), 3.75);
+    assert.equal(cgtFor(null), 5, 'unknown period keeps the short-term rate');
 });
 
 test('the ledger reports a cost-weighted acquisition date', () => {

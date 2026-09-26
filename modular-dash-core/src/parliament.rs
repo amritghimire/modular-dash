@@ -324,7 +324,104 @@ pub async fn refresh_official(pool: &PgPool) -> Result<(usize, usize)> {
             committee_count += 1;
         }
     }
+    rematch_official_members(pool).await;
     Ok((meeting_count, committee_count))
+}
+
+/// Outcome of resolving portal names against the roster, so callers can log coverage.
+pub struct RematchStats {
+    pub total: usize,
+    pub matched: usize,
+    pub unmatched: Vec<String>,
+}
+
+/// Resolve `member_name` on a portal-sourced table to a roster `member_id`.
+///
+/// The official portal keys rows by its own slug, which shares no namespace with the roster,
+/// so the only bridge is the Nepali name — carried with honorifics (`मा. डा. अन्जान शाक्य`)
+/// against a roster spelling like `खडक बहादुर वुढा`. `resolve_speaker` already handles both
+/// (honorific stripping plus the ब↔व fold), so this reuses it rather than matching again.
+async fn rematch_named_table(pool: &PgPool, table: &str) -> RematchStats {
+    let members = crate::handlers::load_members(pool).await;
+    let mut stats = RematchStats {
+        total: 0,
+        matched: 0,
+        unmatched: Vec::new(),
+    };
+    if members.is_empty() {
+        return stats;
+    }
+    let cabinet = crate::handlers::load_cabinet(pool).await;
+
+    // One pass per distinct name: the same MP appears across many meetings/committees.
+    let rows = sqlx::query(&format!(
+        "SELECT DISTINCT member_name FROM {table} WHERE member_name <> ''"
+    ))
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+
+    for row in &rows {
+        let name: String = row.get("member_name");
+        stats.total += 1;
+        match crate::handlers::resolve_speaker(&name, &members, &cabinet) {
+            Some((member_id, _)) => {
+                let updated = sqlx::query(&format!(
+                    "UPDATE {table} SET member_id = $1 WHERE member_name = $2"
+                ))
+                .bind(member_id)
+                .bind(&name)
+                .execute(pool)
+                .await;
+                if updated.is_ok() {
+                    stats.matched += 1;
+                }
+            }
+            None => {
+                // Left NULL on purpose — an unresolved name must not be scored, and the
+                // roster gap should stay visible rather than silently disappear.
+                let _ = sqlx::query(&format!(
+                    "UPDATE {table} SET member_id = NULL WHERE member_name = $1"
+                ))
+                .bind(&name)
+                .execute(pool)
+                .await;
+                stats.unmatched.push(name);
+            }
+        }
+    }
+    stats
+}
+
+pub async fn rematch_attendance(pool: &PgPool) -> RematchStats {
+    rematch_named_table(pool, "parliament_attendance").await
+}
+
+pub async fn rematch_committee_members(pool: &PgPool) -> RematchStats {
+    rematch_named_table(pool, "parliament_committee_members").await
+}
+
+/// Link both portal-sourced tables to the roster and report coverage.
+pub async fn rematch_official_members(pool: &PgPool) {
+    let attendance = rematch_attendance(pool).await;
+    let committees = rematch_committee_members(pool).await;
+    for (label, stats) in [
+        ("attendance", &attendance),
+        ("committee members", &committees),
+    ] {
+        tracing::info!(
+            "parliament {label}: matched {}/{} distinct names to the roster",
+            stats.matched,
+            stats.total
+        );
+        if !stats.unmatched.is_empty() {
+            tracing::info!(
+                "parliament {label}: {} unmatched (likely National Assembly or former members): {}",
+                stats.unmatched.len(),
+                stats.unmatched.join(", ")
+            );
+        }
+    }
 }
 
 pub async fn refresh_handler(State(state): State<AppState>) -> impl IntoResponse {
@@ -478,5 +575,58 @@ mod tests {
         assert_eq!(title, "Finance Committee");
         assert_eq!(members[0].slug, "member-one");
         assert_eq!(members[0].role.as_deref(), Some("Chair"));
+    }
+
+    /// Real name pairs taken from the live tables: portal attendance names carry the `मा.`
+    /// honorific and occasionally a different but equivalent spelling, while the roster stores
+    /// the bare name. These are the cases the roster link depends on.
+    #[test]
+    fn portal_names_resolve_to_roster_members() {
+        let roster: Vec<(i32, String, String)> = vec![
+            (1, "अंकिता ठाकुर".into(), "Ankita Thakur".into()),
+            (2, "अमृता बि.क.".into(), "Amrita BK".into()),
+            (3, "अर्जुन नरसिंह के.सी.".into(), "Arjun Narsingh KC".into()),
+            (4, "अम्बिका देवी संग्रौला".into(), "Ambika Devi Sangraula".into()),
+            (5, "खडक बहादुर वुढा".into(), "Khadak Bahadur Budha".into()),
+            (6, "अभिषेक प्रताप शाह".into(), "Abhishek Pratap Shah".into()),
+            (7, "अफ्साना बानु".into(), "Afsana Banu".into()),
+            (8, "अचुतम लामिछाने".into(), "Achutam Lamichhane".into()),
+            (9, "अरबिन्द साह".into(), "Arbind Sah".into()),
+            (10, "अमर कान्त चौधरी".into(), "Amar Kanta Chaudhary".into()),
+        ];
+        let cabinet: Vec<(i32, String, String)> = Vec::new();
+        let cases = [
+            ("मा. अंकिता ठाकुर", 1),
+            ("मा. अमृता वि.क.", 2),          // व/ब spelling split
+            ("मा. अर्जुन नरसिंह के. सी.", 3), // spacing differs
+            ("मा. अम्बिका देवी संग्रौला", 4),
+            ("मा. खडक बहादुर बुढा", 5),       // roster spells it वुढा
+            ("मा. अभिषेक प्रताप शाह", 6),
+            ("मा. अफ्साना बानु", 7),
+            ("मा. अचुतम लामिछाने", 8),
+            ("मा. अरबिन्द साह", 9),
+            ("मा. अमर कान्त चौधरी", 10),
+        ];
+        for (spoken, expected) in cases {
+            let hit = crate::handlers::resolve_speaker(spoken, &roster, &cabinet);
+            assert_eq!(
+                hit.map(|(id, _)| id),
+                Some(expected),
+                "failed to resolve {spoken}"
+            );
+        }
+    }
+
+    /// A name that is not on the roster must stay unresolved rather than latch onto the
+    /// nearest member — unmatched rows are excluded from scoring, and a wrong link is worse
+    /// than a missing one.
+    #[test]
+    fn unknown_names_do_not_match() {
+        let roster: Vec<(i32, String, String)> = vec![
+            (1, "अंकिता ठाकुर".into(), "Ankita Thakur".into()),
+            (2, "खडक बहादुर वुढा".into(), "Khadak Bahadur Budha".into()),
+        ];
+        let cabinet: Vec<(i32, String, String)> = Vec::new();
+        assert!(crate::handlers::resolve_speaker("मा. सुनिता राई", &roster, &cabinet).is_none());
     }
 }

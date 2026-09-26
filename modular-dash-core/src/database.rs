@@ -321,10 +321,73 @@ async fn create_plugin_tables(pool: &PgPool) -> Result<()> {
         ADD COLUMN IF NOT EXISTS section_locked BOOLEAN NOT NULL DEFAULT FALSE,
         ADD COLUMN IF NOT EXISTS translated_title TEXT NULL,
         ADD COLUMN IF NOT EXISTS translated_excerpt TEXT NULL,
-        ADD COLUMN IF NOT EXISTS translated_at TIMESTAMP WITH TIME ZONE NULL",
+        ADD COLUMN IF NOT EXISTS translated_at TIMESTAMP WITH TIME ZONE NULL,
+        ADD COLUMN IF NOT EXISTS desk TEXT NOT NULL DEFAULT 'nepal' CHECK (desk IN ('nepal','business','world','technology'))",
     )
     .execute(pool)
     .await?;
+
+    sqlx::query(r#"CREATE TABLE IF NOT EXISTS news_source_preferences (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE DEFAULT 1,
+        source_key TEXT NOT NULL,
+        enabled BOOLEAN NOT NULL DEFAULT TRUE,
+        followed BOOLEAN NOT NULL DEFAULT FALSE,
+        muted BOOLEAN NOT NULL DEFAULT FALSE,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY(user_id, source_key),
+        CHECK (NOT (followed AND muted))
+    )"#).execute(pool).await?;
+    sqlx::query(r#"CREATE TABLE IF NOT EXISTS news_source_status (
+        source_key TEXT PRIMARY KEY,
+        last_attempt_at TIMESTAMPTZ,
+        last_success_at TIMESTAMPTZ,
+        latest_article_at TIMESTAMPTZ,
+        consecutive_failures INTEGER NOT NULL DEFAULT 0,
+        error_category TEXT,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )"#).execute(pool).await?;
+    for feed in news_plugin::FEEDS {
+        sqlx::query("UPDATE news_items SET desk = $2 WHERE source_key = $1 AND desk IS DISTINCT FROM $2")
+            .bind(feed.key)
+            .bind(feed.desk)
+            .execute(pool)
+            .await?;
+    }
+    sqlx::query(r#"CREATE TABLE IF NOT EXISTS news_article_content (
+        news_item_id INTEGER PRIMARY KEY REFERENCES news_items(id) ON DELETE CASCADE,
+        status TEXT NOT NULL CHECK (status IN ('ready','failed')),
+        title TEXT,
+        blocks JSONB NOT NULL DEFAULT '[]',
+        plain_text TEXT NOT NULL DEFAULT '',
+        content_hash TEXT,
+        error_category TEXT,
+        fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )"#).execute(pool).await?;
+    sqlx::raw_sql(include_str!("../../migrations/006_article_extraction_method.sql"))
+        .execute(pool).await?;
+    sqlx::query(r#"CREATE TABLE IF NOT EXISTS saved_news (
+        id BIGSERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE DEFAULT 1,
+        news_item_id INTEGER NOT NULL REFERENCES news_items(id) ON DELETE CASCADE,
+        folder TEXT NOT NULL DEFAULT 'Reading List',
+        saved_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE(user_id, news_item_id)
+    )"#).execute(pool).await?;
+    sqlx::query(r#"CREATE TABLE IF NOT EXISTS news_summaries (
+        id BIGSERIAL PRIMARY KEY,
+        news_item_id INTEGER NOT NULL REFERENCES news_items(id) ON DELETE CASCADE,
+        content_hash TEXT NOT NULL,
+        model TEXT NOT NULL,
+        prompt_version INTEGER NOT NULL,
+        summary JSONB NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE(news_item_id, content_hash, model, prompt_version)
+    )"#).execute(pool).await?;
+    sqlx::raw_sql(include_str!("../../migrations/005_intelligence_foundation.sql"))
+        .execute(pool)
+        .await?;
 
     // ── Parliament analytics module (civic — independent of NEPSE/portfolio) ──
     // Roster of sitting House-of-Representatives members (from the HR API).
@@ -422,6 +485,44 @@ async fn create_plugin_tables(pool: &PgPool) -> Result<()> {
             member_name TEXT NOT NULL DEFAULT '',
             role TEXT NULL,
             PRIMARY KEY (committee_id, member_slug)
+        )
+    "#,
+    )
+    .execute(pool)
+    .await?;
+
+    // The official portal keys attendance and committee rows by its own `member_slug`, which
+    // does not line up with the roster. `member_id` is the resolved roster link, filled in by
+    // `parliament::rematch_attendance` / `rematch_committee_members` via fuzzy name matching.
+    // NULL means "not resolved to a roster member" — such rows are excluded from MP scoring.
+    sqlx::query("ALTER TABLE parliament_attendance ADD COLUMN IF NOT EXISTS member_id INTEGER NULL")
+        .execute(pool)
+        .await?;
+    sqlx::query(
+        "ALTER TABLE parliament_committee_members ADD COLUMN IF NOT EXISTS member_id INTEGER NULL",
+    )
+    .execute(pool)
+    .await?;
+
+    // MP Performance Index: one row per scored roster member. `effective_weights` and
+    // `data_availability` are stored with the scores so a composite can always be explained.
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS mp_scores (
+            member_id          INTEGER PRIMARY KEY,
+            composite          DOUBLE PRECISION NOT NULL DEFAULT 0,
+            engagement         DOUBLE PRECISION NOT NULL DEFAULT 0,
+            participation      DOUBLE PRECISION NOT NULL DEFAULT 0,
+            committee          DOUBLE PRECISION NOT NULL DEFAULT 0,
+            percentile         DOUBLE PRECISION NOT NULL DEFAULT 0,
+            peer_group         TEXT NOT NULL DEFAULT '',
+            speeches           INTEGER NOT NULL DEFAULT 0,
+            meetings_present   INTEGER NOT NULL DEFAULT 0,
+            meetings_total     INTEGER NOT NULL DEFAULT 0,
+            committee_count    INTEGER NOT NULL DEFAULT 0,
+            effective_weights  JSONB NULL,
+            data_availability  JSONB NULL,
+            computed_at        TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
         )
     "#,
     )
@@ -738,6 +839,16 @@ async fn create_indexes(pool: &PgPool) -> Result<()> {
     .await?;
     sqlx::query(
         "CREATE INDEX IF NOT EXISTS idx_parl_attendance_member ON parliament_attendance(member_slug, status)",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_parl_attendance_member_id ON parliament_attendance(member_id)",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_parl_committee_members_member_id ON parliament_committee_members(member_id)",
     )
     .execute(pool)
     .await?;
