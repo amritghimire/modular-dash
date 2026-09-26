@@ -1,3 +1,4 @@
+use crate::auth::Uid;
 use crate::AppState;
 use axum::{
     extract::{Path, State},
@@ -75,18 +76,19 @@ fn parse(body: &RoutineBody) -> Result<(NaiveTime, chrono::DateTime<Utc>), Respo
     }
     Ok((time, next_run(&body.cadence, time, body.weekday)))
 }
-pub async fn list(State(state): State<AppState>) -> Response {
-    match sqlx::query("SELECT id,kind,cadence,local_time,weekday,enabled,last_run_at,next_run_at,last_status FROM routines WHERE user_id=1 ORDER BY id").fetch_all(&state.database_pool).await{Ok(rows)=>Json(json!({"success":true,"items":rows.into_iter().map(|r|json!({"id":r.get::<i64,_>("id"),"kind":r.get::<String,_>("kind"),"cadence":r.get::<String,_>("cadence"),"local_time":r.get::<NaiveTime,_>("local_time").format("%H:%M").to_string(),"weekday":r.get::<Option<i16>,_>("weekday"),"enabled":r.get::<bool,_>("enabled"),"last_run_at":r.get::<Option<chrono::DateTime<Utc>>,_>("last_run_at"),"next_run_at":r.get::<Option<chrono::DateTime<Utc>>,_>("next_run_at"),"last_status":r.get::<Option<String>,_>("last_status")})).collect::<Vec<_>>()})).into_response(),Err(_)=>error(StatusCode::INTERNAL_SERVER_ERROR,"Could not load routines.")}
+pub async fn list(State(state): State<AppState>, Uid(uid): Uid) -> Response {
+    match sqlx::query("SELECT id,kind,cadence,local_time,weekday,enabled,last_run_at,next_run_at,last_status FROM routines WHERE user_id=$1 ORDER BY id").bind(uid).fetch_all(&state.database_pool).await{Ok(rows)=>Json(json!({"success":true,"items":rows.into_iter().map(|r|json!({"id":r.get::<i64,_>("id"),"kind":r.get::<String,_>("kind"),"cadence":r.get::<String,_>("cadence"),"local_time":r.get::<NaiveTime,_>("local_time").format("%H:%M").to_string(),"weekday":r.get::<Option<i16>,_>("weekday"),"enabled":r.get::<bool,_>("enabled"),"last_run_at":r.get::<Option<chrono::DateTime<Utc>>,_>("last_run_at"),"next_run_at":r.get::<Option<chrono::DateTime<Utc>>,_>("next_run_at"),"last_status":r.get::<Option<String>,_>("last_status")})).collect::<Vec<_>>()})).into_response(),Err(_)=>error(StatusCode::INTERNAL_SERVER_ERROR,"Could not load routines.")}
 }
-pub async fn create(State(state): State<AppState>, Json(body): Json<RoutineBody>) -> Response {
+pub async fn create(State(state): State<AppState>, Uid(uid): Uid, Json(body): Json<RoutineBody>) -> Response {
     let (time, next) = match parse(&body) {
         Ok(v) => v,
         Err(r) => return r,
     };
-    match sqlx::query("INSERT INTO routines(user_id,kind,cadence,local_time,weekday,enabled,next_run_at) VALUES(1,$1,$2,$3,$4,$5,$6) RETURNING id").bind(&body.kind).bind(&body.cadence).bind(time).bind(body.weekday).bind(body.enabled.unwrap_or(true)).bind(next).fetch_one(&state.database_pool).await{Ok(r)=>Json(json!({"success":true,"id":r.get::<i64,_>("id"),"next_run_at":next})).into_response(),Err(_)=>error(StatusCode::INTERNAL_SERVER_ERROR,"Could not create routine.")}
+    match sqlx::query("INSERT INTO routines(user_id,kind,cadence,local_time,weekday,enabled,next_run_at) VALUES($7,$1,$2,$3,$4,$5,$6) RETURNING id").bind(&body.kind).bind(&body.cadence).bind(time).bind(body.weekday).bind(body.enabled.unwrap_or(true)).bind(next).bind(uid).fetch_one(&state.database_pool).await{Ok(r)=>Json(json!({"success":true,"id":r.get::<i64,_>("id"),"next_run_at":next})).into_response(),Err(_)=>error(StatusCode::INTERNAL_SERVER_ERROR,"Could not create routine.")}
 }
 pub async fn update(
     State(state): State<AppState>,
+    Uid(uid): Uid,
     Path(id): Path<i64>,
     Json(body): Json<RoutineBody>,
 ) -> Response {
@@ -94,11 +96,12 @@ pub async fn update(
         Ok(v) => v,
         Err(r) => return r,
     };
-    match sqlx::query("UPDATE routines SET kind=$2,cadence=$3,local_time=$4,weekday=$5,enabled=$6,next_run_at=$7,updated_at=NOW() WHERE id=$1 AND user_id=1").bind(id).bind(&body.kind).bind(&body.cadence).bind(time).bind(body.weekday).bind(body.enabled.unwrap_or(true)).bind(next).execute(&state.database_pool).await{Ok(r)if r.rows_affected()>0=>Json(json!({"success":true,"next_run_at":next})).into_response(),Ok(_)=>error(StatusCode::NOT_FOUND,"Routine not found."),Err(_)=>error(StatusCode::INTERNAL_SERVER_ERROR,"Could not update routine.")}
+    match sqlx::query("UPDATE routines SET kind=$2,cadence=$3,local_time=$4,weekday=$5,enabled=$6,next_run_at=$7,updated_at=NOW() WHERE id=$1 AND user_id=$8").bind(id).bind(&body.kind).bind(&body.cadence).bind(time).bind(body.weekday).bind(body.enabled.unwrap_or(true)).bind(next).bind(uid).execute(&state.database_pool).await{Ok(r)if r.rows_affected()>0=>Json(json!({"success":true,"next_run_at":next})).into_response(),Ok(_)=>error(StatusCode::NOT_FOUND,"Routine not found."),Err(_)=>error(StatusCode::INTERNAL_SERVER_ERROR,"Could not update routine.")}
 }
-pub async fn remove(State(state): State<AppState>, Path(id): Path<i64>) -> Response {
-    match sqlx::query("DELETE FROM routines WHERE id=$1 AND user_id=1")
+pub async fn remove(State(state): State<AppState>, Uid(uid): Uid, Path(id): Path<i64>) -> Response {
+    match sqlx::query("DELETE FROM routines WHERE id=$1 AND user_id=$2")
         .bind(id)
+        .bind(uid)
         .execute(&state.database_pool)
         .await
     {
@@ -112,12 +115,14 @@ pub async fn remove(State(state): State<AppState>, Path(id): Path<i64>) -> Respo
 }
 pub async fn toggle(
     State(state): State<AppState>,
+    Uid(uid): Uid,
     Path(id): Path<i64>,
     Json(body): Json<ToggleBody>,
 ) -> Response {
-    match sqlx::query("UPDATE routines SET enabled=$2,updated_at=NOW() WHERE id=$1 AND user_id=1")
+    match sqlx::query("UPDATE routines SET enabled=$2,updated_at=NOW() WHERE id=$1 AND user_id=$3")
         .bind(id)
         .bind(body.enabled)
+        .bind(uid)
         .execute(&state.database_pool)
         .await
     {
@@ -169,9 +174,10 @@ pub(crate) fn readable_result(result: &serde_json::Value) -> Vec<String> {
     paragraphs
 }
 
-pub async fn results(State(state): State<AppState>, Path(id): Path<i64>) -> Response {
-    let routine = match sqlx::query("SELECT kind FROM routines WHERE id=$1 AND user_id=1")
+pub async fn results(State(state): State<AppState>, Uid(uid): Uid, Path(id): Path<i64>) -> Response {
+    let routine = match sqlx::query("SELECT kind FROM routines WHERE id=$1 AND user_id=$2")
         .bind(id)
+        .bind(uid)
         .fetch_optional(&state.database_pool)
         .await
     {
@@ -219,7 +225,7 @@ fn routine_question(kind: &str) -> &'static str {
     }
 }
 
-async fn generate(pool: &PgPool, kind: &str) -> Result<serde_json::Value, String> {
+async fn generate(pool: &PgPool, uid: i32, kind: &str) -> Result<serde_json::Value, String> {
     if kind == "source_health" {
         let rows=sqlx::query("SELECT source_key,consecutive_failures,last_attempt_at,last_success_at,error_category FROM news_source_status ORDER BY consecutive_failures DESC,source_key")
             .fetch_all(pool).await.map_err(|e|e.to_string())?;
@@ -233,7 +239,7 @@ async fn generate(pool: &PgPool, kind: &str) -> Result<serde_json::Value, String
         }
         return Ok(json!({"report_markdown":report,"generated_without_ai":true}));
     }
-    let report = crate::research::generate_report(pool, routine_question(kind), kind, "").await?;
+    let report = crate::research::generate_report(pool, uid, routine_question(kind), kind, "").await?;
     Ok(json!({"report_markdown":report,"generated_at":Utc::now(),"kind":kind}))
 }
 
@@ -260,23 +266,25 @@ async fn finish(
     if updated.rows_affected() == 0 {
         return Ok(());
     }
-    sqlx::query("UPDATE routines SET last_status=$2,updated_at=NOW() WHERE id=$1")
+    let owner: i32 = sqlx::query_scalar("UPDATE routines SET last_status=$2,updated_at=NOW() WHERE id=$1 RETURNING user_id")
         .bind(id)
         .bind(status)
-        .execute(&mut *tx)
+        .fetch_one(&mut *tx)
         .await?;
     let target = format!("/settings#routine-{id}-run-{run_id}");
     let title = format!("{} {status}", kind.replace('_', " "));
-    sqlx::query("INSERT INTO notifications(user_id,stable_key,kind,severity,title,body,target_url) VALUES(1,$1,$2,$3,$4,$5,$6) ON CONFLICT(user_id,stable_key) DO UPDATE SET kind=$2,severity=$3,title=$4,body=$5,target_url=$6,read_at=NULL,dismissed_at=NULL,updated_at=NOW()")
-        .bind(format!("routine:{id}")).bind(format!("routine_{status}")).bind(if status=="complete" {"info"} else {"error"}).bind(&title).bind(message.unwrap_or_else(||"Your report is ready. Open it to read the full result.".into())).bind(&target).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO activity_events(user_id,action_type,status,summary,target_url,source_refs) VALUES(1,'routine_run',$1,$2,$3,$4)")
-        .bind(status).bind(title).bind(target).bind(json!([{"routine_id":id,"run_id":run_id}])).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO notifications(user_id,stable_key,kind,severity,title,body,target_url) VALUES($7,$1,$2,$3,$4,$5,$6) ON CONFLICT(user_id,stable_key) DO UPDATE SET kind=$2,severity=$3,title=$4,body=$5,target_url=$6,read_at=NULL,dismissed_at=NULL,updated_at=NOW()")
+        .bind(format!("routine:{id}")).bind(format!("routine_{status}")).bind(if status=="complete" {"info"} else {"error"}).bind(&title).bind(message.unwrap_or_else(||"Your report is ready. Open it to read the full result.".into())).bind(&target).bind(owner).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO activity_events(user_id,action_type,status,summary,target_url,source_refs) VALUES($5,'routine_run',$1,$2,$3,$4)")
+        .bind(status).bind(title).bind(target).bind(json!([{"routine_id":id,"run_id":run_id}])).bind(owner).execute(&mut *tx).await?;
     tx.commit().await
 }
 
-async fn execute(pool: &PgPool, id: i64, scheduled: bool) -> Result<i64, sqlx::Error> {
+/// Start a routine run. `owner` restricts it to that user's routine; the scheduler passes `None`.
+async fn execute(pool: &PgPool, id: i64, owner: Option<i32>, scheduled: bool) -> Result<i64, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let routine=sqlx::query("SELECT kind,cadence,local_time,weekday,enabled,next_run_at FROM routines WHERE id=$1 AND user_id=1 FOR UPDATE").bind(id).fetch_one(&mut *tx).await?;
+    let routine=sqlx::query("SELECT user_id,kind,cadence,local_time,weekday,enabled,next_run_at FROM routines WHERE id=$1 AND ($2::int IS NULL OR user_id=$2) FOR UPDATE").bind(id).bind(owner).fetch_one(&mut *tx).await?;
+    let uid: i32 = routine.get("user_id");
     if let Some(run_id)=sqlx::query_scalar::<_,i64>("SELECT id FROM routine_runs WHERE routine_id=$1 AND status='running' ORDER BY id DESC LIMIT 1").bind(id).fetch_optional(&mut *tx).await? {
         return Ok(run_id);
     }
@@ -310,7 +318,7 @@ async fn execute(pool: &PgPool, id: i64, scheduled: bool) -> Result<i64, sqlx::E
         let worker = tokio::spawn(async move {
             tokio::time::timeout(
                 crate::research::REPORT_DEADLINE,
-                generate(&worker_pool, &worker_kind),
+                generate(&worker_pool, uid, &worker_kind),
             )
             .await
             .unwrap_or_else(|_| Err("Report deadline exceeded".into()))
@@ -350,8 +358,8 @@ pub async fn recover(pool: &PgPool) -> Result<(), sqlx::Error> {
     }
     Ok(())
 }
-pub async fn run_now(State(state): State<AppState>, Path(id): Path<i64>) -> Response {
-    match execute(&state.database_pool, id, false).await {
+pub async fn run_now(State(state): State<AppState>, Uid(uid): Uid, Path(id): Path<i64>) -> Response {
+    match execute(&state.database_pool, id, Some(uid), false).await {
         Ok(run_id) => (
             StatusCode::ACCEPTED,
             Json(json!({"success":true,"status":"running","run_id":run_id})),
@@ -369,9 +377,10 @@ pub async fn run_now(State(state): State<AppState>, Path(id): Path<i64>) -> Resp
 }
 pub async fn scheduler(pool: PgPool) {
     loop {
-        let ids=sqlx::query_scalar::<_,i64>("SELECT id FROM routines WHERE enabled AND next_run_at<=NOW() ORDER BY next_run_at LIMIT 10").fetch_all(&pool).await.unwrap_or_default();
+        // Routines call the model, so only admins' routines run on a schedule.
+        let ids=sqlx::query_scalar::<_,i64>("SELECT r.id FROM routines r JOIN users u ON u.id=r.user_id WHERE r.enabled AND r.next_run_at<=NOW() AND u.role='admin' AND u.status='active' ORDER BY r.next_run_at LIMIT 10").fetch_all(&pool).await.unwrap_or_default();
         for id in ids {
-            if let Err(error) = execute(&pool, id, true).await {
+            if let Err(error) = execute(&pool, id, None, true).await {
                 tracing::warn!(id,%error,"Could not schedule routine");
             }
         }
@@ -391,7 +400,7 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let first = execute(&pool, id, false).await.unwrap();
+        let first = execute(&pool, id, Some(1), false).await.unwrap();
         for _ in 0..100 {
             let status =
                 sqlx::query_scalar::<_, String>("SELECT status FROM routine_runs WHERE id=$1")
@@ -422,7 +431,7 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(execute(&pool, id, false).await.unwrap(), pending);
+        assert_eq!(execute(&pool, id, Some(1), false).await.unwrap(), pending);
         recover(&pool).await.unwrap();
         assert_eq!(
             sqlx::query_scalar::<_, String>("SELECT status FROM routine_runs WHERE id=$1")

@@ -85,7 +85,7 @@ impl BankRatesPlugin {
         }
     }
 
-    async fn widget_html(&self, pool: &PgPool) -> String {
+    async fn widget_html(&self, pool: &PgPool, user_id: i32) -> String {
         let stored = match store::latest(pool, Category::FixedDeposit).await {
             Ok(Some(stored)) => stored,
             Ok(None) => {
@@ -97,12 +97,12 @@ impl BankRatesPlugin {
                     .to_string();
             }
         };
-        let chosen = selection::selected_banks(pool).await;
+        let chosen = selection::selected_banks(pool, user_id).await;
         let summary = selection::summarise(&stored.snapshot.products, &chosen);
         let age = age_label(stored.fetched_at);
 
         // Savings accounts are held across banks, so show every one the user keeps.
-        let accounts = selection::selected_savings(pool).await;
+        let accounts = selection::selected_savings(pool, user_id).await;
         let mut savings = String::new();
         if !accounts.is_empty() {
             if let Ok(Some(table)) = store::latest(pool, Category::Savings).await {
@@ -243,9 +243,9 @@ impl DashboardPlugin for BankRatesPlugin {
         Ok(Vec::new())
     }
 
-    async fn render_widget(&self, _user_id: u32) -> Result<WidgetHtml, PluginError> {
+    async fn render_widget(&self, user_id: u32) -> Result<WidgetHtml, PluginError> {
         let content = match &self.context {
-            Some(ctx) => self.widget_html(&ctx.database_pool).await,
+            Some(ctx) => self.widget_html(&ctx.database_pool, user_id as i32).await,
             None => r#"<div class="loading">Loading bank rates…</div>"#.to_string(),
         };
         Ok(WidgetHtml {

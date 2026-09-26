@@ -18,6 +18,17 @@ use tracing::{debug, info, warn};
 
 use modular_dash_plugins::*;
 
+#[derive(sqlx::FromRow)]
+struct WidgetNotice {
+    ministry_name: String,
+    title: String,
+    url: String,
+    ad_date: Option<NaiveDate>,
+    bs_date: Option<String>,
+    is_new: bool,
+    is_read: bool,
+}
+
 mod adapters;
 mod date;
 mod sources;
@@ -187,10 +198,10 @@ impl GovNoticesPlugin {
     }
 
     /// Read the user's last-seen timestamp (default: epoch → everything NEW).
-    async fn last_seen(pool: &PgPool) -> DateTime<Utc> {
+    async fn last_seen(pool: &PgPool, user_id: i32) -> DateTime<Utc> {
         let row = sqlx::query!(
             "SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2",
-            1i32,
+            user_id,
             "gov_notices_last_seen"
         )
         .fetch_optional(pool)
@@ -205,16 +216,18 @@ impl GovNoticesPlugin {
             .unwrap_or_else(|| DateTime::from_timestamp(0, 0).unwrap())
     }
 
-    async fn render_notices_widget(&self, pool: &PgPool) -> Result<String> {
-        let since = Self::last_seen(pool).await;
-        let rows = sqlx::query!(
-            r#"SELECT ministry_name, title, url, ad_date, bs_date,
-                      (first_seen_at > $1) AS "is_new!", (read_at IS NOT NULL) AS "is_read!"
-               FROM government_notices
-               ORDER BY ad_date DESC NULLS LAST, id DESC
+    async fn render_notices_widget(&self, pool: &PgPool, user_id: i32) -> Result<String> {
+        let since = Self::last_seen(pool, user_id).await;
+        let rows = sqlx::query_as::<_, WidgetNotice>(
+            r#"SELECT n.ministry_name, n.title, n.url, n.ad_date, n.bs_date,
+                      (n.first_seen_at > $1) AS is_new, (r.notice_id IS NOT NULL) AS is_read
+               FROM government_notices n
+               LEFT JOIN gov_notice_reads r ON r.notice_id = n.id AND r.user_id = $2
+               ORDER BY n.ad_date DESC NULLS LAST, n.id DESC
                LIMIT 10"#,
-            since
         )
+        .bind(since)
+        .bind(user_id)
         .fetch_all(pool)
         .await?;
 
@@ -304,10 +317,10 @@ impl DashboardPlugin for GovNoticesPlugin {
         Ok(Vec::new())
     }
 
-    async fn render_widget(&self, _user_id: u32) -> Result<WidgetHtml, PluginError> {
+    async fn render_widget(&self, user_id: u32) -> Result<WidgetHtml, PluginError> {
         let content = match &self.context {
             Some(ctx) => self
-                .render_notices_widget(&ctx.database_pool)
+                .render_notices_widget(&ctx.database_pool, user_id as i32)
                 .await
                 .unwrap_or_else(|e| {
                     warn!("gov-notices: widget render failed: {}", e);

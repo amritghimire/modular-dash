@@ -47,3 +47,5 @@ macro-plugin = { path = "../plugins/macro-plugin" }
 # Additional dependencies
 futures = { workspace = true }
 uuid = { workspace = true }
+argon2 = "0.5"
+rand = "0.8"

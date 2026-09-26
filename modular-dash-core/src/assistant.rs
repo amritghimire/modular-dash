@@ -5,6 +5,7 @@ use serde_json::{json,Value};
 use sqlx::Row;
 use std::{convert::Infallible,time::Duration};
 
+use crate::auth::Uid;
 use crate::AppState;
 
 #[derive(Clone,Deserialize)]
@@ -13,20 +14,20 @@ pub struct Request { question:String,context_type:String,context_id:Option<Strin
 fn event(kind:&str,value:Value)->Result<Event,Infallible>{Ok(Event::default().event(kind).json_data(value).unwrap_or_else(|_|Event::default().event("error").data("Could not encode response.")))}
 fn bad(message:&str)->Response {(axum::http::StatusCode::BAD_REQUEST,Json(json!({"success":false,"error":message}))).into_response()}
 
-async fn permissions(pool:&sqlx::PgPool)->Value {
-    sqlx::query_scalar::<_,Value>("SELECT value FROM user_preferences WHERE user_id=1 AND key='assistant_permissions'")
-        .fetch_optional(pool).await.ok().flatten().unwrap_or_else(||json!({"portfolio":true,"watchlist":true,"news_history":true,"saved_news":true,"government":true,"macro":true}))
+async fn permissions(pool:&sqlx::PgPool,uid:i32)->Value {
+    sqlx::query_scalar::<_,Value>("SELECT value FROM user_preferences WHERE user_id=$1 AND key='assistant_permissions'")
+        .bind(uid).fetch_optional(pool).await.ok().flatten().unwrap_or_else(||json!({"portfolio":true,"watchlist":true,"news_history":true,"saved_news":true,"government":true,"macro":true}))
 }
-pub async fn get_permissions(State(state):State<AppState>)->Response{Json(json!({"success":true,"permissions":permissions(&state.database_pool).await})).into_response()}
-pub async fn set_permissions(State(state):State<AppState>,Json(body):Json<Value>)->Response{
+pub async fn get_permissions(State(state):State<AppState>,Uid(uid):Uid)->Response{Json(json!({"success":true,"permissions":permissions(&state.database_pool,uid).await})).into_response()}
+pub async fn set_permissions(State(state):State<AppState>,Uid(uid):Uid,Json(body):Json<Value>)->Response{
     let mut clean=serde_json::Map::new();for key in ["portfolio","watchlist","news_history","saved_news","government","macro"]{clean.insert(key.to_string(),json!(body.get(key).and_then(Value::as_bool).unwrap_or(true)));}
-    match sqlx::query("INSERT INTO user_preferences(user_id,key,value) VALUES(1,'assistant_permissions',$1) ON CONFLICT(user_id,key) DO UPDATE SET value=$1,updated_at=NOW()").bind(Value::Object(clean.clone())).execute(&state.database_pool).await{Ok(_)=>Json(json!({"success":true,"permissions":clean})).into_response(),Err(_)=>(axum::http::StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"success":false,"error":"Could not save assistant permissions."}))).into_response()}
+    match sqlx::query("INSERT INTO user_preferences(user_id,key,value) VALUES($2,'assistant_permissions',$1) ON CONFLICT(user_id,key) DO UPDATE SET value=$1,updated_at=NOW()").bind(Value::Object(clean.clone())).bind(uid).execute(&state.database_pool).await{Ok(_)=>Json(json!({"success":true,"permissions":clean})).into_response(),Err(_)=>(axum::http::StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"success":false,"error":"Could not save assistant permissions."}))).into_response()}
 }
 fn allowed(p:&Value,key:&str)->bool{p.get(key).and_then(Value::as_bool).unwrap_or(true)}
 fn numeric_id(id:&Option<String>)->Result<i64,String>{id.as_deref().ok_or_else(||"This context needs an ID.".to_string())?.parse().map_err(|_|"The context ID is invalid.".to_string())}
 
-async fn resolve(state:&AppState,body:&Request)->Result<(String,Vec<(String,String)>),String>{
-    let pool=&state.database_pool;let p=permissions(pool).await;let mut citations=Vec::new();
+async fn resolve(state:&AppState,uid:i32,body:&Request)->Result<(String,Vec<(String,String)>),String>{
+    let pool=&state.database_pool;let p=permissions(pool,uid).await;let mut citations=Vec::new();
     let context=match body.context_type.as_str(){
         "home"=>{
             if !allowed(&p,"news_history"){return Err("News access is disabled for the assistant.".into())}
@@ -51,7 +52,7 @@ async fn resolve(state:&AppState,body:&Request)->Result<(String,Vec<(String,Stri
         },
         "stock"|"sector"|"portfolio"=>{
             if !allowed(&p,"portfolio"){return Err("Portfolio access is disabled for the assistant.".into())}
-            crate::handlers::assemble_ask_context(pool,body.context_id.as_deref().unwrap_or(&body.question)).await
+            crate::handlers::assemble_ask_context(pool,uid,body.context_id.as_deref().unwrap_or(&body.question)).await
         },
         "macro"=>{
             if !allowed(&p,"macro"){return Err("Macro-data access is disabled for the assistant.".into())}
@@ -67,9 +68,9 @@ async fn resolve(state:&AppState,body:&Request)->Result<(String,Vec<(String,Stri
 
 fn mutation_request(question:&str)->bool{let q=question.to_lowercase();["add a transaction","record a transaction","change my portfolio","sell my","buy for me","set an alert","delete my","update my settings","do it for me"].iter().any(|phrase|q.contains(phrase))}
 
-async fn answer(state:AppState,body:Request)->Value{
+async fn answer(state:AppState,uid:i32,body:Request)->Value{
     if mutation_request(&body.question){return json!({"answer":"I’m read-only. I can explain the relevant data and open the right screen, but I can’t change your portfolio, cash, transactions, alerts, or settings.","citations":[]});}
-    let (context,citations)=match resolve(&state,&body).await{Ok(v)=>v,Err(error)=>return json!({"error":error})};
+    let (context,citations)=match resolve(&state,uid,&body).await{Ok(v)=>v,Err(error)=>return json!({"error":error})};
     let source_lines=citations.iter().enumerate().map(|(i,(name,url))|format!("[{}] {} — {}",i+1,name,url)).collect::<Vec<_>>().join("\n");
     let prompt=format!("You are ModularDash, a read-only Nepal-focused financial and public-information assistant. Answer only from the server-resolved context. Never claim to execute a mutation. Cite factual claims using [1], [2], etc. If evidence is missing or conflicting, say so. Keep financial guidance cautious and evidence-based.\n\nCONTEXT\n{context}\n\nSOURCES\n{source_lines}\n\nQUESTION\n{}\n\nANSWER",body.question.trim());
     let model=crate::handlers::resolved_model(&state.database_pool).await;
@@ -79,21 +80,21 @@ async fn answer(state:AppState,body:Request)->Value{
     }
 }
 
-pub async fn stream(State(state):State<AppState>,Json(body):Json<Request>)->Response{
+pub async fn stream(State(state):State<AppState>,Uid(uid):Uid,Json(body):Json<Request>)->Response{
     if body.question.trim().is_empty(){return bad("Ask a question first.")}
     if !matches!(body.context_type.as_str(),"home"|"news_item"|"bill"|"notice"|"stock"|"sector"|"portfolio"|"macro"|"country_situation"){return bad("Unknown assistant context type.")}
     // Answer generation remains server-side and stateless, but the completed
     // response is delivered as incremental SSE token chunks so the overlay can
     // show progress while a long model response is being finalized.
-    let stream=stream::unfold((0u8,Some((state,body)),None::<Value>,Vec::<String>::new()),|(phase,pair,result,mut chunks)|async move{
+    let stream=stream::unfold((0u8,Some((state,body)),None::<Value>,Vec::<String>::new()),move |(phase,pair,result,mut chunks)|async move{
         match phase {
             0=>Some((event("progress",json!({"label":"Resolving trusted local context…"})),(1,pair,result,chunks))),
             1=>{
                 let Some((state,body))=pair else{return None};
                 let summary=format!("Assistant request: {}",body.question.chars().take(120).collect::<String>());
-                let pool=state.database_pool.clone();let result=answer(state,body).await;
+                let pool=state.database_pool.clone();let result=answer(state,uid,body).await;
                 let kind=if result.get("error").is_some(){"error"}else{"answer"};
-                let _=sqlx::query("INSERT INTO activity_events(user_id,action_type,status,summary) VALUES(1,'assistant_request',$1,$2)").bind(if kind=="answer"{"complete"}else{"failed"}).bind(summary).execute(&pool).await;
+                let _=sqlx::query("INSERT INTO activity_events(user_id,action_type,status,summary) VALUES($3,'assistant_request',$1,$2)").bind(if kind=="answer"{"complete"}else{"failed"}).bind(summary).bind(uid).execute(&pool).await;
                 if kind=="error" { return Some((event("error",result),(4,None,None,Vec::new()))); }
                 let answer_text=result.get("answer").and_then(Value::as_str).unwrap_or_default();
                 chunks=answer_text.chars().collect::<Vec<_>>().chunks(160).map(|c|c.iter().collect::<String>()).collect();

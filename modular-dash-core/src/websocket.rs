@@ -11,15 +11,34 @@ use tokio::sync::mpsc;
 use tokio::time::{interval, Duration};
 use tracing::{error, info, warn};
 
+use crate::auth::{CurrentUser, Identity};
 use crate::AppState;
+use modular_dash_plugins::DashboardEvent;
 
-/// WebSocket upgrade handler
-pub async fn websocket_handler(State(state): State<AppState>, ws: WebSocketUpgrade) -> Response {
-    ws.on_upgrade(move |socket| handle_websocket(socket, state))
+/// WebSocket upgrade handler. The auth layer has already required a session.
+pub async fn websocket_handler(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    ws: WebSocketUpgrade,
+) -> Response {
+    ws.on_upgrade(move |socket| handle_websocket(socket, state, user))
+}
+
+/// Whether a connection may see an event: personal events go only to their owner,
+/// and internal fetch errors and health checks only to admins.
+fn visible_to(event: &DashboardEvent, user: &Identity) -> bool {
+    match event {
+        DashboardEvent::TargetReached { user_id, .. }
+        | DashboardEvent::UserInteraction { user_id, .. } => *user_id as i32 == user.id,
+        DashboardEvent::DataFetchError { .. } | DashboardEvent::HealthCheck { .. } => user.is_admin(),
+        DashboardEvent::PriceUpdated { .. }
+        | DashboardEvent::ForexRateUpdated { .. }
+        | DashboardEvent::PluginStatusChanged { .. } => true,
+    }
 }
 
 /// Handle individual WebSocket connection
-async fn handle_websocket(socket: WebSocket, state: AppState) {
+async fn handle_websocket(socket: WebSocket, state: AppState, user: Identity) {
     let connection_id = uuid::Uuid::new_v4().to_string();
     info!("New WebSocket connection: {}", connection_id);
 
@@ -78,6 +97,9 @@ async fn handle_websocket(socket: WebSocket, state: AppState) {
     let tx_clone2 = tx.clone();
     let event_task = tokio::spawn(async move {
         while let Some(event) = event_receiver.recv().await {
+            if !visible_to(&event, &user) {
+                continue;
+            }
             let event_msg = json!({
                 "type": "event",
                 "data": event,

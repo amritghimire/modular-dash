@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use tracing::{info, warn};
 
+use crate::auth::Uid;
 use crate::AppState;
 
 /// Bumped whenever the prompt or the signal maths changes, so a stored snapshot can be
@@ -2526,10 +2527,11 @@ pub async fn run_status(pool: &PgPool) -> (Option<Value>, Option<Value>) {
     (latest, successful)
 }
 
-async fn read_watchlist(pool: &PgPool) -> Vec<String> {
+async fn read_watchlist(pool: &PgPool, uid: i32) -> Vec<String> {
     sqlx::query(
-        "SELECT value FROM user_preferences WHERE user_id = 1 AND key = 'country_watchlist'",
+        "SELECT value FROM user_preferences WHERE user_id = $1 AND key = 'country_watchlist'",
     )
+    .bind(uid)
     .fetch_optional(pool)
     .await
     .ok()
@@ -2561,7 +2563,7 @@ pub struct SituationQuery {
 /// Cache-first: return the stored snapshot immediately, alongside the run state so the
 /// client can show "generating", a failure, or a stale-but-usable read.
 pub async fn situation_json_handler(
-    State(state): State<AppState>,
+    State(state): State<AppState>, Uid(uid): Uid,
     Query(query): Query<SituationQuery>,
 ) -> Response {
     let pool = &state.database_pool;
@@ -2600,7 +2602,7 @@ pub async fn situation_json_handler(
         "generating": generating,
         "latest_run": latest_run,
         "last_successful_run": successful_run,
-        "watchlist": read_watchlist(pool).await,
+        "watchlist": read_watchlist(pool, uid).await,
     }))
     .into_response()
 }
@@ -2868,12 +2870,12 @@ pub struct WatchlistBody {
     pub terms: Vec<String>,
 }
 
-pub async fn situation_watchlist_get_handler(State(state): State<AppState>) -> Response {
-    Json(json!({ "terms": read_watchlist(&state.database_pool).await })).into_response()
+pub async fn situation_watchlist_get_handler(State(state): State<AppState>, Uid(uid): Uid,) -> Response {
+    Json(json!({ "terms": read_watchlist(&state.database_pool, uid).await })).into_response()
 }
 
 pub async fn situation_watchlist_set_handler(
-    State(state): State<AppState>,
+    State(state): State<AppState>, Uid(uid): Uid,
     Json(body): Json<WatchlistBody>,
 ) -> Response {
     let terms: Vec<String> = body
@@ -2884,10 +2886,11 @@ pub async fn situation_watchlist_set_handler(
         .take(30)
         .collect();
     let _ = sqlx::query(
-        "INSERT INTO user_preferences (user_id, key, value) VALUES (1, 'country_watchlist', $1)
+        "INSERT INTO user_preferences (user_id, key, value) VALUES ($2, 'country_watchlist', $1)
          ON CONFLICT (user_id, key) DO UPDATE SET value = $1, updated_at = NOW()",
     )
     .bind(json!(terms))
+    .bind(uid)
     .execute(&state.database_pool)
     .await;
     Json(json!({ "ok": true, "terms": terms })).into_response()

@@ -24,6 +24,8 @@ use tokio::net::TcpListener;
 use tracing::{info, Level};
 use tracing_subscriber;
 
+mod accounts;
+mod auth;
 mod bank_rates;
 mod config;
 mod database;
@@ -80,6 +82,12 @@ async fn main() -> Result<()> {
     // Run migrations
     database::run_migrations(&pool).await?;
     info!("Database migrations completed");
+
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("admin-link") {
+        return auth::print_admin_link(&pool, args.get(2).map(String::as_str)).await;
+    }
+    auth::bootstrap_admin(&pool).await?;
     research::recover(&pool).await?;
     routines::recover(&pool).await?;
     tokio::spawn(routines::scheduler(pool.clone()));
@@ -105,21 +113,23 @@ async fn main() -> Result<()> {
         let pm = plugin_manager.clone();
         tokio::spawn(async move {
             use std::collections::HashSet;
-            let mut fired: HashSet<String> = HashSet::new();
+            let mut fired: HashSet<(i32, String)> = HashSet::new();
             let mut tick = tokio::time::interval(std::time::Duration::from_secs(300));
             tick.tick().await; // skip the immediate first tick
             loop {
                 tick.tick().await;
-                handlers::compute_portfolio_summary(&pool).await;
-                let triggered = handlers::triggered_alerts(&pool).await;
-                let now: HashSet<String> = triggered.iter().map(|(a, _)| a.id.clone()).collect();
+                let mut now: HashSet<(i32, String)> = HashSet::new();
+                for uid in handlers::active_user_ids(&pool).await {
+                handlers::compute_portfolio_summary(&pool, uid).await;
+                let triggered = handlers::triggered_alerts(&pool, uid).await;
+                now.extend(triggered.iter().map(|(a, _)| (uid, a.id.clone())));
                 for (a, price) in &triggered {
-                    if !fired.contains(&a.id) {
-                        info!("alert reached: {} {} {}", a.symbol, a.condition, a.target);
+                    if !fired.contains(&(uid, a.id.clone())) {
+                        info!("alert reached for user {uid}: {} {} {}", a.symbol, a.condition, a.target);
                         let _ = pm
                             .get_event_bus()
                             .publish(modular_dash_plugins::DashboardEvent::TargetReached {
-                                user_id: 1,
+                                user_id: uid as u32,
                                 target_id: 0,
                                 asset: a.symbol.clone(),
                                 target_price: a.target,
@@ -128,6 +138,7 @@ async fn main() -> Result<()> {
                             })
                             .await;
                     }
+                }
                 }
                 fired = now;
             }
@@ -270,7 +281,7 @@ async fn main() -> Result<()> {
     {
         let pool = state.database_pool.clone();
         let n = sqlx::query(
-            "DELETE FROM user_preferences WHERE user_id = 1 AND key IN
+            "DELETE FROM app_cache WHERE key IN
              ('home_daily_brief_v6_gen', 'nepse_market_daily_brief_v4_gen')",
         )
         .execute(&pool)
@@ -426,6 +437,18 @@ async fn main() -> Result<()> {
         .route("/shows", get(tv_shows_page_handler))
         .route("/nepse", get(nepse_page_handler))
         .route("/health", get(health_handler))
+        // Accounts
+        .route("/login", get(accounts::login_page_handler).post(accounts::login_handler))
+        .route("/signup", get(accounts::signup_page_handler).post(accounts::signup_handler))
+        .route("/logout", post(accounts::logout_handler))
+        .route("/account", get(accounts::account_page_handler))
+        .route("/account/password", post(accounts::change_password_handler))
+        .route("/account/sessions/revoke", post(accounts::revoke_sessions_handler))
+        .route("/account/delete", post(accounts::delete_account_handler))
+        .route("/setup", get(accounts::setup_page_handler).post(accounts::setup_handler))
+        .route("/api/me", get(accounts::me_handler))
+        .route("/admin/users", get(accounts::admin_users_page_handler))
+        .route("/admin/users/:id/:action", post(accounts::admin_user_action_handler))
         // Plugin API routes
         .route("/api/plugins", get(list_plugins_handler))
         .route(
@@ -690,6 +713,7 @@ async fn main() -> Result<()> {
         .route("/ws", get(websocket_handler))
         // Static file serving
         .route("/static/*file", get(static_file_handler))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), auth::layer))
         .with_state(state);
 
     // Start server
@@ -698,7 +722,11 @@ async fn main() -> Result<()> {
 
     info!("ModularDash server listening on {}", addr);
 
-    axum::serve(listener, app).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
 
     Ok(())
 }
