@@ -25,3 +25,5 @@ tracing = { workspace = true }
 sqlx = { workspace = true }
 futures = { workspace = true }
 feed-rs = { workspace = true }
+regex = { workspace = true }
+unicode-normalization = "0.1"

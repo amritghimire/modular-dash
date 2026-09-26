@@ -37,8 +37,12 @@ fn absolutize(base: &str, href: &str) -> String {
 
 /// Parse a source's HTML into raw notices using the right adapter.
 pub fn parse(source: &Source, html: &str) -> Vec<RawNotice> {
+    if source.adapter == Adapter::NepalGovUpdates {
+        return nepal_gov_updates(html);
+    }
     let doc = Html::parse_document(html);
     match source.adapter {
+        Adapter::NepalGovUpdates => unreachable!("JSON handled above"),
         Adapter::SharedCms => shared_cms(&doc, source),
         Adapter::MohaArchive => moha_archive(&doc, source),
         Adapter::MofagaTable => mofaga_table(&doc, source),
@@ -47,6 +51,47 @@ pub fn parse(source: &Source, html: &str) -> Vec<RawNotice> {
         Adapter::ParliamentTable => parliament_table(&doc, source),
         Adapter::GandakiRajpatra => gandaki_rajpatra(&doc, source),
         Adapter::PokharaDrupal => pokhara_drupal(&doc, source),
+    }
+}
+
+fn nepal_gov_updates(raw: &str) -> Vec<RawNotice> {
+    let Ok(body) = serde_json::from_str::<serde_json::Value>(raw) else { return Vec::new() };
+    let Some(items) = body.get("items").and_then(serde_json::Value::as_array) else { return Vec::new() };
+    items.iter().filter_map(|item| {
+        let id = item.get("id")?.as_str()?.trim();
+        let title = clean(item.get("title")?.as_str()?);
+        if id.is_empty() || title.is_empty() { return None; }
+        let mut url = reqwest::Url::parse("https://nepal.gov.np/updates").ok()?;
+        url.set_fragment(Some(&format!("update-{id}")));
+        Some(RawNotice {
+            title,
+            url: url.to_string(),
+            date_raw: item.get("createdAt").and_then(serde_json::Value::as_str).map(str::to_string),
+        })
+    }).collect()
+}
+
+#[cfg(test)]
+mod nepal_gov_tests {
+    use super::*;
+
+    #[test]
+    fn parses_updates_and_skips_incomplete_entries() {
+        let source = crate::sources::SOURCES.iter().find(|s| s.key == "nepal_gov").unwrap();
+        let raw = r#"{"items":[{"id":"update-1","title":"  New   government update ","createdAt":"2026-09-22T08:30:00Z"},{"id":"update-2","title":"Undated update"},{"id":"","title":"Missing ID"},{"id":"bad","title":" "},{"title":"No ID"}]}"#;
+        let notices = parse(source, raw);
+        assert_eq!(notices.len(), 2);
+        assert_eq!(notices[0].title, "New government update");
+        assert_eq!(notices[0].url, "https://nepal.gov.np/updates#update-update-1");
+        assert_eq!(notices[0].date_raw.as_deref(), Some("2026-09-22T08:30:00Z"));
+        assert!(notices[1].date_raw.is_none());
+    }
+
+    #[test]
+    fn rejects_unexpected_api_responses() {
+        for raw in ["not JSON", "{}", "{\"items\":null}"] {
+            assert!(nepal_gov_updates(raw).is_empty());
+        }
     }
 }
 

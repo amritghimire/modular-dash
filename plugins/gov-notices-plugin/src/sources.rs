@@ -4,6 +4,8 @@
 /// Which HTML structure a source uses (drives the parser in `adapters.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Adapter {
+    /// Nepal Government's JSON updates API, with Gregorian timestamps.
+    NepalGovUpdates,
     /// Shared "highlights-content" CMS used by most ministries.
     SharedCms,
     /// moha.gov.np `/archive` — Livewire table.
@@ -36,6 +38,7 @@ pub struct Source {
 
 /// The full list of sources (20 URLs across 6 adapters).
 pub const SOURCES: &[Source] = &[
+    Source { key: "nepal_gov", name_en: "Nepal Government", name_np: "नेपाल सरकार", url: "https://nepal.gov.np/api/updates", base: "https://nepal.gov.np", adapter: Adapter::NepalGovUpdates },
     // ---- Shared CMS (/category/highlights-content/) -------------------------
     Source { key: "opmcm", name_en: "Office of the Prime Minister & Council of Ministers", name_np: "प्रधानमन्त्री तथा मन्त्रिपरिषद्को कार्यालय", url: "https://opmcm.gov.np/category/highlights-content/", base: "https://opmcm.gov.np", adapter: Adapter::SharedCms },
     Source { key: "mod", name_en: "Ministry of Defence", name_np: "रक्षा मन्त्रालय", url: "https://mod.gov.np/category/highlights-content/", base: "https://mod.gov.np", adapter: Adapter::SharedCms },

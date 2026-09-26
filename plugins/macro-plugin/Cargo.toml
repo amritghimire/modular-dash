@@ -1,0 +1,26 @@
+[package]
+name = "macro-plugin"
+version = "0.1.0"
+edition = "2021"
+description = "Nepal macro-economic indicators plugin for ModularDash"
+
+[lib]
+name = "macro_plugin"
+path = "src/lib.rs"
+
+[dependencies]
+modular-dash-plugins = { path = "../../modular-dash-plugins" }
+
+tokio = { workspace = true }
+reqwest = { workspace = true }
+scraper = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+chrono = { workspace = true }
+async-trait = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+sqlx = { workspace = true }
+regex = "1.10"
+adtobs = { workspace = true }

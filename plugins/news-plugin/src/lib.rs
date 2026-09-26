@@ -2,8 +2,8 @@
 //!
 //! Aggregates a set of RSS/Atom feeds into a "day at a glance" news view.
 //! Duplicate stories reported by multiple outlets are merged using
-//! `nomic-embed-text` embeddings from a local Ollama server (best-effort — if
-//! Ollama is unreachable, items simply aren't merged). Read/NEW state mirrors
+//! exact headlines and embeddings from a local Ollama server. Exact matching
+//! also works when Ollama is unavailable. Read/NEW state mirrors
 //! the government-notices module.
 
 use std::time::Duration;
@@ -13,11 +13,12 @@ use async_trait::async_trait;
 use chrono::{DateTime, FixedOffset, TimeZone, Utc};
 use feed_rs::parser;
 use futures::future::join_all;
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, QueryBuilder};
 use tracing::{debug, info, warn};
 
 use modular_dash_plugins::*;
 
+mod bs_dates;
 mod ollama;
 pub mod sections;
 mod sources;
@@ -138,12 +139,17 @@ fn embed_cap() -> i64 {
         .unwrap_or(100)
 }
 
+/// Total stories one batch may translate, fresh and archive combined.
+///
+/// This, not model speed, sets how fast the archive drains: at 15-minute batches a cap of 20
+/// allows 80/hour while `gemma3:4b` can sustain thousands. Sized so a burst stays a few
+/// minutes and the model sleeps the rest of the cycle.
 fn translation_cap() -> i64 {
     std::env::var("NEWS_TRANSLATION_CAP")
         .ok()
         .and_then(|value| value.parse::<i64>().ok())
         .filter(|&value| value > 0)
-        .unwrap_or(20)
+        .unwrap_or(1000)
 }
 
 /// New arrivals get their own, bigger batch so a scrape is translated in one go
@@ -165,11 +171,45 @@ const FRESH_WINDOW: &str = "6 hours";
 const MAX_CONSECUTIVE_FAILURES: u32 = 3;
 
 /// Pause between translation batches while there is still a backlog to chew through.
-const TRANSLATE_NEXT: Duration = Duration::from_secs(30);
+///
+/// Fifteen minutes, not seconds. Translation is the only continuous LLM load here, and a
+/// short gap kept the model resident around the clock — 22 GB held to gain a couple of
+/// stories a minute. Batching on the scrape cadence instead lets the weights unload in
+/// between (see `ollama::KEEP_ALIVE`), and live translation can afford the latency.
+const TRANSLATE_NEXT: Duration = Duration::from_secs(15 * 60);
+
+/// How often to re-read the pause flag while working through the archive tail of a batch.
+/// One small query per 20 translations is negligible next to the model call each one makes.
+const PAUSE_CHECK_EVERY: usize = 20;
+
+/// Preference key for pausing the archive backlog drain (Settings -> Translation model).
+pub const ARCHIVE_PAUSED_KEY: &str = "news_archive_translation_paused";
+
+/// Read a boolean user preference, defaulting to false when unset or unreadable.
+async fn preferred_flag(pool: &PgPool, key: &str) -> bool {
+    use sqlx::Row;
+    sqlx::query("SELECT value FROM user_preferences WHERE user_id = 1 AND key = $1")
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|row| row.get::<serde_json::Value, _>("value").as_bool())
+        .unwrap_or(false)
+}
 /// Pause when nothing is waiting — just long enough to pick up the next scrape's stories.
 const TRANSLATE_IDLE: Duration = Duration::from_secs(300);
 /// Pause after Ollama refuses or times out, so a dead model doesn't get hammered.
 const TRANSLATE_BACKOFF: Duration = Duration::from_secs(600);
+
+/// Which end of the queue a batch is drawing from.
+#[derive(Clone, Copy)]
+enum Slice {
+    /// Stories collected within `FRESH_WINDOW` — today's news.
+    Fresh,
+    /// Everything older. Disjoint from `Fresh`, so both can appear in one batch.
+    Archive,
+}
 
 /// What one translation batch achieved, which is also how long to wait before the next.
 enum Translated {
@@ -196,6 +236,37 @@ impl NewsPlugin {
         }
     }
 
+    pub async fn refresh_source(pool: &PgPool, key: &str) -> Result<usize> {
+        let feed = feed_by_key(key).ok_or_else(|| anyhow::anyhow!("unknown news source"))?;
+        let plugin = Self::new();
+        let result = Self::fetch_feed(&plugin.client, feed).await;
+        match result {
+            Ok(items) => {
+                let count = items.len();
+                for item in items {
+                    Self::upsert(pool, &item).await?;
+                }
+                let latest = sqlx::query_scalar::<_, Option<DateTime<Utc>>>(
+                    "SELECT MAX(COALESCE(published_at, first_seen_at)) FROM news_items WHERE source_key = $1",
+                )
+                .bind(feed.key)
+                .fetch_one(pool)
+                .await
+                .unwrap_or(None);
+                sqlx::query("INSERT INTO news_source_status(source_key, last_attempt_at, last_success_at, latest_article_at, consecutive_failures, error_category, updated_at) VALUES($1,NOW(),NOW(),$2,0,NULL,NOW()) ON CONFLICT(source_key) DO UPDATE SET last_attempt_at=NOW(), last_success_at=NOW(), latest_article_at=$2, consecutive_failures=0, error_category=NULL, updated_at=NOW()")
+                    .bind(feed.key).bind(latest).execute(pool).await?;
+                Ok(count)
+            }
+            Err(error) => {
+                let message = error.to_string();
+                let category = if message.contains("exceeded") { "response_too_large" } else if message.contains("timed out") { "timeout" } else { "fetch_failed" };
+                let _ = sqlx::query("INSERT INTO news_source_status(source_key, last_attempt_at, consecutive_failures, error_category, updated_at) VALUES($1,NOW(),1,$2,NOW()) ON CONFLICT(source_key) DO UPDATE SET last_attempt_at=NOW(), consecutive_failures=news_source_status.consecutive_failures+1, error_category=$2, updated_at=NOW()")
+                    .bind(feed.key).bind(category).execute(pool).await;
+                Err(error)
+            }
+        }
+    }
+
     async fn fetch_feed(client: &reqwest::Client, feed: &'static Feed) -> Result<Vec<Item>> {
         // The parliament bills pages are HTML, not feeds — scrape them directly (both houses).
         if feed.key == "bills" || feed.key == "bills_na" {
@@ -212,6 +283,12 @@ impl NewsPlugin {
         }
         if feed.key == "nepal_gov" {
             return Self::fetch_nepal_gov(client, feed).await;
+        }
+        // YouTube retired the legacy `/feeds/videos.xml` endpoint (it now
+        // returns a 404 even for valid channels). Keep Parliament coverage by
+        // using the bundled yt-dlp binary to read the public channel playlist.
+        if feed.key == "parliament" {
+            return Self::fetch_youtube_channel(feed).await;
         }
         // A dead feed shouldn't sink the source when we can still scrape its
         // homepage; sources without a homepage entry keep the old fail-fast path.
@@ -332,6 +409,79 @@ impl NewsPlugin {
                 comments_url,
                 from_homepage: false,
             });
+        }
+        Ok(items)
+    }
+
+    async fn fetch_youtube_channel(feed: &'static Feed) -> Result<Vec<Item>> {
+        let channel_url = feed
+            .url
+            .split("/channel/")
+            .nth(1)
+            .and_then(|id| id.split('/').next())
+            .map(|id| format!("https://www.youtube.com/channel/{id}/videos"))
+            .ok_or_else(|| anyhow::anyhow!("invalid Parliament YouTube feed URL"))?;
+        let output = tokio::process::Command::new("yt-dlp")
+            .args([
+                "--flat-playlist",
+                "--dump-single-json",
+                "--playlist-end",
+                "30",
+                "--no-warnings",
+                &channel_url,
+            ])
+            .output()
+            .await
+            .map_err(|e| anyhow::anyhow!("YouTube channel reader unavailable: {e}"))?;
+        if !output.status.success() {
+            let detail = String::from_utf8_lossy(&output.stderr);
+            anyhow::bail!("YouTube channel fetch failed: {}", detail.trim());
+        }
+        if output.stdout.len() > 2 * 1024 * 1024 {
+            anyhow::bail!("YouTube channel response exceeded 2097152 bytes");
+        }
+        let payload: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .map_err(|e| anyhow::anyhow!("YouTube channel response was invalid JSON: {e}"))?;
+        let entries = payload
+            .get("entries")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| anyhow::anyhow!("YouTube channel response had no videos"))?;
+        let mut items = Vec::new();
+        for entry in entries {
+            let Some(id) = entry.get("id").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let title = entry
+                .get("title")
+                .and_then(serde_json::Value::as_str)
+                .map(clean)
+                .unwrap_or_default();
+            if id.len() != 11 || title.is_empty() {
+                continue;
+            }
+            let published_at = entry
+                .get("upload_date")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|date| {
+                    chrono::NaiveDate::parse_from_str(date, "%Y%m%d")
+                        .ok()
+                        .and_then(|d| date_at_collection_time(d, Utc::now()))
+                }).or_else(|| parliament_title_date(&title)
+                    .and_then(|date| date_at_collection_time(date, Utc::now())));
+            items.push(Item {
+                source_key: feed.key,
+                source_name: feed.name,
+                title,
+                url: format!("https://www.youtube.com/watch?v={id}"),
+                excerpt: None,
+                published_at,
+                published_time_is_estimated: published_at.is_none(),
+                comments_url: None,
+                from_homepage: false,
+            });
+        }
+        if items.is_empty() {
+            anyhow::bail!("YouTube channel returned no valid videos");
         }
         Ok(items)
     }
@@ -507,11 +657,17 @@ impl NewsPlugin {
     }
 
     async fn scrape_all(&self, pool: &PgPool) {
-        info!("news: fetching {} feeds", FEEDS.len());
-        let results = join_all(FEEDS.iter().map(|f| Self::fetch_feed(&self.client, f))).await;
+        use sqlx::Row;
+        let preferences = sqlx::query("SELECT source_key, enabled FROM news_source_preferences WHERE user_id = 1")
+            .fetch_all(pool).await.unwrap_or_default()
+            .into_iter().map(|row| (row.get::<String, _>("source_key"), row.get::<bool, _>("enabled")))
+            .collect::<std::collections::HashMap<_, _>>();
+        let feeds = FEEDS.iter().filter(|feed| preferences.get(feed.key).copied().unwrap_or(feed.default_enabled)).collect::<Vec<_>>();
+        info!("news: fetching {} enabled feeds", feeds.len());
+        let results = join_all(feeds.iter().map(|f| Self::fetch_feed(&self.client, f))).await;
 
         let mut total = 0;
-        for (feed, res) in FEEDS.iter().zip(results) {
+        for (feed, res) in feeds.into_iter().zip(results) {
             match res {
                 Ok(items) => {
                     let n = items.len();
@@ -521,32 +677,46 @@ impl NewsPlugin {
                             warn!("news: upsert failed for {}: {}", it.url, e);
                         }
                     }
+                    let latest = sqlx::query_scalar::<_, Option<DateTime<Utc>>>("SELECT MAX(COALESCE(published_at, first_seen_at)) FROM news_items WHERE source_key = $1")
+                        .bind(feed.key).fetch_one(pool).await.unwrap_or(None);
+                    let _ = sqlx::query("INSERT INTO news_source_status(source_key, last_attempt_at, last_success_at, latest_article_at, consecutive_failures, error_category, updated_at) VALUES($1,NOW(),NOW(),$2,0,NULL,NOW()) ON CONFLICT(source_key) DO UPDATE SET last_attempt_at=NOW(), last_success_at=NOW(), latest_article_at=$2, consecutive_failures=0, error_category=NULL, updated_at=NOW()")
+                        .bind(feed.key).bind(latest).execute(pool).await;
                     debug!("news: {} -> {} items", feed.key, n);
                 }
-                Err(e) => warn!("news: feed '{}' failed: {}", feed.key, e),
+                Err(e) => {
+                    let category = if e.to_string().contains("exceeded") { "response_too_large" } else if e.to_string().contains("timed out") { "timeout" } else { "fetch_failed" };
+                    let _ = sqlx::query("INSERT INTO news_source_status(source_key, last_attempt_at, consecutive_failures, error_category, updated_at) VALUES($1,NOW(),1,$2,NOW()) ON CONFLICT(source_key) DO UPDATE SET last_attempt_at=NOW(), consecutive_failures=news_source_status.consecutive_failures+1, error_category=$2, updated_at=NOW()")
+                        .bind(feed.key).bind(category).execute(pool).await;
+                    warn!("news: feed '{}' failed: {}", feed.key, e)
+                },
             }
         }
         info!("news: fetched {} items; embedding + clustering", total);
-        self.embed_missing(pool).await;
-        if let Err(e) = self.recluster(pool).await {
+        if let Err(e) = Self::recluster(pool, self.sim_threshold).await {
             warn!("news: reclustering failed: {}", e);
+        }
+        if self.embed_missing(pool).await > 0 {
+            if let Err(e) = Self::recluster(pool, self.sim_threshold).await {
+                warn!("news: reclustering embedded titles failed: {}", e);
+            }
         }
     }
 
     /// Rows still waiting on a translation, newest first. `fresh_only` narrows this
     /// to stories seen in the last few hours — what a scrape just brought in.
+    /// Which half of the queue to draw from. The two are disjoint by construction, so a
+    /// batch can take both without selecting the same story twice.
     async fn pending_translations(
         pool: &PgPool,
-        fresh_only: bool,
+        slice: Slice,
         limit: i64,
     ) -> Result<Vec<sqlx::postgres::PgRow>, sqlx::Error> {
-        let window = if fresh_only {
-            format!("AND first_seen_at > NOW() - INTERVAL '{FRESH_WINDOW}'")
-        } else {
-            String::new()
+        let window = match slice {
+            Slice::Fresh => format!("AND first_seen_at > NOW() - INTERVAL '{FRESH_WINDOW}'"),
+            Slice::Archive => format!("AND first_seen_at <= NOW() - INTERVAL '{FRESH_WINDOW}'"),
         };
         sqlx::query(&format!(
-            "SELECT id, title, excerpt
+            "SELECT id, title, excerpt, COALESCE(published_at, first_seen_at) AS dated_at
              FROM news_items
              WHERE translated_at IS NULL
                AND is_primary = TRUE
@@ -567,22 +737,42 @@ impl NewsPlugin {
     async fn translate_missing(pool: &PgPool, ollama: &ollama::Ollama) -> Translated {
         use sqlx::Row;
 
-        let model = sqlx::query(
-            "SELECT value FROM user_preferences WHERE user_id = 1 AND key = 'nepse_ollama_model'",
-        )
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
-        .and_then(|row| {
-            row.get::<serde_json::Value, _>("value")
-                .as_str()
-                .map(str::to_string)
-        })
-        .or_else(|| std::env::var("OLLAMA_SUMMARY_MODEL").ok())
-        .unwrap_or_else(|| "minimax-m3:cloud".to_string());
+        // Translation is the highest-volume LLM job here — every Nepali story, continuously —
+        // so it gets its own model preference. Pointing it at a local model keeps a metered
+        // cloud model free for the occasional brief and Ask. Falls back to the main model when
+        // no override is set, which is the historical behaviour.
+        let preferred = |key: &'static str| async move {
+            sqlx::query("SELECT value FROM user_preferences WHERE user_id = 1 AND key = $1")
+                .bind(key)
+                .fetch_optional(pool)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|row| {
+                    row.get::<serde_json::Value, _>("value")
+                        .as_str()
+                        .map(str::to_string)
+                })
+                .filter(|value| !value.trim().is_empty())
+        };
 
-        let mut rows = match Self::pending_translations(pool, true, fresh_cap()).await {
+        let model = match preferred("news_translation_model").await {
+            Some(model) => model,
+            None => std::env::var("OLLAMA_TRANSLATION_MODEL")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+                .or(preferred("nepse_ollama_model").await)
+                .or_else(|| std::env::var("OLLAMA_SUMMARY_MODEL").ok())
+                .unwrap_or_else(|| "minimax-m3:cloud".to_string()),
+        };
+
+        // Today's news first, then fill the rest of the batch from the archive. Fresh used to
+        // *block* the archive entirely — with a story arriving every couple of minutes the
+        // backlog branch almost never ran, so the archive never drained.
+        let budget = translation_cap();
+        let mut rows = match Self::pending_translations(pool, Slice::Fresh, fresh_cap().min(budget))
+            .await
+        {
             Ok(rows) => rows,
             Err(error) => {
                 warn!("news: translation query failed: {}", error);
@@ -590,24 +780,52 @@ impl NewsPlugin {
             }
         };
         let fresh = !rows.is_empty();
-        if !fresh {
-            rows = match Self::pending_translations(pool, false, translation_cap()).await {
-                Ok(rows) => rows,
-                Err(error) => {
-                    warn!("news: translation query failed: {}", error);
-                    return Translated::NothingPending;
-                }
-            };
+        // Where the archive half of the batch begins. Fresh rows are always translated;
+        // only the tail past this index is subject to the pause.
+        let fresh_count = rows.len();
+        let remaining = budget - rows.len() as i64;
+        // The archive drain is the long job — tens of thousands of stories over many hours.
+        // Pausing stops only that: today's news keeps being translated, because a paused
+        // backlog should never mean the site stops showing new stories in English.
+        let archive_paused = preferred_flag(pool, ARCHIVE_PAUSED_KEY).await;
+        if remaining > 0 && !archive_paused {
+            match Self::pending_translations(pool, Slice::Archive, remaining).await {
+                Ok(archive) => rows.extend(archive),
+                Err(error) => warn!("news: archive translation query failed: {}", error),
+            }
         }
         if rows.is_empty() {
             return Translated::NothingPending;
         }
 
         let (mut done, mut skipped, mut failures) = (0, 0, 0);
-        for row in rows {
+        for (index, row) in rows.into_iter().enumerate() {
+            // A batch runs up to `translation_cap()` items and can take an hour, so checking
+            // the pause flag only when the batch starts made the button look broken — the
+            // drain carried on long after it was pressed. Re-check as the archive tail is
+            // worked through, cheaply: once at the first archive item, then every 20.
+            if index >= fresh_count
+                && (index - fresh_count) % PAUSE_CHECK_EVERY == 0
+                && preferred_flag(pool, ARCHIVE_PAUSED_KEY).await
+            {
+                info!(
+                    "news: archive translation paused — stopping batch after {} item(s)",
+                    done
+                );
+                break;
+            }
             let id: i32 = row.get("id");
             let title: String = row.get("title");
             let excerpt: Option<String> = row.get("excerpt");
+
+            // Convert Bikram Sambat dates before the model sees them. Small models render
+            // `असोज ८` as "August 8" — right ordinal, wrong calendar, six weeks out. The
+            // conversion is arithmetic, so it does not belong in a prompt.
+            let dated_at: Option<DateTime<Utc>> = row.try_get("dated_at").ok();
+            let context = dated_at.map(|d| d.date_naive());
+            let title = bs_dates::rewrite(&title, context);
+            let excerpt = excerpt.map(|e| bs_dates::rewrite(&e, context));
+
             let Some((translated_title, translated_excerpt)) =
                 ollama.translate(&model, &title, excerpt.as_deref()).await
             else {
@@ -626,12 +844,19 @@ impl NewsPlugin {
                 continue;
             };
             failures = 0;
+            // Keep the translated title and its vector together. The next recluster pass can
+            // then compare this English version with English and Nepali reports.
+            let translated_embedding = ollama
+                .embed(&translated_title)
+                .await
+                .map(|embedding| serde_json::json!(embedding));
             if sqlx::query(
-                "UPDATE news_items SET translated_title = $2, translated_excerpt = $3, translated_at = NOW() WHERE id = $1",
+                "UPDATE news_items SET translated_title = $2, translated_excerpt = $3, translated_at = NOW(), embedding = COALESCE($4, embedding) WHERE id = $1",
             )
             .bind(id)
-            .bind(translated_title)
+            .bind(&translated_title)
             .bind(translated_excerpt)
+            .bind(translated_embedding)
             .execute(pool)
             .await
             .is_ok()
@@ -652,10 +877,14 @@ impl NewsPlugin {
                 String::new()
             }
         );
+        if let Err(error) = Self::recluster(pool, sim_threshold()).await {
+            warn!("news: reclustering translated titles failed: {}", error);
+        }
         Translated::Some
     }
 
     async fn upsert(pool: &PgPool, it: &Item) -> Result<()> {
+        let desk = feed_by_key(it.source_key).map(|feed| feed.desk).unwrap_or("nepal");
         let section = sections::classify(&it.title, it.excerpt.as_deref(), &it.url, it.source_key);
         let section_label = sections::section_by_key(section)
             .map(|value| value.label)
@@ -666,8 +895,8 @@ impl NewsPlugin {
             // is left untouched; the feed pass fills in the real title/date on rows
             // the homepage found first.
             sqlx::query(
-                "INSERT INTO news_items (source_key, source_name, title, url, excerpt, published_at, comments_url, section, section_version, section_label)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                "INSERT INTO news_items (source_key, source_name, title, url, excerpt, published_at, comments_url, section, section_version, section_label, desk)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
                  ON CONFLICT (url) DO UPDATE SET scraped_at = NOW()",
             )
             .bind(it.source_key)
@@ -680,6 +909,7 @@ impl NewsPlugin {
             .bind(section)
             .bind(sections::VERSION)
             .bind(section_label)
+            .bind(desk)
             .execute(pool)
             .await?;
             return Ok(());
@@ -689,9 +919,10 @@ impl NewsPlugin {
             // truth and an outlet (notably the parliament channel) can retitle/re-date a
             // video under the same id. Freezing these left stale rows (e.g. a sitting
             // stuck under an old date/title, hiding the corrected one).
-            "INSERT INTO news_items (source_key, source_name, title, url, excerpt, published_at, comments_url, section, section_version, section_label)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $9, $10, $11)
+            "INSERT INTO news_items (source_key, source_name, title, url, excerpt, published_at, comments_url, section, section_version, section_label, desk)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $9, $10, $11, $12)
              ON CONFLICT (url) DO UPDATE SET scraped_at = NOW(),
+                 embedding = CASE WHEN news_items.title IS DISTINCT FROM EXCLUDED.title THEN NULL ELSE news_items.embedding END,
                  translated_title = CASE WHEN news_items.title IS DISTINCT FROM EXCLUDED.title THEN NULL ELSE news_items.translated_title END,
                  translated_excerpt = CASE WHEN news_items.excerpt IS DISTINCT FROM EXCLUDED.excerpt THEN NULL ELSE news_items.translated_excerpt END,
                  translated_at = CASE WHEN news_items.title IS DISTINCT FROM EXCLUDED.title OR news_items.excerpt IS DISTINCT FROM EXCLUDED.excerpt THEN NULL ELSE news_items.translated_at END,
@@ -708,7 +939,8 @@ impl NewsPlugin {
                  comments_url = COALESCE(EXCLUDED.comments_url, news_items.comments_url),
                  section = CASE WHEN news_items.section_locked THEN news_items.section ELSE EXCLUDED.section END,
                  section_version = CASE WHEN news_items.section_locked THEN news_items.section_version ELSE EXCLUDED.section_version END,
-                 section_label = CASE WHEN news_items.section_locked THEN news_items.section_label ELSE EXCLUDED.section_label END",
+                 section_label = CASE WHEN news_items.section_locked THEN news_items.section_label ELSE EXCLUDED.section_label END,
+                 desk = EXCLUDED.desk",
         )
         .bind(it.source_key)
         .bind(it.source_name)
@@ -721,6 +953,7 @@ impl NewsPlugin {
         .bind(section)
         .bind(sections::VERSION)
         .bind(section_label)
+        .bind(desk)
         .execute(pool)
         .await?;
         Ok(())
@@ -729,9 +962,9 @@ impl NewsPlugin {
     /// Embed titles of recent items that don't yet have an embedding. Video feeds like
     /// `parliament` are skipped: each session is a distinct event whose near-identical
     /// title would otherwise collapse them all into one "duplicate" cluster.
-    async fn embed_missing(&self, pool: &PgPool) {
+    async fn embed_missing(&self, pool: &PgPool) -> usize {
         let rows = sqlx::query(&format!(
-            "SELECT id, title FROM news_items
+            "SELECT id, COALESCE(NULLIF(translated_title, ''), title) AS title FROM news_items
              WHERE embedding IS NULL AND source_key NOT IN ('parliament', 'bills', 'bills_na')
                AND first_seen_at > NOW() - INTERVAL '{WINDOW}'
              ORDER BY id DESC LIMIT {}",
@@ -743,7 +976,7 @@ impl NewsPlugin {
             Ok(r) => r,
             Err(e) => {
                 warn!("news: embed query failed: {}", e);
-                return;
+                return 0;
             }
         };
         use sqlx::Row;
@@ -766,34 +999,48 @@ impl NewsPlugin {
         if done > 0 {
             info!("news: embedded {} new titles", done);
         }
+        done
     }
 
     /// Recompute clusters over the recent window and store, on each primary, the
     /// list of other outlets that carried the same story.
-    async fn recluster(&self, pool: &PgPool) -> Result<()> {
+    async fn recluster(pool: &PgPool, threshold: f32) -> Result<()> {
         use sqlx::Row;
+        let mut transaction = pool.begin().await?;
+        let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(71462001)")
+            .fetch_one(&mut *transaction).await?;
+        if !locked { return Ok(()); }
         let rows = sqlx::query(&format!(
-            "SELECT id, source_name, url, embedding FROM news_items
+            "SELECT id, source_key, source_name, url, title, translated_title, embedding, section, COALESCE(published_at,first_seen_at) AS dated_at FROM news_items
              WHERE first_seen_at > NOW() - INTERVAL '{WINDOW}'
+                OR cluster_id IN (SELECT cluster_id FROM news_items WHERE first_seen_at > NOW() - INTERVAL '{WINDOW}' AND cluster_id IS NOT NULL)
              ORDER BY COALESCE(published_at, first_seen_at) ASC, id ASC"
         ))
-        .fetch_all(pool)
+        .fetch_all(&mut *transaction)
         .await?;
 
-        // id -> (source name, article url), used to build the "also on" links.
-        let mut info: std::collections::HashMap<i32, (String, String)> =
+        // Keep the original report links and titles for each group.
+        let mut info: std::collections::HashMap<i32, (String, String, String)> =
             std::collections::HashMap::new();
-        let mut parsed: Vec<(i32, Option<Vec<f32>>)> = Vec::new();
+        let mut parsed: Vec<ollama::ClusterItem> = Vec::new();
         for row in &rows {
             let id: i32 = row.get("id");
             let name: String = row.get("source_name");
             let url: String = row.get("url");
+            let title: String = row.get("title");
+            let translated: Option<String> = row.get("translated_title");
             let emb: Option<serde_json::Value> = row.get("embedding");
-            info.insert(id, (name, url));
-            parsed.push((id, emb.and_then(parse_embedding)));
+            info.insert(id, (name, url.clone(), title.clone()));
+            parsed.push(ollama::ClusterItem {
+                id, embedding: emb.and_then(parse_embedding), title, url,
+                translated_title: translated,
+                section: row.get("section"),
+                published: row.get::<DateTime<Utc>, _>("dated_at").timestamp(),
+                source: row.get("source_key"),
+            });
         }
 
-        let assignments = ollama::cluster(&parsed, self.sim_threshold);
+        let assignments = tokio::task::spawn_blocking(move || ollama::cluster(&parsed, threshold)).await?;
 
         // cluster_id -> member ids
         let mut members: std::collections::HashMap<i32, Vec<i32>> =
@@ -802,20 +1049,19 @@ impl NewsPlugin {
             members.entry(*cid).or_default().push(*id);
         }
 
+        let mut updates = Vec::with_capacity(assignments.len());
         for (id, cid, is_primary) in &assignments {
             let also: Option<serde_json::Value> = if *is_primary {
-                // Other outlets carrying the same story, as {name, url} so each
-                // is individually clickable. Deduped by outlet name.
-                let self_name = info.get(id).map(|(n, _)| n.clone()).unwrap_or_default();
+                // Preserve every report URL, including duplicates from the same outlet.
                 let mut seen = std::collections::BTreeSet::new();
                 let mut list: Vec<serde_json::Value> = Vec::new();
                 for m in members.get(cid).into_iter().flatten() {
                     if m == id {
                         continue;
                     }
-                    if let Some((n, u)) = info.get(m) {
-                        if *n != self_name && seen.insert(n.clone()) {
-                            list.push(serde_json::json!({ "name": n, "url": u }));
+                    if let Some((n, u, title)) = info.get(m) {
+                        if seen.insert(u.clone()) {
+                            list.push(serde_json::json!({ "id": m, "name": n, "url": u, "title": title }));
                         }
                     }
                 }
@@ -824,16 +1070,21 @@ impl NewsPlugin {
             } else {
                 None
             };
-            sqlx::query(
-                "UPDATE news_items SET cluster_id = $2, is_primary = $3, also_sources = $4 WHERE id = $1",
-            )
-            .bind(id)
-            .bind(cid)
-            .bind(is_primary)
-            .bind(also)
-            .execute(pool)
-            .await?;
+            updates.push((*id, *cid, *is_primary, also));
         }
+        let mut changed = 0;
+        for batch in updates.chunks(1000) {
+            let mut query = QueryBuilder::<Postgres>::new(
+                "UPDATE news_items AS n SET cluster_id=v.cid,is_primary=v.primary_flag,also_sources=v.also FROM (",
+            );
+            query.push_values(batch, |mut row, (id, cid, primary, also)| {
+                row.push_bind(id).push_bind(cid).push_bind(primary).push_bind(also);
+            });
+            query.push(") AS v(id,cid,primary_flag,also) WHERE n.id=v.id AND (n.cluster_id IS DISTINCT FROM v.cid OR n.is_primary IS DISTINCT FROM v.primary_flag OR n.also_sources IS DISTINCT FROM v.also)");
+            changed += query.build().execute(&mut *transaction).await?.rows_affected();
+        }
+        transaction.commit().await?;
+        info!("news: updated {} changed cluster rows", changed);
         Ok(())
     }
 
@@ -919,7 +1170,7 @@ impl NewsPlugin {
                             ))
                         })
                         .collect();
-                    format!(r#"<span class="nw-also">also on {}</span>"#, links.join(", "))
+                    format!(r#"<span class="nw-also">other reports: {}</span>"#, links.join(", "))
                 })
                 .unwrap_or_default();
 
@@ -1269,7 +1520,7 @@ fn parse_nepal_gov_updates(raw: &[u8], feed: &'static Feed) -> Result<Vec<Item>>
 
 /// Map Devanagari digits (०–९) to ASCII (0–9); other chars pass through. The NA bills
 /// page renders dates in Devanagari numerals, HR in ASCII.
-fn normalize_digits(s: &str) -> String {
+pub(crate) fn normalize_digits(s: &str) -> String {
     s.chars()
         .map(|c| match c {
             '०'..='९' => char::from_digit(c as u32 - '०' as u32, 10).unwrap_or(c),
@@ -1363,7 +1614,7 @@ fn bs_new_year_ad(year: i32) -> Option<chrono::NaiveDate> {
 
 /// Convert a Bikram-Sambat date to the Gregorian (AD) date using per-year New-Year
 /// anchors + month-length tables (accurate for the years bills currently cover).
-fn bs_to_ad(year: i32, month: u32, day: u32) -> Option<chrono::NaiveDate> {
+pub(crate) fn bs_to_ad(year: i32, month: u32, day: u32) -> Option<chrono::NaiveDate> {
     if !(1..=12).contains(&month) || day < 1 {
         return None;
     }
@@ -1374,6 +1625,29 @@ fn bs_to_ad(year: i32, month: u32, day: u32) -> Option<chrono::NaiveDate> {
         offset += lens[mo] as i64;
     }
     Some(anchor + chrono::Duration::days(offset))
+}
+
+/// Read the meeting date written in a Parliament recording title.
+pub fn parliament_title_date(title: &str) -> Option<chrono::NaiveDate> {
+    let normalized: String = title.chars().map(|c| match c {
+        '०'..='९' => char::from(b'0' + (c as u32 - '०' as u32) as u8),
+        _ => c,
+    }).collect();
+    static DATE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let captures = DATE.get_or_init(|| regex::Regex::new(r"([0-9]{4})\s+([^\s,]+)\s+([0-9]{1,2})(?:\s|,|$)").unwrap()).captures(&normalized)?;
+    let year: i32 = captures[1].parse().ok()?;
+    let month = match &captures[2] {
+        "वैशाख" | "बैशाख" => 1, "जेठ" | "ज्येष्ठ" => 2,
+        "असार" | "आषाढ" => 3, "साउन" | "श्रावण" => 4,
+        "भदौ" | "भाद्र" => 5, "असोज" | "आश्विन" => 6,
+        "कात्तिक" | "कार्तिक" => 7, "मंसिर" | "मार्ग" => 8,
+        "पुस" | "पौष" => 9, "माघ" => 10,
+        "फागुन" | "फाल्गुण" | "फाल्गुन" => 11, "चैत" | "चैत्र" => 12,
+        _ => return None,
+    };
+    let day: u32 = captures[3].parse().ok()?;
+    if day == 0 || day > bs_month_lengths(year)?[(month - 1) as usize] { return None; }
+    bs_to_ad(year, month, day)
 }
 
 /// Loose match for a Bikram-Sambat date cell like `2083-04-14`.
@@ -1482,5 +1756,18 @@ mod bs_tests {
         assert_eq!(bs_to_ad(2083, 1, 1), Some(d(2026, 4, 14)));
         assert_eq!(bs_to_ad(2083, 4, 14), Some(d(2026, 7, 30))); // Shrawan 14 → Jul 30
         assert_eq!(bs_to_ad(2082, 1, 1), Some(d(2025, 4, 14)));
+    }
+}
+
+#[cfg(test)]
+mod parliament_date_tests {
+    use super::*;
+    #[test]
+    fn reads_nepali_meeting_titles_and_rejects_invalid_dates() {
+        assert_eq!(parliament_title_date("प्रतिनिधि सभा बैठक, २०८२ चैत २३ गते, सोमबार दिनको १:०० बजे"), bs_to_ad(2082, 12, 23));
+        assert_eq!(parliament_title_date("प्रतिनिधि सभा बैठक, २०८३ असोज १ गते"), chrono::NaiveDate::from_ymd_opt(2026, 9, 17));
+        assert_eq!(parliament_title_date("२०८३ आश्विन १ गते"), parliament_title_date("2083 असोज 1 गते"));
+        assert_eq!(parliament_title_date("२०८२ चैत ९९ गते"), None);
+        assert_eq!(parliament_title_date("Orientation - Day 2"), None);
     }
 }

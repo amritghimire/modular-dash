@@ -9,6 +9,7 @@ members = [
     "plugins/news-plugin",
     "plugins/nepse-plugin",
     "plugins/bank-rates-plugin",
+    "plugins/macro-plugin",
 ]
 resolver = "2"
 

@@ -89,6 +89,11 @@ impl GovNoticesPlugin {
 
     /// Scrape a single source and upsert its notices. Returns count seen.
     async fn scrape_source(client: &reqwest::Client, pool: &PgPool, src: &Source) -> Result<usize> {
+        if src.adapter == sources::Adapter::NepalGovUpdates {
+            // Keep the older updates already collected by News; the API is paginated.
+            sqlx::query("INSERT INTO government_notices (ministry_key,ministry_name,title,url,ad_date,first_seen_at) SELECT 'nepal_gov','Nepal Government',title,url,(published_at AT TIME ZONE 'UTC')::date,first_seen_at FROM news_items WHERE source_key='nepal_gov' ON CONFLICT(url) DO NOTHING")
+                .execute(pool).await?;
+        }
         let url = Self::effective_url(src);
         let html = Self::fetch(client, &url).await?;
         // `parse` builds and drops the (non-Send) Html internally, returning
@@ -114,6 +119,9 @@ impl GovNoticesPlugin {
         let mut count = 0usize;
         for raw in &raws {
             let ad_date = match src.adapter {
+                sources::Adapter::NepalGovUpdates => raw.date_raw.as_deref()
+                    .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+                    .map(|value| value.with_timezone(&Utc).date_naive()),
                 sources::Adapter::Rajpatra => {
                     if existing.contains(&raw.url) {
                         None // already stored with its date; don't refetch
@@ -141,6 +149,11 @@ impl GovNoticesPlugin {
             // On re-scrape, refresh the title and fill in a date if we now have
             // one, but never overwrite an existing date with NULL (protects
             // rajpatra rows whose date came from a one-time detail fetch).
+            let bs_date = if src.adapter == sources::Adapter::NepalGovUpdates {
+                None
+            } else {
+                raw.date_raw.clone()
+            };
             sqlx::query!(
                 "INSERT INTO government_notices
                     (ministry_key, ministry_name, title, url, bs_date, ad_date)
@@ -154,7 +167,7 @@ impl GovNoticesPlugin {
                 src.name_en,
                 raw.title,
                 raw.url,
-                raw.date_raw,
+                bs_date,
                 ad_date,
             )
             .execute(pool)
