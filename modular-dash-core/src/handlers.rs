@@ -383,7 +383,7 @@ pub async fn dashboard_handler(State(state): State<AppState>, crate::auth::Curre
         <!-- 5b. Nepal Situation → detail page -->
         <div class="widget full-width" id="situation-widget">
             <h2><a class="title-content" href="/country-situation" title="Open the Nepal situation room">🇳🇵 Nepal Situation <span style="opacity:.4">›</span></a></h2>
-            <div hx-get="/api/country-situation/widget" hx-trigger="revealed, refresh, every 1800s">
+            <div hx-get="/api/country-situation/widget" hx-trigger="intersect once, refresh, every 1800s">
                 <div class="loading">Loading situation signals...</div>
             </div>
         </div>
@@ -392,7 +392,7 @@ pub async fn dashboard_handler(State(state): State<AppState>, crate::auth::Curre
         <div class="widget full-width" id="bank-rates-widget">
             <h2><a class="title-content" href="/bank-rates" title="Choose the banks you follow">🏦 Bank Rates <span style="opacity:.4">›</span></a>
                 <button class="widget-refresh" onclick="refreshWidget('bank-rates-widget','bank-rates')" title="Refresh">↻</button></h2>
-            <div hx-get="/api/plugins/bank-rates/widget" hx-trigger="revealed, refresh, every 3600s">
+            <div hx-get="/api/plugins/bank-rates/widget" hx-trigger="intersect once, refresh, every 3600s">
                 <div class="loading">Loading bank rates...</div>
             </div>
         </div>
@@ -400,7 +400,7 @@ pub async fn dashboard_handler(State(state): State<AppState>, crate::auth::Curre
         <!-- 6. Government Notices → detail page -->
         <div class="widget full-width" id="gov-notices-widget">
             <h2><a class="title-content" href="/gov-notices" title="Open all government notices">📢 Government Notices <span style="opacity:.4">›</span></a></h2>
-            <div hx-get="/api/plugins/gov-notices/widget" hx-trigger="revealed, refresh, every 3600s">
+            <div hx-get="/api/plugins/gov-notices/widget" hx-trigger="intersect once, refresh, every 3600s">
                 <div class="loading">Loading government notices...</div>
             </div>
         </div>
@@ -408,7 +408,7 @@ pub async fn dashboard_handler(State(state): State<AppState>, crate::auth::Curre
         <!-- 6-github. GitHub developer cockpit (auto via GITHUB_TOKEN) -->
         <div class="widget full-width" id="github-widget">
             <h2><span class="title-content">🐙 GitHub</span><button class="widget-refresh" onclick="refreshWidget('github-widget',null)" title="Refresh GitHub">↻</button></h2>
-            <div hx-get="/api/github" hx-trigger="revealed, refresh, every 600s">
+            <div hx-get="/api/github" hx-trigger="intersect once, refresh, every 600s">
                 <div class="loading">Loading GitHub…</div>
             </div>
         </div>
@@ -416,7 +416,7 @@ pub async fn dashboard_handler(State(state): State<AppState>, crate::auth::Curre
         <!-- 6b. IRD bill-lottery prizes → detail page -->
         <div class="widget" id="ird-widget">
             <h2><a class="title-content" href="/ird-prizes" title="Check your bill coupon">🎫 IRD Bill Prizes <span style="opacity:.4">›</span></a><span class="widget-updated" data-fresh="ird" style="margin-left:auto;font-size:12px;color:#9ca3af;font-weight:400">Updated —</span><button class="widget-refresh" onclick="refreshWidget('ird-widget','ird')" title="Refresh IRD prize draws">↻</button></h2>
-            <div hx-get="/api/ird-prizes/widget" hx-trigger="revealed, refresh, every 21600s">
+            <div hx-get="/api/ird-prizes/widget" hx-trigger="intersect once, refresh, every 21600s">
                 <div class="loading">Loading IRD prize draws…</div>
             </div>
         </div>
@@ -424,13 +424,13 @@ pub async fn dashboard_handler(State(state): State<AppState>, crate::auth::Curre
         <!-- 7-8. Macro: precious metals + forex (secondary) -->
         <div class="widget" id="gold-silver-widget">
             <h2><span class="title-content">🥇 Precious Metals</span></h2>
-            <div hx-get="/api/plugins/gold-silver/widget" hx-trigger="revealed, refresh, every 86400s">
+            <div hx-get="/api/plugins/gold-silver/widget" hx-trigger="intersect once, refresh, every 86400s">
                 <div class="loading">Loading gold and silver prices...</div>
             </div>
         </div>
         <div class="widget" id="forex-widget">
             <h2><span class="title-content">💱 USD Exchange Rate</span></h2>
-            <div hx-get="/api/plugins/forex/widget" hx-trigger="revealed, refresh, every 86400s">
+            <div hx-get="/api/plugins/forex/widget" hx-trigger="intersect once, refresh, every 86400s">
                 <div class="loading">Loading USD to NPR rates...</div>
             </div>
         </div>
@@ -438,7 +438,7 @@ pub async fn dashboard_handler(State(state): State<AppState>, crate::auth::Curre
         <!-- 9. Currency Analysis → detail page -->
         <div class="widget full-width" id="currency-analysis-widget">
             <h2><a class="title-content" href="/currency-analysis" title="Open currency analysis">📊 Currency Analysis <span style="opacity:.4">›</span></a></h2>
-            <div hx-get="/api/plugins/currency-analysis/widget" hx-trigger="revealed, refresh, every 3600s">
+            <div hx-get="/api/plugins/currency-analysis/widget" hx-trigger="intersect once, refresh, every 3600s">
                 <div class="loading">Loading currency analysis...</div>
             </div>
         </div>
