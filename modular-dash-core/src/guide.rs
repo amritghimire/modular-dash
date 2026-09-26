@@ -8,7 +8,7 @@
 
 use axum::response::{Html, IntoResponse};
 
-const GUIDE_MD: &str = include_str!("../../REVIEWS/guide_nepse.md");
+const GUIDE_MD: &str = include_str!("../content/guide_nepse.md");
 
 /// Escape before any inline markup is applied, so guide text can never inject HTML.
 fn esc(input: &str) -> String {
