@@ -392,7 +392,8 @@ window.openNewsReader = async function(id, originalUrl, retry = false) {
         const heading = document.createElement('h1'); heading.textContent = data.title || 'Article'; content.appendChild(heading);
         (data.blocks || []).forEach(block => { const tag = block.type === 'heading' ? 'h2' : block.type === 'quote' ? 'blockquote' : block.type === 'list_item' ? 'li' : 'p'; const element = document.createElement(tag); element.textContent = block.text; content.appendChild(element); });
         listen.hidden = !readerSpeech.available;
-        fetch('/api/news/read', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:originalUrl})}).catch(() => {});
+        document.dispatchEvent(new Event('news-state-changed'));
+        fetch('/api/news/read', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:originalUrl})}).finally(() => document.dispatchEvent(new Event('news-state-changed'))).catch(() => {});
         feedback('open');
         if (overlay._dwellTimer) clearInterval(overlay._dwellTimer);
         overlay._dwellTimer = setInterval(() => { if (!overlay.hidden && document.visibilityState === 'visible') fetch('/api/news/items/' + id + '/feedback', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'dwell',seconds:30})}).catch(() => {}); }, 30000);

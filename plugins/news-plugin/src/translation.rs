@@ -1,0 +1,46 @@
+//! Preserve known names without filling in identities from a model's memory.
+
+pub fn prepare(text: &str) -> String {
+    text.replace("बालेन्द्र शाह", "Balendra Shah")
+        .replace("बालेन शाह", "Balen Shah")
+        .replace("बालेन्द्र", "Balendra")
+        .replace("बालेन", "Balen")
+}
+
+pub fn valid(original: &str, translated: &str) -> bool {
+    let prepared = prepare(original).to_lowercase();
+    let translated = translated.to_lowercase();
+    let balen = prepared.contains("balen");
+    if balen && !translated.contains("balen") {
+        return false;
+    }
+    // A surname alone does not identify a person. Do not expand Shah to Narendra.
+    if (original.contains("शाह") || prepared.contains("shah"))
+        && translated.contains("narendra")
+        && !(original.contains("नरेन्द्र") || original.contains("नरेंद्र") || prepared.contains("narendra"))
+    {
+        return false;
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserves_balen_and_balendra() {
+        assert_eq!(prepare("प्रधानमन्त्री बालेन शाह आज फर्कँदै"), "प्रधानमन्त्री Balen Shah आज फर्कँदै");
+        assert!(valid("बालेन्द्र शाह", "Balendra Shah returns home"));
+        assert!(valid("बालेन्द्र शाह", "Balen Shah returns home"));
+        assert!(!valid("बालेन शाह", "Narendra Shah returns home"));
+        assert!(!valid("बालेन शाह", "The prime minister returns home"));
+    }
+
+    #[test]
+    fn does_not_expand_a_surname() {
+        assert!(!valid("प्रधानमन्त्री शाह आज फर्कँदै", "Prime Minister Narendra Shah returns today"));
+        assert!(valid("प्रधानमन्त्री शाह आज फर्कँदै", "Prime Minister Shah returns today"));
+        assert!(valid("नरेन्द्र शाह", "Narendra Shah"));
+    }
+}

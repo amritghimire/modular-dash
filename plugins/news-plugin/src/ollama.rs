@@ -86,11 +86,11 @@ impl Ollama {
         excerpt: Option<&str>,
     ) -> Option<(String, Option<String>)> {
         let prompt = format!(
-            "Translate this Nepali news item into plain English. Preserve names and facts. \
+            "Translate this Nepali news item into plain English. Preserve names and facts. Never infer or expand a person's name from their office or surname. Copy English names exactly as supplied. \
 Return only JSON with string fields title and excerpt. Use an empty excerpt when none is supplied.\n\
 TITLE:\n{}\nEXCERPT:\n{}",
-            title,
-            excerpt.unwrap_or("")
+            crate::translation::prepare(title),
+            crate::translation::prepare(excerpt.unwrap_or(""))
         );
         // `think: false` matters for reasoning models: left on, they put the answer in a
         // separate `thinking` field and return an empty `response`, which reads here as a
@@ -118,8 +118,10 @@ TITLE:\n{}\nEXCERPT:\n{}",
         }
         let envelope: serde_json::Value = resp.json().await.ok()?;
         let translated: serde_json::Value = serde_json::from_str(payload(&envelope)?).ok()?;
+        let original_title = title;
+        let original_excerpt = excerpt.unwrap_or("");
         let title = translated.get("title")?.as_str()?.trim().to_string();
-        if title.is_empty() {
+        if title.is_empty() || !crate::translation::valid(original_title, &title) {
             return None;
         }
         let excerpt = translated
@@ -128,6 +130,9 @@ TITLE:\n{}\nEXCERPT:\n{}",
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(str::to_string);
+        if excerpt.as_deref().is_some_and(|text| !crate::translation::valid(original_excerpt, text)) {
+            return None;
+        }
         Some((title, excerpt))
     }
 }

@@ -38,6 +38,8 @@ pub struct NewsQuery {
     since: Option<String>,
     q: Option<String>,
     sort: Option<String>,
+    metadata: Option<bool>,
+    window: Option<String>,
 }
 
 struct Filter {
@@ -47,6 +49,7 @@ struct Filter {
     pattern: Option<String>,
     status: String,
     since: DateTime<Utc>,
+    recent_after: Option<DateTime<Utc>>,
 }
 
 impl Filter {
@@ -86,6 +89,11 @@ impl Filter {
             .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
             .map(|s| s.with_timezone(&Utc))
             .unwrap_or(stored_since);
+        let recent_after = match q.window.as_deref() {
+            None | Some("30d") => Some(Utc::now() - chrono::Duration::days(30)),
+            Some("all") => None,
+            _ => return Err("Unknown news window; use 30d or all"),
+        };
         Ok(Self {
             uid,
             source: selected(&q.source),
@@ -93,6 +101,7 @@ impl Filter {
             pattern,
             status: status.into(),
             since,
+            recent_after,
         })
     }
 
@@ -111,12 +120,21 @@ impl Filter {
         format!("{FIELDS}, {} AS is_read", self.read_expr())
     }
 
+    fn push_window<'a>(&self, sql: &mut QueryBuilder<'a, Postgres>) {
+        if let Some(after) = self.recent_after {
+            sql.push(" AND COALESCE(published_at, first_seen_at) > ").push_bind(after)
+                .push(" AND COALESCE(published_at, first_seen_at) <= ")
+                .push_bind(after + chrono::Duration::days(30));
+        }
+    }
+
     fn push_where<'a>(&'a self, sql: &mut QueryBuilder<'a, Postgres>, with_status: bool) {
         sql.push(" WHERE is_primary = TRUE AND NOT EXISTS (SELECT 1 FROM news_source_preferences nsp WHERE nsp.user_id = ")
             .push_bind(self.uid)
             .push(" AND nsp.source_key = news_items.source_key AND nsp.muted)")
             .push(" AND news_items.source_key NOT IN ")
             .push(news_plugin::HIDDEN_SOURCES);
+        self.push_window(sql);
         if let Some(source) = &self.source {
             sql.push(" AND source_key = ").push_bind(source);
         }
@@ -170,7 +188,7 @@ const WEIGHT: &str = r#"(
 )"#;
 
 fn order(sort: Option<&str>) -> String {
-    if sort == Some("latest") {
+    if sort != Some("top") {
         ORDER.to_string()
     } else {
         format!(" ORDER BY {WEIGHT} DESC, COALESCE(published_at, first_seen_at) DESC, id DESC")
@@ -184,13 +202,15 @@ async fn list_rows(
     offset: i64,
     sort: Option<&str>,
 ) -> Result<(Vec<PgRow>, bool), sqlx::Error> {
-    let mut sql = QueryBuilder::new(format!("SELECT {} FROM news_items", filter.fields()));
+    let selected_order = order(sort);
+    let mut sql = QueryBuilder::new("WITH selected AS MATERIALIZED (SELECT id FROM news_items");
     filter.push_where(&mut sql, true);
     sql.push(order(sort))
         .push(" LIMIT ")
         .push_bind(limit + 1)
         .push(" OFFSET ")
         .push_bind(offset);
+    sql.push(format!(") SELECT {} FROM news_items JOIN selected USING (id){selected_order}", filter.fields()));
     let mut rows = sql.build().fetch_all(pool).await?;
     let has_more = rows.len() as i64 > limit;
     rows.truncate(limit as usize);
@@ -208,9 +228,11 @@ async fn counts(pool: &PgPool, filter: &Filter) -> Result<Value, sqlx::Error> {
     )
 }
 
-async fn sources(pool: &PgPool) -> Result<Vec<Value>, sqlx::Error> {
-    let rows = sqlx::query("SELECT source_key, COUNT(*) AS n FROM news_items WHERE is_primary = TRUE GROUP BY source_key")
-        .fetch_all(pool).await?;
+async fn sources(pool: &PgPool, filter: &Filter) -> Result<Vec<Value>, sqlx::Error> {
+    let mut sql = QueryBuilder::new("SELECT source_key, COUNT(*) AS n FROM news_items WHERE is_primary = TRUE");
+    filter.push_window(&mut sql);
+    sql.push(" GROUP BY source_key");
+    let rows = sql.build().fetch_all(pool).await?;
     let counts: std::collections::HashMap<String, i64> = rows
         .iter()
         .map(|r| (r.get("source_key"), r.get("n")))
@@ -374,12 +396,13 @@ async fn section_rows(
     );
     let groups = groups.build().fetch_all(pool).await?;
 
-    let selected_order = order(sort);
-    let mut previews = QueryBuilder::new(format!("WITH ranked AS (SELECT {}, ROW_NUMBER() OVER (PARTITION BY section{selected_order}) AS section_rank FROM news_items", filter.fields()));
+    // Limit each section before fetching wide text/JSON fields. Latest can use the
+    // section/date index and stop after three matching rows.
+    let keys: Vec<String> = groups.iter().map(|r| r.get("section")).collect();
+    let mut previews = QueryBuilder::new(format!("SELECT {} FROM unnest(", filter.fields()));
+    previews.push_bind(keys).push("::text[]) AS sections(key) CROSS JOIN LATERAL (SELECT id FROM news_items");
     filter.push_where(&mut previews, true);
-    previews.push(format!(
-        ") SELECT {FIELDS}, is_read FROM ranked WHERE section_rank <= 3 ORDER BY section, section_rank"
-    ));
+    previews.push(" AND section = sections.key").push(order(sort)).push(" LIMIT 3) selected JOIN news_items USING (id)").push(order(sort));
     let previews = previews.build().fetch_all(pool).await?;
     Ok((groups, previews))
 }
@@ -408,10 +431,23 @@ pub async fn news_list_handler(
     let limit = q.limit.unwrap_or(100).clamp(1, 500);
     let offset = q.offset.unwrap_or(0).max(0);
     let pool = &state.database_pool;
+    if q.metadata == Some(false) {
+        return match list_rows(pool, &filter, limit, offset, q.sort.as_deref()).await {
+            Ok((rows, has_more)) => {
+                let analyzed = if rows.iter().any(|r| matches!(r.get::<String,_>("source_key").as_str(), "bills" | "bills_na")) {
+                    match analyzed_bills(pool).await { Ok(value) => value, Err(error) => return failure(error) }
+                } else { std::collections::HashSet::new() };
+                let items: Vec<_> = rows.iter().map(|row| item_json(row, filter.since, &analyzed)).collect();
+                Json(json!({"success": true, "items": items, "has_more": has_more,
+                    "limit": limit, "offset": offset})).into_response()
+            }
+            Err(error) => failure(error),
+        };
+    }
     match tokio::try_join!(
         list_rows(pool, &filter, limit, offset, q.sort.as_deref()),
         counts(pool, &filter),
-        sources(pool),
+        sources(pool, &filter),
         analyzed_bills(pool)
     ) {
         Ok(((rows, has_more), counts, sources, analyzed)) => {
@@ -424,6 +460,30 @@ pub async fn news_list_handler(
         }
         Err(error) => failure(error),
     }
+}
+
+/// The briefing always covers the last 24 hours, including stories already read.
+pub async fn news_briefing_handler(State(state): State<AppState>, Uid(uid): Uid) -> Response {
+    let now = Utc::now();
+    match briefing_rows(&state.database_pool, uid, now).await {
+        Ok(rows) => {
+            let analyzed = std::collections::HashSet::new();
+            let items: Vec<_> = rows.iter().map(|row| item_json(row, now, &analyzed)).collect();
+            Json(json!({"success": true, "items": items})).into_response()
+        }
+        Err(error) => failure(error),
+    }
+}
+
+async fn briefing_rows(pool: &PgPool, uid: i32, now: DateTime<Utc>) -> Result<Vec<PgRow>, sqlx::Error> {
+    let filter = Filter::new(&NewsQuery::default(), now, uid).unwrap();
+    let mut sql = QueryBuilder::new(format!("SELECT {} FROM news_items", filter.fields()));
+    filter.push_where(&mut sql, false);
+    sql.push(" AND COALESCE(published_at, first_seen_at) > ")
+        .push_bind(now - chrono::Duration::hours(24))
+        .push(" AND COALESCE(published_at, first_seen_at) <= ").push_bind(now)
+        .push(order(Some("top"))).push(" LIMIT 10");
+    sql.build().fetch_all(pool).await
 }
 
 pub async fn news_topics_handler(
@@ -442,7 +502,7 @@ pub async fn news_topics_handler(
     match tokio::try_join!(
         section_rows(pool, &filter, q.sort.as_deref()),
         counts(pool, &filter),
-        sources(pool),
+        sources(pool, &filter),
         analyzed_bills(pool)
     ) {
         Ok(((groups, previews), counts, sources, analyzed)) => {
@@ -604,7 +664,7 @@ mod tests {
         let pool = fixture().await;
         assert_eq!(sections::backfill(&pool).await.unwrap(), 352);
         assert_eq!(sections::backfill(&pool).await.unwrap(), 0);
-        let filter = Filter::new(&NewsQuery::default(), Utc::now(), 1).unwrap();
+        let filter = Filter::new(&NewsQuery { window: Some("all".into()), ..Default::default() }, Utc::now(), 1).unwrap();
         let (groups, previews) = section_rows(&pool, &filter, Some("latest")).await.unwrap();
         assert_eq!(
             groups.iter().map(|r| r.get::<i64, _>("count")).sum::<i64>(),
@@ -615,6 +675,7 @@ mod tests {
         let sports = Filter::new(
             &NewsQuery {
                 section: Some("sports".into()),
+                window: Some("all".into()),
                 ..Default::default()
             },
             Utc::now(),
@@ -628,6 +689,7 @@ mod tests {
         let tech = Filter::new(
             &NewsQuery {
                 section: Some("technology".into()),
+                window: Some("all".into()),
                 ..Default::default()
             },
             Utc::now(),
@@ -657,7 +719,8 @@ mod tests {
             (
                 NewsQuery {
                     status: Some("unread".into()),
-                    ..Default::default()
+                    window: Some("all".into()),
+                ..Default::default()
                 },
                 177,
             ),
@@ -665,28 +728,32 @@ mod tests {
                 NewsQuery {
                     source: Some("setopati".into()),
                     status: Some("new".into()),
-                    ..Default::default()
+                    window: Some("all".into()),
+                ..Default::default()
                 },
                 2,
             ),
             (
                 NewsQuery {
                     q: Some("10%_".into()),
-                    ..Default::default()
+                    window: Some("all".into()),
+                ..Default::default()
                 },
                 1,
             ),
             (
                 NewsQuery {
                     q: Some("volleyball".into()),
-                    ..Default::default()
+                    window: Some("all".into()),
+                ..Default::default()
                 },
                 1,
             ),
             (
                 NewsQuery {
                     q: Some("' OR TRUE --".into()),
-                    ..Default::default()
+                    window: Some("all".into()),
+                ..Default::default()
                 },
                 0,
             ),
@@ -694,7 +761,8 @@ mod tests {
                 NewsQuery {
                     section: Some("sports".into()),
                     source: Some("hackernews".into()),
-                    ..Default::default()
+                    window: Some("all".into()),
+                ..Default::default()
                 },
                 0,
             ),
@@ -726,6 +794,95 @@ mod tests {
         let (latest, _) = list_rows(&pool, &filter, 1, 0, Some("latest")).await.unwrap();
         assert_eq!(ranked[0].get::<i32, _>("id"), 353);
         assert_eq!(latest[0].get::<i32, _>("id"), 354);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires NEWS_TEST_DATABASE_URL; creates only connection-local temporary tables"]
+    async fn briefing_includes_read_news_and_excludes_old_future_hidden_and_muted() {
+        let pool = fixture().await;
+        let now = Utc::now();
+        sqlx::query("INSERT INTO news_items(id,title,url,source_key,source_name,published_at,first_seen_at) VALUES
+            (353,'Read recent story','https://example.com/353','setopati','Setopati',$1 - INTERVAL '1 hour',$1),
+            (354,'Future story','https://example.com/354','setopati','Setopati',$1 + INTERVAL '1 hour',$1),
+            (355,'Exactly 24 hours old','https://example.com/355','setopati','Setopati',$1 - INTERVAL '24 hours',$1),
+            (356,'Muted story','https://example.com/356','muted','Muted',NULL,$1 - INTERVAL '2 hours'),
+            (357,'Disabled story','https://example.com/357','disabled','Disabled',$1,$1),
+            (358,'No publication date','https://example.com/358','setopati','Setopati',NULL,$1 - INTERVAL '2 hours')")
+            .bind(now).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO news_item_reads(user_id, news_item_id) VALUES (1,353)").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO news_source_preferences(user_id,source_key,muted) VALUES (1,'muted',true)").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO news_source_admin(source_key,enabled) VALUES ('disabled',false)").execute(&pool).await.unwrap();
+        let rows = briefing_rows(&pool, 1, now).await.unwrap();
+        let ids: Vec<i32> = rows.iter().map(|r|r.get("id")).collect();
+        assert!(ids.contains(&353));
+        assert!(ids.contains(&358));
+        for id in [351,354,355,356,357] { assert!(!ids.contains(&id), "unexpected story {id}"); }
+        assert!(rows.iter().find(|r| r.get::<i32,_>("id") == 353).unwrap().get::<bool,_>("is_read"));
+        assert!(briefing_rows(&pool, 2, now).await.unwrap().iter().any(|r|r.get::<i32,_>("id") == 356));
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires NEWS_TEST_DATABASE_URL; creates only connection-local temporary tables"]
+    async fn repairs_only_unsupported_shah_translations() {
+        let pool = fixture().await;
+        sqlx::query("ALTER TABLE news_items ADD COLUMN translated_at TIMESTAMPTZ, ADD COLUMN embedding JSONB").execute(&pool).await.unwrap();
+        sqlx::query("UPDATE news_items SET title = CASE id WHEN 1 THEN 'प्रधानमन्त्री बालेन शाह' WHEN 2 THEN 'प्रधानमन्त्री शाह' ELSE 'नरेन्द्र शाह' END, translated_title='Prime Minister Narendra Shah Returns Home Today', translated_excerpt='Narendra Shah', translated_at=NOW() WHERE id IN (1,2,3)").execute(&pool).await.unwrap();
+        for _ in 0..2 { sqlx::raw_sql(include_str!("../../migrations/010_news_translation_names.sql")).execute(&pool).await.unwrap(); }
+        let rows = sqlx::query("SELECT id, translated_title FROM news_items WHERE id IN (1,2,3) ORDER BY id").fetch_all(&pool).await.unwrap();
+        assert_eq!(rows[0].get::<String,_>("translated_title"), "Prime Minister Balen Shah Returns Home Today");
+        assert!(rows[1].get::<Option<String>,_>("translated_title").is_none());
+        assert!(rows[2].get::<String,_>("translated_title").contains("Narendra"));
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires NEWS_TEST_DATABASE_URL; creates only connection-local temporary tables"]
+    async fn recent_window_bounds_lists_counts_sections_and_sources() {
+        let pool = fixture().await;
+        sections::backfill(&pool).await.unwrap();
+        let mut recent = Filter::new(&NewsQuery::default(), Utc::now(), 1).unwrap();
+        let cutoff = Utc::now() - chrono::Duration::days(30);
+        recent.recent_after = Some(cutoff);
+        sqlx::query("UPDATE news_items SET published_at = NOW() + INTERVAL '1 day' WHERE id = 31").execute(&pool).await.unwrap();
+        sqlx::query("UPDATE news_items SET published_at = $1 WHERE id = 30").bind(cutoff).execute(&pool).await.unwrap();
+        let (rows, _) = list_rows(&pool, &recent, 500, 0, Some("latest")).await.unwrap();
+        let ids: Vec<i32> = rows.iter().map(|r| r.get("id")).collect();
+        assert!(ids.contains(&1));
+        assert!(ids.contains(&352));
+        assert!(!ids.contains(&30));
+        assert!(!ids.contains(&31), "future-dated articles are outside the recent window");
+        assert!(!ids.contains(&351), "a newly imported old article belongs in the archive");
+        assert_eq!(counts(&pool, &recent).await.unwrap()["all"].as_i64().unwrap(), rows.len() as i64);
+        let (groups, _) = section_rows(&pool, &recent, Some("latest")).await.unwrap();
+        assert_eq!(groups.iter().map(|g|g.get::<i64,_>("count")).sum::<i64>(), rows.len() as i64);
+        let source_counts = sources(&pool, &recent).await.unwrap();
+        assert_eq!(source_counts.iter().find(|s|s["key"] == "setopati").unwrap()["count"], 1);
+        let archive = Filter::new(&NewsQuery { window: Some("all".into()), ..Default::default() }, Utc::now(), 1).unwrap();
+        assert_eq!(counts(&pool, &archive).await.unwrap()["all"], 352);
+        assert!(Filter::new(&NewsQuery { window: Some("invalid".into()), ..Default::default() }, Utc::now(), 1).is_err());
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires NEWS_TEST_DATABASE_URL; creates only connection-local temporary tables"]
+    async fn index_migration_is_repeatable_and_supports_date_ranges() {
+        let pool = fixture().await;
+        sqlx::query("ALTER TABLE news_items ADD COLUMN translated_at TIMESTAMPTZ").execute(&pool).await.unwrap();
+        for _ in 0..2 {
+            for statement in include_str!("../../migrations/011_news_query_indexes.sql").split(';') {
+                if !statement.trim().is_empty() { sqlx::query(statement).execute(&pool).await.unwrap(); }
+            }
+        }
+        let indexes = sqlx::query_scalar::<_,i64>("SELECT count(*) FROM pg_index WHERE indrelid = 'news_items'::regclass AND indisvalid").fetch_one(&pool).await.unwrap();
+        assert_eq!(indexes, 6); // Five new indexes and the primary key.
+        sqlx::query("SET enable_seqscan = off").execute(&pool).await.unwrap();
+        for (predicate, expected) in [("", "idx_news_effective_date"), (" AND source_key = 'setopati'", "idx_news_source_date"), (" AND section = 'sports'", "idx_news_section_date")] {
+            let plan = sqlx::query_scalar::<_,String>(&format!("EXPLAIN SELECT id FROM news_items WHERE is_primary AND COALESCE(published_at,first_seen_at)>NOW()-INTERVAL '30 days'{predicate} ORDER BY COALESCE(published_at,first_seen_at) DESC,id DESC LIMIT 10")).fetch_all(&pool).await.unwrap().join("\n");
+            assert!(plan.contains(expected), "{plan}");
+            assert!(plan.contains("Index Cond:"), "date must bound the index scan: {plan}");
+        }
         pool.close().await;
     }
 

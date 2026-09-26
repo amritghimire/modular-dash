@@ -35,8 +35,34 @@ async fn run_checks(state:&AppState,uid:i32) {
     for interest in interests{if let Ok(Some(row))=sqlx::query("SELECT id,title FROM government_notices WHERE first_seen_at>NOW()-INTERVAL '7 days' AND title ILIKE '%'||$1||'%' ORDER BY first_seen_at DESC LIMIT 1").bind(&interest).fetch_optional(&state.database_pool).await{let id:i32=row.get("id");let _=sqlx::query(&format!("INSERT INTO notifications(user_id,stable_key,kind,severity,title,body,target_url) VALUES({uid},$1,'government_match','info',$2,$3,'/gov-notices') ON CONFLICT(user_id,stable_key) DO NOTHING")).bind(format!("government_match:{interest}:{id}")).bind(format!("Government notice matches {interest}")).bind(row.get::<String,_>("title")).execute(&state.database_pool).await;}}
 }
 
+// Page navigation should only read the inbox. Refresh checks in the background,
+// once per minute per user, with a deadline shorter than that interval.
+fn claim_checks(schedule: &mut std::collections::HashMap<i32, std::time::Instant>, uid: i32, now: std::time::Instant) -> bool {
+    schedule.retain(|_, started| now.duration_since(*started) < std::time::Duration::from_secs(60));
+    if schedule.contains_key(&uid) { return false; }
+    schedule.insert(uid, now);
+    true
+}
+
+fn refresh_checks(state: &AppState, uid: i32) {
+    use std::sync::{Mutex, OnceLock};
+    static SCHEDULE: OnceLock<Mutex<std::collections::HashMap<i32, std::time::Instant>>> = OnceLock::new();
+    let claimed = {
+        let mut schedule = SCHEDULE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+        claim_checks(&mut schedule, uid, std::time::Instant::now())
+    };
+    if claimed {
+        let state = state.clone();
+        tokio::spawn(async move {
+            if tokio::time::timeout(std::time::Duration::from_secs(45), run_checks(&state, uid)).await.is_err() {
+                tracing::warn!(uid, "Notification checks exceeded their deadline");
+            }
+        });
+    }
+}
+
 pub async fn list(State(state):State<AppState>, Uid(uid): Uid,Query(query):Query<InboxQuery>)->Response {
-    run_checks(&state,uid).await;
+    refresh_checks(&state,uid);
     let rows=match sqlx::query(&format!("SELECT id,kind,severity,title,body,CASE WHEN kind='routine_complete' AND target_url='/settings#routines' AND stable_key ~ '^routine:[0-9]+$' THEN '/settings#routine-' || split_part(stable_key, ':', 2) ELSE target_url END AS target_url,action_kind,read_at,dismissed_at,snoozed_until,created_at,updated_at FROM notifications WHERE user_id={uid} AND dismissed_at IS NULL AND (snoozed_until IS NULL OR snoozed_until<=NOW()) AND ($1 OR read_at IS NULL) ORDER BY read_at NULLS FIRST,updated_at DESC LIMIT $2"))
         .bind(query.include_read.unwrap_or(true)).bind(query.limit.unwrap_or(50).clamp(1,100)).fetch_all(&state.database_pool).await {Ok(v)=>v,Err(_)=>return error("Could not load notifications.")};
     let unread=sqlx::query_scalar::<_,i64>(&format!("SELECT COUNT(*) FROM notifications WHERE user_id={uid} AND read_at IS NULL AND dismissed_at IS NULL AND (snoozed_until IS NULL OR snoozed_until<=NOW())")).fetch_one(&state.database_pool).await.unwrap_or(0);
@@ -75,4 +101,19 @@ pub async fn settings(State(state):State<AppState>, Uid(uid): Uid,)->Response{
 pub async fn save_settings(State(state):State<AppState>, Uid(uid): Uid,Json(body):Json<SettingsBody>)->Response{
     let valid=|s:&str|chrono::NaiveTime::parse_from_str(s,"%H:%M").is_ok();if !valid(&body.quiet_start)||!valid(&body.quiet_end){return (StatusCode::BAD_REQUEST,Json(json!({"success":false,"error":"Quiet hours must use HH:MM."}))).into_response()}
     let value=json!({"browser_enabled":body.browser_enabled,"quiet_start":body.quiet_start,"quiet_end":body.quiet_end,"timezone":"Asia/Kathmandu"});match sqlx::query(&format!("INSERT INTO user_preferences(user_id,key,value) VALUES({uid},'notification_preferences',$1) ON CONFLICT(user_id,key) DO UPDATE SET value=$1,updated_at=NOW()")).bind(&value).execute(&state.database_pool).await{Ok(_)=>Json(json!({"success":true,"settings":value})).into_response(),Err(_)=>error("Could not save notification preferences.")}
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn checks_are_throttled_per_user_and_expire() {
+        let mut schedule = std::collections::HashMap::new();
+        let now = std::time::Instant::now();
+        assert!(super::claim_checks(&mut schedule, 1, now));
+        assert!(!super::claim_checks(&mut schedule, 1, now));
+        assert!(super::claim_checks(&mut schedule, 2, now));
+        assert!(!super::claim_checks(&mut schedule, 1, now + std::time::Duration::from_secs(59)));
+        assert!(super::claim_checks(&mut schedule, 1, now + std::time::Duration::from_secs(60)));
+        assert_eq!(schedule.len(), 1);
+    }
 }

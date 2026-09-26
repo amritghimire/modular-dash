@@ -664,6 +664,7 @@ async fn main() -> Result<()> {
         .route("/api/gov-notices/seen", post(gov_notices_seen_handler))
         .route("/api/gov-notices/read", post(gov_notices_read_handler))
         .route("/api/news", get(news_list_handler))
+        .route("/api/news/briefing", get(news::news_briefing_handler))
         .route("/api/news/sources", get(news_sources_handler).put(news_source_preference_handler))
         .route("/api/news/sources/:key/refresh", post(news_source_refresh_handler))
         .route("/api/news/items/:id/content", get(news_reader::content_handler))

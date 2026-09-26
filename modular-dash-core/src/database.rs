@@ -41,6 +41,9 @@ pub async fn run_migrations(pool: &PgPool) -> Result<()> {
     // Create the country situation room's event/evidence/signal tables
     create_situation_tables(pool).await?;
 
+    sqlx::raw_sql(include_str!("../../migrations/010_news_translation_names.sql"))
+        .execute(pool).await?;
+
     // Create indexes for performance
     create_indexes(pool).await?;
 
@@ -812,13 +815,12 @@ async fn create_indexes(pool: &PgPool) -> Result<()> {
         .execute(pool)
         .await?;
 
-    sqlx::query(
-        "CREATE INDEX IF NOT EXISTS idx_news_section_date
-        ON news_items(section, COALESCE(published_at, first_seen_at) DESC, id DESC)
-        WHERE is_primary = TRUE",
-    )
-    .execute(pool)
-    .await?;
+    // Concurrent index builds must be separate statements outside a transaction.
+    for statement in include_str!("../../migrations/011_news_query_indexes.sql").split(';') {
+        if !statement.trim().is_empty() {
+            sqlx::query(statement).execute(pool).await?;
+        }
+    }
 
     // Parliament indexes
     sqlx::query(

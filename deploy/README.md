@@ -194,3 +194,19 @@ Migrations run on startup.
 - One VM means no redundancy. If it goes down, the site is down until it comes back. Backups are what protect the data.
 - Over the SSH port-forward, use Chrome or Firefox. The session cookie is `Secure`, and those browsers accept it on `http://localhost`; Safari does not.
 - Local models on 4 ARM cores are slow. `gemma3:4b` translates a story in a few seconds, and a full brief on a local model can take several minutes. Cloud models are much faster but count against your Ollama plan.
+
+### News indexes and archive access
+
+Startup applies `migrations/011_news_query_indexes.sql`, executing each statement separately because concurrent index builds cannot run inside a transaction. For a large existing installation, apply it before deploying the app:
+
+```sh
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/011_news_query_indexes.sql
+```
+
+Do not add `--single-transaction`. The migration keeps existing rows and constraints and adds indexes for effective publication date, source/date, section/date, first-seen time, and pending translations. Existing indexes with the same names are retained. If a concurrent build is interrupted, PostgreSQL can leave an invalid index: inspect `pg_index.indisvalid`, drop that invalid index with `DROP INDEX CONCURRENTLY`, and rerun the migration.
+
+News lists, section previews, and counts default to the last 30 days, using publication time or first-seen time when publication time is absent. The **Full archive** control sends `window=all`; API callers can also use this parameter to retrieve older articles. Saved articles and direct article links remain available. No articles are deleted or moved. The briefing retains its separate 24-hour window.
+
+The rolling date boundary belongs in the query. A partial index using `NOW() - INTERVAL '30 days'` is not valid because index predicates must be immutable. The date indexes let PostgreSQL seek into the recent range without reading older entries.
+
+Physical sharding and date partitioning are not enabled. This database enforces global uniqueness of article IDs and URLs, and several tables reference article IDs. PostgreSQL requires partitioned unique keys to include the partition key, so date partitioning would require an identity/foreign-key redesign rather than an index migration. Revisit it if measured table size, maintenance cost, or query plans justify that work. See [PostgreSQL partitioning limitations](https://www.postgresql.org/docs/14/ddl-partitioning.html#DDL-PARTITIONING-DECLARATIVE-LIMITATIONS).

@@ -383,7 +383,7 @@ pub async fn dashboard_handler(State(state): State<AppState>, crate::auth::Curre
         <!-- 5b. Nepal Situation → detail page -->
         <div class="widget full-width" id="situation-widget">
             <h2><a class="title-content" href="/country-situation" title="Open the Nepal situation room">🇳🇵 Nepal Situation <span style="opacity:.4">›</span></a></h2>
-            <div hx-get="/api/country-situation/widget" hx-trigger="load, refresh, every 1800s">
+            <div hx-get="/api/country-situation/widget" hx-trigger="revealed, refresh, every 1800s">
                 <div class="loading">Loading situation signals...</div>
             </div>
         </div>
@@ -392,7 +392,7 @@ pub async fn dashboard_handler(State(state): State<AppState>, crate::auth::Curre
         <div class="widget full-width" id="bank-rates-widget">
             <h2><a class="title-content" href="/bank-rates" title="Choose the banks you follow">🏦 Bank Rates <span style="opacity:.4">›</span></a>
                 <button class="widget-refresh" onclick="refreshWidget('bank-rates-widget','bank-rates')" title="Refresh">↻</button></h2>
-            <div hx-get="/api/plugins/bank-rates/widget" hx-trigger="load, refresh, every 3600s">
+            <div hx-get="/api/plugins/bank-rates/widget" hx-trigger="revealed, refresh, every 3600s">
                 <div class="loading">Loading bank rates...</div>
             </div>
         </div>
@@ -400,7 +400,7 @@ pub async fn dashboard_handler(State(state): State<AppState>, crate::auth::Curre
         <!-- 6. Government Notices → detail page -->
         <div class="widget full-width" id="gov-notices-widget">
             <h2><a class="title-content" href="/gov-notices" title="Open all government notices">📢 Government Notices <span style="opacity:.4">›</span></a></h2>
-            <div hx-get="/api/plugins/gov-notices/widget" hx-trigger="load, refresh, every 3600s">
+            <div hx-get="/api/plugins/gov-notices/widget" hx-trigger="revealed, refresh, every 3600s">
                 <div class="loading">Loading government notices...</div>
             </div>
         </div>
@@ -408,7 +408,7 @@ pub async fn dashboard_handler(State(state): State<AppState>, crate::auth::Curre
         <!-- 6-github. GitHub developer cockpit (auto via GITHUB_TOKEN) -->
         <div class="widget full-width" id="github-widget">
             <h2><span class="title-content">🐙 GitHub</span><button class="widget-refresh" onclick="refreshWidget('github-widget',null)" title="Refresh GitHub">↻</button></h2>
-            <div hx-get="/api/github" hx-trigger="load, refresh, every 600s">
+            <div hx-get="/api/github" hx-trigger="revealed, refresh, every 600s">
                 <div class="loading">Loading GitHub…</div>
             </div>
         </div>
@@ -416,7 +416,7 @@ pub async fn dashboard_handler(State(state): State<AppState>, crate::auth::Curre
         <!-- 6b. IRD bill-lottery prizes → detail page -->
         <div class="widget" id="ird-widget">
             <h2><a class="title-content" href="/ird-prizes" title="Check your bill coupon">🎫 IRD Bill Prizes <span style="opacity:.4">›</span></a><span class="widget-updated" data-fresh="ird" style="margin-left:auto;font-size:12px;color:#9ca3af;font-weight:400">Updated —</span><button class="widget-refresh" onclick="refreshWidget('ird-widget','ird')" title="Refresh IRD prize draws">↻</button></h2>
-            <div hx-get="/api/ird-prizes/widget" hx-trigger="load, refresh, every 21600s">
+            <div hx-get="/api/ird-prizes/widget" hx-trigger="revealed, refresh, every 21600s">
                 <div class="loading">Loading IRD prize draws…</div>
             </div>
         </div>
@@ -424,13 +424,13 @@ pub async fn dashboard_handler(State(state): State<AppState>, crate::auth::Curre
         <!-- 7-8. Macro: precious metals + forex (secondary) -->
         <div class="widget" id="gold-silver-widget">
             <h2><span class="title-content">🥇 Precious Metals</span></h2>
-            <div hx-get="/api/plugins/gold-silver/widget" hx-trigger="load, refresh, every 86400s">
+            <div hx-get="/api/plugins/gold-silver/widget" hx-trigger="revealed, refresh, every 86400s">
                 <div class="loading">Loading gold and silver prices...</div>
             </div>
         </div>
         <div class="widget" id="forex-widget">
             <h2><span class="title-content">💱 USD Exchange Rate</span></h2>
-            <div hx-get="/api/plugins/forex/widget" hx-trigger="load, refresh, every 86400s">
+            <div hx-get="/api/plugins/forex/widget" hx-trigger="revealed, refresh, every 86400s">
                 <div class="loading">Loading USD to NPR rates...</div>
             </div>
         </div>
@@ -438,7 +438,7 @@ pub async fn dashboard_handler(State(state): State<AppState>, crate::auth::Curre
         <!-- 9. Currency Analysis → detail page -->
         <div class="widget full-width" id="currency-analysis-widget">
             <h2><a class="title-content" href="/currency-analysis" title="Open currency analysis">📊 Currency Analysis <span style="opacity:.4">›</span></a></h2>
-            <div hx-get="/api/plugins/currency-analysis/widget" hx-trigger="load, refresh, every 3600s">
+            <div hx-get="/api/plugins/currency-analysis/widget" hx-trigger="revealed, refresh, every 3600s">
                 <div class="loading">Loading currency analysis...</div>
             </div>
         </div>
@@ -2361,11 +2361,16 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
     <script>
         /*MD_JS*/
         let ALL = [], SOURCES = [], TOPICS = [], COUNTS = {all:0, unread:0, new:0};
-        let active = 'all', readFilter = 'unread', offset = 0, hasMore = false, searchQ = '', newSince = '', newsSort = 'top';
+        let active = 'all', readFilter = 'unread', offset = 0, hasMore = false, searchQ = '', newSince = '', newsSort = 'latest', newsWindow = '30d';
         // Whichever tab you left on is the one you come back to.
         let viewMode = (function () { try { return localStorage.getItem('mdNewsView') === 'topics' ? 'topics' : 'timeline'; } catch (e) { return 'timeline'; } })();
         let requestVersion = 0, pageController = null, firstLoad = true;
-        const PAGE = 100;
+        const PAGE = 50;
+        const pageCache = new Map();
+        let cacheGeneration = 0;
+        function invalidateNewsCache() { pageCache.clear(); cacheGeneration++; }
+        document.addEventListener('news-state-changed', invalidateNewsCache);
+
         async function askNews() {
             const q = document.getElementById('news-ask-q').value.trim();
             const out = document.getElementById('news-ask-ans');
@@ -2445,11 +2450,10 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
         function interestGroup(kind,label,items){if(!items.length)return '';const ordered=items.slice().sort((a,b)=>Number(followedInterests.has(kind+':'+(b.value||b.key)))-Number(followedInterests.has(kind+':'+(a.value||a.key))));return '<div class="interest-chips"><span style="font-size:11px;color:#6b7280;padding:5px">'+label+':</span>'+ordered.slice(0,12).map(t=>{const value=t.value||t.key;return '<button class="interest-chip '+(followedInterests.has(kind+':'+value)?'on':'')+'" data-interest-kind="'+kind+'" data-interest="'+esc(value)+'">'+esc(t.label||value)+'</button>';}).join('')+'</div>';}
         function interestControls(){return '<div class="interest-controls"><div style="font-size:12px;font-weight:700;color:#374151;margin:8px 0 2px">Tune For You</div>'+interestGroup('topic','Topics',interestOptions.topics||[])+interestGroup('sector','Sectors',interestOptions.sectors||[])+interestGroup('company','Companies',interestOptions.companies||[])+interestGroup('source','Sources',interestOptions.sources||[])+'<div style="font-size:11px;color:#6b7280;margin-top:5px">Followed interests add weight to matching stories; muted sources are always excluded.</div></div>';}
         async function loadBriefing(){
-            let params=new URLSearchParams({sort:'top',status:'unread',limit:'10'});
-            let response=await fetch('/api/news?'+params),data=await response.json();
-            if(!(data.items||[]).length){params.set('status','all');response=await fetch('/api/news?'+params);data=await response.json();}
-            const count=data.counts?.unread||0;
-            return '<div class="briefing-head"><span>'+(count?count+' unread stories · showing the 10 highest priority':'Top stories from the full archive')+'</span><a href="#main">Browse all news ↓</a></div>'+intelCards(data.items||[],'briefing');
+            const response=await fetch('/api/news/briefing');
+            if(!response.ok)throw new Error('Could not load briefing');
+            const data=await response.json();
+            return '<div class="briefing-head"><span>Top stories from the last 24 hours · includes read stories</span><a href="#main">Browse all news ↓</a></div>'+intelCards(data.items||[],'briefing');
         }
         async function loadIntel(){const body=document.getElementById('intel-body');body.innerHTML='<div class="state" style="padding:18px">Loading…</div>';try{if(intelView==='briefing'){body.innerHTML=await loadBriefing();}else if(intelView==='for-you'){await loadInterests();const d=await(await fetch('/api/news/for-you?limit=12')).json();body.innerHTML=intelCards(d.items||[],'for-you')+interestControls()+'<div class="intel-tools" style="margin:12px 0 0"><button class="nf" data-reset-signals>Clear learned reading signals</button><button class="nf" data-reset-interests>Reset interests</button></div>';}else if(intelView==='developing'){const d=await(await fetch('/api/news/developing?limit=12')).json();body.innerHTML=intelCards(d.items||[],'developing');}else{const q=new URLSearchParams();const search=document.getElementById('saved-search');const folder=document.getElementById('saved-folder');if(search&&search.value)q.set('q',search.value);if(folder&&folder.value)q.set('folder',folder.value);const d=await(await fetch('/api/news/saved?'+q)).json();savedFolders=d.folders||[];body.innerHTML='<div class="intel-tools"><input id="saved-search" type="search" placeholder="Search saved news"><select id="saved-folder"><option value="">All folders</option>'+savedFolders.map(f=>'<option value="'+esc(f.folder)+'">'+esc(f.folder)+' ('+f.count+')</option>').join('')+'</select><button class="nf" data-saved-filter>Filter</button></div>'+intelCards(d.items||[],'saved');}}catch(_){body.innerHTML='<div class="state" style="padding:20px">Could not load this news view. Try again.</div>';}}
         document.querySelectorAll('[data-intel-view]').forEach(button=>button.onclick=()=>{intelView=button.dataset.intelView;document.querySelectorAll('[data-intel-view]').forEach(x=>x.classList.toggle('active',x===button));loadIntel();});
@@ -2468,7 +2472,8 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
         }
 
         function markRead(url) {
-            fetch('/api/news/read', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) }).catch(() => {});
+            invalidateNewsCache();
+            fetch('/api/news/read', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) }).finally(invalidateNewsCache).catch(() => {});
         }
 
         function renderSidebar() {
@@ -2547,6 +2552,7 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
 
         function filterBar() {
             return '<div class="newsfilter">' +
+                '<select id="news-window" class="nf" aria-label="News date range"><option value="30d"'+(newsWindow==='30d'?' selected':'')+'>Last 30 days</option><option value="all"'+(newsWindow==='all'?' selected':'')+'>Full archive</option></select>' +
                 '<span class="view-switch"><button class="nf ' + (viewMode==='topics'?'active':'') + '" data-view="topics">Sections</button>' +
                 '<button class="nf ' + (viewMode==='timeline'?'active':'') + '" data-view="timeline">Timeline</button></span>' +
                 '<button class="nf ' + (readFilter==='all'?'active':'') + '" data-f="all">All (' + (COUNTS.all || 0) + ')</button>' +
@@ -2685,8 +2691,10 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
             };
         }
         function wireFilter() {
-            document.querySelectorAll('.nf[data-f]').forEach(b => b.onclick = () => { readFilter = b.dataset.f; fetchPage(true); });
-            document.querySelectorAll('.nf[data-sort]').forEach(b => b.onclick = () => { newsSort = b.dataset.sort; fetchPage(true); });
+            const range = document.getElementById('news-window');
+            if (range) range.onchange = () => { newsWindow = range.value; fetchPage(true); };
+            document.querySelectorAll('.nf[data-f]').forEach(b => b.onclick = () => { readFilter = b.dataset.f; fetchPage(true, true); });
+            document.querySelectorAll('.nf[data-sort]').forEach(b => b.onclick = () => { newsSort = b.dataset.sort; fetchPage(true, true); });
             document.querySelectorAll('.nf[data-view]').forEach(b => b.onclick = () => {
                 viewMode = b.dataset.view;
                 try { localStorage.setItem('mdNewsView', viewMode); } catch (e) {}
@@ -2721,6 +2729,7 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
         function newsParams() {
             const params = new URLSearchParams({ status: readFilter });
             params.set('sort', newsSort);
+            params.set('window', newsWindow);
             if (active !== 'all') params.set('source', active);
             if (searchQ) params.set('q', searchQ);
             if (newSince) params.set('since', newSince);
@@ -2737,6 +2746,7 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
             params.set('section', key);
             params.set('limit', '20');
             params.set('offset', String(topic.offset));
+            params.set('metadata', 'false');
             try {
                 const res = await fetch('/api/news?' + params);
                 if (!res.ok) throw new Error('Could not load this section. Try again.');
@@ -2746,7 +2756,7 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
                 topic.items.push(...(d.items || []).filter(n => !ids.has(n.id)));
                 topic.offset += (d.items || []).length;
                 topic.has_more = !!d.has_more;
-                topic.count = d.counts[readFilter] || 0;
+                if (d.counts) topic.count = d.counts[readFilter] || 0;
                 ALL = TOPICS.flatMap(t => t.items);
             } catch (error) {
                 if (version !== requestVersion) return;
@@ -2783,7 +2793,9 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
             }
         }
 
-        async function fetchPage(reset) {
+        async function fetchPage(reset, useCache = false) {
+            if (!useCache) invalidateNewsCache();
+            const generation = cacheGeneration;
             if (pageController) pageController.abort();
             pageController = new AbortController();
             const version = ++requestVersion;
@@ -2793,12 +2805,29 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
             if (!sectionsView) {
                 params.set('limit', String(PAGE));
                 params.set('offset', String(offset));
+                if (!reset) params.set('metadata', 'false');
             }
+            const main = document.getElementById('main');
+            main.setAttribute('aria-busy', 'true');
+            main.querySelectorAll('[data-f]').forEach(b => b.classList.toggle('active', b.dataset.f === readFilter));
+            main.querySelectorAll('[data-sort]').forEach(b => b.classList.toggle('active', b.dataset.sort === newsSort));
+            const cacheKey = JSON.stringify([viewMode, active, readFilter, newsSort, newsWindow, searchQ, newSince]);
             try {
-                const res = await fetch((sectionsView ? '/api/news/topics?' : '/api/news?') + params, { signal: pageController.signal });
-                if (!res.ok) throw new Error('Could not load news. Please try again.');
-                const d = await res.json();
+                const cached = useCache && pageCache.get(cacheKey);
+                let d;
+                if (cached && Date.now() - cached.at < 15000) {
+                    d = structuredClone(cached.data);
+                } else {
+                    const res = await fetch((sectionsView ? '/api/news/topics?' : '/api/news?') + params, { signal: pageController.signal });
+                    if (!res.ok) throw new Error('Could not load news. Please try again.');
+                    d = await res.json();
+                }
                 if (version !== requestVersion) return;
+                if (reset && generation === cacheGeneration) {
+                    if (pageCache.size >= 8) pageCache.delete(pageCache.keys().next().value);
+                    const key = JSON.stringify([viewMode, active, readFilter, newsSort, newsWindow, searchQ, newSince || d.since || '']);
+                    pageCache.set(key, {at: cached && Date.now() - cached.at < 15000 ? cached.at : Date.now(), data: structuredClone(d)});
+                }
                 if (d.sources) SOURCES = d.sources;
                 if (d.counts) COUNTS = d.counts;
                 if (!newSince && d.since) newSince = d.since;
@@ -2825,6 +2854,8 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
                     '<br><button class="nf" id="news-retry">Retry</button></div>';
                 wireFilter();
                 document.getElementById('news-retry').onclick = () => fetchPage(true);
+            } finally {
+                if (version === requestVersion) main.removeAttribute('aria-busy');
             }
         }
 
@@ -12533,10 +12564,11 @@ pub async fn news_ask_handler(
 pub async fn nepse_page_handler(State(state): State<AppState>, Uid(uid): Uid,) -> impl IntoResponse {
     compute_portfolio_summary(&state.database_pool, uid).await;
     let watchlist = read_nepse_watchlist(&state.database_pool, uid).await;
-    let body = nepse_plugin::details_body(&state.database_pool, &watchlist).await;
-    let watchlist_body =
-        nepse_plugin::details_watchlist_body(&state.database_pool, &watchlist).await;
-    let news = read_news_section(&state.database_pool).await;
+    let (body, watchlist_body, news) = tokio::join!(
+        nepse_plugin::details_body(&state.database_pool, &watchlist),
+        nepse_plugin::details_watchlist_body(&state.database_pool, &watchlist),
+        read_news_section(&state.database_pool),
+    );
     // Permanent portfolio block (cached; refreshed on ledger change or via lookup refresh).
     let portfolio = {
         let holdings = read_portfolio(&state.database_pool, uid).await;

@@ -19,6 +19,7 @@ use tracing::{debug, info, warn};
 use modular_dash_plugins::*;
 
 mod bs_dates;
+mod translation;
 mod ollama;
 pub mod sections;
 mod sources;
