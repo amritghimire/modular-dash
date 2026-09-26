@@ -32,7 +32,10 @@ services:
   ollama:
     image: ollama/ollama:0.34.4
     environment:
-      OLLAMA_KEEP_ALIVE: 10m
+      # Keep the local models (gemma3:4b and bge-m3, ~4 GB) loaded. The VM has RAM to
+      # spare, batches skip the reload, and steady memory use keeps Oracle from treating
+      # the instance as idle.
+      OLLAMA_KEEP_ALIVE: "-1"
       OLLAMA_MAX_LOADED_MODELS: "2"
     volumes:
       - ollama_data:/root/.ollama
@@ -61,6 +64,7 @@ services:
       OLLAMA_FALLBACK_MODEL: ${OLLAMA_FALLBACK_MODEL:-gemma3:4b}
       OLLAMA_RESEARCH_FALLBACK_MODEL: ${OLLAMA_FALLBACK_MODEL:-gemma3:4b}
       OLLAMA_TRANSLATION_MODEL: ${OLLAMA_TRANSLATION_MODEL:-gemma3:4b}
+      OLLAMA_TRANSLATION_KEEP_ALIVE: "-1"
       OLLAMA_EMBED_MODEL: bge-m3
       LLM_DAILY_CALL_CAP: ${LLM_DAILY_CALL_CAP:-60}
       LLM_TRANSLATION_DAILY_CAP: ${LLM_TRANSLATION_DAILY_CAP:-300}

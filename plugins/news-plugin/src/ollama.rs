@@ -17,6 +17,21 @@ pub const DEFAULT_SIM_THRESHOLD: f32 = 0.62;
 /// a batch while letting the weights unload between batches.
 pub const KEEP_ALIVE: &str = "60s";
 
+/// `OLLAMA_TRANSLATION_KEEP_ALIVE` overrides [`KEEP_ALIVE`]. On a server with RAM to spare,
+/// `-1` keeps the model loaded so batches skip the reload. Ollama wants a number for that
+/// and a duration string (`"10m"`) otherwise.
+fn keep_alive() -> serde_json::Value {
+    let raw = std::env::var("OLLAMA_TRANSLATION_KEEP_ALIVE").unwrap_or_default();
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return serde_json::json!(KEEP_ALIVE);
+    }
+    match raw.parse::<i64>() {
+        Ok(n) => serde_json::json!(n),
+        Err(_) => serde_json::json!(raw),
+    }
+}
+
 pub struct Ollama {
     client: reqwest::Client,
     base: String,
@@ -89,7 +104,7 @@ TITLE:\n{}\nEXCERPT:\n{}",
             // Release the weights shortly after a batch finishes. Batches are minutes apart,
             // so holding the model resident in between costs gigabytes to save a reload that
             // takes a second. Long enough that a batch stays warm throughout.
-            "keep_alive": KEEP_ALIVE,
+            "keep_alive": keep_alive(),
         });
         let resp = self
             .client
