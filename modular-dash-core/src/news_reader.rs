@@ -322,7 +322,8 @@ pub async fn save_handler(
 }
 
 pub async fn summary_handler(
-    State(state): State<AppState>, Uid(uid): Uid,
+    State(state): State<AppState>,
+    crate::auth::CurrentUser(user): crate::auth::CurrentUser,
     Path(id): Path<i32>,
     Json(body): Json<SummaryBody>,
 ) -> Response {
@@ -335,11 +336,14 @@ pub async fn summary_handler(
         .and_then(Value::as_str)
         .unwrap_or("");
     let model = crate::handlers::resolved_model(&state.database_pool).await;
-    if !body.regenerate.unwrap_or(false) {
+    if !body.regenerate.unwrap_or(false) || !user.is_admin() {
         if let Ok(Some(row))=sqlx::query("SELECT summary,created_at FROM news_summaries WHERE news_item_id=$1 AND content_hash=$2 AND model=$3 AND prompt_version=$4 ORDER BY created_at DESC LIMIT 1")
             .bind(id).bind(hash).bind(&model).bind(PROMPT_VERSION).fetch_optional(&state.database_pool).await {
             return Json(json!({"success":true,"cached":true,"summary":row.get::<Value,_>("summary"),"created_at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at")})).into_response();
         }
+    }
+    if !user.is_admin() {
+        return error(StatusCode::FORBIDDEN, "No summary yet for this article. Only the admin can generate AI summaries.");
     }
     let row=match sqlx::query("SELECT n.title,n.url,c.plain_text,n.also_sources FROM news_items n JOIN news_article_content c ON c.news_item_id=n.id WHERE n.id=$1").bind(id).fetch_one(&state.database_pool).await {Ok(r)=>r,Err(_)=>return error(StatusCode::INTERNAL_SERVER_ERROR,"Could not load article text.")};
     let title: String = row.get("title");
@@ -348,11 +352,12 @@ pub async fn summary_handler(
     let related: Option<Value> = row.get("also_sources");
     let article: String = text.chars().take(18_000).collect();
     let prompt=format!("Summarize this article factually. Return: a short summary, 3-5 key points, Nepal relevance only when supported, and portfolio relevance only when a named company or sector is actually mentioned. Do not invent facts. End with Source: {original}\n\nTITLE: {title}\n\nARTICLE:\n{article}");
-    let answer=match crate::handlers::ollama_generate(&crate::handlers::ollama_url(),&model,&prompt).await {Ok(v)=>v,Err(e)=>return (StatusCode::BAD_GATEWAY,Json(json!({"success":false,"error":format!("Ollama could not generate this summary: {e}. The saved article was not changed.")}))).into_response()};
+    // The reader shows this as plain text, so ask for text rather than HTML.
+    let answer=match crate::handlers::ollama_generate_raw(&crate::handlers::ollama_url(),&model,&prompt,240).await {Ok(v)=>v,Err(e)=>return (StatusCode::BAD_GATEWAY,Json(json!({"success":false,"error":format!("Ollama could not generate this summary: {e}. The saved article was not changed.")}))).into_response()};
     let summary = json!({"text":answer,"source":{"title":title,"url":original},"related_reports":related.unwrap_or_else(||json!([]))});
     let _=sqlx::query("INSERT INTO news_summaries(news_item_id,content_hash,model,prompt_version,summary) VALUES($1,$2,$3,$4,$5) ON CONFLICT(news_item_id,content_hash,model,prompt_version) DO UPDATE SET summary=$5,created_at=NOW()")
         .bind(id).bind(hash).bind(&model).bind(PROMPT_VERSION).bind(&summary).execute(&state.database_pool).await;
-    let _=sqlx::query(&format!("INSERT INTO activity_events(user_id,action_type,status,summary,target_url,source_refs) VALUES({uid},'article_summary','complete',$1,$2,$3)"))
+    let _=sqlx::query(&format!("INSERT INTO activity_events(user_id,action_type,status,summary,target_url,source_refs) VALUES({},'article_summary','complete',$1,$2,$3)", user.id))
         .bind(format!("Generated summary for {title}")).bind(format!("/news?article={id}")).bind(json!([{"news_item_id":id}])).execute(&state.database_pool).await;
     Json(json!({"success":true,"cached":false,"summary":summary,"model":model})).into_response()
 }

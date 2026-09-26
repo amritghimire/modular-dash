@@ -4708,9 +4708,9 @@ function mdToHtml(s){
 "#;
 
 /// Appended to every LLM prompt: tells the model it may emit HTML directly.
-const LLM_HTML_HINT: &str = "\n\nOUTPUT FORMAT — your answer is an HTML fragment rendered directly on the page (NOT escaped; do not wrap it in <html>/<head>/<body> or code fences). Make it genuinely well-designed and useful, not a wall of text. You have full HTML+CSS+inline-SVG at your disposal:\n\
+const LLM_HTML_HINT: &str = "\n\nOUTPUT FORMAT — your answer is an HTML fragment rendered directly on the page (NOT escaped; do not wrap it in <html>/<head>/<body> or code fences). Make it genuinely well-designed and useful, not a wall of text. You have HTML with inline CSS at your disposal (no SVG, images, scripts or <style> blocks — they are removed):\n\
 - Visual hierarchy: bold section headings, tight paragraphs, and cards or callout boxes to group or spotlight the key takeaway — e.g. <div style=\"border:1px solid #e5e7eb;border-left:4px solid #7c3aed;border-radius:10px;padding:10px 12px;margin:8px 0\">…</div>.\n\
-- Show data the clearest way for the task: a <table> with aligned columns when exact values matter (holdings, comparisons); ordered horizontal bars for rankings/magnitude; inline <svg> line/area sparklines for trends over time. Pick the form that fits — avoid pie charts (use bars or a table for proportions).\n\
+- Show data the clearest way for the task: a <table> with aligned columns when exact values matter (holdings, comparisons); ordered horizontal bars (divs with a percentage width) for rankings/magnitude and for trends over time. Pick the form that fits — avoid pie charts (use bars or a table for proportions).\n\
 - Colour with meaning: green #16a34a = up, red #dc2626 = down, violet #7c3aed = accent; keep status colours distinct and NEVER rely on colour alone (also add +/-, ▲/▼, or a word).\n\
 - Self-contained & responsive: all CSS inline; no external images/scripts/fonts; wrap anything wide (tables, charts) in <div style=\"overflow-x:auto\"> and keep widths <=100% so the page never scrolls sideways; keep essential numbers visible (no hover-only content).\n\
 - Stay grounded: use ONLY facts from the context, label units/dates/ranges, and mark anything missing or estimated plainly — never fabricate numbers or invent chart data.\n\
@@ -5102,7 +5102,9 @@ pub(crate) async fn ollama_generate_to(
 ) -> Result<String, String> {
     // Human-facing answers present as HTML — prepend the formatting guidance.
     let prompt = format!("{}\n\n{}", LLM_HTML_HINT.trim(), prompt);
-    ollama_generate_with(url, model, &prompt, timeout_secs, Thinking::Allow, None).await
+    ollama_generate_with(url, model, &prompt, timeout_secs, Thinking::Allow, None)
+        .await
+        .map(|html| crate::llm_guard::sanitize_html(&html))
 }
 
 /// Like `ollama_generate_to` but WITHOUT the HTML-output hint — for prompts that must
@@ -5220,6 +5222,7 @@ async fn ollama_generate_once(
     thinking: Thinking,
     max_tokens: Option<u32>,
 ) -> Result<String, String> {
+    crate::llm_guard::spend(prompt.chars().count()).await?;
     let client = reqwest::Client::new();
     let mut body = json!({ "model": model, "prompt": prompt, "stream": false });
     if let Some(max_tokens) = max_tokens {
@@ -5352,6 +5355,7 @@ async fn news_summary(
 /// On-demand, day-cached LLM summary + sentiment of today's news.
 pub async fn news_summary_handler(
     State(state): State<AppState>,
+    crate::auth::CurrentUser(user): crate::auth::CurrentUser,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
     let refresh = params
@@ -5363,6 +5367,13 @@ pub async fn news_summary_handler(
         _ => "news",
     };
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    // Only the admin can make a model call; everyone else reads the last summary.
+    if !user.is_admin() {
+        return match read_cached_summary(&state.database_pool, &format!("nepse_news_summary_{mode}")).await {
+            Some((date, text, model)) => Json(json!({ "summary": text, "cached": true, "date": date, "model": model })).into_response(),
+            None => Json(json!({ "error": "No AI summary yet today. It appears after the admin or the daily job generates one." })).into_response(),
+        };
+    }
     match news_summary(&state.database_pool, mode, refresh).await {
         Ok((text, cached, model)) => {
             Json(json!({ "summary": text, "cached": cached, "date": today, "model": model })).into_response()
@@ -6828,7 +6839,7 @@ pub(crate) fn nav_bar(active: &str) -> String {
     format!(
         r#"<nav class="mdnav" aria-label="Primary"><div class="mdnav-in"><button class="mdnav-menu" type="button" data-md-nav-toggle aria-label="Toggle navigation" aria-expanded="false">☰</button><div class="mdnav-links">{links}</div><div class="mdnav-actions"><button type="button" class="mdnav-icon" data-md-notifications aria-label="Open notifications">🔔<span class="mdnav-badge" data-md-notification-count hidden></span></button><a class="mdnav-icon mdnav-account" href="/account" aria-label="Account" title="Account">👤</a><button type="button" class="mdnav-assistant" data-md-assistant-open aria-keyshortcuts="Control+K Meta+K">Ask <kbd>⌘K</kbd></button></div></div></nav>
 <div class="md-overlay" data-md-assistant-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-assistant-title"><header><strong id="md-assistant-title">Ask ModularDash</strong><button type="button" data-md-overlay-close aria-label="Close assistant">×</button></header><p>Ask about recent news, government records, macro data, or your portfolio. The assistant is read-only and does not retain a chat history.</p><textarea rows="4" data-md-assistant-input placeholder="What do you want to understand?"></textarea><div class="md-state" data-md-assistant-output hidden></div><div class="md-dialog-actions"><button type="button" data-md-overlay-close>Cancel</button><button type="button" data-md-research-submit disabled>Deep research</button><button type="button" data-md-assistant-submit disabled>Ask</button></div></section></div>
-<div class="md-overlay" data-md-notifications-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-notifications-title"><header><strong id="md-notifications-title">Notifications</strong><button type="button" data-md-overlay-close aria-label="Close notifications">×</button></header><div class="md-state md-state-empty" data-md-notifications-list>No notifications yet.</div></section></div><script src="/static/app.js?v=20260924-reports" defer></script><style>
+<div class="md-overlay" data-md-notifications-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-notifications-title"><header><strong id="md-notifications-title">Notifications</strong><button type="button" data-md-overlay-close aria-label="Close notifications">×</button></header><div class="md-state md-state-empty" data-md-notifications-list>No notifications yet.</div></section></div><script src="/static/app.js?v=20260926-accounts" defer></script><style>
 .mdnav{{background:rgba(15,23,42,.94);backdrop-filter:blur(16px);position:sticky;top:0;z-index:50;border-bottom:1px solid rgba(148,163,184,.16);box-shadow:0 8px 24px rgba(15,23,42,.08);}}
 .mdnav-in{{max-width:1280px;margin:0 auto;display:flex;align-items:center;gap:4px;padding:0 24px;overflow-x:auto;scrollbar-width:none;}}
 .mdnav-links{{display:flex;align-items:center;min-width:0;overflow-x:auto;scrollbar-width:none;}}
@@ -9191,6 +9202,7 @@ fn find_bill_pdf(page: &str) -> Option<String> {
 /// Cached per bill so the LLM runs at most once (unless `refresh=1`) — on-demand to save tokens.
 pub async fn bill_analyze_handler(
     State(state): State<AppState>,
+    crate::auth::CurrentUser(user): crate::auth::CurrentUser,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
     let url = params
@@ -9215,11 +9227,14 @@ pub async fn bill_analyze_handler(
         .filter(|c| c.is_ascii_alphanumeric())
         .collect();
     let key = format!("bill_analysis_{code}");
-    if !refresh {
+    if !refresh || !user.is_admin() {
         if let Some((_d, text, model)) = read_cached_summary(&state.database_pool, &key).await {
             return Json(json!({ "analysis": text, "cached": true, "model": model }))
                 .into_response();
         }
+    }
+    if !user.is_admin() {
+        return Json(json!({ "error": "This bill hasn't been analyzed yet. Only the admin can run AI analysis." })).into_response();
     }
     let client = match reqwest::Client::builder()
         .danger_accept_invalid_certs(true) // gov TLS chain is incomplete

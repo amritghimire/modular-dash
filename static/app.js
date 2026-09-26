@@ -661,3 +661,26 @@ window.ModularDash = {
         return new Intl.NumberFormat('en-NP').format(value);
     }
 };
+
+// Only the admin can run AI jobs or refreshes. Everyone else still reads the cached
+// results, so hide the controls that would start one instead of leaving dead buttons.
+(function () {
+    const AI_CONTROLS = [
+        '[data-md-assistant-open]', '[data-md-research-submit]', '[data-md-assistant-overlay]',
+        '#news-ask-btn', '#news-ask-q', '#news-sum-refresh', '#ns-refresh',
+        '#brief-gen', '#brief-refresh', '#brief-btn', '#ask-form', '#refresh-all',
+        '#run-btn', '[onclick^="analyze("]', '[onclick^="recheck("]',
+        '.widget-refresh[onclick*="\',"]', '.np-act-refresh', '#suggest-all',
+        '#ai-settings', '#routines', 'a[href="#ai-settings"]', 'a[href="#routines"]'
+    ];
+    fetch('/api/me', { credentials: 'same-origin' })
+        .then(r => r.ok ? r.json() : null)
+        .then(me => {
+            if (!me || me.is_admin) return;
+            document.documentElement.classList.add('md-viewer');
+            const style = document.createElement('style');
+            style.textContent = AI_CONTROLS.map(s => '.md-viewer ' + s).join(',') + '{display:none!important}';
+            document.head.appendChild(style);
+        })
+        .catch(() => {});
+})();

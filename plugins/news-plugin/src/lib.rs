@@ -832,6 +832,17 @@ impl NewsPlugin {
             let title = bs_dates::rewrite(&title, context);
             let excerpt = excerpt.map(|e| bs_dates::rewrite(&e, context));
 
+            // A metered cloud model counts against the daily translation budget; a local
+            // model only costs CPU, so it runs freely.
+            let tag = model.rsplit(':').next().unwrap_or_default().to_ascii_lowercase();
+            if tag == "cloud" || tag.ends_with("-cloud") {
+                let chars = title.chars().count() + excerpt.as_deref().map(|e| e.chars().count()).unwrap_or(0);
+                if let Err(reason) = llm_budget::try_spend(pool, llm_budget::Group::Translation, chars).await {
+                    info!("news: {reason} ({done} translated this batch)");
+                    return Translated::OllamaUnavailable;
+                }
+            }
+
             let Some((translated_title, translated_excerpt)) =
                 ollama.translate(&model, &title, excerpt.as_deref()).await
             else {

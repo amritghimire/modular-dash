@@ -391,6 +391,9 @@ async fn create_plugin_tables(pool: &PgPool) -> Result<()> {
     sqlx::raw_sql(include_str!("../../migrations/007_accounts.sql"))
         .execute(pool)
         .await?;
+    sqlx::raw_sql(include_str!("../../migrations/008_llm_usage.sql"))
+        .execute(pool)
+        .await?;
 
     // ── Parliament analytics module (civic — independent of NEPSE/portfolio) ──
     // Roster of sitting House-of-Representatives members (from the HR API).

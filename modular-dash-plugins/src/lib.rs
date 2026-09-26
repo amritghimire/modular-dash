@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 pub mod events;
 pub mod manager;
 pub mod data_store;
+pub mod llm_budget;
 
 pub use events::*;
 pub use manager::*;

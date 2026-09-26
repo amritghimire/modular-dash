@@ -619,6 +619,12 @@ async fn render_admin_users(
         ),
         _ => String::new(),
     };
+    let usage: String = modular_dash_plugins::llm_budget::today(&state.database_pool)
+        .await
+        .into_iter()
+        .map(|(group, used, cap)| format!("{group}: <strong>{used}</strong> / {cap}"))
+        .collect::<Vec<_>>()
+        .join(" · ");
     let err = match err {
         Some("last-admin") => message("err", "Keep at least one active admin."),
         Some(_) => message("err", "That action failed."),
@@ -626,6 +632,7 @@ async fn render_admin_users(
     };
     let body = format!(
         r#"<div class="wrap"><h1>Users</h1><p class="sub">{pending} waiting for approval. Approved users get their own portfolio, watchlist and settings. Only admins can run AI jobs or refreshes.</p>{temp}{err}
+<div class="card"><h3>AI calls today</h3><p class="sub" style="margin:0">{usage}. Caps come from <code>LLM_DAILY_CALL_CAP</code> and <code>LLM_TRANSLATION_DAILY_CAP</code>, and reset at midnight Nepal time.</p></div>
 <div class="card" style="overflow-x:auto"><table><thead><tr><th>User</th><th>Status</th><th>Joined</th><th>Last sign-in</th><th></th></tr></thead><tbody>{body_rows}</tbody></table></div></div>"#
     );
     page("Users", true, &body).into_response()

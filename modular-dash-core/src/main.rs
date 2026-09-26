@@ -33,6 +33,7 @@ mod economy;
 mod guide;
 mod intelligence;
 mod handlers;
+mod llm_guard;
 mod mp_score;
 mod news;
 mod news_reader;
@@ -88,6 +89,7 @@ async fn main() -> Result<()> {
         return auth::print_admin_link(&pool, args.get(2).map(String::as_str)).await;
     }
     auth::bootstrap_admin(&pool).await?;
+    llm_guard::init(pool.clone());
     research::recover(&pool).await?;
     routines::recover(&pool).await?;
     tokio::spawn(routines::scheduler(pool.clone()));
