@@ -24,9 +24,14 @@ apply() {
     done
     "$ipt" -A "$CHAIN" -j DROP
 
-    # Match on the port the client connected to, before Docker's DNAT rewrote it.
-    if ! "$ipt" -C DOCKER-USER -p tcp -m conntrack --ctorigdstport 443 -j "$CHAIN" 2>/dev/null; then
-        "$ipt" -I DOCKER-USER -p tcp -m conntrack --ctorigdstport 443 -j "$CHAIN"
+    # Drop the first version of the hook: it also matched Caddy's replies (which come
+    # from the container's address, not Cloudflare's) and dropped them.
+    while "$ipt" -D DOCKER-USER -p tcp -m conntrack --ctorigdstport 443 -j "$CHAIN" 2>/dev/null; do :; done
+
+    # Match on the port the client connected to, before Docker's DNAT rewrote it, and only
+    # in the client -> server direction so replies go back out untouched.
+    if ! "$ipt" -C DOCKER-USER -p tcp -m conntrack --ctorigdstport 443 --ctdir ORIGINAL -j "$CHAIN" 2>/dev/null; then
+        "$ipt" -I DOCKER-USER -p tcp -m conntrack --ctorigdstport 443 --ctdir ORIGINAL -j "$CHAIN"
     fi
     echo "$ipt: port 443 limited to $(echo "$ranges" | wc -w | tr -d ' ') Cloudflare ranges"
 }
