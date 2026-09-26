@@ -70,7 +70,7 @@ async fn main() -> Result<()> {
     // Initialize logging
     tracing_subscriber::fmt().with_max_level(Level::INFO).init();
 
-    info!("Starting ModularDash server...");
+    info!("Starting Nepal Glance server...");
 
     // Load configuration
     let config = AppConfig::load().await?;
@@ -722,7 +722,7 @@ async fn main() -> Result<()> {
     let addr = format!("{}:{}", config.server.host, config.server.port);
     let listener = TcpListener::bind(&addr).await?;
 
-    info!("ModularDash server listening on {}", addr);
+    info!("Nepal Glance server listening on {}", addr);
 
     axum::serve(
         listener,

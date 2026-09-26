@@ -65,7 +65,7 @@ code{background:#f3f4f6;padding:2px 6px;border-radius:6px;font-size:13px}
 fn page(title: &str, nav: bool, body: &str) -> Html<String> {
     let nav = if nav { nav_bar("account") } else { String::new() };
     Html(format!(
-        r#"<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>{} - ModularDash</title>{STYLE}</head><body>{nav}{body}</body></html>"#,
+        r#"<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>{} - Nepal Glance</title>{STYLE}</head><body>{nav}{body}</body></html>"#,
         esc(title)
     ))
 }
@@ -102,7 +102,7 @@ fn login_page(error: &str, email: &str, next: &str) -> Html<String> {
         "Sign in",
         false,
         &format!(
-            r#"<div class="narrow"><h1>Sign in</h1><p class="sub">ModularDash: Nepal markets, news and civic data.</p>
+            r#"<div class="narrow"><h1>Sign in</h1><p class="sub">Nepal Glance: markets, news, parliament and government notices in one place.</p>
 <div class="card">{}<form method="post" action="/login">
 <input type="hidden" name="next" value="{}">
 <label for="email">Email</label><input id="email" name="email" type="email" autocomplete="username" required value="{}">

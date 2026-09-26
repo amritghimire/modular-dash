@@ -302,7 +302,7 @@ pub async fn page_handler() -> impl IntoResponse {
     Html(format!(
         r##"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>NEPSE guide — ModularDash</title>
+<title>NEPSE guide — Nepal Glance</title>
 <style>
 body{{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;margin:0;background:#f4f5f7;color:#1f2937;}}
 .wrap{{max-width:1040px;margin:0 auto;padding:18px 20px 80px;}}

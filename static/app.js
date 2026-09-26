@@ -146,7 +146,7 @@ function initializeSharedShell() {
             const reader=response.body.getReader(),decoder=new TextDecoder();let buffer='',streamed='';
             while(true){const {value,done}=await reader.read();if(done)break;buffer+=decoder.decode(value,{stream:true});let split;while((split=buffer.indexOf('\n\n'))>=0){const block=buffer.slice(0,split);buffer=buffer.slice(split+2);let kind='message',data='';block.split('\n').forEach(line=>{if(line.startsWith('event:'))kind=line.slice(6).trim();else if(line.startsWith('data:'))data+=line.slice(5).trim();});if(!data)continue;const payload=JSON.parse(data);if(kind==='progress')output.textContent=payload.label||'Working…';else if(kind==='token'){streamed+=payload.text||'';output.textContent=streamed;}else if(kind==='answer')renderAssistantAnswer(output,payload.answer||'The assistant did not return an answer.');else if(kind==='error')throw new Error(payload.error||'Assistant request failed.');}}
         } catch (error) {
-            output.textContent = error.name === 'AbortError' ? 'Cancelled.' : (error.message || 'Could not reach the assistant. Check that ModularDash and Ollama are running.');
+            output.textContent = error.name === 'AbortError' ? 'Cancelled.' : (error.message || 'Could not reach the assistant. Check that Nepal Glance and Ollama are running.');
         } finally {
             assistantController = null;
             submit.disabled = false;

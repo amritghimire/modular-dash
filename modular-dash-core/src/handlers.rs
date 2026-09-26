@@ -26,7 +26,7 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>ModularDash — Personal Dashboard</title>
+    <title>Nepal Glance</title>
     <script src="https://unpkg.com/htmx.org@1.9.10"></script>
     <script src="https://unpkg.com/htmx.org@1.9.10/dist/ext/ws.js"></script>
     <style>
@@ -311,7 +311,7 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
         <div class="brand">
             <span class="brand-flag" aria-hidden="true">🇳🇵</span>
             <div>
-                <h1>ModularDash</h1>
+                <h1>Nepal Glance</h1>
                 <p>Your personal dashboard</p>
             </div>
         </div>
@@ -322,7 +322,7 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
     </div>
 
     <div id="firstrun" style="display:none;max-width:1200px;margin:6px auto 16px;box-sizing:border-box;background:#fff;border:1px solid #e5e7eb;border-left:4px solid #7c3aed;border-radius:10px;padding:12px 16px;align-items:center;gap:12px;justify-content:space-between;color:#1f2937;">
-        <span>👋 <b>New here?</b> ModularDash tracks your NEPSE portfolio, news, notices, bills, forex &amp; gold — with optional AI. Follow the <a href="/settings#setup" style="color:#6d28d9;font-weight:600;">Quick Setup checklist</a> for portfolio import, watchlist, model, news desks, interests, and notifications.</span>
+        <span>👋 <b>New here?</b> Nepal Glance tracks your NEPSE portfolio, news, notices, bills, forex &amp; gold — with optional AI. Follow the <a href="/settings#setup" style="color:#6d28d9;font-weight:600;">Quick Setup checklist</a> for portfolio import, watchlist, model, news desks, interests, and notifications.</span>
         <button onclick="dismissFirstRun()" style="flex:0 0 auto;background:#7c3aed;color:#fff;border:none;border-radius:999px;padding:6px 14px;cursor:pointer;font-weight:600;">Got it</button>
     </div>
     <script>
@@ -6838,7 +6838,7 @@ pub(crate) fn nav_bar(active: &str) -> String {
         .collect();
     format!(
         r#"<nav class="mdnav" aria-label="Primary"><div class="mdnav-in"><button class="mdnav-menu" type="button" data-md-nav-toggle aria-label="Toggle navigation" aria-expanded="false">☰</button><div class="mdnav-links">{links}</div><div class="mdnav-actions"><button type="button" class="mdnav-icon" data-md-notifications aria-label="Open notifications">🔔<span class="mdnav-badge" data-md-notification-count hidden></span></button><a class="mdnav-icon mdnav-account" href="/account" aria-label="Account" title="Account">👤</a><button type="button" class="mdnav-assistant" data-md-assistant-open aria-keyshortcuts="Control+K Meta+K">Ask <kbd>⌘K</kbd></button></div></div></nav>
-<div class="md-overlay" data-md-assistant-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-assistant-title"><header><strong id="md-assistant-title">Ask ModularDash</strong><button type="button" data-md-overlay-close aria-label="Close assistant">×</button></header><p>Ask about recent news, government records, macro data, or your portfolio. The assistant is read-only and does not retain a chat history.</p><textarea rows="4" data-md-assistant-input placeholder="What do you want to understand?"></textarea><div class="md-state" data-md-assistant-output hidden></div><div class="md-dialog-actions"><button type="button" data-md-overlay-close>Cancel</button><button type="button" data-md-research-submit disabled>Deep research</button><button type="button" data-md-assistant-submit disabled>Ask</button></div></section></div>
+<div class="md-overlay" data-md-assistant-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-assistant-title"><header><strong id="md-assistant-title">Ask Nepal Glance</strong><button type="button" data-md-overlay-close aria-label="Close assistant">×</button></header><p>Ask about recent news, government records, macro data, or your portfolio. The assistant is read-only and does not retain a chat history.</p><textarea rows="4" data-md-assistant-input placeholder="What do you want to understand?"></textarea><div class="md-state" data-md-assistant-output hidden></div><div class="md-dialog-actions"><button type="button" data-md-overlay-close>Cancel</button><button type="button" data-md-research-submit disabled>Deep research</button><button type="button" data-md-assistant-submit disabled>Ask</button></div></section></div>
 <div class="md-overlay" data-md-notifications-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-notifications-title"><header><strong id="md-notifications-title">Notifications</strong><button type="button" data-md-overlay-close aria-label="Close notifications">×</button></header><div class="md-state md-state-empty" data-md-notifications-list>No notifications yet.</div></section></div><script src="/static/app.js?v=20260926-accounts" defer></script><style>
 .mdnav{{background:rgba(15,23,42,.94);backdrop-filter:blur(16px);position:sticky;top:0;z-index:50;border-bottom:1px solid rgba(148,163,184,.16);box-shadow:0 8px 24px rgba(15,23,42,.08);}}
 .mdnav-in{{max-width:1280px;margin:0 auto;display:flex;align-items:center;gap:4px;padding:0 24px;overflow-x:auto;scrollbar-width:none;}}
@@ -8203,7 +8203,7 @@ pub async fn ird_widget_handler(State(state): State<AppState>) -> impl IntoRespo
 pub async fn ird_prizes_page_handler(State(_state): State<AppState>) -> impl IntoResponse {
     Html(r##"<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>IRD Bill Prizes — ModularDash</title>
+<title>IRD Bill Prizes — Nepal Glance</title>
 <style>
   body { font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; margin:0; background:#f4f5f7; color:#1f2937; }
   .wrap { max-width:900px; margin:0 auto; padding:18px 20px 60px; }
@@ -11719,7 +11719,7 @@ pub async fn parliament_mp_handler(
 pub async fn parliament_page_handler(State(_state): State<AppState>) -> impl IntoResponse {
     Html(r##"<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Parliament — ModularDash</title>
+<title>Parliament — Nepal Glance</title>
 <style>
   body { font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; margin:0; background:#f4f5f7; color:#1f2937; }
   .wrap { max-width:1100px; margin:0 auto; padding:18px 20px 60px; }

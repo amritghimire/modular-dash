@@ -1,4 +1,4 @@
-# Deploying ModularDash on Oracle Cloud Always Free
+# Deploying Nepal Glance on Oracle Cloud Always Free
 
 This runs the whole stack on one Oracle Cloud Always Free Ampere VM:
 
@@ -75,13 +75,13 @@ Nothing is public yet, which makes this a good time to create the admin account 
 ### With your Cloudflare domain
 
 1. Buy the domain in Cloudflare Registrar, or add an existing domain to Cloudflare.
-2. **DNS:** add an `A` record, for example `dash` pointing at the VM's public IP, with the proxy turned **on** (orange cloud).
+2. **DNS:** add an `A` record for the root domain (`@`) pointing at the VM's public IP, with the proxy turned **on** (orange cloud). For `www.nepalglance.com`, add a proxied `CNAME` from `www` to `nepalglance.com`, then a **Rules → Redirect Rules** entry that sends `www` to the root. The app answers on one hostname only.
 3. **SSL/TLS → Overview:** set the mode to **Full (strict)**.
-4. **SSL/TLS → Origin Server → Create certificate:** keep the defaults (RSA, 15 years, `*.example.com` and `example.com`). Save the certificate as `deploy/certs/origin.pem` and the private key as `deploy/certs/origin.key` on the VM. Both files are gitignored.
+4. **SSL/TLS → Origin Server → Create certificate:** keep the defaults (RSA, 15 years, `*.nepalglance.com` and `nepalglance.com`). Save the certificate as `deploy/certs/origin.pem` and the private key as `deploy/certs/origin.key` on the VM. Both files are gitignored.
 5. Put the hostname in `deploy/.env`:
 
 ```bash
-echo "PUBLIC_HOST=dash.example.com" >> .env
+echo "PUBLIC_HOST=nepalglance.com" >> .env
 ```
 
 6. Open port 443 in the VCN security list (source `0.0.0.0/0`, TCP 443). Then limit it to Cloudflare on the VM, and re-apply the limit on every boot:
@@ -99,7 +99,7 @@ sudo crontab -e
 - Without it, anyone who finds the VM's IP could skip Cloudflare.
 - The app trusts the `CF-Connecting-IP` header for login rate limits. That is only safe when every request really comes from Cloudflare.
 
-Check it from a machine outside Cloudflare: `curl -k https://<vm-ip>` should time out, and `https://dash.example.com` should load.
+Check it from a machine outside Cloudflare: `curl -k https://<vm-ip>` should time out, and `https://nepalglance.com` should load.
 
 ## 6. Create the admin account
 

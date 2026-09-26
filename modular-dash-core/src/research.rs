@@ -406,7 +406,7 @@ pub async fn download(State(state): State<AppState>, Uid(uid): Uid, Path(id): Pa
                 (header::CONTENT_TYPE, "text/markdown; charset=utf-8"),
                 (
                     header::CONTENT_DISPOSITION,
-                    "attachment; filename=modulardash-research.md",
+                    "attachment; filename=nepalglance-research.md",
                 ),
             ],
             report,
