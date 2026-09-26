@@ -56,6 +56,8 @@ services:
 
       # Server Configuration
       HOST: 0.0.0.0
+      # Local http only; production (deploy/) keeps Secure cookies on.
+      COOKIE_SECURE: "false"
       PORT: 8080
       STATIC_DIR: ./static
       TEMPLATE_DIR: ./templates

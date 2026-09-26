@@ -500,11 +500,18 @@ pub async fn too_many_attempts(pool: &PgPool, kind: &str, subject: &str, limit: 
 
 pub fn client_ip(headers: &HeaderMap, peer: Option<std::net::SocketAddr>) -> String {
     let trust_proxy = matches!(std::env::var("TRUST_PROXY").ok().as_deref(), Some("true") | Some("1"));
+    // Only behind our own proxy (Cloudflare Tunnel): otherwise anyone could send these
+    // headers and pick their own rate-limit bucket.
     if trust_proxy {
         if let Some(ip) = headers
-            .get("x-forwarded-for")
+            .get("cf-connecting-ip")
             .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.split(',').next())
+            .or_else(|| {
+                headers
+                    .get("x-forwarded-for")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.split(',').next())
+            })
         {
             return ip.trim().to_string();
         }

@@ -90,13 +90,15 @@ RUN apt-get update && apt-get install -y \
     && rm -rf /var/lib/apt/lists/*
 
 # yt-dlp (standalone binary — no Python needed) for parliament-session caption analysis.
-# Pick the binary matching the build arch (amd64 vs arm64).
+# Pick the binary matching the build arch (amd64 vs arm64). Pinned so a rebuild can't pull
+# in an untested release; bump YTDLP_VERSION when YouTube changes break caption fetching.
+ARG YTDLP_VERSION=2026.08.19
 RUN arch="$(uname -m)"; \
     case "$arch" in \
       aarch64|arm64) f=yt-dlp_linux_aarch64 ;; \
       *) f=yt-dlp_linux ;; \
     esac; \
-    curl -fsSL "https://github.com/yt-dlp/yt-dlp/releases/latest/download/$f" \
+    curl -fsSL "https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}/$f" \
       -o /usr/local/bin/yt-dlp && chmod +x /usr/local/bin/yt-dlp
 
 # nrb.org.np serves an incomplete TLS chain (leaf only, missing the

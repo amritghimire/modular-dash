@@ -1,0 +1,196 @@
+# Deploying ModularDash on Oracle Cloud Always Free
+
+This runs the whole stack on one Oracle Cloud Always Free Ampere VM:
+
+- **Postgres** holds all app data.
+- **The app** includes the MIH binary.
+- **Ollama** runs embeddings and a small fallback model on the VM's CPU.
+- **Caddy** serves HTTPS on port 443 for your Cloudflare-proxied subdomain. The VM's firewall only lets Cloudflare's addresses reach that port.
+
+Nothing runs on your own computer. It costs nothing as long as you stay inside Oracle's Always Free limits and use Cloudflare's free plan. The only paid item is the domain, and until you buy it you reach the app privately over SSH.
+
+## 1. Create the VM
+
+1. Sign up for Oracle Cloud. Signup needs a card for identity checks; Always Free resources are never charged.
+2. Create an instance:
+   - Image: Ubuntu 24.04 (aarch64)
+   - Shape: `VM.Standard.A1.Flex`, 4 OCPU, 24 GB memory
+   - Boot volume: 100 GB (the free allowance is 200 GB in total)
+   - Add your SSH public key
+   If you get an "out of capacity" error, try another availability domain or try again later.
+3. In the VCN security list, allow SSH (port 22) inbound. Add port 443 only when you go public in step 5. `firewall.sh` then limits 443 to Cloudflare.
+4. Oracle may reclaim Always Free instances that stay idle for a week. Upgrading the account to Pay As You Go keeps Always Free resources free and stops that. Set a budget alert of $1 if you do.
+
+## 2. Install Docker
+
+```bash
+ssh ubuntu@<vm-ip>
+curl -fsSL https://get.docker.com | sudo sh
+sudo usermod -aG docker ubuntu && exit   # log back in so the group applies
+```
+
+## 3. Get the code and configure it
+
+```bash
+git clone https://github.com/<you>/modular-dash.git
+cd modular-dash/deploy
+cp .env.example .env
+sed -i "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(openssl rand -hex 24)/" .env
+nano .env   # review the model names and AI caps
+```
+
+## 4. Build and start
+
+```bash
+docker compose -f docker-compose.prod.yml up -d --build
+```
+
+The first build compiles Rust and MIH on the ARM CPU and takes about 20 to 30 minutes. Later builds reuse the cached dependencies.
+
+Pull the local models once:
+
+```bash
+docker compose -f docker-compose.prod.yml exec ollama ollama pull bge-m3
+docker compose -f docker-compose.prod.yml exec ollama ollama pull gemma3:4b
+```
+
+To use a `*:cloud` model such as `minimax-m3:cloud`, sign the daemon in once. It prints a link to open in your browser:
+
+```bash
+docker compose -f docker-compose.prod.yml exec ollama ollama signin
+```
+
+## 5. Put it on the internet
+
+### Before you have a domain
+
+The app only listens on the VM's localhost. Reach it from your laptop over SSH, then open http://localhost:8080:
+
+```bash
+ssh -L 8080:127.0.0.1:8080 ubuntu@<vm-ip>
+```
+
+Nothing is public yet, which makes this a good time to create the admin account (step 6) and move your data in.
+
+### With your Cloudflare domain
+
+1. Buy the domain in Cloudflare Registrar, or add an existing domain to Cloudflare.
+2. **DNS:** add an `A` record, for example `dash` pointing at the VM's public IP, with the proxy turned **on** (orange cloud).
+3. **SSL/TLS → Overview:** set the mode to **Full (strict)**.
+4. **SSL/TLS → Origin Server → Create certificate:** keep the defaults (RSA, 15 years, `*.example.com` and `example.com`). Save the certificate as `deploy/certs/origin.pem` and the private key as `deploy/certs/origin.key` on the VM. Both files are gitignored.
+5. Put the hostname in `deploy/.env`:
+
+```bash
+echo "PUBLIC_HOST=dash.example.com" >> .env
+```
+
+6. Open port 443 in the VCN security list (source `0.0.0.0/0`, TCP 443). Then limit it to Cloudflare on the VM, and re-apply the limit on every boot:
+
+```bash
+docker compose -f docker-compose.prod.yml --profile public up -d caddy
+sudo ./firewall.sh
+sudo crontab -e
+# @reboot sleep 60 && /home/ubuntu/modular-dash/deploy/firewall.sh
+# 0 4 * * 1 /home/ubuntu/modular-dash/deploy/firewall.sh
+```
+
+`firewall.sh` matters for two reasons:
+
+- Without it, anyone who finds the VM's IP could skip Cloudflare.
+- The app trusts the `CF-Connecting-IP` header for login rate limits. That is only safe when every request really comes from Cloudflare.
+
+Check it from a machine outside Cloudflare: `curl -k https://<vm-ip>` should time out, and `https://dash.example.com` should load.
+
+## 6. Create the admin account
+
+On first start with no admin, the app writes a one-time setup link to its logs:
+
+```bash
+docker compose -f docker-compose.prod.yml logs app | grep setup?token
+```
+
+Open `https://<your-host>/setup?token=...` within 24 hours and choose your email and password. That account becomes the admin and keeps any data already in the database.
+
+If you ever lose the admin password, print a new link:
+
+```bash
+docker compose -f docker-compose.prod.yml exec app modular-dash admin-link
+```
+
+Other people sign up at `/signup`, then you approve them at `/admin/users`. Forgotten passwords are reset from the same page: it shows a temporary password once, and the user must change it after signing in.
+
+## Moving your existing data from the home machine
+
+Do this before step 6, so your current account becomes the admin with all its data.
+
+On the home machine:
+
+```bash
+docker exec modular-dash-db pg_dump -U postgres -d modular_dash -Fc > modular_dash.dump
+docker cp modular-dash-app:/var/lib/mih/prices.db prices.db
+scp modular_dash.dump prices.db ubuntu@<vm-ip>:~/
+```
+
+On the VM, restore into an empty database, then start the app so migrations run:
+
+```bash
+cd ~/modular-dash/deploy
+docker compose -f docker-compose.prod.yml up -d postgres
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  pg_restore -U modular_dash -d modular_dash --no-owner --no-privileges < ~/modular_dash.dump
+docker compose -f docker-compose.prod.yml up -d app
+docker compose -f docker-compose.prod.yml cp ~/prices.db app:/var/lib/mih/prices.db
+docker compose -f docker-compose.prod.yml exec -u root app chown app:app /var/lib/mih/prices.db
+docker compose -f docker-compose.prod.yml restart app
+```
+
+Then follow step 6. The setup link claims user 1, which owns the migrated portfolio, watchlist, alerts and read history.
+
+## Backups
+
+`backup.sh` writes a Postgres dump and a compressed copy of MIH's `prices.db` to `BACKUP_DIR`, and keeps `BACKUP_KEEP_DAYS` days of them. Run it nightly:
+
+```bash
+sudo mkdir -p /var/backups/modular-dash && sudo chown ubuntu /var/backups/modular-dash
+crontab -e
+# 30 21 * * * /home/ubuntu/modular-dash/deploy/backup.sh >> /home/ubuntu/backup.log 2>&1
+```
+
+For an off-VM copy, configure an [rclone](https://rclone.org) remote (Oracle Object Storage has 20 GB free) and set `RCLONE_REMOTE`, for example `oci:modular-dash-backups`.
+
+To restore:
+
+```bash
+docker compose -f docker-compose.prod.yml stop app
+docker compose -f docker-compose.prod.yml exec -T postgres \
+  pg_restore -U modular_dash -d modular_dash --clean --if-exists --no-owner < /var/backups/modular-dash/<stamp>/modular_dash.dump
+gunzip -c /var/backups/modular-dash/<stamp>/prices.db.gz > /tmp/prices.db
+docker compose -f docker-compose.prod.yml start app
+docker compose -f docker-compose.prod.yml cp /tmp/prices.db app:/var/lib/mih/prices.db
+docker compose -f docker-compose.prod.yml exec -u root app chown app:app /var/lib/mih/prices.db
+docker compose -f docker-compose.prod.yml restart app
+```
+
+## Updating
+
+```bash
+cd ~/modular-dash && git pull
+cd deploy && docker compose -f docker-compose.prod.yml up -d --build app
+```
+
+Migrations run on startup.
+
+## AI usage and cost
+
+- Only the admin can start a model call. Everyone else reads cached results.
+- Scheduled jobs (the daily brief at 20:00 Nepal time, the country situation run, news translation) count against the daily caps in `.env`:
+  - `LLM_DAILY_CALL_CAP` covers the brief, the situation run and your own questions.
+  - `LLM_TRANSLATION_DAILY_CAP` covers translation on a `*:cloud` model. A local translation model isn't counted.
+- The admin page at `/admin/users` shows today's usage.
+- Set a cap to `0` to turn that group off.
+
+## Limits to know
+
+- One VM means no redundancy. If it goes down, the site is down until it comes back. Backups are what protect the data.
+- Over the SSH port-forward, use Chrome or Firefox. The session cookie is `Secure`, and those browsers accept it on `http://localhost`; Safari does not.
+- Local models on 4 ARM cores are slow. `gemma3:4b` translates a story in a few seconds, and a full brief on a local model can take several minutes. Cloud models are much faster but count against your Ollama plan.
