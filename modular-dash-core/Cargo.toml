@@ -49,3 +49,5 @@ uuid = { workspace = true }
 argon2 = "0.5"
 rand = "0.8"
 ammonia = "4"
+calamine = "0.36"
+csv = "1"

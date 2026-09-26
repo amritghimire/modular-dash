@@ -3409,7 +3409,7 @@ pub struct WatchlistBody {
 /// Normalize a stock symbol to the safe NEPSE form: uppercase ASCII alphanumerics
 /// only, length-capped. Blocks HTML/argv injection via crafted symbols (e.g. a
 /// leading `-` that `mih` would read as a flag, or `<img onerror=…>` in a CSV).
-fn sanitize_symbol(s: &str) -> String {
+pub(crate) fn sanitize_symbol(s: &str) -> String {
     s.trim()
         .to_uppercase()
         .chars()
@@ -3517,7 +3517,7 @@ pub struct Transaction {
 }
 
 /// Derive current holdings (net quantity + weighted-average cost) from the ledger.
-fn derive_holdings(txns: &[Transaction]) -> Vec<PortfolioHolding> {
+pub(crate) fn derive_holdings(txns: &[Transaction]) -> Vec<PortfolioHolding> {
     use std::collections::BTreeMap;
     let mut acc: BTreeMap<String, (f64, f64)> = BTreeMap::new(); // symbol -> (qty, total_cost)
     for t in txns {
@@ -3586,7 +3586,7 @@ fn resolve_portfolio(
     }
 }
 
-async fn save_transactions(pool: &sqlx::PgPool, uid: i32, txns: &[Transaction]) -> Result<(), sqlx::Error> {
+pub(crate) async fn save_transactions(pool: &sqlx::PgPool, uid: i32, txns: &[Transaction]) -> Result<(), sqlx::Error> {
     let value = serde_json::to_value(txns).unwrap_or_else(|_| json!([]));
     sqlx::query(
         "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)
@@ -13224,7 +13224,7 @@ async fn cache_put(pool: &sqlx::PgPool, key: &str, html: &str) {
 }
 
 /// Drop this user's cached lookups that depend on the portfolio (call when the ledger changes).
-async fn invalidate_portfolio_cache(pool: &sqlx::PgPool, uid: i32) {
+pub(crate) async fn invalidate_portfolio_cache(pool: &sqlx::PgPool, uid: i32) {
     let _ = sqlx::query("DELETE FROM historical_data WHERE source = 'MIH_LOOKUP' AND data_type LIKE $1")
         .bind(format!("u{uid}:%"))
         .execute(pool)

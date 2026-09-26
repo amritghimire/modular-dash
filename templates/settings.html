@@ -113,6 +113,19 @@
         details.section > summary::after { content: "▸"; margin-left: auto; color: #9ca3af; font-size: 13px; }
         details.section[open] > summary::after { content: "▾"; }
         details.section > summary + * { margin-top: 14px; }
+        .bi-drop { display: block; border: 2px dashed #c4b5fd; border-radius: 12px; padding: 18px; text-align: center; color: #4b5563; cursor: pointer; background: #faf8ff; }
+        .bi-drop.dragging { background: #ede9fe; border-color: #7c3aed; }
+        .bi-drop u { color: #6d28d9; }
+        .bi-list { list-style: none; padding: 0; margin: 10px 0; font-size: 13px; }
+        .bi-list li { padding: 3px 0; overflow-wrap: anywhere; }
+        .bi-note { font-size: 13px; border-radius: 8px; padding: 8px 12px; margin: 8px 0; background: #f3f4f6; color: #374151; }
+        .bi-note.warn { background: #fffbeb; color: #92400e; }
+        .bi-note.block { background: #fef2f2; color: #991b1b; }
+        .bi-note.done { background: #ecfdf5; color: #065f46; }
+        .bi-table-wrap { overflow-x: auto; }
+        .bi-table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 8px 0; }
+        .bi-table th, .bi-table td { text-align: left; padding: 4px 6px; border-bottom: 1px solid #eee; white-space: nowrap; }
+        .bi-table .num { text-align: right; font-variant-numeric: tabular-nums; }
         /* Inline "bulk import" fold inside the portfolio card. */
         .subfold { border: 1px dashed #d8d5ec; border-radius: 10px; padding: 8px 12px; margin: 12px 0; }
         .subfold > summary { list-style: none; cursor: pointer; font-weight: 600; font-size: 13px; color: #6d28d9; }
@@ -207,6 +220,24 @@
                 Record transactions (buy / sell / bonus); holdings and average cost are derived
                 automatically and used by the NEPSE portfolio / trim / rebalance analysis.
             </p>
+
+            <div id="broker-import">
+                <h4 style="margin:10px 0 6px;">Import from MeroShare / TMS</h4>
+                <p style="color:#6b7280; font-size:13px; margin-bottom:8px;">
+                    Download <b>My Transaction History</b> and <b>My WACC</b> from MeroShare and drop them here.
+                    Add the TMS <b>Trade Book</b> for real buy and sale prices; My Shares and Transfer Request (EDIS) help too.
+                    Files are read once and not stored.
+                </p>
+                <label class="bi-drop" id="bi-drop" for="bi-files">
+                    Drop files here or <u>choose files</u> <span style="color:#9ca3af">(.csv, .xlsx)</span>
+                    <input type="file" id="bi-files" multiple accept=".csv,.xlsx,.xls" hidden>
+                </label>
+                <div id="bi-result" aria-live="polite"></div>
+                <div class="button-group" id="bi-actions" hidden>
+                    <button type="button" id="bi-apply" class="btn btn-primary">Replace my portfolio</button>
+                    <button type="button" id="bi-clear" class="btn btn-secondary">Clear files</button>
+                </div>
+            </div>
 
             <details class="subfold">
                 <summary>Bulk import (CSV)</summary>
@@ -700,6 +731,89 @@
             } catch (e) { alert('Error importing transactions'); }
             finally { btn.disabled = false; btn.textContent = 'Import transactions (replace all)'; }
         });
+        // Import from MeroShare / TMS exports: preview on every change, save on confirm.
+        // Files stay in the browser between the two calls; the server keeps nothing.
+        (function () {
+            let files = [];
+            const input = document.getElementById('bi-files');
+            const drop = document.getElementById('bi-drop');
+            const result = document.getElementById('bi-result');
+            const actions = document.getElementById('bi-actions');
+            const apply = document.getElementById('bi-apply');
+            const el = (tag, props = {}, children = []) => {
+                const node = Object.assign(document.createElement(tag), props);
+                node.append(...children);
+                return node;
+            };
+            const note = (kind, text) => el('div', { className: 'bi-note ' + kind, textContent: text });
+            const form = () => { const f = new FormData(); files.forEach(file => f.append('files', file, file.name)); return f; };
+            const money = n => Number(n).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+
+            function render(d) {
+                result.replaceChildren(el('ul', { className: 'bi-list' }, d.files.map(f => el('li', {
+                    textContent: f.kind ? `✅ ${f.label} · ${f.rows} rows (${f.name})` : `⚠️ ${f.name}: ${f.error}`
+                }))));
+                d.missing.forEach(m => result.append(note(m.optional ? '' : 'warn', `${m.optional ? 'Optional' : 'Recommended'}: add ${m.label} for ${m.why}.`)));
+                if (d.blocked) result.append(note('block', d.blocked));
+                d.warnings.forEach(w => result.append(note('warn', w)));
+                if (d.holdings.length) {
+                    const range = d.first_date ? `, ${d.first_date} to ${d.last_date}` : '';
+                    result.append(el('p', { style: 'font-size:13px;margin:10px 0 4px', textContent: `${d.transaction_count} transactions${range} → ${d.holdings.length} holdings:` }));
+                    const head = el('tr', {}, ['Symbol', 'Qty', 'Avg cost', 'Priced from'].map((h, i) => el('th', { className: i === 1 || i === 2 ? 'num' : '', textContent: h })));
+                    const rows = d.holdings.map(h => el('tr', {}, [
+                        el('td', { textContent: h.symbol }),
+                        el('td', { className: 'num', textContent: money(h.quantity) }),
+                        el('td', { className: 'num', textContent: money(h.avg_cost) }),
+                        el('td', { textContent: h.cost_from.join(', ') }),
+                    ]));
+                    result.append(el('div', { className: 'bi-table-wrap' }, [el('table', { className: 'bi-table' }, [el('thead', {}, [head]), el('tbody', {}, rows)])]));
+                }
+                actions.hidden = false;
+                apply.hidden = Boolean(d.blocked);
+            }
+
+            async function preview() {
+                if (!files.length) { result.replaceChildren(); actions.hidden = true; return; }
+                result.replaceChildren(el('p', { style: 'font-size:13px;color:#6b7280', textContent: 'Reading files…' }));
+                try {
+                    const r = await fetch('/api/nepse/import/preview', { method: 'POST', body: form() });
+                    const d = await r.json();
+                    if (!r.ok) throw new Error(d.error || 'Could not read the files');
+                    render(d);
+                } catch (e) {
+                    result.replaceChildren(note('block', e.message));
+                    actions.hidden = false; apply.hidden = true;
+                }
+            }
+
+            function add(list) {
+                for (const file of list) {
+                    if (!files.some(f => f.name === file.name && f.size === file.size)) files.push(file);
+                }
+                preview();
+            }
+            input.addEventListener('change', () => { add(input.files); input.value = ''; });
+            drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('dragging'); });
+            drop.addEventListener('dragleave', () => drop.classList.remove('dragging'));
+            drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('dragging'); add(e.dataTransfer.files); });
+            document.getElementById('bi-clear').addEventListener('click', () => { files = []; preview(); });
+            apply.addEventListener('click', async () => {
+                if (!confirm('This REPLACES your whole transaction ledger with the imported one (cash is not changed). Download a backup first if you may want the old one back. Continue?')) return;
+                apply.disabled = true; apply.textContent = 'Importing…';
+                try {
+                    const r = await fetch('/api/nepse/import/apply', { method: 'POST', body: form() });
+                    const d = await r.json();
+                    if (!r.ok) throw new Error(d.error || 'Import failed');
+                    files = [];
+                    result.replaceChildren(note('done', `Imported ${d.count} transactions → ${d.positions} holdings.`));
+                    actions.hidden = true;
+                    loadTx();
+                    pfToast();
+                } catch (e) {
+                    result.append(note('block', e.message));
+                } finally { apply.disabled = false; apply.textContent = 'Replace my portfolio'; }
+            });
+        })();
         // Default to today so a required date is one less thing to fill in.
         (function () {
             const box = document.getElementById('tx-date');

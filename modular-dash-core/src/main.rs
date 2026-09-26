@@ -27,6 +27,7 @@ use tracing_subscriber;
 mod accounts;
 mod auth;
 mod bank_rates;
+mod broker_import;
 mod config;
 mod database;
 mod economy;
@@ -494,6 +495,14 @@ async fn main() -> Result<()> {
         .route(
             "/api/nepse/transactions/csv",
             post(set_transactions_csv_handler),
+        )
+        .route(
+            "/api/nepse/import/preview",
+            post(broker_import::import_preview_handler).layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024)),
+        )
+        .route(
+            "/api/nepse/import/apply",
+            post(broker_import::import_apply_handler).layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024)),
         )
         .route(
             "/api/nepse/transactions/:index",
