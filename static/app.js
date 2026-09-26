@@ -266,15 +266,62 @@ function initializeSharedShell() {
     loadNotifications();
 }
 
+// Read an article aloud with the device's own voices, so it costs nothing on the server.
+// Nepali text uses a Nepali voice, or a Hindi one (same script) when there is none.
+window.readerSpeech = window.readerSpeech || (() => {
+    const synth = window.speechSynthesis;
+    let queue = [];
+    let button = null;
+    const label = state => { if (button) button.textContent = { playing: '⏸ Pause', paused: '▶ Resume' }[state] || '🔊 Listen'; };
+    const pickVoice = text => {
+        const voices = synth.getVoices();
+        const prefixes = /[ऀ-ॿ]/.test(text) ? ['ne', 'hi'] : ['en'];
+        for (const prefix of prefixes) {
+            const voice = voices.find(v => v.lang.toLowerCase().startsWith(prefix));
+            if (voice) return voice;
+        }
+        return null;
+    };
+    // Short pieces: some browsers stop long utterances part way.
+    const pieces = text => text.split(/(?<=[।.!?])\s+/).reduce((out, sentence) => {
+        const last = out[out.length - 1];
+        if (last && last.length + sentence.length < 220) out[out.length - 1] = last + ' ' + sentence;
+        else if (sentence.trim()) out.push(sentence);
+        return out;
+    }, []);
+    function speakNext(voice) {
+        const text = queue.shift();
+        if (!text) { label('idle'); return; }
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.voice = voice;
+        utterance.lang = voice.lang;
+        utterance.rate = 0.95;
+        utterance.onend = () => speakNext(voice);
+        synth.speak(utterance);
+    }
+    function stop() { queue = []; if (synth) synth.cancel(); label('idle'); }
+    function toggle(target, text) {
+        button = target;
+        if (synth.speaking && !synth.paused) { synth.pause(); label('paused'); return; }
+        if (synth.paused) { synth.resume(); label('playing'); return; }
+        const voice = pickVoice(text);
+        if (!voice) { target.textContent = 'No voice for this language on this device'; return; }
+        queue = pieces(text);
+        label('playing');
+        speakNext(voice);
+    }
+    return { available: Boolean(synth), toggle, stop };
+})();
+
 window.openNewsReader = async function(id, originalUrl, retry = false) {
     let overlay = document.getElementById('news-reader-overlay');
     if (!overlay) {
         overlay = document.createElement('div');
         overlay.id = 'news-reader-overlay';
         overlay.style.cssText = 'position:fixed;inset:0;z-index:9000;background:rgba(15,23,42,.72);padding:3vh 12px;overflow:auto';
-        overlay.innerHTML = '<article style="max-width:820px;margin:auto;background:#fff;border-radius:16px;min-height:90vh;padding:22px"><div style="display:flex;gap:8px;align-items:center;position:sticky;top:0;z-index:2;background:#fff;padding:8px 0;border-bottom:1px solid #e5e7eb;flex-wrap:wrap"><button type="button" data-reader-close class="nf">← Back</button><a data-reader-original class="nf" target="_blank" rel="noopener">Open original ↗</a><button type="button" data-reader-up class="nf" title="More like this">👍</button><button type="button" data-reader-down class="nf" title="Less like this">👎</button><button type="button" data-reader-save class="nf" style="margin-left:auto">Save</button><button type="button" data-reader-ask class="nf">Ask about this</button><button type="button" data-reader-summary class="nf">Summarize</button><button type="button" data-reader-regenerate class="nf" hidden>Regenerate</button></div><div data-reader-status class="state">Loading article…</div><div data-reader-content style="max-width:680px;margin:30px auto;font:17px/1.75 Georgia,serif"></div><div data-reader-summary-output style="max-width:680px;margin:20px auto;padding:16px;background:#f5f3ff;border-radius:10px;white-space:pre-wrap" hidden></div></article>';
+        overlay.innerHTML = '<article style="max-width:820px;margin:auto;background:#fff;border-radius:16px;min-height:90vh;padding:22px"><div style="display:flex;gap:8px;align-items:center;position:sticky;top:0;z-index:2;background:#fff;padding:8px 0;border-bottom:1px solid #e5e7eb;flex-wrap:wrap"><button type="button" data-reader-close class="nf">← Back</button><a data-reader-original class="nf" target="_blank" rel="noopener">Open original ↗</a><button type="button" data-reader-up class="nf" title="More like this">👍</button><button type="button" data-reader-down class="nf" title="Less like this">👎</button><button type="button" data-reader-listen class="nf" title="Read this article aloud" hidden>🔊 Listen</button><button type="button" data-reader-save class="nf" style="margin-left:auto">Save</button><button type="button" data-reader-ask class="nf">Ask about this</button><button type="button" data-reader-summary class="nf">Summarize</button><button type="button" data-reader-regenerate class="nf" hidden>Regenerate</button></div><div data-reader-status class="state">Loading article…</div><div data-reader-content style="max-width:680px;margin:30px auto;font:17px/1.75 Georgia,serif"></div><div data-reader-summary-output style="max-width:680px;margin:20px auto;padding:16px;background:#f5f3ff;border-radius:10px;white-space:pre-wrap" hidden></div></article>';
         document.body.appendChild(overlay);
-        const close = () => { overlay.hidden = true; document.body.style.overflow = ''; if (overlay._dwellTimer) { clearInterval(overlay._dwellTimer); overlay._dwellTimer = null; } };
+        const close = () => { readerSpeech.stop(); overlay.hidden = true; document.body.style.overflow = ''; if (overlay._dwellTimer) { clearInterval(overlay._dwellTimer); overlay._dwellTimer = null; } };
         overlay.querySelector('[data-reader-close]').onclick = close;
         overlay.addEventListener('click', event => { if (event.target === overlay) close(); });
         document.addEventListener('keydown', event => { if (event.key === 'Escape' && !overlay.hidden) close(); });
@@ -289,6 +336,10 @@ window.openNewsReader = async function(id, originalUrl, retry = false) {
     const regenerate = overlay.querySelector('[data-reader-regenerate]');
     status.style.display = 'block'; status.textContent = 'Loading article…';
     content.replaceChildren(); summary.hidden = true; regenerate.hidden = true; save.textContent = 'Save';
+    const listen = overlay.querySelector('[data-reader-listen]');
+    readerSpeech.stop();
+    listen.hidden = true;
+    listen.onclick = () => readerSpeech.toggle(listen, [...content.querySelectorAll('h1,h2,p,li,blockquote')].map(el => el.textContent).join('\n'));
     const feedback = action => fetch('/api/news/items/' + id + '/feedback', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action})}).catch(() => {});
     overlay.querySelector('[data-reader-up]').onclick = event => { feedback('up'); event.currentTarget.textContent = '👍 ✓'; overlay.querySelector('[data-reader-down]').textContent = '👎'; };
     overlay.querySelector('[data-reader-down]').onclick = event => { feedback('down'); event.currentTarget.textContent = '👎 ✓'; overlay.querySelector('[data-reader-up]').textContent = '👍'; };
@@ -340,6 +391,7 @@ window.openNewsReader = async function(id, originalUrl, retry = false) {
         }
         const heading = document.createElement('h1'); heading.textContent = data.title || 'Article'; content.appendChild(heading);
         (data.blocks || []).forEach(block => { const tag = block.type === 'heading' ? 'h2' : block.type === 'quote' ? 'blockquote' : block.type === 'list_item' ? 'li' : 'p'; const element = document.createElement(tag); element.textContent = block.text; content.appendChild(element); });
+        listen.hidden = !readerSpeech.available;
         fetch('/api/news/read', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:originalUrl})}).catch(() => {});
         feedback('open');
         if (overlay._dwellTimer) clearInterval(overlay._dwellTimer);

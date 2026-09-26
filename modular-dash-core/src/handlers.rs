@@ -19,7 +19,7 @@ use crate::auth::Uid;
 use crate::{database, AppState};
 
 /// Dashboard home page handler
-pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoResponse {
+pub async fn dashboard_handler(State(state): State<AppState>, crate::auth::CurrentUser(user): crate::auth::CurrentUser) -> impl IntoResponse {
     let dashboard_html = r#"
 <!DOCTYPE html>
 <html lang="en">
@@ -723,7 +723,7 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
             try { await fetch('/api/nepse/brief?view=home&refresh=1'); } catch (e) {}
             startBriefPoll();
         }
-        peekBrief();
+        if (document.getElementById('brief-result')) peekBrief();
 
         // Collapsible Daily Brief — remembers the last state in localStorage.
         (function () {
@@ -1223,8 +1223,17 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
 </html>
     "#;
 
+    let (hidden, has_chosen) = crate::dashboard_layout::hidden_widgets(&state, &user).await;
+    let mut page = dashboard_html.to_string();
+    for id in &hidden {
+        page = crate::dashboard_layout::strip_element(&page, id);
+    }
+    if !has_chosen {
+        let card = crate::dashboard_layout::chooser_card(&hidden);
+        page = page.replacen(r#"<div id="dashboard" class="dashboard">"#, &format!(r#"<div id="dashboard" class="dashboard">{card}"#), 1);
+    }
     Html(
-        dashboard_html
+        page
             .replace("/*MD_JS*/", MD_JS)
             .replace(
                 "NEWS_REFRESH_SECONDS",
@@ -6787,7 +6796,7 @@ pub(crate) fn nav_bar(active: &str) -> String {
     format!(
         r#"<nav class="mdnav" aria-label="Primary"><div class="mdnav-in"><button class="mdnav-menu" type="button" data-md-nav-toggle aria-label="Toggle navigation" aria-controls="mdnav-links" aria-expanded="false">☰</button><a class="mdnav-brand" href="/"><img src="/static/icons/icon-32.png" alt="" width="22" height="22"><span>Nepal Glance</span></a><div class="mdnav-links" id="mdnav-links">{links}</div><div class="mdnav-actions"><button type="button" class="mdnav-icon" data-md-notifications aria-label="Open notifications">🔔<span class="mdnav-badge" data-md-notification-count hidden></span></button><a class="mdnav-icon mdnav-account" href="/account" aria-label="Account" title="Account">👤</a><button type="button" class="mdnav-assistant" data-md-assistant-open aria-keyshortcuts="Control+K Meta+K">Ask <kbd>⌘K</kbd></button></div></div></nav>
 <div class="md-overlay" data-md-assistant-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-assistant-title"><header><strong id="md-assistant-title">Ask Nepal Glance</strong><button type="button" data-md-overlay-close aria-label="Close assistant">×</button></header><p>Ask about recent news, government records, macro data, or your portfolio. The assistant is read-only and does not retain a chat history.</p><textarea rows="4" data-md-assistant-input placeholder="What do you want to understand?"></textarea><div class="md-state" data-md-assistant-output hidden></div><div class="md-dialog-actions"><button type="button" data-md-overlay-close>Cancel</button><button type="button" data-md-research-submit disabled>Deep research</button><button type="button" data-md-assistant-submit disabled>Ask</button></div></section></div>
-<div class="md-overlay" data-md-notifications-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-notifications-title"><header><strong id="md-notifications-title">Notifications</strong><button type="button" data-md-overlay-close aria-label="Close notifications">×</button></header><div class="md-state md-state-empty" data-md-notifications-list>No notifications yet.</div></section></div><script src="/static/app.js?v=20260926-poll" defer></script><style>
+<div class="md-overlay" data-md-notifications-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-notifications-title"><header><strong id="md-notifications-title">Notifications</strong><button type="button" data-md-overlay-close aria-label="Close notifications">×</button></header><div class="md-state md-state-empty" data-md-notifications-list>No notifications yet.</div></section></div><script src="/static/app.js?v=20260926-listen" defer></script><style>
 .mdnav{{background:rgba(15,23,42,.94);backdrop-filter:blur(16px);position:sticky;top:0;z-index:50;border-bottom:1px solid rgba(148,163,184,.16);box-shadow:0 8px 24px rgba(15,23,42,.08);}}
 .mdnav-in{{max-width:1280px;margin:0 auto;display:flex;align-items:center;gap:4px;padding:0 24px;overflow-x:auto;scrollbar-width:none;}}
 .mdnav-links{{display:flex;align-items:center;min-width:0;overflow-x:auto;scrollbar-width:none;}}
@@ -7699,7 +7708,7 @@ fn render_patro() -> String {
 // Token comes from Settings (stored as the `github_token` preference); falls back to
 // the GITHUB_TOKEN env var. Degrades gracefully if neither is set. It shows the token
 // owner's own PRs, so only the admin gets it.
-async fn github_token(pool: &sqlx::PgPool, uid: i32) -> Option<String> {
+pub(crate) async fn github_token(pool: &sqlx::PgPool, uid: i32) -> Option<String> {
     use sqlx::Row;
     if let Ok(Some(row)) =
         sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2")

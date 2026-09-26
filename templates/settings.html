@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Settings - Nepal Glance</title>
     <script src="https://unpkg.com/htmx.org@1.9.10"></script>
-    <script src="/static/app.js?v=20260926-poll" defer></script>
+    <script src="/static/app.js?v=20260926-listen" defer></script>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
@@ -113,6 +113,9 @@
         details.section > summary::after { content: "▸"; margin-left: auto; color: #9ca3af; font-size: 13px; }
         details.section[open] > summary::after { content: "▾"; }
         details.section > summary + * { margin-top: 14px; }
+        .lc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 6px 16px; }
+        .lc-item { display: grid; grid-template-columns: auto 1fr; column-gap: 8px; align-items: baseline; font-size: 14px; color: #1f2937; cursor: pointer; }
+        .lc-item span { grid-column: 2; color: #6b7280; font-size: 12px; }
         .bi-drop { display: block; border: 2px dashed #c4b5fd; border-radius: 12px; padding: 18px; text-align: center; color: #4b5563; cursor: pointer; background: #faf8ff; }
         .bi-drop.dragging { background: #ede9fe; border-color: #7c3aed; }
         .bi-drop u { color: #6d28d9; }
@@ -201,6 +204,13 @@
                 <div id="interest-setup-options" aria-live="polite"><div class="source-empty">Loading interest choices…</div></div>
                 <div id="interest-setup-message" class="source-summary" role="status"></div>
             </div>
+        </section>
+
+        <section class="section" id="dashboard-layout">
+            <h3>🧩 Dashboard</h3>
+            <p>Choose the widgets on your dashboard. Hidden widgets don't load at all.</p>
+            <div id="layout-list" class="lc-grid" aria-live="polite"><div class="source-empty">Loading widgets…</div></div>
+            <div id="layout-message" class="source-summary" role="status"></div>
         </section>
 
         <section class="section" id="news-sources">
@@ -731,6 +741,26 @@
             } catch (e) { alert('Error importing transactions'); }
             finally { btn.disabled = false; btn.textContent = 'Import transactions (replace all)'; }
         });
+        // Dashboard widgets: each tick saves straight away.
+        (async function () {
+            const list = document.getElementById('layout-list');
+            const message = document.getElementById('layout-message');
+            try {
+                const d = await (await fetch('/api/dashboard/widgets')).json();
+                list.replaceChildren(...d.widgets.map(w => {
+                    const box = Object.assign(document.createElement('input'), { type: 'checkbox', value: w.id, checked: w.visible });
+                    const label = document.createElement('label');
+                    label.className = 'lc-item';
+                    label.append(box, ' ', Object.assign(document.createElement('b'), { textContent: w.label }), ' ', Object.assign(document.createElement('span'), { textContent: w.hint }));
+                    return label;
+                }));
+            } catch (e) { list.textContent = 'Could not load the widget list.'; return; }
+            list.addEventListener('change', async () => {
+                const hidden = [...list.querySelectorAll('input:not(:checked)')].map(i => i.value);
+                const r = await fetch('/api/dashboard/widgets', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ hidden }) });
+                message.textContent = r.ok ? `Saved. ${hidden.length ? hidden.length + ' hidden.' : 'Showing everything.'}` : 'Could not save.';
+            });
+        })();
         // Import from MeroShare / TMS exports: preview on every change, save on confirm.
         // Files stay in the browser between the two calls; the server keeps nothing.
         (function () {
