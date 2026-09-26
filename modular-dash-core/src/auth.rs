@@ -301,7 +301,7 @@ pub fn access_for(method: &Method, path: &str, query: Option<&str>) -> Access {
 }
 
 fn is_page_request(method: &Method, path: &str) -> bool {
-    method == Method::GET && !path.starts_with("/api/") && path != "/ws"
+    method == Method::GET && !path.starts_with("/api/")
 }
 
 fn deny(status: StatusCode, message: &str) -> Response {

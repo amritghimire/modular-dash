@@ -26,7 +26,7 @@ document.addEventListener('DOMContentLoaded', function() {
     console.log('ModularDash dashboard initialized');
 
     // Initialize dashboard functionality
-    initializeWebSocket();
+    initializeLiveEvents();
     initializeErrorHandling();
     initializePerformanceMonitoring();
     initializeSharedShell();
@@ -350,138 +350,62 @@ window.openNewsReader = async function(id, originalUrl, retry = false) {
     }
 };
 
-// WebSocket connection management
-function initializeWebSocket() {
-    let wsConnection = null;
-    let reconnectAttempts = 0;
-    let reconnectTimer = null;
-    let intentionallyClosed = false;
+// Live events (price alerts, market updates) over long polling: each request waits on the
+// server until something happens or ~25 s pass, then the next one starts. Pauses while
+// the tab is hidden and backs off after errors.
+function initializeLiveEvents() {
+    let cursor = null;
+    let failures = 0;
+    let running = false;
 
-    function connectWebSocket() {
-        try {
-            const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-            const wsUrl = `${protocol}//${window.location.host}/ws`;
-
-            wsConnection = new WebSocket(wsUrl);
-
-            wsConnection.onopen = function(event) {
-                console.log('WebSocket connected');
-                reconnectAttempts = 0;
-                updateConnectionStatus('connected');
-            };
-
-            wsConnection.onmessage = function(event) {
-                try {
-                    const data = JSON.parse(event.data);
-                    handleWebSocketMessage(data);
-                } catch (e) {
-                    console.error('Error parsing WebSocket message:', e);
-                }
-            };
-
-            wsConnection.onclose = function(event) {
-                console.log('WebSocket connection closed');
-                updateConnectionStatus('disconnected');
-
-                if (!intentionallyClosed) scheduleReconnect();
-            };
-
-            wsConnection.onerror = function(error) {
-                console.error('WebSocket error:', error);
-                updateConnectionStatus('error');
-            };
-
-        } catch (e) {
-            console.error('Failed to create WebSocket connection:', e);
-            updateConnectionStatus('error');
+    async function poll() {
+        if (running) return;
+        running = true;
+        while (document.visibilityState === 'visible') {
+            try {
+                const query = cursor === null ? '' : '?after=' + cursor;
+                const response = await fetch('/api/events' + query, { cache: 'no-store' });
+                if (response.status === 401 || response.status === 403) break;
+                if (!response.ok) throw new Error('HTTP ' + response.status);
+                const data = await response.json();
+                cursor = data.cursor;
+                failures = 0;
+                data.events.forEach(handlePluginEvent);
+            } catch (e) {
+                const delay = Math.min(60000, 2000 * Math.pow(2, failures++));
+                await new Promise(resolve => setTimeout(resolve, delay));
+            }
         }
-    }
-
-    function handleWebSocketMessage(data) {
-        switch (data.type) {
-            case 'connection':
-                console.log('WebSocket connection confirmed:', data.connection_id);
-                break;
-
-            case 'event':
-                handlePluginEvent(data.data);
-                break;
-
-            case 'heartbeat':
-                // Update last seen timestamp
-                console.debug('Heartbeat received');
-                break;
-
-            case 'data':
-                updateWidgetData(data.plugin, data.data);
-                break;
-
-            case 'widget_refresh':
-                refreshWidget(data.plugin);
-                break;
-
-            case 'error':
-                console.error('WebSocket error message:', data.message);
-                showNotification(data.message, 'error');
-                break;
-
-            default:
-                console.log('Unknown WebSocket message type:', data.type);
-        }
-    }
-
-    function scheduleReconnect() {
-        if (reconnectTimer || document.visibilityState === 'hidden') return;
-        const delay = Math.min(30000, 1000 * Math.pow(2, reconnectAttempts++));
-        reconnectTimer = setTimeout(() => {
-            reconnectTimer = null;
-            connectWebSocket();
-        }, delay);
+        running = false;
     }
 
     document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible' && (!wsConnection || wsConnection.readyState !== WebSocket.OPEN)) {
-            scheduleReconnect();
-        }
+        if (document.visibilityState === 'visible') poll();
     });
-
-    // Start WebSocket connection
-    connectWebSocket();
-
-    // Send periodic health check
-    setInterval(() => {
-        if (wsConnection && wsConnection.readyState === WebSocket.OPEN) {
-            wsConnection.send(JSON.stringify({
-                type: 'get_data',
-                plugin: 'health',
-                timestamp: new Date().toISOString()
-            }));
-        }
-    }, 60000); // Every minute
+    poll();
 }
 
-// Update connection status indicator
-function updateConnectionStatus(status) {
-    const statusElement = document.getElementById('connection-status');
-    if (!statusElement) return;
-
-    statusElement.className = `connection-status ${status}`;
-
-    const statusText = {
-        'connected': 'Connected',
-        'disconnected': 'Disconnected',
-        'error': 'Connection Error',
-        'failed': 'Connection Failed'
-    };
-
-    statusElement.textContent = statusText[status] || status;
+function showAlertToast(text) {
+    let wrap = document.getElementById('md-toasts');
+    if (!wrap) {
+        wrap = document.createElement('div');
+        wrap.id = 'md-toasts';
+        wrap.style.cssText = 'position:fixed;top:16px;right:16px;z-index:9999;display:flex;flex-direction:column;gap:8px;';
+        document.body.appendChild(wrap);
+    }
+    const toast = document.createElement('div');
+    toast.setAttribute('role', 'status');
+    toast.style.cssText = 'background:#fef3c7;color:#92400e;border:1px solid #fcd34d;border-radius:8px;padding:10px 14px;font-weight:600;box-shadow:0 2px 8px rgba(0,0,0,.15);max-width:340px;cursor:pointer;';
+    toast.textContent = text;
+    toast.onclick = () => toast.remove();
+    wrap.appendChild(toast);
+    setTimeout(() => toast.remove(), 30000);
 }
 
-// Handle plugin events from WebSocket
-function handlePluginEvent(event) {
-    console.log('Plugin event received:', event);
-
-    switch (event.type || event) {
+// Events arrive as serde's externally tagged JSON: {"TargetReached": {...}}.
+function handlePluginEvent(message) {
+    const [type, event] = Object.entries(message)[0] || [];
+    switch (type) {
         case 'PriceUpdated':
             updatePriceDisplay(event.asset, event.price, event.currency);
             break;
@@ -491,15 +415,12 @@ function handlePluginEvent(event) {
             break;
 
         case 'TargetReached':
-            showNotification(`Price target reached for ${event.asset}: ${event.current_price}`, 'success');
+            showAlertToast('🔔 ' + event.asset + ' ' + event.condition + ' ' + event.target_price + ' reached (now ' + event.current_price + ')');
             break;
 
         case 'DataFetchError':
             showNotification(`Data fetch error for ${event.plugin}: ${event.error}`, 'error');
             break;
-
-        default:
-            console.log('Unhandled plugin event:', event);
     }
 }
 
@@ -529,35 +450,6 @@ function updateForexDisplay(fromCurrency, toCurrency, buyRate, sellRate) {
         sellElement.textContent = sellRate.toFixed(4);
         sellElement.classList.add('updated');
         setTimeout(() => sellElement.classList.remove('updated'), 1000);
-    }
-}
-
-// Update widget data
-function updateWidgetData(plugin, data) {
-    const widgetElement = document.getElementById(`${plugin}-widget`);
-    if (!widgetElement) return;
-
-    // Add timestamp to show last update
-    const timestampElement = widgetElement.querySelector('.last-updated') ||
-                            document.createElement('div');
-    timestampElement.className = 'last-updated text-muted text-sm';
-    timestampElement.textContent = `Last updated: ${new Date().toLocaleTimeString()}`;
-
-    if (!widgetElement.querySelector('.last-updated')) {
-        widgetElement.appendChild(timestampElement);
-    }
-
-    // Flash update indicator
-    widgetElement.classList.add('widget-updated');
-    setTimeout(() => widgetElement.classList.remove('widget-updated'), 500);
-}
-
-// Refresh specific widget
-function refreshWidget(plugin) {
-    console.log(`Refreshing widget: ${plugin}`);
-    const widgetContent = document.querySelector(`#${plugin}-widget .widget-content`);
-    if (widgetContent) {
-        htmx.trigger(widgetContent, 'refresh');
     }
 }
 

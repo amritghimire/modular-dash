@@ -156,30 +156,4 @@ impl AppConfig {
             .parse()
             .unwrap_or(10)
     }
-
-    /// Get WebSocket configuration
-    pub fn get_websocket_config(&self) -> WebSocketConfig {
-        WebSocketConfig {
-            max_connections: std::env::var("WS_MAX_CONNECTIONS")
-                .unwrap_or_else(|_| "100".to_string())
-                .parse()
-                .unwrap_or(100),
-            ping_interval_seconds: std::env::var("WS_PING_INTERVAL")
-                .unwrap_or_else(|_| "30".to_string())
-                .parse()
-                .unwrap_or(30),
-            message_buffer_size: std::env::var("WS_BUFFER_SIZE")
-                .unwrap_or_else(|_| "1000".to_string())
-                .parse()
-                .unwrap_or(1000),
-        }
-    }
-}
-
-/// WebSocket-specific configuration
-#[derive(Debug, Clone)]
-pub struct WebSocketConfig {
-    pub max_connections: u32,
-    pub ping_interval_seconds: u64,
-    pub message_buffer_size: usize,
 }

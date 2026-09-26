@@ -34,6 +34,7 @@ mod guide;
 mod intelligence;
 mod handlers;
 mod llm_guard;
+mod event_feed;
 mod pwa;
 mod mp_score;
 mod news;
@@ -47,7 +48,6 @@ mod assistant;
 mod research;
 mod backup;
 mod situation;
-mod websocket;
 
 use config::AppConfig;
 use bank_rates::{bank_rates_handler, bank_rates_page_handler, bank_rates_selection_handler};
@@ -56,7 +56,6 @@ use news::{
     news_classification_suggestions_handler, news_classify_handler, news_list_handler,
     news_source_preference_handler, news_source_refresh_handler, news_sources_handler, news_topics_handler,
 };
-use websocket::websocket_handler;
 
 /// Application state shared between handlers
 #[derive(Clone)]
@@ -64,6 +63,7 @@ pub struct AppState {
     pub plugin_manager: Arc<PluginManager>,
     pub database_pool: sqlx::PgPool,
     pub config: AppConfig,
+    pub events: Arc<event_feed::EventFeed>,
 }
 
 #[tokio::main]
@@ -109,7 +109,9 @@ async fn main() -> Result<()> {
     load_builtin_plugins(&plugin_manager).await?;
     info!("Built-in plugins loaded");
 
-    // Background alert watcher: evaluate price alerts and fire a WebSocket
+    let events = event_feed::EventFeed::start(plugin_manager.get_event_bus()).await;
+
+    // Background alert watcher: evaluate price alerts and publish a
     // TargetReached event when one newly crosses (so the dashboard can toast).
     {
         let pool = pool.clone();
@@ -166,6 +168,7 @@ async fn main() -> Result<()> {
         plugin_manager,
         database_pool: pool,
         config: config.clone(),
+        events,
     };
 
     // Scheduled Daily Brief: generate every evening at 8 PM Nepal time (NPT = UTC+5:45,
@@ -717,8 +720,7 @@ async fn main() -> Result<()> {
             "/api/plugins/currency-analysis/update/:id",
             put(update_entry_handler),
         )
-        // WebSocket for real-time updates
-        .route("/ws", get(websocket_handler))
+        .route("/api/events", get(event_feed::events_handler))
         // Static file serving
         .route("/static/*file", get(static_file_handler))
         .layer(axum::middleware::from_fn_with_state(state.clone(), auth::layer))

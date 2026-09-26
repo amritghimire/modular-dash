@@ -37,9 +37,9 @@
   /* The nav is always there, so "back to dashboard" links only take space. */
   html .back-link { display: none; }
 
-  /* Dashboard: the nav already shows the name, so skip the big title and the socket pill.
+  /* Dashboard: the nav already shows the name, so skip the big title.
      A viewer has no header actions left (refresh is admin-only), so drop the header. */
-  html .header .brand, html #connection-status { display: none; }
+  html .header .brand { display: none; }
   html.md-viewer .header:has(.brand) { display: none; }
 
   /* Dashboard */

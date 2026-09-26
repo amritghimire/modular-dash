@@ -28,7 +28,6 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Nepal Glance</title>
     <script src="https://unpkg.com/htmx.org@1.9.10"></script>
-    <script src="https://unpkg.com/htmx.org@1.9.10/dist/ext/ws.js"></script>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
@@ -226,15 +225,6 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
             padding: 40px;
             font-style: italic;
         }
-        .connection-status {
-            padding: 5px 12px;
-            border-radius: 999px;
-            font-size: 0.76rem;
-            font-weight: 600;
-            white-space: nowrap;
-        }
-        .connected { background: #dcfce7; color: #166534; }
-        .disconnected { background: #fee2e2; color: #991b1b; }
         /* Refresh button styles */
         .precious-metals-header {
             display: flex;
@@ -316,7 +306,6 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
             </div>
         </div>
         <div class="header-actions">
-            <span id="connection-status" class="connection-status disconnected" role="status" aria-live="polite">Connecting…</span>
             <button id="refresh-all" onclick="refreshAll()" class="settings-button" title="Refresh all data">🔄 Refresh all</button>
         </div>
     </div>
@@ -330,7 +319,7 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
         (function(){ try{ if(!localStorage.getItem('md-firstrun')){ var el=document.getElementById('firstrun'); if(el) el.style.display='flex'; } }catch(e){} })();
     </script>
 
-    <div id="dashboard" class="dashboard" hx-ext="ws" ws-connect="/ws">
+    <div id="dashboard" class="dashboard">
         <!-- 0. At a glance: NEPSE value, P/L, new news + notices -->
         <div class="widget full-width" id="glance-widget">
             <div class="glance-head"><span id="glance-upd-ts" class="glance-ts"></span><label class="glance-auto" title="Lightweight auto-update of NEPSE index, news &amp; notices every 2 min"><input type="checkbox" id="glance-auto"> ⟳ Auto-refresh (2m)</label></div>
@@ -469,50 +458,6 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
 
     <script>
         /*MD_JS*/
-        // WebSocket connection status
-        // htmx's ws extension fires htmx:wsOpen (not htmx:wsConnect) when the
-        // socket opens, so listen for that or the pill stays on "Connecting...".
-        document.body.addEventListener('htmx:wsOpen', function(e) {
-            document.getElementById('connection-status').textContent = '🟢 Connected';
-            document.getElementById('connection-status').className = 'connection-status connected';
-        });
-
-        document.body.addEventListener('htmx:wsClose', function(e) {
-            document.getElementById('connection-status').textContent = '🔴 Disconnected';
-            document.getElementById('connection-status').className = 'connection-status disconnected';
-        });
-
-        document.body.addEventListener('htmx:wsError', function(e) {
-            document.getElementById('connection-status').textContent = '⚠️ Error';
-            document.getElementById('connection-status').className = 'connection-status disconnected';
-        });
-
-        // Live price-alert toasts (TargetReached events over the WebSocket).
-        function showAlertToast(text) {
-            let wrap = document.getElementById('nepse-toasts');
-            if (!wrap) {
-                wrap = document.createElement('div');
-                wrap.id = 'nepse-toasts';
-                wrap.style.cssText = 'position:fixed;top:16px;right:16px;z-index:9999;display:flex;flex-direction:column;gap:8px;';
-                document.body.appendChild(wrap);
-            }
-            const t = document.createElement('div');
-            t.style.cssText = 'background:#fef3c7;color:#92400e;border:1px solid #fcd34d;border-radius:8px;padding:10px 14px;font-weight:600;box-shadow:0 2px 8px rgba(0,0,0,.15);max-width:340px;';
-            t.textContent = text;
-            t.onclick = () => t.remove();
-            wrap.appendChild(t);
-            setTimeout(() => t.remove(), 30000);
-        }
-        document.body.addEventListener('htmx:wsAfterMessage', function(e) {
-            try {
-                const m = JSON.parse(e.detail.message);
-                if (m.type === 'event' && m.data && m.data.TargetReached) {
-                    const t = m.data.TargetReached;
-                    showAlertToast('🔔 ' + t.asset + ' ' + t.condition + ' ' + t.target_price + ' reached (now ' + t.current_price + ')');
-                }
-            } catch (_) { /* non-JSON / other messages */ }
-        });
-
         // Government notices: when a notice is opened, persist its read state
         // server-side (so it stays dimmed across browsers/profiles) and dim it
         // right away. The widget itself renders already-read items dimmed.
@@ -6842,7 +6787,7 @@ pub(crate) fn nav_bar(active: &str) -> String {
     format!(
         r#"<nav class="mdnav" aria-label="Primary"><div class="mdnav-in"><button class="mdnav-menu" type="button" data-md-nav-toggle aria-label="Toggle navigation" aria-controls="mdnav-links" aria-expanded="false">☰</button><a class="mdnav-brand" href="/"><img src="/static/icons/icon-32.png" alt="" width="22" height="22"><span>Nepal Glance</span></a><div class="mdnav-links" id="mdnav-links">{links}</div><div class="mdnav-actions"><button type="button" class="mdnav-icon" data-md-notifications aria-label="Open notifications">🔔<span class="mdnav-badge" data-md-notification-count hidden></span></button><a class="mdnav-icon mdnav-account" href="/account" aria-label="Account" title="Account">👤</a><button type="button" class="mdnav-assistant" data-md-assistant-open aria-keyshortcuts="Control+K Meta+K">Ask <kbd>⌘K</kbd></button></div></div></nav>
 <div class="md-overlay" data-md-assistant-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-assistant-title"><header><strong id="md-assistant-title">Ask Nepal Glance</strong><button type="button" data-md-overlay-close aria-label="Close assistant">×</button></header><p>Ask about recent news, government records, macro data, or your portfolio. The assistant is read-only and does not retain a chat history.</p><textarea rows="4" data-md-assistant-input placeholder="What do you want to understand?"></textarea><div class="md-state" data-md-assistant-output hidden></div><div class="md-dialog-actions"><button type="button" data-md-overlay-close>Cancel</button><button type="button" data-md-research-submit disabled>Deep research</button><button type="button" data-md-assistant-submit disabled>Ask</button></div></section></div>
-<div class="md-overlay" data-md-notifications-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-notifications-title"><header><strong id="md-notifications-title">Notifications</strong><button type="button" data-md-overlay-close aria-label="Close notifications">×</button></header><div class="md-state md-state-empty" data-md-notifications-list>No notifications yet.</div></section></div><script src="/static/app.js?v=20260926-mobile" defer></script><style>
+<div class="md-overlay" data-md-notifications-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-notifications-title"><header><strong id="md-notifications-title">Notifications</strong><button type="button" data-md-overlay-close aria-label="Close notifications">×</button></header><div class="md-state md-state-empty" data-md-notifications-list>No notifications yet.</div></section></div><script src="/static/app.js?v=20260926-poll" defer></script><style>
 .mdnav{{background:rgba(15,23,42,.94);backdrop-filter:blur(16px);position:sticky;top:0;z-index:50;border-bottom:1px solid rgba(148,163,184,.16);box-shadow:0 8px 24px rgba(15,23,42,.08);}}
 .mdnav-in{{max-width:1280px;margin:0 auto;display:flex;align-items:center;gap:4px;padding:0 24px;overflow-x:auto;scrollbar-width:none;}}
 .mdnav-links{{display:flex;align-items:center;min-width:0;overflow-x:auto;scrollbar-width:none;}}
