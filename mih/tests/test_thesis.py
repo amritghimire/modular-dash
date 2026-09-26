@@ -1,5 +1,7 @@
 import os
 
+import pytest
+
 from mih.config import load_settings
 from mih.connectors.router import ProviderRouter
 from mih.harness.registry import HarnessRegistry
@@ -35,3 +37,28 @@ def test_thesis_budget_scales_share_count():
         return int(line.split("up to")[1].split("sh")[0].strip())
 
     assert shares(big) > shares(small)
+
+
+def test_sizing_follows_the_stop_rather_than_spending_the_budget():
+    """A wider invalidation must buy fewer shares for the same budget.
+
+    This replaced `shares = budget // price`, which spent everything regardless of where the
+    stop sat — the behaviour `prepare risk` explicitly advises against.
+    """
+    from mih.costs import buy_cost
+    from mih.intelligence.thesis import RISK_PER_TRADE
+    from mih.normalize.riskmetrics import position_size
+
+    budget, price = 60_000.0, 100.0
+
+    tight = position_size(capital=budget, risk_pct=RISK_PER_TRADE, entry=price, stop=95, budget=budget)
+    wide = position_size(capital=budget, risk_pct=RISK_PER_TRADE, entry=price, stop=80, budget=budget)
+    wider = position_size(capital=budget, risk_pct=RISK_PER_TRADE, entry=price, stop=70, budget=budget)
+
+    assert wider["shares"] < wide["shares"] < tight["shares"]
+    # Once risk governs rather than the budget, the loss on being stopped out is the same
+    # whatever the stop distance — that is the whole point.
+    assert wide["risk_at_stop"] == pytest.approx(wider["risk_at_stop"], rel=0.02)
+    assert wide["risk_at_stop"] == pytest.approx(budget * RISK_PER_TRADE, rel=0.02)
+    # And whatever is bought, the all-in cost still has to fit the budget.
+    assert buy_cost(price, wide["shares"])["total_cost"] <= budget

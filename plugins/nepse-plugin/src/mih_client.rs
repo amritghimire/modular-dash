@@ -26,6 +26,17 @@ pub async fn run_mih_with_env(
     run_mih_json(args, provider_mode, env).await
 }
 
+/// Run any `mih` subcommand and hand back the raw JSON.
+///
+/// `backtest` and `store status` do not produce an `IntelligenceReport`, so they cannot go
+/// through `run_mih`.
+pub async fn run_mih_value(
+    args: &[&str],
+    provider_mode: &str,
+) -> anyhow::Result<serde_json::Value> {
+    run_mih_json(args, provider_mode, &[]).await
+}
+
 /// Invoke `mih prepare pulse --json` and parse the MarketPulse payload.
 pub async fn run_mih_pulse(provider_mode: &str) -> anyhow::Result<MarketPulse> {
     run_mih_json(&["prepare", "pulse", "--json"], provider_mode, &[]).await
@@ -46,7 +57,7 @@ async fn run_mih_json<T: serde::de::DeserializeOwned>(
     // 0.5 req/s), so a book of ~20+ names needs far longer than the default.
     let slow = args
         .iter()
-        .any(|a| *a == "--deep" || *a == "trim" || *a == "rebalance");
+        .any(|a| *a == "--deep" || *a == "trim" || *a == "rebalance" || *a == "backtest");
     let timeout = if slow {
         Duration::from_secs(300)
     } else {
@@ -66,6 +77,16 @@ async fn run_mih_json<T: serde::de::DeserializeOwned>(
         );
     }
 
-    serde_json::from_slice::<T>(&output.stdout)
-        .map_err(|e| anyhow::anyhow!("failed to parse mih JSON output: {e}"))
+    serde_json::from_slice::<T>(&output.stdout).map_err(|e| {
+        // MIH exits 0 and prints a plain-English line for some refusals ("Unknown signal
+        // 'x'. Available: ..."), which is genuinely the most useful thing to show. Reporting
+        // only the parse failure hid that guidance behind a message about JSON.
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let first = stdout.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+        if !first.is_empty() && !first.starts_with(['{', '[']) {
+            anyhow::anyhow!("{first}")
+        } else {
+            anyhow::anyhow!("failed to parse mih JSON output: {e}")
+        }
+    })
 }

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from mih.config import load_settings
+from mih.costs import buy_cost, sell_proceeds
+from mih.normalize.riskmetrics import position_size
 from mih.harness.evaluator import evaluate_harness
 from mih.harness.registry import HarnessRegistry
 from mih.models import IntelligenceReport
@@ -21,6 +23,15 @@ from .stock import _fundamentals_line
 
 def _round_tick(value: float) -> float:
     return round(value, 1)
+
+
+#: Share of the deployable budget lost if the stop is hit.
+#:
+#: `budget` is what the user is willing to put into this idea, so this is the loss they accept
+#: on being wrong about it. At 10% a stop 10% below entry uses the whole budget, a wider stop
+#: uses proportionally less, and only a very tight stop is capped by the budget instead of by
+#: risk — which is the behaviour that makes the stop govern the size.
+RISK_PER_TRADE = 0.10
 
 
 def prepare_thesis(
@@ -75,19 +86,48 @@ def prepare_thesis(
         target = _round_tick(wk_high) if wk_high and wk_high > price else _round_tick(price * 1.15)
         risk_pct = (price - stop) / price * 100 if price else 0.0
         reward_pct = (target - price) / price * 100 if price else 0.0
-        rr = (reward_pct / risk_pct) if risk_pct > 0 else 0.0
 
-        shares = int(budget // price)
+        # Size from risk, not from the budget. `budget // price` spends everything regardless
+        # of where invalidation sits, so a stop twice as far away loses twice as much — which
+        # is exactly what `prepare risk` tells the user not to do. The stop is already derived
+        # above; this makes it govern the size.
+        sized = position_size(
+            capital=budget,
+            risk_pct=RISK_PER_TRADE,
+            entry=price,
+            stop=stop,
+            budget=budget,
+        )
+        shares = sized["shares"]
+        # Then trim until the all-in cost — commission, SEBON, NEPSE fee, DP — also fits.
+        while shares > 0 and buy_cost(price, shares)["total_cost"] > budget:
+            shares -= 1
         t1 = shares // 2
         t2 = shares - t1
         risk_amount = shares * (price - stop)
 
+        # Reward:risk after costs. A gross ratio flatters every trade, and most of all the
+        # small ones, where the flat DP charges are a large share of the move.
+        if shares > 0:
+            entry_outlay = buy_cost(price, shares)["total_cost"]
+            at_target = sell_proceeds(target, shares, cost_price=price)["net_proceeds"]
+            at_stop = sell_proceeds(stop, shares, cost_price=price)["net_proceeds"]
+            net_reward = at_target - entry_outlay
+            net_risk = entry_outlay - at_stop
+            rr = (net_reward / net_risk) if net_risk > 0 else 0.0
+        else:
+            entry_outlay = net_reward = net_risk = 0.0
+            rr = 0.0
+
         plan_lines = [
-            f"Budget {budget:,.0f} → up to {shares} sh @ ~{price:.1f} (~{shares * price:,.0f}).",
+            f"Budget {budget:,.0f} → up to {shares} sh @ ~{price:.1f} (~{entry_outlay:,.0f} all-in).",
             f"Tranche 1 (now): {t1} sh (~{t1 * price:,.0f}).",
             f"Tranche 2 on volume-backed close above ~{confirm:.1f}, or a pullback toward ~{stop:.1f}: {t2} sh.",
-            f"Stop / invalidation: close below ~{stop:.1f} (SMA cluster) → exit; risk ≈ {risk_amount:,.0f} ({risk_pct:.1f}%).",
-            f"Target reference: ~{target:.1f} ({reward_pct:.1f}% up) → reward:risk ≈ {rr:.1f}:1.",
+            f"Stop / invalidation: close below ~{stop:.1f} (SMA cluster) → exit; risk ≈ {risk_amount:,.0f} "
+            f"({risk_pct:.1f}% of price, {risk_amount / budget * 100:.1f}% of budget)."
+            if budget
+            else f"Stop / invalidation: close below ~{stop:.1f}.",
+            f"Target reference: ~{target:.1f} ({reward_pct:.1f}% up) → reward:risk ≈ {rr:.1f}:1 after costs.",
         ]
         monitor_lines = [
             f"Confirmation trigger: volume-backed close above ~{confirm:.1f}.",

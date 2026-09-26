@@ -65,6 +65,7 @@ services:
       # Local Ollama on the host, used for news dedup embeddings.
       OLLAMA_URL: "http://host.docker.internal:11434"
       OLLAMA_EMBED_MODEL: "bge-m3"   # multilingual, merges cross-language dupes
+      OLLAMA_RESEARCH_FALLBACK_MODEL: "${OLLAMA_RESEARCH_FALLBACK_MODEL:-gemma3:4b}"
       OLLAMA_SUMMARY_MODEL: "minimax-m3:cloud"   # fast Ollama Cloud model for summaries/brief/ask
       # Optional: a GitHub personal access token powers the GitHub cockpit widget
       # (PRs awaiting your review + your open PRs). Set GITHUB_TOKEN in your .env.

@@ -587,6 +587,78 @@ fn compute_what_changed(cur: &IntelligenceReport, prev: &IntelligenceReport) -> 
     }
 }
 
+/// Fill market-read questions from durable, non-LLM snapshots. MIH's report is
+/// intentionally conservative when invoked without a long history; the app has
+/// that history in `historical_data`, so do not show a misleading "unavailable"
+/// answer when the evidence is already present locally.
+fn apply_market_facts(
+    mut report: IntelligenceReport,
+    index_series: &[(String, f64)],
+    current_change_pct: Option<f64>,
+    volume_summary: Option<String>,
+) -> IntelligenceReport {
+    if index_series.len() >= 2 {
+        let latest = index_series.last().unwrap().1;
+        let previous = index_series[index_series.len() - 2].1;
+        let pct = current_change_pct.unwrap_or_else(|| if previous != 0.0 { (latest - previous) / previous * 100.0 } else { 0.0 });
+        let window = |n: usize| -> Option<(f64, f64, f64)> {
+            if index_series.len() < 2 { return None; }
+            let start = index_series.len().saturating_sub(n + 1);
+            let first = index_series[start].1;
+            Some((first, latest, if first != 0.0 { (latest - first) / first * 100.0 } else { 0.0 }))
+        };
+        let trend = match (window(5), window(20)) {
+            (Some((f5, _, p5)), Some((f20, _, p20))) => format!(
+                "Today's move: {:+.2}% ({} → {}); recent trend: 5-session {:+.2}% ({} → {}), 20-session {:+.2}% ({} → {}).",
+                pct, format_number(previous), format_number(latest), p5, format_number(f5), format_number(latest), p20, format_number(f20), format_number(latest)),
+            (Some((f5, _, p5)), _) => format!("Today's move: {:+.2}% ({} → {}); recent trend: 5-session {:+.2}% ({} → {}).", pct, format_number(previous), format_number(latest), p5, format_number(f5), format_number(latest)),
+            _ => format!("Today's move: {:+.2}% ({} → {}).", pct, format_number(previous), format_number(latest)),
+        };
+        if let Some(q) = report.core_questions.iter_mut().find(|q| q.id == "what_happened") {
+            q.supporting.push(trend.clone());
+            if q.answer.to_lowercase().contains("no multi-session") || q.answer.to_lowercase().contains("unable to") {
+                q.answer = trend.clone();
+            } else if !q.answer.contains("5-session") {
+                q.answer = format!("{} {}", q.answer.trim(), trend);
+            }
+        }
+        if let Some(q) = report.core_questions.iter_mut().find(|q| q.id == "what_changed") {
+            if q.answer.to_lowercase().contains("unavailable") {
+                q.answer = format!("The index moved {:+.2}% versus the prior stored session; recent context is available below.", pct);
+                q.supporting.push(trend);
+            }
+        }
+    }
+    if let Some(summary) = volume_summary {
+        if let Some(q) = report.core_questions.iter_mut().find(|q| q.id == "activity") {
+            q.answer = summary.clone();
+            q.supporting.retain(|line| !line.to_lowercase().contains("unable to determine whether this volume was unusual"));
+            q.supporting.push(summary);
+        }
+    }
+    report
+}
+
+fn format_number(value: f64) -> String { format!("{value:.2}") }
+
+async fn historical_volume_summary(pool: &PgPool, current: &MarketPulse) -> Option<String> {
+    use sqlx::Row;
+    let rows = sqlx::query("SELECT value FROM (SELECT DISTINCT ON ((timestamp AT TIME ZONE 'Asia/Kathmandu')::date) value, timestamp FROM historical_data WHERE source='MIH' AND data_type='pulse' ORDER BY (timestamp AT TIME ZONE 'Asia/Kathmandu')::date DESC, timestamp DESC) p ORDER BY timestamp DESC LIMIT 21")
+        .fetch_all(pool).await.ok()?;
+    let mut history: std::collections::HashMap<String, Vec<f64>> = std::collections::HashMap::new();
+    for row in rows.into_iter().skip(1) {
+        let pulse: MarketPulse = serde_json::from_value(row.get("value")).ok()?;
+        for quote in pulse.quotes { if let Some(volume) = quote.total_trade_quantity.filter(|v| *v >= 0.0) { history.entry(quote.symbol).or_default().push(volume); } }
+    }
+    let mut top = current.quotes.iter().filter_map(|q| q.total_trade_quantity.map(|v| (q.symbol.clone(), v))).collect::<Vec<_>>();
+    top.sort_by(|a,b| b.1.total_cmp(&a.1));
+    let lines = top.into_iter().take(3).map(|(symbol, volume)| {
+        let prior = history.get(&symbol).filter(|v| !v.is_empty()).map(|v| v.iter().sum::<f64>() / v.len() as f64);
+        match prior.filter(|v| *v > 0.0) { Some(avg) => format!("{symbol} ({:.0}, {:.1}× its {}-session average)", volume, volume / avg, history[&symbol].len()), None => format!("{symbol} ({:.0}, no prior volume baseline)", volume) }
+    }).collect::<Vec<_>>();
+    (!lines.is_empty()).then(|| format!("Highest activity: {}; compare each with its stored-session baseline before calling it unusual.", lines.join(", ")))
+}
+
 /// The "evidence N/3" health score parsed from a report's was_it_healthy question.
 fn health_evidence(r: &IntelligenceReport) -> Option<u8> {
     let cq = r.core_questions.iter().find(|c| c.id == "was_it_healthy")?;
@@ -1020,7 +1092,11 @@ fn render_discipline_panel(r: &IntelligenceReport) -> String {
         // Money flow / accumulation is no longer a gap — it's built (course L15–L16):
         // run it on demand from the Floorsheet (money flow) lookup, so we don't list it here.
         "Mutual funds / SIP — needs a fund NAV feed (L7).",
-        "Seasonality &amp; backtested strategies — need long history + a backtest engine (L11, L19–L20).",
+        // Backtesting is no longer a gap — the price store and engine are built (L19–L20).
+        // Reach it from the Backtest (+ validation) lookup. Seasonality still is: ten years
+        // of history makes it *measurable*, but nothing has measured it yet, and asserted
+        // Dashain/Tihar multipliers are exactly what the validation suite exists to reject.
+        "Seasonality — the history to measure it now exists, but no seasonal effect has been          tested or confirmed (L11).",
     ] {
         lis.push_str(&format!(r#"<li style="color:#6b7280;">{gap}</li>"#));
     }
@@ -1135,7 +1211,7 @@ pub fn render_full_report(r: &IntelligenceReport, prev: Option<&IntelligenceRepo
 <div class="np-next-sub">Research</div>{research}
 <div class="np-next-sub">Invalidation</div><ul><li>{inval}</li></ul></div>"#,
             watch = bullets(&r.things_to_monitor),
-            research = bullets(&r.stocks_requiring_further_analysis),
+        research = stock_followup_links(&r.stocks_requiring_further_analysis),
             inval = html_escape(&invalidation),
         )
     } else {
@@ -1174,7 +1250,10 @@ pub fn render_full_report(r: &IntelligenceReport, prev: Option<&IntelligenceRepo
         s.push_str(&section("Key findings", &r.key_findings));
         s.push_str(&section("Opportunities", &r.opportunities));
         s.push_str(&section("Risks", &r.risks));
-        s.push_str(&section("Stocks to research", &r.stocks_requiring_further_analysis));
+        if !r.stocks_requiring_further_analysis.is_empty() {
+            s.push_str("<h3>Stocks to research</h3>");
+            s.push_str(&stock_followup_links(&r.stocks_requiring_further_analysis));
+        }
         s.push_str(&section("Recommended next actions", &r.recommended_next_actions));
         s
     } else {
@@ -1193,6 +1272,7 @@ pub fn render_full_report(r: &IntelligenceReport, prev: Option<&IntelligenceRepo
 {rotation}
 {discipline}
 {holdings_table}
+{risk_table}
 <details class="np-details"><summary>Details &amp; evidence</summary>{legend}{evidence}<h4>Supporting questions ({nq})</h4><div class="np-qalist">{qa}</div></details>
 <div class="np-foot">MIH · {command}{subject}</div>
 </div>"#,
@@ -1202,6 +1282,7 @@ pub fn render_full_report(r: &IntelligenceReport, prev: Option<&IntelligenceRepo
         rotation = render_sector_rotation(r),
         discipline = render_discipline_panel(r),
         holdings_table = render_holdings_table(&r.holdings),
+        risk_table = render_risk_metrics(&r.risk_metrics),
         legend = render_legend(),
         evidence = evidence,
         nq = r.question_results.len(),
@@ -1213,6 +1294,17 @@ pub fn render_full_report(r: &IntelligenceReport, prev: Option<&IntelligenceRepo
             .map(|s| format!(" · {}", html_escape(s)))
             .unwrap_or_default(),
     )
+}
+
+fn stock_followup_links(symbols: &[String]) -> String {
+    if symbols.is_empty() { return "<p class=\"np-note\">No stock was selected for deeper work.</p>".to_string(); }
+    let links = symbols.iter().filter_map(|raw| {
+        let candidate = raw.split(|c: char| c.is_whitespace() || c == '(' || c == ':' || c == ',').next().unwrap_or(raw);
+        let symbol: String = candidate.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+        if symbol.is_empty() { return None; }
+        Some(format!("<li><a class=\"np-stock-followup\" href=\"/nepse?stock={0}#research-tools\" data-stock-followup=\"{0}\">Read {0} properly →</a></li>", html_escape(&symbol)))
+    }).collect::<String>();
+    format!("<ul>{links}</ul>")
 }
 
 /// Session day (YYYY-MM-DD) from a report's generated_at, for distinguishing a
@@ -1568,6 +1660,78 @@ fn render_market_pulse(p: &MarketPulse, ts: DateTime<Utc>) -> String {
 
 /// MeroShare-style per-holding table: quantity, previous close, LTP, investment,
 /// value, daily P/L (amount + %), overall P/L, weight and the structural signal.
+
+/// Measured risk per holding. Blank cells mean the history was too short to compute the
+/// metric — deliberately left empty rather than filled with a zero that would read as calm.
+fn render_risk_metrics(metrics: &[models::RiskMetric]) -> String {
+    if metrics.is_empty() {
+        return String::new();
+    }
+    let num = |v: Option<f64>, suffix: &str| match v {
+        Some(x) => format!("{x:.2}{suffix}"),
+        None => "<span style=\"color:#c4c9d2\">—</span>".to_string(),
+    };
+    let mut rows = String::new();
+    for m in metrics {
+        let beta_note = match m.beta {
+            Some(b) if b > 1.1 => "amplifies",
+            Some(b) if b < 0.9 => "dampens",
+            Some(_) => "tracks",
+            None => "",
+        };
+        rows.push_str(&format!(
+            r#"<tr><td><b>{sym}</b><div class="np-sub">{sector}</div></td>
+<td class="r">{vol}</td><td class="r">{dd}</td><td class="r">{sharpe}</td>
+<td class="r">{sortino}</td><td class="r">{beta}<div class="np-sub">{note}</div></td>
+<td class="r">{corr}</td><td class="r">{atr}</td><td class="np-sub">{sessions}</td></tr>"#,
+            sym = html_escape(&m.symbol),
+            sector = html_escape(m.sector.as_deref().unwrap_or("")),
+            vol = num(m.volatility_pct, "%"),
+            dd = num(m.max_drawdown_pct, "%"),
+            sharpe = num(m.sharpe, ""),
+            sortino = num(m.sortino, ""),
+            beta = num(m.beta, ""),
+            note = beta_note,
+            corr = num(m.correlation, ""),
+            atr = num(m.atr_pct, "%"),
+            sessions = m.sessions,
+        ));
+    }
+    let weighted: Option<f64> = {
+        let betas: Vec<f64> = metrics.iter().filter_map(|m| m.beta).collect();
+        if betas.is_empty() {
+            None
+        } else {
+            Some(betas.iter().sum::<f64>() / betas.len() as f64)
+        }
+    };
+    let footer = match weighted {
+        Some(b) => format!(
+            "Average beta to NEPSE across priced holdings: <b>{b:.2}</b> — \
+             {}. Measured on the local price history; blank cells had too few sessions.",
+            if b > 1.1 { "the book amplifies the index" }
+            else if b < 0.9 { "the book dampens the index" }
+            else { "the book tracks the index" }
+        ),
+        None => "No index history available, so beta and correlation could not be measured."
+            .to_string(),
+    };
+    format!(
+        r#"<section class="np-block"><h2>📉 Measured risk</h2>
+<div class="np-tablewrap"><table class="np-table">
+<thead><tr><th>Holding</th><th class="r" title="Annualised standard deviation of daily returns, on 240 NEPSE sessions">Volatility</th>
+<th class="r" title="Deepest peak-to-trough fall in the window">Max drawdown</th>
+<th class="r" title="Excess return per unit of total volatility">Sharpe</th>
+<th class="r" title="Like Sharpe, but only downside moves count as risk">Sortino</th>
+<th class="r" title="Sensitivity to NEPSE: 1.0 moves with the index, higher amplifies it">Beta</th>
+<th class="r" title="How reliably it follows the index, -1 to 1">Corr</th>
+<th class="r" title="Average session range as a share of price, gaps included">ATR</th>
+<th title="Sessions of history the metrics were computed from">Sessions</th></tr></thead>
+<tbody>{rows}</tbody></table></div>
+<p class="np-note">{footer}</p></section>"#
+    )
+}
+
 fn render_holdings_table(holdings: &[HoldingRow]) -> String {
     if holdings.is_empty() {
         return String::new();
@@ -1703,7 +1867,11 @@ pub async fn details_body(pool: &PgPool, _watchlist: &[String]) -> String {
         Ok(reports) if !reports.is_empty() => {
             let (cur0, ts) = &reports[0];
             let sessions = distinct_session_reports(pool, DATA_TYPE, 12).await;
-            let cur = with_multi_session_health(cur0, &sessions, 5);
+            let pulse = latest_pulse(pool).await.map(|(p, _)| p);
+            let series = index_history::series(pool).await.unwrap_or_default();
+            let volume = match pulse.as_ref() { Some(p) => historical_volume_summary(pool, p).await, None => None };
+            let current_change = pulse.as_ref().and_then(|p| p.indices.iter().find(|i| i.name.eq_ignore_ascii_case("NEPSE Index")).or_else(|| p.indices.first())).and_then(|i| i.per_change);
+            let cur = apply_market_facts(with_multi_session_health(cur0, &sessions, 5), &series, current_change, volume);
             let cur_day = session_day(&cur);
             let prev = reports
                 .iter()
@@ -1964,11 +2132,55 @@ pub async fn lookup_fragment(
             a.push("--json".into());
             a
         }
+        "backtest" => {
+            // `arg` is "signal [from] [to]" — everything optional, so an empty box still runs.
+            let parts: Vec<&str> = arg.split_whitespace().collect();
+            let signal = parts.first().copied().unwrap_or("combined");
+            let today = chrono::Utc::now().date_naive();
+            let from = parts
+                .get(1)
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| (today - chrono::Duration::days(365 * 3)).to_string());
+            let to = parts.get(2).map(|s| s.to_string()).unwrap_or_else(|| today.to_string());
+            vec![
+                "backtest".into(),
+                "--signal".into(),
+                signal.to_string(),
+                "--from".into(),
+                from,
+                "--to".into(),
+                to,
+                "--validate".into(),
+                "--json".into(),
+            ]
+        }
+        "history" => vec!["store".into(), "status".into(), "--json".into()],
         _ => {
             return r#"<div class="error">Enter a ticker or sector to look up.</div>"#.to_string()
         }
     };
     let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+    // These two return their own JSON shapes, not an IntelligenceReport.
+    if matches!(kind, "backtest" | "history") {
+        return match mih_client::run_mih_value(&argv, &mode).await {
+            Ok(value) if kind == "backtest" => {
+                // `args` was built as ["backtest", "--signal", <name>, ...] just above.
+                let requested = args
+                    .iter()
+                    .position(|a| a == "--signal")
+                    .and_then(|i| args.get(i + 1))
+                    .map(String::as_str)
+                    .unwrap_or("combined");
+                render_backtest(&value, requested)
+            }
+            Ok(value) => render_history(&value),
+            Err(e) => format!(
+                r#"<div class="error">{} failed: {}</div>"#,
+                html_escape(kind),
+                html_escape(&e.to_string())
+            ),
+        };
+    }
     match mih_client::run_mih(&argv, &mode).await {
         Ok(report) => render_full_report(&report, None),
         Err(e) => format!(
@@ -1976,6 +2188,160 @@ pub async fn lookup_fragment(
             html_escape(&e.to_string())
         ),
     }
+}
+
+
+/// A backtest result, led by its verdict.
+///
+/// The return is deliberately *not* the headline. A backtest number on its own is the most
+/// misleading figure in the tool — it looks like evidence and usually is not — so the checks
+/// that argue against it are shown first and the return is reported beside them.
+fn render_backtest(value: &serde_json::Value, requested_signal: &str) -> String {
+    let summary = &value["summary"];
+    let checks = &value["checks"];
+    let passed = value["passed"].as_bool().unwrap_or(false);
+
+    let f = |v: &serde_json::Value| -> String {
+        v.as_f64().map(|x| format!("{x:.2}")).unwrap_or_else(|| "—".into())
+    };
+    let pct = |v: &serde_json::Value| -> String {
+        v.as_f64().map(|x| format!("{x:+.1}%")).unwrap_or_else(|| "—".into())
+    };
+
+    let verdict_lines: String = value["verdict"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str())
+                .map(|v| format!("<li>{}</li>", html_escape(v)))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let banner = if passed {
+        r#"<div style="background:#ecfdf5;border:1px solid #a7f3d0;color:#065f46;border-radius:9px;padding:10px 13px;font-weight:700">Nothing flagged — which is not the same as an edge.</div>"#.to_string()
+    } else {
+        r#"<div style="background:#fef2f2;border:1px solid #fecaca;color:#991b1b;border-radius:9px;padding:10px 13px;font-weight:700">Do not trade this.</div>"#.to_string()
+    };
+
+    let exits: String = summary["exit_reasons"]
+        .as_object()
+        .map(|m| {
+            m.iter()
+                .map(|(k, v)| format!("{}&nbsp;{}", html_escape(k), v))
+                .collect::<Vec<_>>()
+                .join(" · ")
+        })
+        .unwrap_or_default();
+
+    let random = checks["random_baseline"]["percentile"]
+        .as_f64()
+        .map(|p| format!("{p:.0}th percentile of random picking"))
+        .unwrap_or_else(|| "not measured".into());
+    let walk = match (
+        checks["walk_forward"]["profitable_folds"].as_i64(),
+        checks["walk_forward"]["folds"].as_i64(),
+    ) {
+        (Some(p), Some(n)) => format!("profitable in {p} of {n} windows"),
+        _ => "not measured".into(),
+    };
+
+    format!(
+        r#"<div class="np-report"><section class="np-block">
+<h2>🧪 Backtest — {signal}</h2>
+<p class="np-note">{start} to {end} · {sessions} sessions · MIH's own rules, tested against the stored history.</p>
+{banner}
+<h4 style="margin-top:14px">Why you should not believe the return</h4>
+<ul class="np-list">{verdict}</ul>
+<div class="np-tablewrap"><table class="np-table"><tbody>
+<tr><td>Return</td><td class="r"><b>{ret}</b></td><td class="np-sub">buy-and-hold NEPSE {bench}</td></tr>
+<tr><td>Deflated Sharpe</td><td class="r"><b>{dsr}</b></td><td class="np-sub">Sharpe {sharpe}, corrected for {trials} configurations tried. Near zero means luck.</td></tr>
+<tr><td>Random baseline</td><td class="r">—</td><td class="np-sub">{random}</td></tr>
+<tr><td>Walk-forward</td><td class="r">—</td><td class="np-sub">{walk} (fixed parameters replayed, not re-fitted)</td></tr>
+<tr><td>Max drawdown</td><td class="r">{dd}</td><td class="np-sub">deepest peak-to-trough fall</td></tr>
+<tr><td>Trades</td><td class="r">{trades}</td><td class="np-sub">win rate {win}% · costs paid NPR {costs}</td></tr>
+</tbody></table></div>
+<p class="np-note">{exits}</p>
+<p class="np-note">Usage: type <code>signal from to</code> in the box — e.g. <code>trend 2022-01-01 2024-12-31</code>.
+Signals: <code>combined</code>, <code>trend</code>, <code>mean_reversion</code>, <code>low_vol</code>.
+Leave it blank for the combined signal over the last three years.
+<a href="/nepse/guide#8-validating-a-backtest--do-not-skip-this">What these checks mean ›</a></p>
+</section></div>"#,
+        // Label with what the run actually reported, falling back to what we asked for —
+        // never to a hardcoded name, which labelled every `trend` run "combined".
+        signal = html_escape(
+            value["summary"]["signal"].as_str().unwrap_or(requested_signal),
+        ),
+        start = html_escape(summary["start"].as_str().unwrap_or("")),
+        end = html_escape(summary["end"].as_str().unwrap_or("")),
+        sessions = summary["sessions"].as_i64().unwrap_or(0),
+        banner = banner,
+        verdict = verdict_lines,
+        ret = pct(&summary["total_return_pct"]),
+        bench = pct(&checks["benchmark_return_pct"]),
+        dsr = f(&checks["deflated_sharpe"]),
+        sharpe = f(&checks["sharpe"]),
+        trials = checks["trials_assumed"].as_i64().unwrap_or(1),
+        random = html_escape(&random),
+        walk = html_escape(&walk),
+        dd = pct(&summary["max_drawdown_pct"]),
+        trades = summary["trades"].as_i64().unwrap_or(0),
+        win = f(&summary["win_rate_pct"]),
+        costs = summary["total_costs"].as_f64().unwrap_or(0.0).round(),
+        exits = exits,
+    )
+}
+
+/// What the local price history actually covers — including what is wrong with it.
+fn render_history(value: &serde_json::Value) -> String {
+    let coverage = &value["coverage"];
+    let thin = value["thin_symbol_count"].as_i64().unwrap_or(0);
+    let pending = value["pending_resync"].as_array().map(|a| a.len()).unwrap_or(0);
+    let gaps = value["unadjusted_gaps"].as_array().map(|a| a.len()).unwrap_or(0);
+
+    let mut notes = String::new();
+    if thin > 0 {
+        notes.push_str(&format!(
+            "<li>{thin} symbol(s) cover under half the sessions — too thin for a long backtest window.</li>"
+        ));
+    }
+    if pending > 0 {
+        notes.push_str(&format!(
+            "<li>{pending} symbol(s) awaiting a clean re-fetch after the vendor re-based their series.</li>"
+        ));
+    }
+    if gaps > 0 {
+        notes.push_str(&format!(
+            "<li>{gaps} overnight move(s) beyond 25% — usually an unadjusted corporate action.</li>"
+        ));
+    }
+    if notes.is_empty() {
+        notes.push_str("<li>No coverage or adjustment problems detected.</li>");
+    }
+
+    format!(
+        r#"<div class="np-report"><section class="np-block">
+<h2>🗄 Price history</h2>
+<div class="np-tablewrap"><table class="np-table"><tbody>
+<tr><td>Rows</td><td class="r"><b>{rows}</b></td></tr>
+<tr><td>Symbols</td><td class="r"><b>{symbols}</b></td></tr>
+<tr><td>Covers</td><td class="r"><b>{start} → {end}</b></td></tr>
+<tr><td>Trading sessions</td><td class="r"><b>{sessions}</b></td></tr>
+<tr><td>Last sync</td><td class="r">{synced}</td></tr>
+</tbody></table></div>
+<h4 style="margin-top:12px">Data quality</h4>
+<ul class="np-list">{notes}</ul>
+<p class="np-note">Everything above is measured from the stored history, which is what
+<b>Risk</b> and <b>Backtest</b> read. Top it up with <code>mih store sync</code>.</p>
+</section></div>"#,
+        rows = coverage["rows"].as_i64().unwrap_or(0),
+        symbols = coverage["symbols"].as_i64().unwrap_or(0),
+        start = html_escape(coverage["start"].as_str().unwrap_or("—")),
+        end = html_escape(coverage["end"].as_str().unwrap_or("—")),
+        sessions = value["trading_days"].as_i64().unwrap_or(0),
+        synced = html_escape(value["last_sync"].as_str().unwrap_or("never")),
+        notes = notes,
+    )
 }
 
 fn render_stock_row(ticker: &str, r: &IntelligenceReport) -> String {

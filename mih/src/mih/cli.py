@@ -109,7 +109,196 @@ def _build_parser() -> argparse.ArgumentParser:
     handoff.add_argument("target", choices=["eod", "stock"])
     handoff.add_argument("ticker", nargs="?")
 
+    store = subparsers.add_parser("store", help="durable daily price history")
+    store_sub = store.add_subparsers(dest="store_command", required=True)
+
+    seed = store_sub.add_parser("seed", help="one-time import of a history dump")
+    seed.add_argument("--from", dest="source", required=True, help="source SQLite database")
+    seed.add_argument("--table", default="stock_prices")
+    seed.add_argument("--symbols", nargs="*", default=None, help="limit to these tickers")
+    seed.add_argument("--json", action="store_true")
+
+    store_sync = store_sub.add_parser("sync", help="refresh from the live provider")
+    store_sync.add_argument("--symbols", nargs="*", default=None,
+                            help="tickers to refresh (default: everything already stored)")
+    store_sync.add_argument("--days", type=int, default=400)
+    store_sync.add_argument("--json", action="store_true")
+
+    store_status = store_sub.add_parser("status", help="coverage, gaps and data quality")
+    store_status.add_argument("--json", action="store_true")
+
+    backtest = subparsers.add_parser("backtest", help="test MIH's rules against stored history")
+    backtest.add_argument("--signal", default="combined",
+                          help="trend | mean_reversion | low_vol | combined")
+    backtest.add_argument("--from", dest="start", required=True, help="YYYY-MM-DD")
+    backtest.add_argument("--to", dest="end", required=True, help="YYYY-MM-DD")
+    backtest.add_argument("--capital", type=float, default=1_000_000.0)
+    backtest.add_argument("--positions", type=int, default=5)
+    backtest.add_argument("--holding-days", type=int, default=40)
+    backtest.add_argument("--stop", type=float, default=0.12)
+    backtest.add_argument("--trail", type=float, default=0.15)
+    backtest.add_argument("--validate", action="store_true",
+                          help="also run the checks that argue against believing the result")
+    backtest.add_argument("--trials", type=int, default=4,
+                          help="how many configurations you tried before this one (be honest)")
+    backtest.add_argument("--json", action="store_true")
+
     return parser
+
+
+def _run_store(args, settings) -> None:
+    """`mih store …` — seed, sync and inspect the price history."""
+    import json
+
+    from mih.store import PriceStore
+    from mih.store.sync import seed_from_sqlite, status, sync_symbols
+
+    with PriceStore(settings.price_db) as store:
+        if args.store_command == "seed":
+            result = seed_from_sqlite(store, args.source, table=args.table, symbols=args.symbols)
+            if args.json:
+                print(json.dumps(result, indent=2))
+            else:
+                cov = result["coverage"]
+                print(f"Imported {result['rows_imported']:,} rows for {result['symbols']} symbols "
+                      f"from {result['source']}.")
+                print(f"Store now holds {cov['rows']:,} rows, {cov['symbols']} symbols, "
+                      f"{cov['start']} to {cov['end']}.")
+            return
+
+        if args.store_command == "sync":
+            from mih.connectors.router import ProviderRouter
+
+            symbols = [s.upper() for s in args.symbols] if args.symbols else store.symbols()
+            if not symbols:
+                print("Store is empty and no --symbols given; seed it first.")
+                return
+            result = sync_symbols(store, ProviderRouter(settings), symbols, days=args.days)
+            if args.json:
+                print(json.dumps(result, indent=2))
+            else:
+                print(f"Added {result['rows_added']:,} rows across "
+                      f"{result['symbols_requested']} symbol(s).")
+                if result["failed"]:
+                    print(f"No data for {len(result['failed'])}: "
+                          f"{', '.join(result['failed'][:10])}")
+                if result["rebase_blocked"]:
+                    print("Held back (vendor re-based, needs a clean re-fetch): "
+                          f"{', '.join(result['rebase_blocked'])}")
+            return
+
+        report = status(store)
+        if args.json:
+            print(json.dumps(report, indent=2))
+            return
+        cov = report["coverage"]
+        if not cov["rows"]:
+            print(f"Price store at {report['path']} is empty.")
+            return
+        print(f"{cov['rows']:,} rows | {cov['symbols']} symbols | {cov['start']} to {cov['end']}")
+        print(f"{report['trading_days']:,} trading sessions | last sync {report['last_sync']}")
+        if report["thin_symbol_count"]:
+            print(f"{report['thin_symbol_count']} symbol(s) cover under half the sessions "
+                  "— too thin for a long backtest window.")
+        if report["pending_resync"]:
+            print(f"{len(report['pending_resync'])} symbol(s) awaiting a clean re-fetch after a "
+                  f"vendor re-base: {', '.join(p['symbol'] for p in report['pending_resync'][:10])}")
+        if report["unadjusted_gaps"]:
+            print(f"{len(report['unadjusted_gaps'])} overnight move(s) beyond 25% — likely an "
+                  "unadjusted corporate action.")
+
+
+
+def _run_backtest(args, settings) -> None:
+    """`mih backtest` — run one configuration and report it with its caveats."""
+    import json
+
+    from mih.backtest import Backtest, Config
+    from mih.backtest.signals import REGISTRY
+    from mih.store import PriceStore
+
+    signal_fn = REGISTRY.get(args.signal)
+    if signal_fn is None:
+        print(f"Unknown signal {args.signal!r}. Available: {', '.join(sorted(REGISTRY))}")
+        return
+
+    with PriceStore(settings.price_db) as store:
+        if not store.symbols():
+            print("Price store is empty — run `mih store seed` first.")
+            return
+        config = Config(
+            start=args.start,
+            end=args.end,
+            initial_capital=args.capital,
+            max_positions=args.positions,
+            holding_days=args.holding_days,
+            stop_loss_pct=args.stop,
+            trailing_stop_pct=args.trail,
+        )
+        if args.validate:
+            from mih.backtest.validate import validate
+
+            report = validate(store, config, signal_fn, n_trials=args.trials)
+            # The plain path stamps this below; without it here, anything reading the JSON
+            # cannot tell which signal produced the result and has to guess.
+            report["summary"]["signal"] = args.signal
+            if args.json:
+                print(json.dumps(report, indent=2))
+                return
+            s_ = report["summary"]
+            c_ = report["checks"]
+            print(f"{args.signal} | {args.start} to {args.end} | {s_['sessions']} sessions")
+            print(f"  return {s_['total_return_pct']:+.1f}%   Sharpe {c_.get('sharpe')}   "
+                  f"max drawdown {s_['max_drawdown_pct']}%")
+            print(f"  probabilistic Sharpe {c_.get('probabilistic_sharpe')}")
+            print(f"  deflated Sharpe      {c_.get('deflated_sharpe')}  "
+                  f"(corrected for {c_.get('trials_assumed')} configurations tried)")
+            if c_.get("benchmark_return_pct") is not None:
+                print(f"  vs buy-and-hold NEPSE {c_['benchmark_return_pct']:+.1f}%  "
+                      f"-> excess {c_['excess_over_benchmark_pct']:+.1f}%")
+            rb = c_.get("random_baseline")
+            if rb:
+                print(f"  random baseline      {rb['percentile']}th percentile of {rb['runs']} runs")
+            wf = c_.get("walk_forward")
+            if wf:
+                print(f"  walk-forward         profitable in {wf['profitable_folds']}/{wf['folds']} windows")
+            print(f"  VERDICT: {'nothing flagged' if report['passed'] else 'do not trade this'}")
+            for line in report["verdict"]:
+                print(f"    - {line}")
+            return
+
+        result = Backtest(store, config, signal_fn).run()
+        summary = result.summary()
+        summary["signal"] = args.signal
+        summary["benchmark"] = _benchmark_return(store, args.start, args.end)
+
+        if args.json:
+            summary["trades"] = [t.as_dict() for t in result.closed_trades]
+            print(json.dumps(summary, indent=2))
+            return
+
+        print(f"{args.signal} | {args.start} to {args.end} | {summary['sessions']} sessions")
+        print(f"  return       {summary['total_return_pct']:+.1f}%"
+              + (f"   (NEPSE {summary['benchmark']:+.1f}%)" if summary["benchmark"] is not None else ""))
+        print(f"  CAGR         {summary['cagr_pct']}%")
+        print(f"  Sharpe       {summary['sharpe']}   Sortino {summary['sortino']}")
+        print(f"  max drawdown {summary['max_drawdown_pct']}%")
+        print(f"  trades       {summary['trades']}  win rate {summary['win_rate_pct']}%")
+        print(f"  costs paid   NPR {summary['total_costs']:,.0f}")
+        if summary["exit_reasons"]:
+            print(f"  exits        {summary['exit_reasons']}")
+        for warning in summary["warnings"]:
+            print(f"  ! {warning}")
+        print("  This is an in-sample result on one configuration. It is not evidence of an "
+              "edge — run `mih backtest validate` before believing it.")
+
+
+def _benchmark_return(store, start: str, end: str):
+    """Buy-and-hold NEPSE over the same window, so a result has something to beat."""
+    rows = store.history("NEPSE", start=start, end=end)
+    if len(rows) < 2 or not rows[0].close:
+        return None
+    return (rows[-1].close / rows[0].close - 1.0) * 100
 
 
 def main() -> None:
@@ -122,6 +311,14 @@ def main() -> None:
     if args.subcommand == "agent":
         target = "stock" if args.target == "stock" else "eod"
         print(build_handoff_prompt(target, symbol=getattr(args, "ticker", None)))
+        return
+
+    if args.subcommand == "store":
+        _run_store(args, settings)
+        return
+
+    if args.subcommand == "backtest":
+        _run_backtest(args, settings)
         return
 
     router = ProviderRouter(settings)

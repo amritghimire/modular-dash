@@ -14,7 +14,23 @@ datas = [
     ("skills/mih/SKILL.md", "skills/mih"),
 ]
 binaries = []
-hiddenimports = ["nepse"]
+# `mih.store` and `mih.costs` are imported inside functions (lazily, so a missing store
+# never breaks a fetch), and `sqlite3` only through `mih.store`. Named explicitly for the
+# same reason `nepse` is: a frozen build that silently drops them would lose the price
+# history and the fee engine at runtime, not at build time.
+hiddenimports = [
+    "nepse",
+    "sqlite3",
+    "mih.costs",
+    "mih.store",
+    "mih.store.prices",
+    "mih.store.sync",
+    "mih.backtest",
+    "mih.backtest.engine",
+    "mih.backtest.signals",
+    "mih.backtest.validate",
+    "mih.normalize.riskmetrics",
+]
 
 # nepse is imported lazily inside NepalstockProvider and ships package data used
 # for request signing; collect_all grabs its modules, data, and dynamic libs.

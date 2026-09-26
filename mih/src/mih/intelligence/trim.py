@@ -3,23 +3,37 @@ from __future__ import annotations
 from statistics import mean
 
 from mih.config import load_settings
+from mih.costs import breakeven_price, schedule_summary, sell_proceeds
 from mih.harness.evaluator import evaluate_harness
 from mih.harness.registry import HarnessRegistry
 from mih.models import Holding, IntelligenceReport
+from mih.normalize.riskmetrics import rsi as _rsi
 from mih.normalize.market import normalize_market_snapshot
 from mih.normalize.sector import build_sector_index, tag_quotes_with_sectors
 from mih.reporting.composer import compose_report
 from mih.scoring.confidence import derive_confidence
 from mih.scoring.config import ScoringConfig, load_scoring_config
 
+def _breakeven_entry(h: Holding, price: float, reason: str) -> dict:
+    """A hold-for-breakeven row.
 
-def _rsi(closes: list[float], period: int = 14) -> float | None:
-    if len(closes) <= period:
-        return None
-    gains = [max(closes[i + 1] - closes[i], 0.0) for i in range(len(closes) - 1)]
-    losses = [abs(min(closes[i + 1] - closes[i], 0.0)) for i in range(len(closes) - 1)]
-    ag, al = mean(gains[-period:]), mean(losses[-period:])
-    return 100.0 if al == 0 else 100 - 100 / (1 + ag / al)
+    ``breakeven`` is the price at which the *round trip* nets zero, not the acquisition
+    price. Quoting raw cost — which this did before — names an exit that still loses both
+    legs' commission, SEBON, NEPSE fee and DP charges, roughly 0.8% of the trade. In a mode
+    whose entire purpose is not realising a loss, that was the wrong number.
+    """
+    breakeven = breakeven_price(h.cost_price, h.quantity)
+    return {
+        "sym": h.symbol,
+        "sector": h.sector,
+        "value": h.value,
+        "pl": h.pl_pct,
+        "breakeven": breakeven,
+        "breakeven_gap_pct": (breakeven - price) / price * 100.0 if price else None,
+        "cost_price": h.cost_price,
+        "price": price,
+        "reason": reason,
+    }
 
 
 def classify_holdings(
@@ -69,12 +83,13 @@ def classify_holdings(
 
         if weight < config.cleanup_weight_pct:
             entry = {"sym": h.symbol, "sector": h.sector, "weight": weight,
-                     "value": h.value, "pl": h.pl_pct}
+                     "value": h.value, "pl": h.pl_pct,
+                     "net_value": sell_proceeds(
+                         price, h.quantity, cost_price=h.cost_price
+                     )["net_proceeds"]}
             # No-loss: don't prune an underwater clutter position — hold it instead.
             if no_loss and h.pl_pct < 0:
-                hold_breakeven.append({"sym": h.symbol, "sector": h.sector, "value": h.value,
-                                       "pl": h.pl_pct, "breakeven": h.cost_price,
-                                       "price": price, "reason": "small & underwater"})
+                hold_breakeven.append(_breakeven_entry(h, price, "small & underwater"))
             else:
                 cleanup.append(entry)
             continue
@@ -85,20 +100,27 @@ def classify_holdings(
             and recent_high > price
             and target_margin >= config.min_profit_margin_pct
         ):
+            sale = sell_proceeds(
+                recent_high, h.quantity, cost_price=h.cost_price, holding_days=None
+            )
             book_profit.append({"sym": h.symbol, "sector": h.sector, "value": h.value,
                                 "price": price, "target": round(recent_high, 1),
                                 "margin": target_margin, "rsi": rsi,
-                                "profit_at_target": h.quantity * (recent_high - h.cost_price)})
+                                "profit_at_target": h.quantity * (recent_high - h.cost_price),
+                                "net_profit_at_target": sale["net_pl"],
+                                "net_value": sale["net_proceeds"],
+                                "costs_at_target": sale["fees"]["total"] + sale["cgt"]})
             continue
         if h.pl_pct <= config.cut_loss_pct and sma50 is not None and price < sma50:
             # A cut is by definition a loss-making exit; in no-loss mode, hold for breakeven.
             if no_loss:
-                hold_breakeven.append({"sym": h.symbol, "sector": h.sector, "value": h.value,
-                                       "pl": h.pl_pct, "breakeven": h.cost_price,
-                                       "price": price, "reason": "broken"})
+                hold_breakeven.append(_breakeven_entry(h, price, "broken"))
             else:
                 cut.append({"sym": h.symbol, "sector": h.sector, "value": h.value,
                             "pl": h.pl_pct, "exit": round(sma50, 1),
+                            "net_value": sell_proceeds(
+                                sma50, h.quantity, cost_price=h.cost_price
+                            )["net_proceeds"],
                             "loss_at_exit": (sma50 - h.cost_price) / h.cost_price * 100.0})
 
     return {
@@ -110,6 +132,7 @@ def classify_holdings(
         "cut": cut,
         "hold_breakeven": hold_breakeven,
         "no_loss": no_loss,
+        "fee_schedule": schedule_summary(),
         "warnings": warnings,
     }
 

@@ -37,6 +37,34 @@ pub struct IntelligenceReport {
     /// Per-sector 5/20-session momentum + rotation ranking (EOD/EOW).
     #[serde(default)]
     pub sector_momentum: Vec<SectorMomentum>,
+    /// Per-holding volatility, drawdown, Sharpe and beta (`prepare risk`). Structured so the
+    /// page can table it rather than scrape numbers back out of an English sentence.
+    #[serde(default)]
+    pub risk_metrics: Vec<RiskMetric>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RiskMetric {
+    #[serde(default)]
+    pub symbol: String,
+    #[serde(default)]
+    pub sector: Option<String>,
+    #[serde(default)]
+    pub sessions: i64,
+    #[serde(default)]
+    pub volatility_pct: Option<f64>,
+    #[serde(default)]
+    pub atr_pct: Option<f64>,
+    #[serde(default)]
+    pub max_drawdown_pct: Option<f64>,
+    #[serde(default)]
+    pub sharpe: Option<f64>,
+    #[serde(default)]
+    pub sortino: Option<f64>,
+    #[serde(default)]
+    pub beta: Option<f64>,
+    #[serde(default)]
+    pub correlation: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

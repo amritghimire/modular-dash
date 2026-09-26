@@ -3,24 +3,8 @@ from __future__ import annotations
 from statistics import mean
 
 from mih.connectors.base import FetchResult
+from mih.normalize.riskmetrics import rsi as _rsi
 from mih.models import DataQuality, OHLCVPoint, Provenance, StockSnapshot
-
-
-def _rsi(closes: list[float], period: int = 14) -> float | None:
-    if len(closes) <= period:
-        return None
-    gains: list[float] = []
-    losses: list[float] = []
-    for prev, curr in zip(closes[:-1], closes[1:], strict=False):
-        delta = curr - prev
-        gains.append(max(delta, 0.0))
-        losses.append(abs(min(delta, 0.0)))
-    avg_gain = mean(gains[-period:])
-    avg_loss = mean(losses[-period:])
-    if avg_loss == 0:
-        return 100.0
-    rs = avg_gain / avg_loss
-    return 100.0 - (100.0 / (1.0 + rs))
 
 
 def normalize_stock_snapshot(

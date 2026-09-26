@@ -31,6 +31,7 @@ COPY plugins/gov-notices-plugin/Cargo.toml ./plugins/gov-notices-plugin/
 COPY plugins/news-plugin/Cargo.toml ./plugins/news-plugin/
 COPY plugins/nepse-plugin/Cargo.toml ./plugins/nepse-plugin/
 COPY plugins/bank-rates-plugin/Cargo.toml ./plugins/bank-rates-plugin/
+COPY plugins/macro-plugin/Cargo.toml ./plugins/macro-plugin/
 
 # Create dummy source files to cache dependencies
 RUN mkdir -p modular-dash-core/src \
@@ -41,7 +42,8 @@ RUN mkdir -p modular-dash-core/src \
     plugins/gov-notices-plugin/src \
     plugins/news-plugin/src \
     plugins/nepse-plugin/src \
-    plugins/bank-rates-plugin/src
+    plugins/bank-rates-plugin/src \
+    plugins/macro-plugin/src
 RUN echo 'fn main() {}' > modular-dash-core/src/main.rs
 RUN echo '' > modular-dash-plugins/src/lib.rs
 RUN echo '' > plugins/gold-silver-plugin/src/lib.rs
@@ -51,6 +53,7 @@ RUN echo '' > plugins/gov-notices-plugin/src/lib.rs
 RUN echo '' > plugins/news-plugin/src/lib.rs
 RUN echo '' > plugins/nepse-plugin/src/lib.rs
 RUN echo '' > plugins/bank-rates-plugin/src/lib.rs
+RUN echo '' > plugins/macro-plugin/src/lib.rs
 
 # Build dependencies
 RUN cargo build --release --package modular-dash-core --bin modular-dash
@@ -122,6 +125,11 @@ COPY migrations/ ./migrations/
 
 # Change ownership to app user
 RUN chown -R app:app /app
+
+# MIH's price store lives here on a named volume. Creating it owned by `app` in the image
+# matters: Docker seeds a fresh named volume from the image's mountpoint, so this is what
+# makes the volume writable by the non-root user the container runs as.
+RUN mkdir -p /var/lib/mih && chown -R app:app /var/lib/mih
 
 # Switch to app user
 USER app

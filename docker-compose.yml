@@ -90,16 +90,26 @@ services:
       DATABASE_POOL_SIZE: "5"
       NEWS_SCRAPE_INTERVAL: "900"   # 15 minutes
       NEWS_EMBED_CAP: "100"         # bound Ollama work per scrape
-      NEWS_TRANSLATION_CAP: "50"    # stories per background translation batch
+      # Stories per translation batch (fresh + archive combined). Batches are 15 minutes
+      # apart and gemma3:4b runs ~0.5s/story, so 1000 is a burst of a few minutes with the
+      # model unloaded the rest of the cycle. This, not model speed, sets the drain rate.
+      NEWS_TRANSLATION_CAP: "1000"
 
       # Local Ollama on the host (optional — AI features degrade gracefully if absent).
       OLLAMA_URL: "http://host.docker.internal:11434"
       OLLAMA_EMBED_MODEL: "bge-m3"           # multilingual embeddings for news dedup
+      OLLAMA_RESEARCH_FALLBACK_MODEL: "${OLLAMA_RESEARCH_FALLBACK_MODEL:-gemma3:4b}"
       # LLM for the daily brief / Ask / summaries. Set to a model YOUR Ollama has
       # (e.g. qwen3.6:27b-mlx for local); *:cloud models are fast if cloud-enabled.
       OLLAMA_SUMMARY_MODEL: "minimax-m3:cloud"
       # Optional: powers the GitHub cockpit widget (reviews + your open PRs).
       GITHUB_TOKEN: "${GITHUB_TOKEN:-}"
+
+      # MIH keeps its daily price history here. It must be a writable volume: the binary is
+      # frozen with PyInstaller, so its bundled data dir is a read-only extraction path.
+      MIH_STATE_DIR: /var/lib/mih
+    volumes:
+      - mih_data:/var/lib/mih
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
@@ -124,6 +134,9 @@ volumes:
   postgres_data:
     driver: local
   redis_data:
+    driver: local
+  # MIH's price store — a decade of daily OHLCV, ~64 MB. Survives container rebuilds.
+  mih_data:
     driver: local
 
 networks:

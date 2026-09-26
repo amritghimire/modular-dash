@@ -269,6 +269,9 @@ class IntelligenceReport:
     core_questions: list[CoreQuestion] = field(default_factory=list)
     holdings: list[dict[str, Any]] = field(default_factory=list)
     sector_momentum: list[dict[str, Any]] = field(default_factory=list)
+    #: Per-holding volatility, drawdown, Sharpe and beta. Structured rather than prose so the
+    #: dashboard can chart it instead of regex-scraping an English sentence.
+    risk_metrics: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

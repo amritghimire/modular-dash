@@ -13,11 +13,16 @@ from .nepalstock import NepalstockProvider
 
 
 class ProviderRouter:
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, store=None) -> None:
         self.settings = settings
         self.demo = DemoProvider()
         self.merolagani = MerolaganiProvider(timeout_secs=settings.request_timeout_secs)
         self._live_primary: MarketDataProvider | None = None
+        # Optional price store. When present, history is served from it and only the gap is
+        # fetched — the upstream limiter is 0.5 req/s, so a portfolio of 20 names used to
+        # cost ~40s of pure waiting on every run.
+        self._store = store
+        self._store_opened = False
 
     def _primary(self) -> MarketDataProvider:
         if self.settings.provider_mode == "demo":
@@ -131,10 +136,97 @@ class ProviderRouter:
                 "floorsheet", [], f"floorsheet source unavailable ({exc}); money flow omitted"
             )
 
+    def price_store(self):
+        """The price store, or `None`. Public so analytics can read the history directly."""
+        return self._price_store()
+
+    def _price_store(self):
+        """The price store, opened lazily. ``None`` when unavailable or in demo mode."""
+        if self.settings.provider_mode == "demo":
+            return None
+        if self._store is not None or self._store_opened:
+            return self._store
+        self._store_opened = True
+        try:
+            from mih.store import PriceStore
+
+            if self.settings.price_db.exists():
+                self._store = PriceStore(self.settings.price_db)
+        except Exception:  # noqa: BLE001 - a missing store must never break a fetch
+            self._store = None
+        return self._store
+
     def fetch_stock_history(self, symbol: str, days: int = 365) -> FetchResult:
         if self.settings.provider_mode == "demo":
             return self.demo.fetch_stock_history(symbol, days=days)
-        return self.merolagani.fetch_stock_history(symbol, days=days)
+
+        store = self._price_store()
+        if store is not None:
+            served = self._history_from_store(store, symbol, days)
+            if served is not None:
+                return served
+
+        result = self.merolagani.fetch_stock_history(symbol, days=days)
+        if store is not None and result.data:
+            self._write_through(store, symbol, result.data)
+        return result
+
+    def _history_from_store(self, store, symbol: str, days: int):
+        """Serve history from the store when it is both deep and current enough.
+
+        Freshness is judged against the store's own latest session rather than the wall
+        clock: that is the most recent data anything here has, and comparing to today would
+        refuse to serve on every weekend and holiday.
+        """
+        try:
+            latest_session = store.trading_days()[-1:] or [None]
+            symbol_cov = store.coverage(symbol)
+        except Exception:  # noqa: BLE001
+            return None
+        if not latest_session[0] or not symbol_cov["rows"]:
+            return None
+        if symbol_cov["end"] != latest_session[0] or symbol_cov["rows"] < days * 0.9:
+            return None
+
+        candles = store.history(symbol, limit=days)
+        return FetchResult(
+            data=[
+                {
+                    "date": c.date,
+                    "open": c.open,
+                    "high": c.high,
+                    "low": c.low,
+                    "close": c.close,
+                    "volume": c.volume,
+                }
+                for c in candles
+            ],
+            provider="price-store",
+            dataset="stock_history",
+            fetched_at=datetime.now(timezone.utc).isoformat(),
+        )
+
+    def _write_through(self, store, symbol: str, rows) -> None:
+        """Keep whatever we just fetched, so the next run does not pay for it again."""
+        try:
+            from mih.store import Candle
+
+            candles = [
+                Candle(
+                    date=str(r.get("date") or ""),
+                    open=r.get("open"),
+                    high=r.get("high"),
+                    low=r.get("low"),
+                    close=float(r["close"]),
+                    volume=r.get("volume"),
+                )
+                for r in rows
+                if r.get("close") not in (None, "")
+            ]
+            if candles:
+                store.upsert(symbol, candles)
+        except Exception:  # noqa: BLE001 - caching is best effort, never fatal
+            return
 
     def fetch_company_profile(self, symbol: str) -> FetchResult:
         if self.settings.provider_mode == "demo":

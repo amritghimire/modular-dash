@@ -22,13 +22,18 @@ def prepare_rebalance(
     # In no-loss mode `cut` is empty (broken names are diverted to hold_breakeven),
     # so proceeds only ever come from gain-making sells.
     sells = res["book_profit"] + res["cleanup"] + res["cut"]
-    proceeds = sum(s["value"] for s in sells)
+    # Net of commission, SEBON, the NEPSE fee, DP and CGT — gross market value overstates
+    # what is actually free to redeploy.
+    proceeds = sum(s.get("net_value", s["value"]) for s in sells)
+    gross_proceeds = sum(s["value"] for s in sells)
 
     target = config.max_sector_pct
     top_sector, top_val = max(sector_val.items(), key=lambda x: x[1], default=("", 0.0))
     top_pct_before = top_val / total_value * 100.0 if total_value else 0.0
 
-    sold_from_top = sum(s["value"] for s in sells if s.get("sector") == top_sector)
+    sold_from_top = sum(
+        s.get("net_value", s["value"]) for s in sells if s.get("sector") == top_sector
+    )
     rem_top = top_val - sold_from_top
     rem_total = total_value - proceeds
     top_pct_after = (rem_top / rem_total * 100.0) if rem_total > 0 else 0.0
@@ -49,6 +54,8 @@ def prepare_rebalance(
     rebalance = {
         "top_sector": top_sector, "top_pct_before": top_pct_before,
         "top_pct_after": top_pct_after, "target": target, "proceeds": proceeds,
+        "gross_proceeds": gross_proceeds,
+        "selling_costs": round(gross_proceeds - proceeds, 2),
     }
     harness = registry.load("prepare_rebalance")
     question_results = evaluate_harness(harness, {"rebalance": rebalance, "scoring_config": config})
