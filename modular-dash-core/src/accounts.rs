@@ -42,12 +42,13 @@ h1{font-size:24px;font-weight:800;color:#111827;margin-bottom:6px}
 .card{background:#fff;border:1px solid #eef0f3;border-radius:14px;padding:20px 22px;margin-bottom:16px;box-shadow:0 1px 3px rgba(0,0,0,.06)}
 .card h3{font-size:16px;color:#111827;margin-bottom:10px}
 label{display:block;margin:10px 0 6px;color:#4a5568;font-weight:600;font-size:13px}
-input{width:100%;padding:10px 12px;border:1px solid #d1d5db;border-radius:8px;font:inherit;font-size:14px}
-input:focus{outline:2px solid #c4b5fd;border-color:#7c3aed}
-button,.btn{display:inline-block;margin-top:14px;padding:9px 16px;border-radius:8px;border:1px solid #6d28d9;background:#6d28d9;color:#fff;font-weight:650;font-size:14px;cursor:pointer;text-decoration:none}
-button.plain,.btn.plain{background:#fff;color:#374151;border-color:#d1d5db}
-button.danger{background:#b91c1c;border-color:#b91c1c}
-button.small{margin:0;padding:5px 10px;font-size:12px}
+:is(.wrap,.narrow) input{width:100%;padding:10px 12px;border:1px solid #d1d5db;border-radius:8px;font:inherit;font-size:14px}
+:is(.wrap,.narrow) input:focus{outline:2px solid #c4b5fd;border-color:#7c3aed}
+:is(.wrap,.narrow) button,.btn{display:inline-block;margin-top:14px;padding:9px 16px;border-radius:8px;border:1px solid #6d28d9;background:#6d28d9;color:#fff;font-weight:650;font-size:14px;cursor:pointer;text-decoration:none}
+:is(.wrap,.narrow) button.plain,.btn.plain{background:#fff;color:#374151;border-color:#d1d5db}
+:is(.wrap,.narrow) button.danger{background:#b91c1c;border-color:#b91c1c}
+:is(.wrap,.narrow) button.small{margin:0;padding:5px 10px;font-size:12px}
+@media (max-width:640px){.wrap{margin-top:16px;padding:0 14px}.card{padding:16px}:is(.wrap,.narrow) button.small{padding:8px 12px;font-size:13px}.narrow{margin:6vh auto}}
 .msg{padding:10px 12px;border-radius:8px;font-size:13px;margin-bottom:12px;line-height:1.5}
 .msg.err{background:#fef2f2;color:#991b1b;border:1px solid #fecaca}
 .msg.ok{background:#f0fdf4;color:#166534;border:1px solid #bbf7d0}
@@ -63,6 +64,17 @@ code{background:#f3f4f6;padding:2px 6px;border-radius:6px;font-size:13px}
 </style>"#;
 
 fn page(title: &str, nav: bool, body: &str) -> Html<String> {
+    // Pages without the nav (sign in, sign up, setup) show the app icon instead, so the
+    // installed app doesn't open on an unbranded screen.
+    let body = if nav {
+        body.to_string()
+    } else {
+        body.replacen(
+            r#"<div class="narrow">"#,
+            r#"<div class="narrow"><img src="/static/icons/icon-192.png" alt="Nepal Glance" width="56" height="56" style="border-radius:14px;margin-bottom:14px;display:block">"#,
+            1,
+        )
+    };
     let nav = if nav { nav_bar("account") } else { String::new() };
     Html(format!(
         r#"<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>{} - Nepal Glance</title>{STYLE}</head><body>{nav}{body}</body></html>"#,
@@ -638,6 +650,20 @@ async fn render_admin_users(
     page("Users", true, &body).into_response()
 }
 
+/// A new account would otherwise see the whole archive as unread and "new". Start its
+/// read and seen baselines at approval; an existing baseline (reactivation) is kept.
+async fn start_reading_from_now(pool: &sqlx::PgPool, user_id: i32) {
+    let _ = sqlx::query(
+        "INSERT INTO user_preferences (user_id, key, value)
+         SELECT $1, k, to_jsonb(to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'))
+         FROM unnest(ARRAY['news_read_before', 'news_last_seen', 'gov_notices_last_seen', 'parliament_bills_last_seen']) AS k
+         ON CONFLICT (user_id, key) DO NOTHING",
+    )
+    .bind(user_id)
+    .execute(pool)
+    .await;
+}
+
 fn temp_password() -> String {
     // 12 hex chars from a 256-bit token: easy to read out, and it has to be changed on first use.
     auth::new_token()[..12].to_string()
@@ -668,11 +694,15 @@ pub async fn admin_user_action_handler(
     };
 
     let result = match action.as_str() {
-        "approve" | "activate" => sqlx::query("UPDATE users SET status = 'active', updated_at = NOW() WHERE id = $1")
-            .bind(id)
-            .execute(pool)
-            .await
-            .map(|_| ()),
+        "approve" | "activate" => {
+            let r = sqlx::query("UPDATE users SET status = 'active', updated_at = NOW() WHERE id = $1")
+                .bind(id)
+                .execute(pool)
+                .await
+                .map(|_| ());
+            start_reading_from_now(pool, id).await;
+            r
+        }
         "suspend" => {
             let r = sqlx::query("UPDATE users SET status = 'suspended', updated_at = NOW() WHERE id = $1")
                 .bind(id)

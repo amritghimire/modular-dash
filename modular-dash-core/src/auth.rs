@@ -246,14 +246,14 @@ fn query_flag(query: Option<&str>, key: &str) -> bool {
 
 /// Which kind of caller may use a route. Anything not listed needs an active account.
 pub fn access_for(method: &Method, path: &str, query: Option<&str>) -> Access {
-    let seg = segments(path);
-    let s: Vec<&str> = seg.iter().copied().collect();
+    let s = segments(path);
     let get = method == Method::GET || method == Method::HEAD;
     let write = !get;
 
     match s.as_slice() {
         ["health"] | ["login"] | ["signup"] | ["setup"] => return Access::Public,
-        ["static", ..] | ["favicon.ico"] => return Access::Public,
+        ["static", ..] | ["favicon.ico"] | ["apple-touch-icon.png"] => return Access::Public,
+        ["manifest.webmanifest"] | ["sw.js"] => return Access::Public,
         ["logout"] | ["account", ..] | ["api", "me"] => return Access::Session,
         ["admin", ..] | ["api", "admin", ..] => return Access::Admin,
         _ => {}

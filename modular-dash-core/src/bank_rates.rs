@@ -143,5 +143,5 @@ pub async fn bank_rates_selection_handler(
 }
 
 pub async fn bank_rates_page_handler() -> impl IntoResponse {
-    Html(include_str!("../../templates/bank-rates.html"))
+    Html(include_str!("../../templates/bank-rates.html").replace("<!--NAV-->", &crate::handlers::nav_bar("bank")))
 }

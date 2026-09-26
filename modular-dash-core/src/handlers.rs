@@ -1448,9 +1448,10 @@ pub async fn currency_analysis_page_handler(State(_state): State<AppState>) -> i
         * { box-sizing: border-box; margin: 0; padding: 0; }
         body {
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-            background: #f3f4f6; color: #1f2937; padding: 24px; line-height: 1.5;
+            background: #f3f4f6; color: #1f2937; line-height: 1.5;
         }
-        .container { max-width: 1100px; margin: 0 auto; }
+        .container { max-width: 1100px; margin: 0 auto; padding: 24px; }
+        @media (max-width: 640px) { .container { padding: 14px; } }
         .page-header {
             display: flex; align-items: center; justify-content: space-between;
             margin-bottom: 24px; flex-wrap: wrap; gap: 12px;
@@ -6823,6 +6824,7 @@ pub(crate) fn nav_bar(active: &str) -> String {
         ("/gov-notices", "gov", "Gov Notices"),
         ("/parliament", "parliament", "Parliament"),
         ("/ird-prizes", "ird", "IRD Prizes"),
+        ("/bank-rates", "bank", "Bank Rates"),
         ("/settings", "settings", "Settings"),
     ];
     let links: String = items
@@ -6837,13 +6839,14 @@ pub(crate) fn nav_bar(active: &str) -> String {
         })
         .collect();
     format!(
-        r#"<nav class="mdnav" aria-label="Primary"><div class="mdnav-in"><button class="mdnav-menu" type="button" data-md-nav-toggle aria-label="Toggle navigation" aria-expanded="false">☰</button><div class="mdnav-links">{links}</div><div class="mdnav-actions"><button type="button" class="mdnav-icon" data-md-notifications aria-label="Open notifications">🔔<span class="mdnav-badge" data-md-notification-count hidden></span></button><a class="mdnav-icon mdnav-account" href="/account" aria-label="Account" title="Account">👤</a><button type="button" class="mdnav-assistant" data-md-assistant-open aria-keyshortcuts="Control+K Meta+K">Ask <kbd>⌘K</kbd></button></div></div></nav>
+        r#"<nav class="mdnav" aria-label="Primary"><div class="mdnav-in"><button class="mdnav-menu" type="button" data-md-nav-toggle aria-label="Toggle navigation" aria-controls="mdnav-links" aria-expanded="false">☰</button><a class="mdnav-brand" href="/"><img src="/static/icons/icon-32.png" alt="" width="22" height="22"><span>Nepal Glance</span></a><div class="mdnav-links" id="mdnav-links">{links}</div><div class="mdnav-actions"><button type="button" class="mdnav-icon" data-md-notifications aria-label="Open notifications">🔔<span class="mdnav-badge" data-md-notification-count hidden></span></button><a class="mdnav-icon mdnav-account" href="/account" aria-label="Account" title="Account">👤</a><button type="button" class="mdnav-assistant" data-md-assistant-open aria-keyshortcuts="Control+K Meta+K">Ask <kbd>⌘K</kbd></button></div></div></nav>
 <div class="md-overlay" data-md-assistant-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-assistant-title"><header><strong id="md-assistant-title">Ask Nepal Glance</strong><button type="button" data-md-overlay-close aria-label="Close assistant">×</button></header><p>Ask about recent news, government records, macro data, or your portfolio. The assistant is read-only and does not retain a chat history.</p><textarea rows="4" data-md-assistant-input placeholder="What do you want to understand?"></textarea><div class="md-state" data-md-assistant-output hidden></div><div class="md-dialog-actions"><button type="button" data-md-overlay-close>Cancel</button><button type="button" data-md-research-submit disabled>Deep research</button><button type="button" data-md-assistant-submit disabled>Ask</button></div></section></div>
-<div class="md-overlay" data-md-notifications-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-notifications-title"><header><strong id="md-notifications-title">Notifications</strong><button type="button" data-md-overlay-close aria-label="Close notifications">×</button></header><div class="md-state md-state-empty" data-md-notifications-list>No notifications yet.</div></section></div><script src="/static/app.js?v=20260926-accounts" defer></script><style>
+<div class="md-overlay" data-md-notifications-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-notifications-title"><header><strong id="md-notifications-title">Notifications</strong><button type="button" data-md-overlay-close aria-label="Close notifications">×</button></header><div class="md-state md-state-empty" data-md-notifications-list>No notifications yet.</div></section></div><script src="/static/app.js?v=20260926-mobile" defer></script><style>
 .mdnav{{background:rgba(15,23,42,.94);backdrop-filter:blur(16px);position:sticky;top:0;z-index:50;border-bottom:1px solid rgba(148,163,184,.16);box-shadow:0 8px 24px rgba(15,23,42,.08);}}
 .mdnav-in{{max-width:1280px;margin:0 auto;display:flex;align-items:center;gap:4px;padding:0 24px;overflow-x:auto;scrollbar-width:none;}}
 .mdnav-links{{display:flex;align-items:center;min-width:0;overflow-x:auto;scrollbar-width:none;}}
 .mdnav-actions{{display:flex;align-items:center;gap:6px;margin-left:auto;padding-left:12px;position:sticky;right:0;background:#111a2c;}}
+.mdnav button,.mdnav a{{margin:0;box-sizing:border-box}}.mdnav-icon,.mdnav-menu{{padding:0}}.mdnav-brand{{display:none}}
 .mdnav-icon,.mdnav-assistant,.mdnav-menu{{border:1px solid rgba(148,163,184,.25);background:rgba(255,255,255,.07);color:#fff;border-radius:8px;height:32px;cursor:pointer;}}
 .mdnav-icon{{width:34px;position:relative}}.mdnav-account{{display:inline-flex;align-items:center;justify-content:center;text-decoration:none;box-sizing:border-box}}.mdnav-assistant{{padding:0 10px;font-weight:650}}.mdnav-assistant kbd{{font:11px inherit;opacity:.7;margin-left:5px}}.mdnav-menu{{display:none;width:34px}}
 .mdnav-badge{{position:absolute;right:-4px;top:-5px;background:#dc2626;border-radius:99px;padding:1px 5px;font-size:10px}}
@@ -6852,7 +6855,7 @@ pub(crate) fn nav_bar(active: &str) -> String {
 .mdnav-a:hover{{color:#fff;background:rgba(255,255,255,.08);}}
 .mdnav-a.active{{color:#fff;border-bottom-color:#a78bfa;background:rgba(124,58,237,.18);}}
 body.md-overlay-open{{overflow:hidden}}.md-overlay{{position:fixed;inset:0;z-index:10000;background:rgba(2,6,23,.66);display:grid;place-items:start center;padding:10vh 16px}}.md-overlay[hidden]{{display:none}}.md-dialog{{max-height:80vh;overflow-y:auto;width:min(780px,100%);background:#fff;color:#172033;border-radius:16px;box-shadow:0 24px 70px rgba(0,0,0,.35);padding:18px}}.md-dialog header{{display:flex;align-items:center;justify-content:space-between;font-size:18px}}.md-dialog header button{{border:0;background:none;font-size:26px;cursor:pointer}}.md-dialog textarea{{width:100%;resize:vertical;border:1px solid #cbd5e1;border-radius:10px;padding:12px;font:inherit}}.md-dialog-actions{{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}}.md-dialog-actions button{{padding:8px 14px;border-radius:8px;border:1px solid #cbd5e1;cursor:pointer}}.md-research button,.md-research a.nf{{display:inline-block;padding:8px 14px;border:1px solid #cbd5e1;border-radius:8px;background:#f8fafc;color:#4c1d95;cursor:pointer;text-decoration:none;font:inherit}}.md-research p{{margin:10px 0}}.md-research h3{{margin:14px 0 8px}}.md-state{{padding:28px;text-align:center;color:#64748b}}
-@media (max-width:640px){{.mdnav-in{{padding:7px 12px;overflow:visible}}.mdnav-menu{{display:block}}.mdnav-links{{display:none;position:absolute;left:8px;right:8px;top:48px;background:#111827;border:1px solid #334155;border-radius:10px;padding:6px;flex-direction:column;align-items:stretch;max-height:70vh}}.mdnav-links.open{{display:flex}}.mdnav-a{{font-size:13px;padding:10px 12px;border:0;border-radius:7px}}.mdnav-actions{{padding-left:4px}}.mdnav-assistant kbd{{display:none}}}}
+@media (max-width:640px){{.mdnav-brand{{display:flex;align-items:center;gap:8px;color:#fff;text-decoration:none;font:700 15px -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;margin-left:8px;white-space:nowrap}}.mdnav-brand img{{border-radius:6px}}.mdnav-icon,.mdnav-assistant,.mdnav-menu{{height:40px}}.mdnav-icon,.mdnav-menu{{width:40px}}.mdnav-links.open .mdnav-a{{padding:13px 14px;font-size:15px}}.mdnav-links.open .mdnav-a.active{{box-shadow:inset 3px 0 0 #a78bfa}}.mdnav-in{{padding:7px 12px;overflow:visible}}.mdnav-menu{{display:block}}.mdnav-links{{display:none;position:absolute;left:8px;right:8px;top:48px;background:#111827;border:1px solid #334155;border-radius:10px;padding:6px;flex-direction:column;align-items:stretch;max-height:70vh}}.mdnav-links.open{{display:flex}}.mdnav-a{{font-size:13px;padding:10px 12px;border:0;border-radius:7px}}.mdnav-actions{{padding-left:4px}}.mdnav-assistant kbd{{display:none}}}}
 </style>"#
     )
 }
@@ -13736,7 +13739,8 @@ pub async fn static_file_handler(
             let js = include_str!("../../static/nepse-targets.js");
             ([("content-type", "application/javascript")], js).into_response()
         }
-        _ => (StatusCode::NOT_FOUND, "File not found").into_response(),
+        other => crate::pwa::static_asset(other)
+            .unwrap_or_else(|| (StatusCode::NOT_FOUND, "File not found").into_response()),
     }
 }
 

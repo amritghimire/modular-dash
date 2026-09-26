@@ -104,11 +104,20 @@ function initializeSharedShell() {
     });
     const menu = document.querySelector('[data-md-nav-toggle]');
     const links = document.querySelector('.mdnav-links');
-    menu?.addEventListener('click', () => {
-        const expanded = menu.getAttribute('aria-expanded') === 'true';
-        menu.setAttribute('aria-expanded', String(!expanded));
-        links?.classList.toggle('open', !expanded);
+    const setMenu = (open) => {
+        menu?.setAttribute('aria-expanded', String(open));
+        links?.classList.toggle('open', open);
+    };
+    menu?.addEventListener('click', (event) => {
+        event.stopPropagation();
+        setMenu(menu.getAttribute('aria-expanded') !== 'true');
     });
+    // Close the phone menu on a tap outside it, on Escape, or when the screen gets wide.
+    document.addEventListener('click', (event) => {
+        if (links?.classList.contains('open') && !links.contains(event.target)) setMenu(false);
+    });
+    document.addEventListener('keydown', (event) => { if (event.key === 'Escape') setMenu(false); });
+    window.matchMedia('(min-width: 641px)').addEventListener('change', (e) => { if (e.matches) setMenu(false); });
     const input = document.querySelector('[data-md-assistant-input]');
     const submit = document.querySelector('[data-md-assistant-submit]');
     const research = document.querySelector('[data-md-research-submit]');
@@ -669,7 +678,7 @@ window.ModularDash = {
         '[data-md-assistant-open]', '[data-md-research-submit]', '[data-md-assistant-overlay]',
         '#news-ask-btn', '#news-ask-q', '#news-sum-refresh', '#ns-refresh',
         '#brief-gen', '#brief-refresh', '#brief-btn', '#ask-form', '#refresh-all',
-        '#run-btn', '[onclick^="analyze("]', '[onclick^="recheck("]',
+        '#run-btn', '[onclick^="analyze("]', '[onclick^="recheck("]', '[onclick^="refreshOne("]',
         '.widget-refresh[onclick*="\',"]', '.np-act-refresh', '#suggest-all',
         '#ai-settings', '#routines', 'a[href="#ai-settings"]', 'a[href="#routines"]'
     ];

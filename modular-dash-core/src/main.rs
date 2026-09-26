@@ -34,6 +34,7 @@ mod guide;
 mod intelligence;
 mod handlers;
 mod llm_guard;
+mod pwa;
 mod mp_score;
 mod news;
 mod news_reader;
@@ -439,6 +440,11 @@ async fn main() -> Result<()> {
         .route("/shows", get(tv_shows_page_handler))
         .route("/nepse", get(nepse_page_handler))
         .route("/health", get(health_handler))
+        // Installable web app
+        .route("/manifest.webmanifest", get(pwa::manifest_handler))
+        .route("/sw.js", get(pwa::service_worker_handler))
+        .route("/favicon.ico", get(pwa::favicon_handler))
+        .route("/apple-touch-icon.png", get(pwa::apple_touch_icon_handler))
         // Accounts
         .route("/login", get(accounts::login_page_handler).post(accounts::login_handler))
         .route("/signup", get(accounts::signup_page_handler).post(accounts::signup_handler))
@@ -716,6 +722,7 @@ async fn main() -> Result<()> {
         // Static file serving
         .route("/static/*file", get(static_file_handler))
         .layer(axum::middleware::from_fn_with_state(state.clone(), auth::layer))
+        .layer(axum::middleware::from_fn(pwa::inject_head))
         .with_state(state);
 
     // Start server
