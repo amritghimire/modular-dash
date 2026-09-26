@@ -2,7 +2,6 @@ use axum::{extract::{Query,State},response::{Html,IntoResponse,Response},Json};
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::Row;
-use std::collections::HashMap;
 use crate::auth::Uid;
 use crate::AppState;
 
@@ -17,14 +16,7 @@ pub async fn setup(State(state):State<AppState>, Uid(uid): Uid,)->Response{
     let model=crate::handlers::resolved_model(&state.database_pool).await;
     let ollama=match reqwest::Client::builder().timeout(std::time::Duration::from_secs(3)).build(){Ok(c)=>c.get(format!("{}/api/tags",crate::handlers::ollama_url().trim_end_matches('/'))).send().await.map(|r|r.status().is_success()).unwrap_or(false),Err(_)=>false};
     let mih=tokio::time::timeout(std::time::Duration::from_secs(3),tokio::process::Command::new("mih").arg("--help").output()).await.ok().and_then(Result::ok).map(|o|o.status.success()).unwrap_or(false);
-    let preferences = sqlx::query(&format!("SELECT source_key, enabled FROM news_source_preferences WHERE user_id={uid}"))
-        .fetch_all(&state.database_pool).await.unwrap_or_default();
-    let preferences: HashMap<String, bool> = preferences.into_iter()
-        .map(|row| (row.get::<String, _>("source_key"), row.get::<bool, _>("enabled")))
-        .collect();
-    let enabled = news_plugin::FEEDS.iter()
-        .filter(|feed| preferences.get(feed.key).copied().unwrap_or(feed.default_enabled))
-        .count();
+    let enabled = news_plugin::source_switches(&state.database_pool).await.values().filter(|on| **on).count();
     let failing=sqlx::query_scalar::<_,i64>("SELECT COUNT(*) FROM news_source_status WHERE consecutive_failures>0").fetch_one(&state.database_pool).await.unwrap_or(0);
     let latest=sqlx::query_scalar::<_,Option<chrono::DateTime<chrono::Utc>>>("SELECT MAX(last_success_at) FROM news_source_status").fetch_one(&state.database_pool).await.unwrap_or(None);
     let routine_failures=sqlx::query_scalar::<_,i64>("SELECT COUNT(*) FROM routines WHERE enabled AND last_status='failed'").fetch_one(&state.database_pool).await.unwrap_or(0);
@@ -33,7 +25,7 @@ pub async fn setup(State(state):State<AppState>, Uid(uid): Uid,)->Response{
     Json(json!({"success":true,"timezone":"Asia/Kathmandu","database":{"ok":database},"mih":{"ok":mih},"ollama":{"ok":ollama,"model":model},"news":{"enabled_sources":enabled,"failing_sources":failing,"last_success_at":latest},"background_jobs":{"routine_failures":routine_failures},"onboarding":{"portfolio":has_items("nepse_transactions"),"watchlist":has_items("nepse_watchlist"),"model":!model.trim().is_empty(),"news_desks":enabled>0,"interests":interests>0,"notifications":notifications}})).into_response()
 }
 pub async fn today_digest(State(state):State<AppState>)->Response{
-    let news=sqlx::query("SELECT id,COALESCE(NULLIF(translated_title,''),title) title,source_name,COALESCE(published_at,first_seen_at) dated,jsonb_array_length(COALESCE(also_sources,'[]'::jsonb))+1 reports FROM news_items WHERE is_primary AND COALESCE(published_at,first_seen_at)>NOW()-INTERVAL '24 hours' ORDER BY jsonb_array_length(COALESCE(also_sources,'[]'::jsonb)) DESC,COALESCE(published_at,first_seen_at) DESC LIMIT 4").fetch_all(&state.database_pool).await.unwrap_or_default();
+    let news=sqlx::query("SELECT id,COALESCE(NULLIF(translated_title,''),title) title,source_name,COALESCE(published_at,first_seen_at) dated,jsonb_array_length(COALESCE(also_sources,'[]'::jsonb))+1 reports FROM news_items WHERE is_primary AND source_key NOT IN (SELECT source_key FROM news_source_admin WHERE NOT enabled) AND COALESCE(published_at,first_seen_at)>NOW()-INTERVAL '24 hours' ORDER BY jsonb_array_length(COALESCE(also_sources,'[]'::jsonb)) DESC,COALESCE(published_at,first_seen_at) DESC LIMIT 4").fetch_all(&state.database_pool).await.unwrap_or_default();
     let notices=sqlx::query_scalar::<_,i64>("SELECT COUNT(*) FROM government_notices WHERE first_seen_at>NOW()-INTERVAL '24 hours'").fetch_one(&state.database_pool).await.unwrap_or(0);
     let clusters=news.iter().filter(|r|r.get::<i32,_>("reports")>1).count();
     if news.is_empty()&&notices==0{return Html("<div class=\"md-state md-state-empty\">No material changes have been stored in the last 24 hours.</div>".to_string()).into_response()}

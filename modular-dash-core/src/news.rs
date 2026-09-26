@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::{postgres::PgRow, PgPool, Postgres, QueryBuilder, Row};
 
-use crate::auth::Uid;
+use crate::auth::{CurrentUser, Uid};
 use crate::AppState;
 
 #[derive(Deserialize)]
@@ -114,7 +114,9 @@ impl Filter {
     fn push_where<'a>(&'a self, sql: &mut QueryBuilder<'a, Postgres>, with_status: bool) {
         sql.push(" WHERE is_primary = TRUE AND NOT EXISTS (SELECT 1 FROM news_source_preferences nsp WHERE nsp.user_id = ")
             .push_bind(self.uid)
-            .push(" AND nsp.source_key = news_items.source_key AND nsp.muted)");
+            .push(" AND nsp.source_key = news_items.source_key AND nsp.muted)")
+            .push(" AND news_items.source_key NOT IN ")
+            .push(news_plugin::HIDDEN_SOURCES);
         if let Some(source) = &self.source {
             sql.push(" AND source_key = ").push_bind(source);
         }
@@ -213,7 +215,12 @@ async fn sources(pool: &PgPool) -> Result<Vec<Value>, sqlx::Error> {
         .iter()
         .map(|r| (r.get("source_key"), r.get("n")))
         .collect();
-    Ok(news_plugin::FEEDS.iter().map(|f| json!({ "key": f.key, "name": f.name, "count": counts.get(f.key).copied().unwrap_or(0) })).collect())
+    let switches = news_plugin::source_switches(pool).await;
+    Ok(news_plugin::FEEDS
+        .iter()
+        .filter(|f| switches.get(f.key).copied().unwrap_or(false))
+        .map(|f| json!({ "key": f.key, "name": f.name, "count": counts.get(f.key).copied().unwrap_or(0) }))
+        .collect())
 }
 
 async fn analyzed_bills(pool: &PgPool) -> Result<std::collections::HashSet<String>, sqlx::Error> {
@@ -269,8 +276,13 @@ fn item_json(
     })
 }
 
-pub async fn news_sources_handler(State(state): State<AppState>, Uid(uid): Uid) -> Response {
-    let rows = sqlx::query("SELECT COALESCE(p.source_key, s.source_key) AS source_key, p.enabled, p.followed, p.muted, s.last_attempt_at, s.last_success_at, s.latest_article_at, COALESCE(s.consecutive_failures, 0) AS consecutive_failures, s.error_category FROM (SELECT * FROM news_source_preferences WHERE user_id = $1) p FULL JOIN news_source_status s ON s.source_key = p.source_key")
+/// Sources for Settings. The admin sees every source with its switch for everyone; other
+/// users only see the sources that are switched on, and no switch.
+pub async fn news_sources_handler(State(state): State<AppState>, CurrentUser(user): CurrentUser) -> Response {
+    let uid = user.id;
+    let admin = user.is_admin();
+    let switches = news_plugin::source_switches(&state.database_pool).await;
+    let rows = sqlx::query("SELECT COALESCE(p.source_key, s.source_key) AS source_key, p.followed, p.muted, s.last_attempt_at, s.last_success_at, s.latest_article_at, COALESCE(s.consecutive_failures, 0) AS consecutive_failures, s.error_category FROM (SELECT * FROM news_source_preferences WHERE user_id = $1) p FULL JOIN news_source_status s ON s.source_key = p.source_key")
         .bind(uid)
         .fetch_all(&state.database_pool).await;
     let rows = match rows {
@@ -278,11 +290,12 @@ pub async fn news_sources_handler(State(state): State<AppState>, Uid(uid): Uid) 
         Err(error) => return failure(error),
     };
     let values = rows.into_iter().map(|row| (row.get::<String, _>("source_key"), row)).collect::<std::collections::HashMap<_, _>>();
-    let sources = news_plugin::FEEDS.iter().map(|feed| {
+    let sources = news_plugin::FEEDS.iter().filter(|feed| admin || switches.get(feed.key).copied().unwrap_or(false)).map(|feed| {
         let row = values.get(feed.key);
         json!({
             "key": feed.key, "name": feed.name, "desk": feed.desk, "url": feed.url,
-            "enabled": row.and_then(|r| r.get::<Option<bool>, _>("enabled")).unwrap_or(feed.default_enabled),
+            "enabled": switches.get(feed.key).copied().unwrap_or(false),
+            "can_toggle": admin,
             "followed": row.and_then(|r| r.get::<Option<bool>, _>("followed")).unwrap_or(false),
             "muted": row.and_then(|r| r.get::<Option<bool>, _>("muted")).unwrap_or(false),
             "last_attempt_at": row.and_then(|r| r.get::<Option<DateTime<Utc>>, _>("last_attempt_at")),
@@ -295,15 +308,42 @@ pub async fn news_sources_handler(State(state): State<AppState>, Uid(uid): Uid) 
     Json(json!({"success": true, "sources": sources})).into_response()
 }
 
-pub async fn news_source_preference_handler(State(state): State<AppState>, Uid(uid): Uid, Json(body): Json<NewsSourcePreferenceBody>) -> Response {
+/// Follow and mute are personal. `enabled` is the admin's switch for everyone: nobody else
+/// can change it, and a switched-off source doesn't exist as far as they can tell.
+pub async fn news_source_preference_handler(State(state): State<AppState>, CurrentUser(user): CurrentUser, Json(body): Json<NewsSourcePreferenceBody>) -> Response {
+    let unknown = || (StatusCode::BAD_REQUEST, Json(json!({"success": false, "error": "Unknown news source"}))).into_response();
     let Some(feed) = news_plugin::feed_by_key(body.source_key.trim()) else {
-        return (StatusCode::BAD_REQUEST, Json(json!({"success": false, "error": "Unknown news source"}))).into_response();
+        return unknown();
     };
+    let pool = &state.database_pool;
+    let admin = user.is_admin();
+    if body.enabled.is_some() && !admin {
+        return (StatusCode::FORBIDDEN, Json(json!({"success": false, "error": "Only the admin can switch sources on or off"}))).into_response();
+    }
+    if let Some(enabled) = body.enabled {
+        if let Err(error) = sqlx::query(
+            "INSERT INTO news_source_admin (source_key, enabled, updated_by) VALUES ($1, $2, $3)
+             ON CONFLICT (source_key) DO UPDATE SET enabled = $2, updated_by = $3, updated_at = NOW()",
+        )
+        .bind(feed.key).bind(enabled).bind(user.id)
+        .execute(pool).await
+        {
+            return failure(error);
+        }
+        tracing::info!("admin {} switched news source {} {}", user.id, feed.key, if enabled { "on" } else { "off" });
+    }
+    let enabled = news_plugin::source_switches(pool).await.get(feed.key).copied().unwrap_or(false);
+    if !admin && !enabled {
+        return unknown();
+    }
     let followed = if body.muted == Some(true) { Some(false) } else { body.followed };
     let muted = if body.followed == Some(true) { Some(false) } else { body.muted };
-    match sqlx::query("INSERT INTO news_source_preferences(user_id, source_key, enabled, followed, muted) VALUES($6,$1,COALESCE($2,$5),COALESCE($3,FALSE),COALESCE($4,FALSE)) ON CONFLICT(user_id, source_key) DO UPDATE SET enabled=COALESCE($2, news_source_preferences.enabled), followed=COALESCE($3, news_source_preferences.followed), muted=COALESCE($4, news_source_preferences.muted), updated_at=NOW() RETURNING enabled, followed, muted")
-        .bind(feed.key).bind(body.enabled).bind(followed).bind(muted).bind(feed.default_enabled).bind(uid).fetch_one(&state.database_pool).await {
-        Ok(row) => Json(json!({"success": true, "source_key": feed.key, "enabled": row.get::<bool, _>("enabled"), "followed": row.get::<bool, _>("followed"), "muted": row.get::<bool, _>("muted")})).into_response(),
+    if followed.is_none() && muted.is_none() {
+        return Json(json!({"success": true, "source_key": feed.key, "enabled": enabled})).into_response();
+    }
+    match sqlx::query("INSERT INTO news_source_preferences(user_id, source_key, enabled, followed, muted) VALUES($4,$1,TRUE,COALESCE($2,FALSE),COALESCE($3,FALSE)) ON CONFLICT(user_id, source_key) DO UPDATE SET followed=COALESCE($2, news_source_preferences.followed), muted=COALESCE($3, news_source_preferences.muted), updated_at=NOW() RETURNING followed, muted")
+        .bind(feed.key).bind(followed).bind(muted).bind(user.id).fetch_one(pool).await {
+        Ok(row) => Json(json!({"success": true, "source_key": feed.key, "enabled": enabled, "followed": row.get::<bool, _>("followed"), "muted": row.get::<bool, _>("muted")})).into_response(),
         Err(error) => failure(error),
     }
 }
@@ -539,6 +579,8 @@ mod tests {
         sqlx::query("CREATE TEMP TABLE user_preferences (user_id INTEGER, key TEXT, value JSONB)")
             .execute(&pool).await.unwrap();
         sqlx::query("CREATE TEMP TABLE news_item_reads (user_id INTEGER, news_item_id INTEGER, read_at TIMESTAMPTZ NOT NULL DEFAULT NOW())")
+            .execute(&pool).await.unwrap();
+        sqlx::query("CREATE TEMP TABLE news_source_admin (source_key TEXT PRIMARY KEY, enabled BOOLEAN NOT NULL)")
             .execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO news_items(id, title, url, source_key, source_name, published_at, first_seen_at, read_at)
             SELECT n, 'AI software update ' || n, 'https://example.com/' || n, 'hackernews', 'Hacker News',

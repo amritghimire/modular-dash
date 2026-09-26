@@ -23,7 +23,7 @@ mod ollama;
 pub mod sections;
 mod sources;
 
-pub use sources::{feed_by_key, Feed, Homepage, EXTRA_FEED_URLS, FEEDS, HOMEPAGES};
+pub use sources::{feed_by_key, source_switches, Feed, Homepage, EXTRA_FEED_URLS, FEEDS, HIDDEN_SOURCES, HOMEPAGES};
 
 const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
     AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
@@ -657,18 +657,9 @@ impl NewsPlugin {
     }
 
     async fn scrape_all(&self, pool: &PgPool) {
-        use sqlx::Row;
-        // Which feeds to scrape is an admin setting; followed/muted stay per user.
-        let preferences = sqlx::query(
-            "SELECT DISTINCT ON (p.source_key) p.source_key, p.enabled
-             FROM news_source_preferences p JOIN users u ON u.id = p.user_id
-             WHERE u.role = 'admin'
-             ORDER BY p.source_key, p.updated_at DESC",
-        )
-            .fetch_all(pool).await.unwrap_or_default()
-            .into_iter().map(|row| (row.get::<String, _>("source_key"), row.get::<bool, _>("enabled")))
-            .collect::<std::collections::HashMap<_, _>>();
-        let feeds = FEEDS.iter().filter(|feed| preferences.get(feed.key).copied().unwrap_or(feed.default_enabled)).collect::<Vec<_>>();
+        // The admin's switch decides which feeds are scraped; follow/mute stay per user.
+        let switches = source_switches(pool).await;
+        let feeds = FEEDS.iter().filter(|feed| switches.get(feed.key).copied().unwrap_or(false)).collect::<Vec<_>>();
         info!("news: fetching {} enabled feeds", feeds.len());
         let results = join_all(feeds.iter().map(|f| Self::fetch_feed(&self.client, f))).await;
 
@@ -1134,7 +1125,7 @@ impl NewsPlugin {
                                                   WHERE user_id = $2 AND key = 'news_read_before'), 'epoch'::timestamptz)
                      OR EXISTS (SELECT 1 FROM news_item_reads r WHERE r.user_id = $2 AND r.news_item_id = n.id)) AS is_read
              FROM news_items n
-             WHERE n.is_primary = TRUE
+             WHERE n.is_primary = TRUE AND n.source_key NOT IN (SELECT source_key FROM news_source_admin WHERE NOT enabled)
              ORDER BY COALESCE(n.published_at, n.first_seen_at) DESC
              LIMIT 12",
         )

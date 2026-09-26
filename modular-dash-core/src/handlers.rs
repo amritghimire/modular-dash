@@ -4530,7 +4530,7 @@ pub async fn parliament_live_handler(
 async fn read_news_section(pool: &sqlx::PgPool) -> String {
     use sqlx::Row;
     let rows = sqlx::query(
-        "SELECT source_name, title, url FROM news_items WHERE is_primary = TRUE
+        "SELECT source_name, title, url FROM news_items WHERE is_primary = TRUE AND source_key NOT IN (SELECT source_key FROM news_source_admin WHERE NOT enabled)
          ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT 8",
     )
     .fetch_all(pool)
@@ -5298,7 +5298,8 @@ async fn news_summary(
     use sqlx::Row;
     let rows = sqlx::query(
         "SELECT source_name, title, COALESCE(excerpt, '') AS excerpt FROM news_items
-         WHERE is_primary = TRUE ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT 25",
+         WHERE is_primary = TRUE AND source_key NOT IN (SELECT source_key FROM news_source_admin WHERE NOT enabled)
+         ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT 25",
     )
     .fetch_all(pool)
     .await
@@ -8016,7 +8017,7 @@ pub async fn glance_handler(State(state): State<AppState>, Uid(uid): Uid) -> imp
     let ns = news_last_seen(pool, uid).await;
     let gs = gov_last_seen(pool, uid).await;
     let new_news: i64 = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM news_items WHERE is_primary AND first_seen_at > $1",
+        "SELECT COUNT(*) FROM news_items WHERE is_primary AND source_key NOT IN (SELECT source_key FROM news_source_admin WHERE NOT enabled) AND first_seen_at > $1",
     )
     .bind(ns)
     .fetch_one(pool)
@@ -8905,7 +8906,7 @@ async fn assemble_brief_context(state: &AppState, focus: BriefFocus) -> String {
              SELECT id, cluster_id, source_name, title, url, COALESCE(excerpt, '') AS excerpt,
                     COALESCE(cluster_id, id) AS grouping_id, published_at, first_seen_at
              FROM news_items
-             WHERE source_key NOT IN ('bills')
+             WHERE source_key NOT IN ('bills') AND source_key NOT IN (SELECT source_key FROM news_source_admin WHERE NOT enabled)
                AND (COALESCE(published_at, first_seen_at) AT TIME ZONE 'Asia/Kathmandu')::date = (NOW() AT TIME ZONE 'Asia/Kathmandu')::date
          ), cluster_coverage AS (
              SELECT grouping_id, COUNT(*) AS report_count, COUNT(DISTINCT source_name) AS source_count

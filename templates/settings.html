@@ -522,11 +522,20 @@
             document.getElementById('source-desks').innerHTML = desks.map(d => `<button type="button" class="desk-tab ${activeDesk===d?'active':''}" data-desk="${d}">${d === 'all' ? 'All' : d[0].toUpperCase()+d.slice(1)}</button>`).join('');
             const q = document.getElementById('source-search').value.trim().toLowerCase();
             const visible = newsSources.filter(s => (activeDesk === 'all' || s.desk === activeDesk) && (!q || `${s.name} ${s.key}`.toLowerCase().includes(q)));
-            const enabled = newsSources.filter(s => s.enabled).length, failing = newsSources.filter(s => s.consecutive_failures > 0).length;
-            document.getElementById('source-summary').textContent = `${enabled} of ${newsSources.length} enabled${failing ? ` · ${failing} need attention` : ' · all checked sources healthy'}`;
+            const admin = newsSources.some(s => s.can_toggle);
+            const enabled = newsSources.filter(s => s.enabled).length, failing = newsSources.filter(s => s.enabled && s.consecutive_failures > 0).length;
+            const health = failing ? ` · ${failing} need attention` : ' · all checked sources healthy';
+            // The admin switches sources on or off for everyone; other users only ever see the ones that are on.
+            document.getElementById('source-summary').textContent = admin
+                ? `${enabled} of ${newsSources.length} on for everyone${health}`
+                : `${newsSources.length} sources${health}`;
             document.getElementById('source-list').innerHTML = visible.length ? visible.map(s => {
                 const h = sourceHealth(s), detail = s.error_category ? ` · ${esc(s.error_category.replaceAll('_',' '))}` : '';
-                return `<article class="source-row ${s.muted?'is-muted':''}" data-source="${esc(s.key)}"><div><div class="source-name">${esc(s.name)}</div><div class="source-meta"><span class="source-badge">${esc(s.desk)}</span><span class="source-badge ${h.cls}">${h.text}</span><span>Last success: ${sourceAge(s.last_success_at)}${detail}</span></div></div><div class="source-actions"><button type="button" class="source-action ${s.enabled?'on':''}" data-source-action="enabled" aria-pressed="${s.enabled}">${s.enabled?'Enabled':'Disabled'}</button><button type="button" class="source-action ${s.followed?'on':''}" data-source-action="followed" aria-pressed="${s.followed}">${s.followed?'Following':'Follow'}</button><button type="button" class="source-action danger ${s.muted?'on':''}" data-source-action="muted" aria-pressed="${s.muted}">${s.muted?'Muted':'Mute'}</button><button type="button" class="source-action" data-source-action="refresh">Refresh</button></div></article>`;
+                const toggle = s.can_toggle
+                    ? `<button type="button" class="source-action ${s.enabled?'on':''}" data-source-action="enabled" aria-pressed="${s.enabled}" title="Switches this source on or off for every user">${s.enabled?'On for everyone':'Off for everyone'}</button>`
+                    : '';
+                const refresh = s.can_toggle ? '<button type="button" class="source-action" data-source-action="refresh">Refresh</button>' : '';
+                return `<article class="source-row ${s.muted||!s.enabled?'is-muted':''}" data-source="${esc(s.key)}"><div><div class="source-name">${esc(s.name)}</div><div class="source-meta"><span class="source-badge">${esc(s.desk)}</span><span class="source-badge ${h.cls}">${h.text}</span><span>Last success: ${sourceAge(s.last_success_at)}${detail}</span></div></div><div class="source-actions">${toggle}<button type="button" class="source-action ${s.followed?'on':''}" data-source-action="followed" aria-pressed="${s.followed}">${s.followed?'Following':'Follow'}</button><button type="button" class="source-action danger ${s.muted?'on':''}" data-source-action="muted" aria-pressed="${s.muted}">${s.muted?'Muted':'Mute'}</button>${refresh}</div></article>`;
             }).join('') : '<div class="source-empty">No sources match this filter.</div>';
         }
         async function loadSources() {
