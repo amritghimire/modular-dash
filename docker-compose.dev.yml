@@ -51,6 +51,8 @@ services:
     environment:
       DATABASE_URL: postgresql://postgres:dev_password@postgres:5432/modular_dash_dev
       HOST: 0.0.0.0
+      # Local http only; production (deploy/) keeps Secure cookies on.
+      COOKIE_SECURE: "false"
       PORT: 8080
       LOG_LEVEL: debug
       RUST_LOG: debug

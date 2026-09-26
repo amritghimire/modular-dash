@@ -12,6 +12,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::{Postgres, QueryBuilder, Row};
 
+use crate::auth::Uid;
 use crate::{article_extract::extract, AppState};
 
 const MAX_ARTICLE_BYTES: usize = 3 * 1024 * 1024;
@@ -216,13 +217,13 @@ async fn load_or_extract(state: &AppState, id: i32, retry: bool) -> Result<Value
 }
 
 pub async fn content_handler(
-    State(state): State<AppState>,
+    State(state): State<AppState>, Uid(uid): Uid,
     Path(id): Path<i32>,
     Query(query): Query<ContentQuery>,
 ) -> Response {
     match load_or_extract(&state, id, query.retry.unwrap_or(false)).await {
         Ok(mut value) => {
-            let saved = sqlx::query("SELECT folder FROM saved_news WHERE user_id=1 AND news_item_id=$1")
+            let saved = sqlx::query(&format!("SELECT folder FROM saved_news WHERE user_id={uid} AND news_item_id=$1"))
                 .bind(id)
                 .fetch_optional(&state.database_pool)
                 .await
@@ -240,14 +241,15 @@ pub async fn content_handler(
 }
 
 pub async fn saved_handler(
-    State(state): State<AppState>,
+    State(state): State<AppState>, Uid(uid): Uid,
     Query(query): Query<SavedQuery>,
 ) -> Response {
     let limit = query.limit.unwrap_or(50).clamp(1, 100);
     let offset = query.offset.unwrap_or(0).max(0);
     let mut sql = QueryBuilder::<Postgres>::new(
-        "SELECT n.id,n.title,n.translated_title,n.url,n.source_key,n.source_name,n.section,n.section_label,n.excerpt,n.published_at,n.first_seen_at,s.folder,s.saved_at FROM saved_news s JOIN news_items n ON n.id=s.news_item_id WHERE s.user_id=1",
+        "SELECT n.id,n.title,n.translated_title,n.url,n.source_key,n.source_name,n.section,n.section_label,n.excerpt,n.published_at,n.first_seen_at,s.folder,s.saved_at FROM saved_news s JOIN news_items n ON n.id=s.news_item_id WHERE s.user_id=",
     );
+    sql.push_bind(uid);
     if let Some(folder) = query.folder.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
         sql.push(" AND s.folder=").push_bind(folder.to_string());
     }
@@ -280,14 +282,14 @@ pub async fn saved_handler(
         "first_seen_at":row.get::<chrono::DateTime<chrono::Utc>,_>("first_seen_at"),
         "saved_at":row.get::<chrono::DateTime<chrono::Utc>,_>("saved_at")
     })).collect::<Vec<_>>();
-    let folders = sqlx::query("SELECT folder,COUNT(*) AS count FROM saved_news WHERE user_id=1 GROUP BY folder ORDER BY folder")
+    let folders = sqlx::query(&format!("SELECT folder,COUNT(*) AS count FROM saved_news WHERE user_id={uid} GROUP BY folder ORDER BY folder"))
         .fetch_all(&state.database_pool).await.unwrap_or_default().into_iter()
         .map(|row| json!({"folder":row.get::<String,_>("folder"),"count":row.get::<i64,_>("count")})).collect::<Vec<_>>();
     Json(json!({"success":true,"items":items,"folders":folders,"has_more":has_more})).into_response()
 }
 
 pub async fn save_handler(
-    State(state): State<AppState>,
+    State(state): State<AppState>, Uid(uid): Uid,
     Path(id): Path<i32>,
     Json(body): Json<SaveBody>,
 ) -> Response {
@@ -295,7 +297,7 @@ pub async fn save_handler(
         return error(StatusCode::NOT_FOUND, "Article not found.");
     }
     if body.action.as_deref() == Some("unsave") {
-        let _ = sqlx::query("DELETE FROM saved_news WHERE user_id=1 AND news_item_id=$1")
+        let _ = sqlx::query(&format!("DELETE FROM saved_news WHERE user_id={uid} AND news_item_id=$1"))
             .bind(id)
             .execute(&state.database_pool)
             .await;
@@ -313,7 +315,7 @@ pub async fn save_handler(
             "Use a folder name under 60 characters.",
         );
     }
-    match sqlx::query("INSERT INTO saved_news(user_id,news_item_id,folder) VALUES(1,$1,$2) ON CONFLICT(user_id,news_item_id) DO UPDATE SET folder=$2,updated_at=NOW()")
+    match sqlx::query(&format!("INSERT INTO saved_news(user_id,news_item_id,folder) VALUES({uid},$1,$2) ON CONFLICT(user_id,news_item_id) DO UPDATE SET folder=$2,updated_at=NOW()"))
         .bind(id).bind(folder).execute(&state.database_pool).await {
         Ok(_)=>Json(json!({"success":true,"saved":true,"folder":folder})).into_response(), Err(_)=>error(StatusCode::INTERNAL_SERVER_ERROR,"Could not save this article.")
     }
@@ -321,6 +323,7 @@ pub async fn save_handler(
 
 pub async fn summary_handler(
     State(state): State<AppState>,
+    crate::auth::CurrentUser(user): crate::auth::CurrentUser,
     Path(id): Path<i32>,
     Json(body): Json<SummaryBody>,
 ) -> Response {
@@ -333,11 +336,14 @@ pub async fn summary_handler(
         .and_then(Value::as_str)
         .unwrap_or("");
     let model = crate::handlers::resolved_model(&state.database_pool).await;
-    if !body.regenerate.unwrap_or(false) {
+    if !body.regenerate.unwrap_or(false) || !user.is_admin() {
         if let Ok(Some(row))=sqlx::query("SELECT summary,created_at FROM news_summaries WHERE news_item_id=$1 AND content_hash=$2 AND model=$3 AND prompt_version=$4 ORDER BY created_at DESC LIMIT 1")
             .bind(id).bind(hash).bind(&model).bind(PROMPT_VERSION).fetch_optional(&state.database_pool).await {
             return Json(json!({"success":true,"cached":true,"summary":row.get::<Value,_>("summary"),"created_at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at")})).into_response();
         }
+    }
+    if !user.is_admin() {
+        return error(StatusCode::FORBIDDEN, "No summary yet for this article. Only the admin can generate AI summaries.");
     }
     let row=match sqlx::query("SELECT n.title,n.url,c.plain_text,n.also_sources FROM news_items n JOIN news_article_content c ON c.news_item_id=n.id WHERE n.id=$1").bind(id).fetch_one(&state.database_pool).await {Ok(r)=>r,Err(_)=>return error(StatusCode::INTERNAL_SERVER_ERROR,"Could not load article text.")};
     let title: String = row.get("title");
@@ -346,11 +352,12 @@ pub async fn summary_handler(
     let related: Option<Value> = row.get("also_sources");
     let article: String = text.chars().take(18_000).collect();
     let prompt=format!("Summarize this article factually. Return: a short summary, 3-5 key points, Nepal relevance only when supported, and portfolio relevance only when a named company or sector is actually mentioned. Do not invent facts. End with Source: {original}\n\nTITLE: {title}\n\nARTICLE:\n{article}");
-    let answer=match crate::handlers::ollama_generate(&crate::handlers::ollama_url(),&model,&prompt).await {Ok(v)=>v,Err(e)=>return (StatusCode::BAD_GATEWAY,Json(json!({"success":false,"error":format!("Ollama could not generate this summary: {e}. The saved article was not changed.")}))).into_response()};
+    // The reader shows this as plain text, so ask for text rather than HTML.
+    let answer=match crate::handlers::ollama_generate_raw(&crate::handlers::ollama_url(),&model,&prompt,240).await {Ok(v)=>v,Err(e)=>return (StatusCode::BAD_GATEWAY,Json(json!({"success":false,"error":format!("Ollama could not generate this summary: {e}. The saved article was not changed.")}))).into_response()};
     let summary = json!({"text":answer,"source":{"title":title,"url":original},"related_reports":related.unwrap_or_else(||json!([]))});
     let _=sqlx::query("INSERT INTO news_summaries(news_item_id,content_hash,model,prompt_version,summary) VALUES($1,$2,$3,$4,$5) ON CONFLICT(news_item_id,content_hash,model,prompt_version) DO UPDATE SET summary=$5,created_at=NOW()")
         .bind(id).bind(hash).bind(&model).bind(PROMPT_VERSION).bind(&summary).execute(&state.database_pool).await;
-    let _=sqlx::query("INSERT INTO activity_events(user_id,action_type,status,summary,target_url,source_refs) VALUES(1,'article_summary','complete',$1,$2,$3)")
+    let _=sqlx::query(&format!("INSERT INTO activity_events(user_id,action_type,status,summary,target_url,source_refs) VALUES({},'article_summary','complete',$1,$2,$3)", user.id))
         .bind(format!("Generated summary for {title}")).bind(format!("/news?article={id}")).bind(json!([{"news_item_id":id}])).execute(&state.database_pool).await;
     Json(json!({"success":true,"cached":false,"summary":summary,"model":model})).into_response()
 }

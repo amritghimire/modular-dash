@@ -12,6 +12,7 @@ use bank_rates_plugin::{
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::auth::Uid;
 use crate::AppState;
 
 fn snapshot_json(stored: Option<store::Stored>) -> serde_json::Value {
@@ -29,7 +30,7 @@ fn snapshot_json(stored: Option<store::Stored>) -> serde_json::Value {
 
 /// Everything the page and the calculator need: both rate tables and the
 /// current selection.
-pub async fn bank_rates_handler(State(state): State<AppState>) -> Response {
+pub async fn bank_rates_handler(State(state): State<AppState>, Uid(uid): Uid) -> Response {
     let pool = &state.database_pool;
     let fd = match store::latest(pool, Category::FixedDeposit).await {
         Ok(value) => value,
@@ -41,8 +42,8 @@ pub async fn bank_rates_handler(State(state): State<AppState>) -> Response {
     let foreign = store::latest(pool, Category::ForeignCurrency)
         .await
         .unwrap_or(None);
-    let banks = selection::selected_banks(pool).await;
-    let savings_accounts = read_savings_accounts(pool).await;
+    let banks = selection::selected_banks(pool, uid).await;
+    let savings_accounts = read_savings_accounts(pool, uid).await;
 
     Json(json!({
         "fixed_deposit": snapshot_json(fd),
@@ -56,8 +57,8 @@ pub async fn bank_rates_handler(State(state): State<AppState>) -> Response {
 
 /// Savings accounts the user holds. Accepts the older single-string form so a
 /// selection made before multiple accounts were supported still reads back.
-async fn read_savings_accounts(pool: &sqlx::PgPool) -> Vec<String> {
-    let Some(value) = crate::handlers::read_preference_value(pool, SAVINGS_KEY).await else {
+async fn read_savings_accounts(pool: &sqlx::PgPool, uid: i32) -> Vec<String> {
+    let Some(value) = crate::handlers::read_preference_value(pool, uid, SAVINGS_KEY).await else {
         return Vec::new();
     };
     match value {
@@ -85,6 +86,7 @@ pub struct SelectionBody {
 /// Save the chosen banks and savings account type.
 pub async fn bank_rates_selection_handler(
     State(state): State<AppState>,
+    Uid(uid): Uid,
     Json(body): Json<SelectionBody>,
 ) -> Response {
     let mut banks: Vec<String> = body
@@ -129,8 +131,8 @@ pub async fn bank_rates_selection_handler(
         accounts.into_iter().partition(|a| known.contains(a))
     };
 
-    crate::handlers::save_preference_value(pool, BANKS_KEY, json!(banks)).await;
-    crate::handlers::save_preference_value(pool, SAVINGS_KEY, json!(accounts)).await;
+    crate::handlers::save_preference_value(pool, uid, BANKS_KEY, json!(banks)).await;
+    crate::handlers::save_preference_value(pool, uid, SAVINGS_KEY, json!(accounts)).await;
     Json(json!({
         "success": true,
         "banks": banks,
@@ -141,5 +143,5 @@ pub async fn bank_rates_selection_handler(
 }
 
 pub async fn bank_rates_page_handler() -> impl IntoResponse {
-    Html(include_str!("../../templates/bank-rates.html"))
+    Html(include_str!("../../templates/bank-rates.html").replace("<!--NAV-->", &crate::handlers::nav_bar("bank")))
 }

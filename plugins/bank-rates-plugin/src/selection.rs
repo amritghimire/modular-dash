@@ -256,19 +256,20 @@ pub fn rate_for(products: &[Product], chosen: &[String], years: f64) -> Option<M
 
 /// Savings accounts the user holds, as `Bank — Product`. Older single-string
 /// selections still read back as a one item list.
-pub async fn selected_savings(pool: &PgPool) -> Vec<String> {
-    read_list(pool, SAVINGS_KEY).await
+pub async fn selected_savings(pool: &PgPool, user_id: i32) -> Vec<String> {
+    read_list(pool, user_id, SAVINGS_KEY).await
 }
 
 /// Banks the user follows. An unset or unreadable preference means none.
-pub async fn selected_banks(pool: &PgPool) -> Vec<String> {
-    read_list(pool, BANKS_KEY).await
+pub async fn selected_banks(pool: &PgPool, user_id: i32) -> Vec<String> {
+    read_list(pool, user_id, BANKS_KEY).await
 }
 
-async fn read_list(pool: &PgPool, key: &str) -> Vec<String> {
+async fn read_list(pool: &PgPool, user_id: i32, key: &str) -> Vec<String> {
     let row = sqlx::query(
-        "SELECT value FROM user_preferences WHERE user_id = 1 AND key = $1",
+        "SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2",
     )
+    .bind(user_id)
     .bind(key)
     .fetch_optional(pool)
     .await

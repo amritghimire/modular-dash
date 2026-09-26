@@ -24,13 +24,20 @@ use tokio::net::TcpListener;
 use tracing::{info, Level};
 use tracing_subscriber;
 
+mod accounts;
+mod auth;
 mod bank_rates;
+mod broker_import;
+mod dashboard_layout;
 mod config;
 mod database;
 mod economy;
 mod guide;
 mod intelligence;
 mod handlers;
+mod llm_guard;
+mod event_feed;
+mod pwa;
 mod mp_score;
 mod news;
 mod news_reader;
@@ -43,7 +50,6 @@ mod assistant;
 mod research;
 mod backup;
 mod situation;
-mod websocket;
 
 use config::AppConfig;
 use bank_rates::{bank_rates_handler, bank_rates_page_handler, bank_rates_selection_handler};
@@ -52,7 +58,6 @@ use news::{
     news_classification_suggestions_handler, news_classify_handler, news_list_handler,
     news_source_preference_handler, news_source_refresh_handler, news_sources_handler, news_topics_handler,
 };
-use websocket::websocket_handler;
 
 /// Application state shared between handlers
 #[derive(Clone)]
@@ -60,6 +65,7 @@ pub struct AppState {
     pub plugin_manager: Arc<PluginManager>,
     pub database_pool: sqlx::PgPool,
     pub config: AppConfig,
+    pub events: Arc<event_feed::EventFeed>,
 }
 
 #[tokio::main]
@@ -67,7 +73,7 @@ async fn main() -> Result<()> {
     // Initialize logging
     tracing_subscriber::fmt().with_max_level(Level::INFO).init();
 
-    info!("Starting ModularDash server...");
+    info!("Starting Nepal Glance server...");
 
     // Load configuration
     let config = AppConfig::load().await?;
@@ -80,6 +86,13 @@ async fn main() -> Result<()> {
     // Run migrations
     database::run_migrations(&pool).await?;
     info!("Database migrations completed");
+
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("admin-link") {
+        return auth::print_admin_link(&pool, args.get(2).map(String::as_str)).await;
+    }
+    auth::bootstrap_admin(&pool).await?;
+    llm_guard::init(pool.clone());
     research::recover(&pool).await?;
     routines::recover(&pool).await?;
     tokio::spawn(routines::scheduler(pool.clone()));
@@ -98,28 +111,32 @@ async fn main() -> Result<()> {
     load_builtin_plugins(&plugin_manager).await?;
     info!("Built-in plugins loaded");
 
-    // Background alert watcher: evaluate price alerts and fire a WebSocket
+    let events = event_feed::EventFeed::start(plugin_manager.get_event_bus()).await;
+
+    // Background alert watcher: evaluate price alerts and publish a
     // TargetReached event when one newly crosses (so the dashboard can toast).
     {
         let pool = pool.clone();
         let pm = plugin_manager.clone();
         tokio::spawn(async move {
             use std::collections::HashSet;
-            let mut fired: HashSet<String> = HashSet::new();
+            let mut fired: HashSet<(i32, String)> = HashSet::new();
             let mut tick = tokio::time::interval(std::time::Duration::from_secs(300));
             tick.tick().await; // skip the immediate first tick
             loop {
                 tick.tick().await;
-                handlers::compute_portfolio_summary(&pool).await;
-                let triggered = handlers::triggered_alerts(&pool).await;
-                let now: HashSet<String> = triggered.iter().map(|(a, _)| a.id.clone()).collect();
+                let mut now: HashSet<(i32, String)> = HashSet::new();
+                for uid in handlers::active_user_ids(&pool).await {
+                handlers::compute_portfolio_summary(&pool, uid).await;
+                let triggered = handlers::triggered_alerts(&pool, uid).await;
+                now.extend(triggered.iter().map(|(a, _)| (uid, a.id.clone())));
                 for (a, price) in &triggered {
-                    if !fired.contains(&a.id) {
-                        info!("alert reached: {} {} {}", a.symbol, a.condition, a.target);
+                    if !fired.contains(&(uid, a.id.clone())) {
+                        info!("alert reached for user {uid}: {} {} {}", a.symbol, a.condition, a.target);
                         let _ = pm
                             .get_event_bus()
                             .publish(modular_dash_plugins::DashboardEvent::TargetReached {
-                                user_id: 1,
+                                user_id: uid as u32,
                                 target_id: 0,
                                 asset: a.symbol.clone(),
                                 target_price: a.target,
@@ -128,6 +145,7 @@ async fn main() -> Result<()> {
                             })
                             .await;
                     }
+                }
                 }
                 fired = now;
             }
@@ -152,6 +170,7 @@ async fn main() -> Result<()> {
         plugin_manager,
         database_pool: pool,
         config: config.clone(),
+        events,
     };
 
     // Scheduled Daily Brief: generate every evening at 8 PM Nepal time (NPT = UTC+5:45,
@@ -270,7 +289,7 @@ async fn main() -> Result<()> {
     {
         let pool = state.database_pool.clone();
         let n = sqlx::query(
-            "DELETE FROM user_preferences WHERE user_id = 1 AND key IN
+            "DELETE FROM app_cache WHERE key IN
              ('home_daily_brief_v6_gen', 'nepse_market_daily_brief_v4_gen')",
         )
         .execute(&pool)
@@ -426,6 +445,23 @@ async fn main() -> Result<()> {
         .route("/shows", get(tv_shows_page_handler))
         .route("/nepse", get(nepse_page_handler))
         .route("/health", get(health_handler))
+        // Installable web app
+        .route("/manifest.webmanifest", get(pwa::manifest_handler))
+        .route("/sw.js", get(pwa::service_worker_handler))
+        .route("/favicon.ico", get(pwa::favicon_handler))
+        .route("/apple-touch-icon.png", get(pwa::apple_touch_icon_handler))
+        // Accounts
+        .route("/login", get(accounts::login_page_handler).post(accounts::login_handler))
+        .route("/signup", get(accounts::signup_page_handler).post(accounts::signup_handler))
+        .route("/logout", post(accounts::logout_handler))
+        .route("/account", get(accounts::account_page_handler))
+        .route("/account/password", post(accounts::change_password_handler))
+        .route("/account/sessions/revoke", post(accounts::revoke_sessions_handler))
+        .route("/account/delete", post(accounts::delete_account_handler))
+        .route("/setup", get(accounts::setup_page_handler).post(accounts::setup_handler))
+        .route("/api/me", get(accounts::me_handler))
+        .route("/admin/users", get(accounts::admin_users_page_handler))
+        .route("/admin/users/:id/:action", post(accounts::admin_user_action_handler))
         // Plugin API routes
         .route("/api/plugins", get(list_plugins_handler))
         .route(
@@ -460,6 +496,18 @@ async fn main() -> Result<()> {
         .route(
             "/api/nepse/transactions/csv",
             post(set_transactions_csv_handler),
+        )
+        .route(
+            "/api/dashboard/widgets",
+            get(dashboard_layout::widgets_handler).put(dashboard_layout::set_widgets_handler),
+        )
+        .route(
+            "/api/nepse/import/preview",
+            post(broker_import::import_preview_handler).layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024)),
+        )
+        .route(
+            "/api/nepse/import/apply",
+            post(broker_import::import_apply_handler).layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024)),
         )
         .route(
             "/api/nepse/transactions/:index",
@@ -686,19 +734,24 @@ async fn main() -> Result<()> {
             "/api/plugins/currency-analysis/update/:id",
             put(update_entry_handler),
         )
-        // WebSocket for real-time updates
-        .route("/ws", get(websocket_handler))
+        .route("/api/events", get(event_feed::events_handler))
         // Static file serving
         .route("/static/*file", get(static_file_handler))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), auth::layer))
+        .layer(axum::middleware::from_fn(pwa::inject_head))
         .with_state(state);
 
     // Start server
     let addr = format!("{}:{}", config.server.host, config.server.port);
     let listener = TcpListener::bind(&addr).await?;
 
-    info!("ModularDash server listening on {}", addr);
+    info!("Nepal Glance server listening on {}", addr);
 
-    axum::serve(listener, app).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
 
     Ok(())
 }

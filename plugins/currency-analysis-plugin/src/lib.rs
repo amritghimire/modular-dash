@@ -1069,7 +1069,7 @@ impl CurrencyAnalysisPlugin {
     }
 
     /// Handle add income event
-    async fn handle_add_income(&mut self, data: serde_json::Value) -> Result<Vec<DashboardEvent>, PluginError> {
+    async fn handle_add_income(&mut self, user_id: i32, data: serde_json::Value) -> Result<Vec<DashboardEvent>, PluginError> {
         if let Ok(entry_data) = serde_json::from_value::<serde_json::Value>(data) {
             let amount_usd = entry_data.get("amount_usd")
                 .and_then(|v| v.as_str())
@@ -1080,10 +1080,6 @@ impl CurrencyAnalysisPlugin {
                 .and_then(|v| v.as_str())
                 .unwrap_or("USD Income")
                 .to_string();
-
-            let user_id = entry_data.get("user_id")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(1) as i32;
 
             let received_date = entry_data.get("received_date")
                 .and_then(|v| v.as_str())
@@ -1143,7 +1139,7 @@ impl CurrencyAnalysisPlugin {
     }
 
     /// Handle record conversion event
-    async fn handle_record_conversion(&mut self, data: serde_json::Value) -> Result<Vec<DashboardEvent>, PluginError> {
+    async fn handle_record_conversion(&mut self, user_id: i32, data: serde_json::Value) -> Result<Vec<DashboardEvent>, PluginError> {
         if let Ok(conversion_data) = serde_json::from_value::<serde_json::Value>(data) {
             let amount_usd = conversion_data.get("amount_usd")
                 .and_then(|v| v.as_str())
@@ -1159,10 +1155,6 @@ impl CurrencyAnalysisPlugin {
                 .and_then(|v| v.as_str())
                 .and_then(|s| s.parse::<Decimal>().ok())
                 .unwrap_or_default();
-
-            let user_id = conversion_data.get("user_id")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(1) as i32;
 
             let conversion_date = conversion_data.get("conversion_date")
                 .and_then(|v| v.as_str())
@@ -1217,13 +1209,13 @@ impl DashboardPlugin for CurrencyAnalysisPlugin {
 
     async fn handle_event(&mut self, event: DashboardEvent) -> Result<Vec<DashboardEvent>, PluginError> {
         match event {
-            DashboardEvent::UserInteraction { action, data, .. } if action == "add_income" => {
+            DashboardEvent::UserInteraction { user_id, action, data, .. } if action == "add_income" => {
                 // Handle add income interaction
-                self.handle_add_income(data).await
+                self.handle_add_income(user_id as i32, data).await
             }
-            DashboardEvent::UserInteraction { action, data, .. } if action == "record_conversion" => {
+            DashboardEvent::UserInteraction { user_id, action, data, .. } if action == "record_conversion" => {
                 // Handle record conversion interaction
-                self.handle_record_conversion(data).await
+                self.handle_record_conversion(user_id as i32, data).await
             }
             _ => Ok(Vec::new()),
         }

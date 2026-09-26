@@ -15,19 +15,19 @@ use serde::Deserialize;
 use serde_json::json;
 use tracing::{error, info, warn};
 
+use crate::auth::Uid;
 use crate::{database, AppState};
 
 /// Dashboard home page handler
-pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoResponse {
+pub async fn dashboard_handler(State(state): State<AppState>, crate::auth::CurrentUser(user): crate::auth::CurrentUser) -> impl IntoResponse {
     let dashboard_html = r#"
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>ModularDash — Personal Dashboard</title>
+    <title>Nepal Glance</title>
     <script src="https://unpkg.com/htmx.org@1.9.10"></script>
-    <script src="https://unpkg.com/htmx.org@1.9.10/dist/ext/ws.js"></script>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
@@ -225,15 +225,6 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
             padding: 40px;
             font-style: italic;
         }
-        .connection-status {
-            padding: 5px 12px;
-            border-radius: 999px;
-            font-size: 0.76rem;
-            font-weight: 600;
-            white-space: nowrap;
-        }
-        .connected { background: #dcfce7; color: #166534; }
-        .disconnected { background: #fee2e2; color: #991b1b; }
         /* Refresh button styles */
         .precious-metals-header {
             display: flex;
@@ -310,18 +301,17 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
         <div class="brand">
             <span class="brand-flag" aria-hidden="true">🇳🇵</span>
             <div>
-                <h1>ModularDash</h1>
+                <h1>Nepal Glance</h1>
                 <p>Your personal dashboard</p>
             </div>
         </div>
         <div class="header-actions">
-            <span id="connection-status" class="connection-status disconnected" role="status" aria-live="polite">Connecting…</span>
             <button id="refresh-all" onclick="refreshAll()" class="settings-button" title="Refresh all data">🔄 Refresh all</button>
         </div>
     </div>
 
     <div id="firstrun" style="display:none;max-width:1200px;margin:6px auto 16px;box-sizing:border-box;background:#fff;border:1px solid #e5e7eb;border-left:4px solid #7c3aed;border-radius:10px;padding:12px 16px;align-items:center;gap:12px;justify-content:space-between;color:#1f2937;">
-        <span>👋 <b>New here?</b> ModularDash tracks your NEPSE portfolio, news, notices, bills, forex &amp; gold — with optional AI. Follow the <a href="/settings#setup" style="color:#6d28d9;font-weight:600;">Quick Setup checklist</a> for portfolio import, watchlist, model, news desks, interests, and notifications.</span>
+        <span>👋 <b>New here?</b> Nepal Glance tracks your NEPSE portfolio, news, notices, bills, forex &amp; gold — with optional AI. Follow the <a href="/settings#setup" style="color:#6d28d9;font-weight:600;">Quick Setup checklist</a> for portfolio import, watchlist, model, news desks, interests, and notifications.</span>
         <button onclick="dismissFirstRun()" style="flex:0 0 auto;background:#7c3aed;color:#fff;border:none;border-radius:999px;padding:6px 14px;cursor:pointer;font-weight:600;">Got it</button>
     </div>
     <script>
@@ -329,7 +319,7 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
         (function(){ try{ if(!localStorage.getItem('md-firstrun')){ var el=document.getElementById('firstrun'); if(el) el.style.display='flex'; } }catch(e){} })();
     </script>
 
-    <div id="dashboard" class="dashboard" hx-ext="ws" ws-connect="/ws">
+    <div id="dashboard" class="dashboard">
         <!-- 0. At a glance: NEPSE value, P/L, new news + notices -->
         <div class="widget full-width" id="glance-widget">
             <div class="glance-head"><span id="glance-upd-ts" class="glance-ts"></span><label class="glance-auto" title="Lightweight auto-update of NEPSE index, news &amp; notices every 2 min"><input type="checkbox" id="glance-auto"> ⟳ Auto-refresh (2m)</label></div>
@@ -468,50 +458,6 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
 
     <script>
         /*MD_JS*/
-        // WebSocket connection status
-        // htmx's ws extension fires htmx:wsOpen (not htmx:wsConnect) when the
-        // socket opens, so listen for that or the pill stays on "Connecting...".
-        document.body.addEventListener('htmx:wsOpen', function(e) {
-            document.getElementById('connection-status').textContent = '🟢 Connected';
-            document.getElementById('connection-status').className = 'connection-status connected';
-        });
-
-        document.body.addEventListener('htmx:wsClose', function(e) {
-            document.getElementById('connection-status').textContent = '🔴 Disconnected';
-            document.getElementById('connection-status').className = 'connection-status disconnected';
-        });
-
-        document.body.addEventListener('htmx:wsError', function(e) {
-            document.getElementById('connection-status').textContent = '⚠️ Error';
-            document.getElementById('connection-status').className = 'connection-status disconnected';
-        });
-
-        // Live price-alert toasts (TargetReached events over the WebSocket).
-        function showAlertToast(text) {
-            let wrap = document.getElementById('nepse-toasts');
-            if (!wrap) {
-                wrap = document.createElement('div');
-                wrap.id = 'nepse-toasts';
-                wrap.style.cssText = 'position:fixed;top:16px;right:16px;z-index:9999;display:flex;flex-direction:column;gap:8px;';
-                document.body.appendChild(wrap);
-            }
-            const t = document.createElement('div');
-            t.style.cssText = 'background:#fef3c7;color:#92400e;border:1px solid #fcd34d;border-radius:8px;padding:10px 14px;font-weight:600;box-shadow:0 2px 8px rgba(0,0,0,.15);max-width:340px;';
-            t.textContent = text;
-            t.onclick = () => t.remove();
-            wrap.appendChild(t);
-            setTimeout(() => t.remove(), 30000);
-        }
-        document.body.addEventListener('htmx:wsAfterMessage', function(e) {
-            try {
-                const m = JSON.parse(e.detail.message);
-                if (m.type === 'event' && m.data && m.data.TargetReached) {
-                    const t = m.data.TargetReached;
-                    showAlertToast('🔔 ' + t.asset + ' ' + t.condition + ' ' + t.target_price + ' reached (now ' + t.current_price + ')');
-                }
-            } catch (_) { /* non-JSON / other messages */ }
-        });
-
         // Government notices: when a notice is opened, persist its read state
         // server-side (so it stays dimmed across browsers/profiles) and dim it
         // right away. The widget itself renders already-read items dimmed.
@@ -777,7 +723,7 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
             try { await fetch('/api/nepse/brief?view=home&refresh=1'); } catch (e) {}
             startBriefPoll();
         }
-        peekBrief();
+        if (document.getElementById('brief-result')) peekBrief();
 
         // Collapsible Daily Brief — remembers the last state in localStorage.
         (function () {
@@ -882,8 +828,7 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
                 const formData = {
                     amount_usd: document.getElementById('amount-usd').value,
                     description: document.getElementById('description').value,
-                    received_date: document.getElementById('received-date').value,
-                    user_id: 1
+                    received_date: document.getElementById('received-date').value
                 };
 
                 try {
@@ -975,8 +920,7 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
                     entry_id: parseInt(document.getElementById('entry-id').value),
                     converted_amount_npr: document.getElementById('converted-amount').value,
                     conversion_rate: document.getElementById('conversion-rate').value,
-                    conversion_date: document.getElementById('conversion-date').value,
-                    user_id: 1
+                    conversion_date: document.getElementById('conversion-date').value
                 };
 
                 try {
@@ -1080,8 +1024,7 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
                     amount_npr: document.getElementById('convert-amount-npr').value,
                     conversion_rate: document.getElementById('convert-rate').value,
                     description: document.getElementById('convert-description').value,
-                    conversion_date: document.getElementById('convert-date').value,
-                    user_id: 1
+                    conversion_date: document.getElementById('convert-date').value
                 };
 
                 try {
@@ -1127,8 +1070,7 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
             try {
                 const response = await fetch(`/api/plugins/currency-analysis/delete/${entryId}`, {
                     method: 'DELETE',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ user_id: 1 })
+                    headers: { 'Content-Type': 'application/json' }
                 });
 
                 if (response.ok) {
@@ -1218,8 +1160,7 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
                     entry_type: document.getElementById('edit-type').value,
                     amount_usd: document.getElementById('edit-amount-usd').value,
                     description: document.getElementById('edit-description').value,
-                    entry_date: document.getElementById('edit-date').value,
-                    user_id: 1
+                    entry_date: document.getElementById('edit-date').value
                 };
 
                 // Add NPR fields if conversion
@@ -1282,8 +1223,17 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
 </html>
     "#;
 
+    let (hidden, has_chosen) = crate::dashboard_layout::hidden_widgets(&state, &user).await;
+    let mut page = dashboard_html.to_string();
+    for id in &hidden {
+        page = crate::dashboard_layout::strip_element(&page, id);
+    }
+    if !has_chosen {
+        let card = crate::dashboard_layout::chooser_card(&hidden);
+        page = page.replacen(r#"<div id="dashboard" class="dashboard">"#, &format!(r#"<div id="dashboard" class="dashboard">{card}"#), 1);
+    }
     Html(
-        dashboard_html
+        page
             .replace("/*MD_JS*/", MD_JS)
             .replace(
                 "NEWS_REFRESH_SECONDS",
@@ -1294,12 +1244,12 @@ pub async fn dashboard_handler(State(_state): State<AppState>) -> impl IntoRespo
 }
 
 /// Settings page handler
-pub async fn settings_handler(State(state): State<AppState>) -> impl IntoResponse {
+pub async fn settings_handler(State(state): State<AppState>, Uid(uid): Uid,) -> impl IntoResponse {
     // Get current user preferences
     let user_prefs = state
         .plugin_manager
         .get_data_store()
-        .get_user_preferences(1)
+        .get_user_preferences(uid as u32)
         .await;
 
     let (gold_purchase_price, silver_purchase_price) = if let Some(prefs) = user_prefs {
@@ -1331,13 +1281,13 @@ pub async fn settings_handler(State(state): State<AppState>) -> impl IntoRespons
 }
 
 /// Get currency analysis data
-pub async fn currency_analysis_handler(State(state): State<AppState>) -> Response {
+pub async fn currency_analysis_handler(State(state): State<AppState>, Uid(uid): Uid,) -> Response {
     match sqlx::query!(
         "SELECT id, entry_type, amount_usd, amount_npr, conversion_rate, available_rate, description, entry_date, created_at
          FROM currency_flow_entries
          WHERE user_id = $1
          ORDER BY entry_date DESC, created_at DESC",
-        1i32
+        uid
     )
     .fetch_all(&state.database_pool)
     .await {
@@ -1452,9 +1402,10 @@ pub async fn currency_analysis_page_handler(State(_state): State<AppState>) -> i
         * { box-sizing: border-box; margin: 0; padding: 0; }
         body {
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-            background: #f3f4f6; color: #1f2937; padding: 24px; line-height: 1.5;
+            background: #f3f4f6; color: #1f2937; line-height: 1.5;
         }
-        .container { max-width: 1100px; margin: 0 auto; }
+        .container { max-width: 1100px; margin: 0 auto; padding: 24px; }
+        @media (max-width: 640px) { .container { padding: 14px; } }
         .page-header {
             display: flex; align-items: center; justify-content: space-between;
             margin-bottom: 24px; flex-wrap: wrap; gap: 12px;
@@ -1615,10 +1566,10 @@ pub async fn currency_analysis_page_handler(State(_state): State<AppState>) -> i
 // ---- Government notices -----------------------------------------------------
 
 /// Read the user's last-seen timestamp for notices (default: epoch → all NEW).
-async fn gov_last_seen(pool: &sqlx::PgPool) -> chrono::DateTime<chrono::Utc> {
+async fn gov_last_seen(pool: &sqlx::PgPool, uid: i32) -> chrono::DateTime<chrono::Utc> {
     let row = sqlx::query!(
         "SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2",
-        1i32,
+        uid,
         "gov_notices_last_seen"
     )
     .fetch_optional(pool)
@@ -1644,76 +1595,50 @@ pub struct NoticeQuery {
 /// registry for the sidebar and a per-notice `is_new` flag.
 pub async fn gov_notices_list_handler(
     State(state): State<AppState>,
+    Uid(uid): Uid,
     Query(q): Query<NoticeQuery>,
 ) -> Response {
-    let since = gov_last_seen(&state.database_pool).await;
+    use sqlx::Row;
+    let since = gov_last_seen(&state.database_pool, uid).await;
     // Paginated like the news page: a page is `limit` at `offset`.
     let limit = q.limit.unwrap_or(100).clamp(1, 500);
     let offset = q.offset.unwrap_or(0).max(0);
     let ministry = q.ministry.filter(|m| !m.is_empty() && m != "all");
 
-    let notices: Result<Vec<serde_json::Value>, sqlx::Error> = if let Some(m) = &ministry {
-        sqlx::query!(
-            r#"SELECT ministry_key, ministry_name, title, url, ad_date, bs_date,
-                      (first_seen_at > $1) AS "is_new!", (read_at IS NOT NULL) AS "is_read!"
-               FROM government_notices WHERE ministry_key = $2
-               ORDER BY ad_date DESC NULLS LAST, id DESC LIMIT $3 OFFSET $4"#,
-            since,
-            m,
-            limit,
-            offset
-        )
-        .fetch_all(&state.database_pool)
-        .await
-        .map(|rows| {
-            rows.into_iter()
-                .map(|r| {
-                    json!({
-                        "ministry_key": r.ministry_key,
-                        "ministry_name": r.ministry_name,
-                        "title": r.title,
-                        "url": r.url,
-                        "ad_date": r.ad_date.map(|d| d.format("%Y-%m-%d").to_string()),
-                        "day": r.ad_date.map(|d| d.format("%Y-%m-%d").to_string()),
-                        "date": r.ad_date.map(|d| d.format("%b %d, %Y").to_string()),
-                        "bs_date": r.bs_date,
-                        "is_new": r.is_new,
-                        "is_read": r.is_read,
-                    })
+    let notices: Result<Vec<serde_json::Value>, sqlx::Error> = sqlx::query(
+        r#"SELECT n.ministry_key, n.ministry_name, n.title, n.url, n.ad_date, n.bs_date,
+                  (n.first_seen_at > $1) AS is_new, (r.notice_id IS NOT NULL) AS is_read
+           FROM government_notices n
+           LEFT JOIN gov_notice_reads r ON r.notice_id = n.id AND r.user_id = $2
+           WHERE ($3::text IS NULL OR n.ministry_key = $3)
+           ORDER BY n.ad_date DESC NULLS LAST, n.id DESC LIMIT $4 OFFSET $5"#,
+    )
+    .bind(since)
+    .bind(uid)
+    .bind(ministry.as_deref())
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(&state.database_pool)
+    .await
+    .map(|rows| {
+        rows.into_iter()
+            .map(|r| {
+                let ad_date: Option<chrono::NaiveDate> = r.try_get("ad_date").ok().flatten();
+                json!({
+                    "ministry_key": r.try_get::<String, _>("ministry_key").unwrap_or_default(),
+                    "ministry_name": r.try_get::<String, _>("ministry_name").unwrap_or_default(),
+                    "title": r.try_get::<String, _>("title").unwrap_or_default(),
+                    "url": r.try_get::<String, _>("url").unwrap_or_default(),
+                    "ad_date": ad_date.map(|d| d.format("%Y-%m-%d").to_string()),
+                    "day": ad_date.map(|d| d.format("%Y-%m-%d").to_string()),
+                    "date": ad_date.map(|d| d.format("%b %d, %Y").to_string()),
+                    "bs_date": r.try_get::<Option<String>, _>("bs_date").ok().flatten(),
+                    "is_new": r.try_get::<bool, _>("is_new").unwrap_or(false),
+                    "is_read": r.try_get::<bool, _>("is_read").unwrap_or(false),
                 })
-                .collect()
-        })
-    } else {
-        sqlx::query!(
-            r#"SELECT ministry_key, ministry_name, title, url, ad_date, bs_date,
-                      (first_seen_at > $1) AS "is_new!", (read_at IS NOT NULL) AS "is_read!"
-               FROM government_notices
-               ORDER BY ad_date DESC NULLS LAST, id DESC LIMIT $2 OFFSET $3"#,
-            since,
-            limit,
-            offset
-        )
-        .fetch_all(&state.database_pool)
-        .await
-        .map(|rows| {
-            rows.into_iter()
-                .map(|r| {
-                    json!({
-                        "ministry_key": r.ministry_key,
-                        "ministry_name": r.ministry_name,
-                        "title": r.title,
-                        "url": r.url,
-                        "ad_date": r.ad_date.map(|d| d.format("%Y-%m-%d").to_string()),
-                        "day": r.ad_date.map(|d| d.format("%Y-%m-%d").to_string()),
-                        "date": r.ad_date.map(|d| d.format("%b %d, %Y").to_string()),
-                        "bs_date": r.bs_date,
-                        "is_new": r.is_new,
-                        "is_read": r.is_read,
-                    })
-                })
-                .collect()
-        })
-    };
+            })
+            .collect()
+    });
 
     // True per-ministry counts (all-time) so the sidebar lists every ministry.
     let count_rows = sqlx::query(
@@ -1760,12 +1685,12 @@ pub async fn gov_notices_list_handler(
 }
 
 /// Mark all currently-visible notices as seen (advances the NEW baseline).
-pub async fn gov_notices_seen_handler(State(state): State<AppState>) -> Response {
+pub async fn gov_notices_seen_handler(State(state): State<AppState>, Uid(uid): Uid) -> Response {
     let now = chrono::Utc::now().to_rfc3339();
     let res = sqlx::query!(
         "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)
          ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = NOW()",
-        1i32,
+        uid,
         "gov_notices_last_seen",
         json!(now)
     )
@@ -1794,12 +1719,16 @@ pub struct MarkReadBody {
 /// state follows the user across browsers and profiles).
 pub async fn gov_notices_read_handler(
     State(state): State<AppState>,
+    Uid(uid): Uid,
     Json(body): Json<MarkReadBody>,
 ) -> Response {
-    let res = sqlx::query!(
-        "UPDATE government_notices SET read_at = NOW() WHERE url = $1 AND read_at IS NULL",
-        body.url
+    let res = sqlx::query(
+        "INSERT INTO gov_notice_reads (user_id, notice_id)
+         SELECT $1, id FROM government_notices WHERE url = $2
+         ON CONFLICT DO NOTHING",
     )
+    .bind(uid)
+    .bind(&body.url)
     .execute(&state.database_pool)
     .await;
 
@@ -2040,10 +1969,10 @@ pub async fn gov_notices_page_handler(State(_state): State<AppState>) -> impl In
 
 // ---- News -------------------------------------------------------------------
 
-pub(crate) async fn news_last_seen(pool: &sqlx::PgPool) -> chrono::DateTime<chrono::Utc> {
+pub(crate) async fn news_last_seen(pool: &sqlx::PgPool, uid: i32) -> chrono::DateTime<chrono::Utc> {
     let row = sqlx::query!(
         "SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2",
-        1i32,
+        uid,
         "news_last_seen"
     )
     .fetch_optional(pool)
@@ -2057,15 +1986,21 @@ pub(crate) async fn news_last_seen(pool: &sqlx::PgPool) -> chrono::DateTime<chro
         .unwrap_or_else(|| chrono::DateTime::from_timestamp(0, 0).unwrap())
 }
 
+pub(crate) const NEWS_READ_BEFORE_KEY: &str = "news_read_before";
+
 /// Mark a news story opened/read (persists server-side).
 pub async fn news_read_handler(
     State(state): State<AppState>,
+    Uid(uid): Uid,
     Json(body): Json<MarkReadBody>,
 ) -> Response {
-    let res = sqlx::query!(
-        "UPDATE news_items SET read_at = NOW() WHERE url = $1 AND read_at IS NULL",
-        body.url
+    let res = sqlx::query(
+        "INSERT INTO news_item_reads (user_id, news_item_id)
+         SELECT $1, id FROM news_items WHERE url = $2
+         ON CONFLICT DO NOTHING",
     )
+    .bind(uid)
+    .bind(&body.url)
     .execute(&state.database_pool)
     .await;
     match res {
@@ -2089,6 +2024,7 @@ pub struct NewsTopicReadBody {
 /// Mark the stories shown in one catch-up topic as read.
 pub async fn news_read_topic_handler(
     State(state): State<AppState>,
+    Uid(uid): Uid,
     Json(body): Json<NewsTopicReadBody>,
 ) -> Response {
     let ids: Vec<i32> = body
@@ -2101,8 +2037,11 @@ pub async fn news_read_topic_handler(
         return Json(json!({ "success": true, "updated": 0 })).into_response();
     }
     match sqlx::query(
-        "UPDATE news_items SET read_at = NOW() WHERE id = ANY($1) AND read_at IS NULL",
+        "INSERT INTO news_item_reads (user_id, news_item_id)
+         SELECT $1, id FROM news_items WHERE id = ANY($2)
+         ON CONFLICT DO NOTHING",
     )
+    .bind(uid)
     .bind(&ids)
     .execute(&state.database_pool)
     .await
@@ -2121,10 +2060,12 @@ pub async fn news_read_topic_handler(
 
 pub(crate) async fn read_preference_value(
     pool: &sqlx::PgPool,
+    uid: i32,
     key: &str,
 ) -> Option<serde_json::Value> {
     use sqlx::Row;
-    sqlx::query("SELECT value FROM user_preferences WHERE user_id = 1 AND key = $1")
+    sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2")
+        .bind(uid)
         .bind(key)
         .fetch_optional(pool)
         .await
@@ -2135,12 +2076,66 @@ pub(crate) async fn read_preference_value(
 
 pub(crate) async fn save_preference_value(
     pool: &sqlx::PgPool,
+    uid: i32,
     key: &str,
     value: serde_json::Value,
 ) {
     let _ = sqlx::query(
-        "INSERT INTO user_preferences (user_id, key, value) VALUES (1, $1, $2)
-         ON CONFLICT (user_id, key) DO UPDATE SET value = $2, updated_at = NOW()",
+        "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = NOW()",
+    )
+    .bind(uid)
+    .bind(key)
+    .bind(value)
+    .execute(pool)
+    .await;
+}
+
+/// Everyone background jobs should work for: approved accounts used in the last two
+/// weeks. Each user's quote refresh is a MIH subprocess, so idle accounts are skipped
+/// and catch up the next time they open the dashboard.
+pub(crate) async fn active_user_ids(pool: &sqlx::PgPool) -> Vec<i32> {
+    sqlx::query_scalar::<_, i32>(
+        "SELECT id FROM users u
+         WHERE status = 'active'
+           AND (last_login_at > NOW() - INTERVAL '14 days'
+                OR EXISTS (SELECT 1 FROM sessions s WHERE s.user_id = u.id AND s.last_seen_at > NOW() - INTERVAL '14 days'))
+         ORDER BY id",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default()
+}
+
+/// Shared, non-personal state: AI output, model settings and scraped caches.
+pub(crate) async fn read_cache_value(pool: &sqlx::PgPool, key: &str) -> Option<serde_json::Value> {
+    sqlx::query_scalar::<_, Option<serde_json::Value>>("SELECT value FROM app_cache WHERE key = $1")
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .flatten()
+}
+
+/// A shared cache value with the time it was last written.
+pub(crate) async fn read_cache_entry(
+    pool: &sqlx::PgPool,
+    key: &str,
+) -> Option<(serde_json::Value, chrono::DateTime<chrono::Utc>)> {
+    use sqlx::Row;
+    let row = sqlx::query("SELECT value, updated_at FROM app_cache WHERE key = $1")
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+        .ok()??;
+    Some((row.try_get::<Option<serde_json::Value>, _>("value").ok()??, row.try_get("updated_at").ok()?))
+}
+
+pub(crate) async fn save_cache_value(pool: &sqlx::PgPool, key: &str, value: serde_json::Value) {
+    let _ = sqlx::query(
+        "INSERT INTO app_cache (key, value) VALUES ($1, $2)
+         ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = NOW()",
     )
     .bind(key)
     .bind(value)
@@ -2148,45 +2143,38 @@ pub(crate) async fn save_preference_value(
     .await;
 }
 
-/// Mark every unread news story as read, so only genuinely new items surface as
-/// unread on the next visit. Also advances the NEW baseline. Runtime query — no
-/// sqlx offline-cache entry needed.
-pub async fn news_read_all_handler(State(state): State<AppState>) -> Response {
-    let res = sqlx::query("UPDATE news_items SET read_at = NOW() WHERE read_at IS NULL")
-        .execute(&state.database_pool)
+pub(crate) async fn delete_cache_value(pool: &sqlx::PgPool, key: &str) {
+    let _ = sqlx::query("DELETE FROM app_cache WHERE key = $1")
+        .bind(key)
+        .execute(pool)
         .await;
-    let updated = match res {
-        Ok(r) => r.rows_affected(),
-        Err(e) => {
-            error!("Failed to mark all news read: {}", e);
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
-            )
-                .into_response();
-        }
-    };
-    // Reset the NEW baseline too, so the "New" filter/badges also clear.
+}
+
+/// Mark every news story as read, so only genuinely new items surface as unread
+/// on the next visit. Also advances the NEW baseline.
+pub async fn news_read_all_handler(State(state): State<AppState>, Uid(uid): Uid) -> Response {
+    let pool = &state.database_pool;
     let now = chrono::Utc::now().to_rfc3339();
-    let _ = sqlx::query!(
-        "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)
-         ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = NOW()",
-        1i32,
-        "news_last_seen",
-        json!(now)
+    save_preference_value(pool, uid, NEWS_READ_BEFORE_KEY, json!(now)).await;
+    save_preference_value(pool, uid, "news_last_seen", json!(now)).await;
+    // Rows older than the cutoff are now redundant.
+    let _ = sqlx::query(
+        "DELETE FROM news_item_reads r USING news_items n
+         WHERE r.user_id = $1 AND n.id = r.news_item_id AND n.first_seen_at <= NOW()",
     )
-    .execute(&state.database_pool)
+    .bind(uid)
+    .execute(pool)
     .await;
-    Json(json!({ "success": true, "updated": updated })).into_response()
+    Json(json!({ "success": true })).into_response()
 }
 
 /// Advance the NEW baseline for news.
-pub async fn news_seen_handler(State(state): State<AppState>) -> Response {
+pub async fn news_seen_handler(State(state): State<AppState>, Uid(uid): Uid) -> Response {
     let now = chrono::Utc::now().to_rfc3339();
     let res = sqlx::query!(
         "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)
          ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = NOW()",
-        1i32,
+        uid,
         "news_last_seen",
         json!(now)
     )
@@ -3062,7 +3050,7 @@ async fn fetch_and_cache_historical_rate(state: &AppState, date: chrono::NaiveDa
 
 /// Add USD income entry
 pub async fn add_income_handler(
-    State(state): State<AppState>,
+    State(state): State<AppState>, Uid(user_id): Uid,
     Json(income_data): Json<serde_json::Value>,
 ) -> Response {
     let amount_usd = income_data
@@ -3076,9 +3064,6 @@ pub async fn add_income_handler(
         .and_then(|v| v.as_str())
         .unwrap_or("USD Income")
         .to_string();
-
-    // Single-user app: never trust a client-supplied user_id.
-    let user_id = 1i32;
 
     let received_date = income_data
         .get("received_date")
@@ -3144,7 +3129,7 @@ pub async fn add_income_handler(
 
 /// Record USD to NPR conversion
 pub async fn record_conversion_handler(
-    State(state): State<AppState>,
+    State(state): State<AppState>, Uid(user_id): Uid,
     Json(conversion_data): Json<serde_json::Value>,
 ) -> Response {
     let amount_usd = conversion_data
@@ -3170,8 +3155,6 @@ pub async fn record_conversion_handler(
         .and_then(|v| v.as_str())
         .unwrap_or("USD to NPR Conversion")
         .to_string();
-
-    let user_id = 1i32;
 
     let conversion_date = conversion_data
         .get("conversion_date")
@@ -3223,12 +3206,10 @@ pub async fn record_conversion_handler(
 
 /// Delete a currency flow entry
 pub async fn delete_entry_handler(
-    State(state): State<AppState>,
+    State(state): State<AppState>, Uid(user_id): Uid,
     Path((entry_id,)): Path<(i32,)>,
     Json(_delete_data): Json<serde_json::Value>,
 ) -> Response {
-    let user_id = 1i32;
-
     match sqlx::query!(
         "DELETE FROM currency_flow_entries WHERE id = $1 AND user_id = $2",
         entry_id,
@@ -3270,7 +3251,7 @@ pub async fn delete_entry_handler(
 
 /// Update a currency flow entry
 pub async fn update_entry_handler(
-    State(state): State<AppState>,
+    State(state): State<AppState>, Uid(user_id): Uid,
     Path((entry_id,)): Path<(i32,)>,
     Json(update_data): Json<serde_json::Value>,
 ) -> Response {
@@ -3285,8 +3266,6 @@ pub async fn update_entry_handler(
         .and_then(|v| v.as_str())
         .unwrap_or("USD Income")
         .to_string();
-
-    let user_id = 1i32;
 
     let entry_date = update_data
         .get("entry_date")
@@ -3406,12 +3385,12 @@ pub async fn list_plugins_handler(State(state): State<AppState>) -> impl IntoRes
 
 /// Get widget content for a specific plugin
 pub async fn plugin_widget_handler(
-    State(state): State<AppState>,
+    State(state): State<AppState>, Uid(uid): Uid,
     Path(plugin_name): Path<String>,
 ) -> impl IntoResponse {
     match state
         .plugin_manager
-        .render_plugin_widget(&plugin_name, 1)
+        .render_plugin_widget(&plugin_name, uid as u32)
         .await
     {
         Ok(widget) => Html(widget.content),
@@ -3439,7 +3418,7 @@ pub struct WatchlistBody {
 /// Normalize a stock symbol to the safe NEPSE form: uppercase ASCII alphanumerics
 /// only, length-capped. Blocks HTML/argv injection via crafted symbols (e.g. a
 /// leading `-` that `mih` would read as a flag, or `<img onerror=…>` in a CSV).
-fn sanitize_symbol(s: &str) -> String {
+pub(crate) fn sanitize_symbol(s: &str) -> String {
     s.trim()
         .to_uppercase()
         .chars()
@@ -3457,11 +3436,11 @@ fn parse_watchlist_tickers(raw: &str) -> Vec<String> {
         .collect()
 }
 
-async fn read_nepse_watchlist(pool: &sqlx::PgPool) -> Vec<String> {
+async fn read_nepse_watchlist(pool: &sqlx::PgPool, uid: i32) -> Vec<String> {
     use sqlx::Row;
     if let Ok(Some(row)) =
         sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2")
-            .bind(1i32)
+            .bind(uid)
             .bind("nepse_watchlist")
             .fetch_optional(pool)
             .await
@@ -3483,14 +3462,14 @@ async fn read_nepse_watchlist(pool: &sqlx::PgPool) -> Vec<String> {
 }
 
 /// GET the current NEPSE watchlist (Settings page).
-pub async fn get_nepse_watchlist_handler(State(state): State<AppState>) -> impl IntoResponse {
-    let tickers = read_nepse_watchlist(&state.database_pool).await;
+pub async fn get_nepse_watchlist_handler(State(state): State<AppState>, Uid(uid): Uid,) -> impl IntoResponse {
+    let tickers = read_nepse_watchlist(&state.database_pool, uid).await;
     Json(json!({ "tickers": tickers }))
 }
 
 /// POST to save the NEPSE watchlist (Settings page).
 pub async fn set_nepse_watchlist_handler(
-    State(state): State<AppState>,
+    State(state): State<AppState>, Uid(uid): Uid,
     Json(body): Json<WatchlistBody>,
 ) -> impl IntoResponse {
     let tickers = parse_watchlist_tickers(&body.tickers);
@@ -3499,7 +3478,7 @@ pub async fn set_nepse_watchlist_handler(
         "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)
          ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = NOW()",
     )
-    .bind(1i32)
+    .bind(uid)
     .bind("nepse_watchlist")
     .bind(value)
     .execute(&state.database_pool)
@@ -3547,7 +3526,7 @@ pub struct Transaction {
 }
 
 /// Derive current holdings (net quantity + weighted-average cost) from the ledger.
-fn derive_holdings(txns: &[Transaction]) -> Vec<PortfolioHolding> {
+pub(crate) fn derive_holdings(txns: &[Transaction]) -> Vec<PortfolioHolding> {
     use std::collections::BTreeMap;
     let mut acc: BTreeMap<String, (f64, f64)> = BTreeMap::new(); // symbol -> (qty, total_cost)
     for t in txns {
@@ -3587,11 +3566,11 @@ fn derive_holdings(txns: &[Transaction]) -> Vec<PortfolioHolding> {
         .collect()
 }
 
-async fn read_transactions(pool: &sqlx::PgPool) -> Vec<Transaction> {
+async fn read_transactions(pool: &sqlx::PgPool, uid: i32) -> Vec<Transaction> {
     use sqlx::Row;
     if let Ok(Some(row)) =
         sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2")
-            .bind(1i32)
+            .bind(uid)
             .bind("nepse_transactions")
             .fetch_optional(pool)
             .await
@@ -3616,13 +3595,13 @@ fn resolve_portfolio(
     }
 }
 
-async fn save_transactions(pool: &sqlx::PgPool, txns: &[Transaction]) -> Result<(), sqlx::Error> {
+pub(crate) async fn save_transactions(pool: &sqlx::PgPool, uid: i32, txns: &[Transaction]) -> Result<(), sqlx::Error> {
     let value = serde_json::to_value(txns).unwrap_or_else(|_| json!([]));
     sqlx::query(
         "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)
          ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = NOW()",
     )
-    .bind(1i32)
+    .bind(uid)
     .bind("nepse_transactions")
     .bind(value)
     .execute(pool)
@@ -3632,11 +3611,11 @@ async fn save_transactions(pool: &sqlx::PgPool, txns: &[Transaction]) -> Result<
 
 /// Investable-cash balance (a plain number stored under `nepse_cash`). Sells credit
 /// it, buys debit it, and it seeds MIH's thesis `--budget` for position sizing.
-async fn read_cash(pool: &sqlx::PgPool) -> f64 {
+async fn read_cash(pool: &sqlx::PgPool, uid: i32) -> f64 {
     use sqlx::Row;
     if let Ok(Some(row)) =
         sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2")
-            .bind(1i32)
+            .bind(uid)
             .bind("nepse_cash")
             .fetch_optional(pool)
             .await
@@ -3652,13 +3631,13 @@ async fn read_cash(pool: &sqlx::PgPool) -> f64 {
     0.0
 }
 
-async fn save_cash(pool: &sqlx::PgPool, cash: f64) -> Result<(), sqlx::Error> {
+async fn save_cash(pool: &sqlx::PgPool, uid: i32, cash: f64) -> Result<(), sqlx::Error> {
     let cash = cash.max(0.0);
     sqlx::query(
         "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)
          ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = NOW()",
     )
-    .bind(1i32)
+    .bind(uid)
     .bind("nepse_cash")
     .bind(json!(cash))
     .execute(pool)
@@ -3684,7 +3663,7 @@ fn txn_cash_delta(t: &Transaction) -> f64 {
 /// order) serializes concurrent add/delete requests so neither a trade nor its
 /// matching cash movement can be lost. Returns the new (transactions, cash).
 async fn mutate_ledger<F>(
-    pool: &sqlx::PgPool,
+    pool: &sqlx::PgPool, uid: i32,
     mutate: F,
 ) -> Result<(Vec<Transaction>, f64), sqlx::Error>
 where
@@ -3694,8 +3673,9 @@ where
     let mut tx = pool.begin().await?;
 
     let txns_val: Option<serde_json::Value> = sqlx::query(
-        "SELECT value FROM user_preferences WHERE user_id = 1 AND key = 'nepse_transactions' FOR UPDATE",
+        "SELECT value FROM user_preferences WHERE user_id = $1 AND key = 'nepse_transactions' FOR UPDATE",
     )
+    .bind(uid)
     .fetch_optional(&mut *tx)
     .await?
     .map(|r| r.get("value"));
@@ -3706,8 +3686,9 @@ where
     let delta = mutate(&mut txns);
 
     let cash_val: Option<serde_json::Value> = sqlx::query(
-        "SELECT value FROM user_preferences WHERE user_id = 1 AND key = 'nepse_cash' FOR UPDATE",
+        "SELECT value FROM user_preferences WHERE user_id = $1 AND key = 'nepse_cash' FOR UPDATE",
     )
+    .bind(uid)
     .fetch_optional(&mut *tx)
     .await?
     .map(|r| r.get("value"));
@@ -3721,17 +3702,19 @@ where
 
     let tv = serde_json::to_value(&txns).unwrap_or_else(|_| json!([]));
     sqlx::query(
-        "INSERT INTO user_preferences (user_id, key, value) VALUES (1, 'nepse_transactions', $1)
+        "INSERT INTO user_preferences (user_id, key, value) VALUES ($2, 'nepse_transactions', $1)
          ON CONFLICT (user_id, key) DO UPDATE SET value = $1, updated_at = NOW()",
     )
     .bind(&tv)
+    .bind(uid)
     .execute(&mut *tx)
     .await?;
     sqlx::query(
-        "INSERT INTO user_preferences (user_id, key, value) VALUES (1, 'nepse_cash', $1)
+        "INSERT INTO user_preferences (user_id, key, value) VALUES ($2, 'nepse_cash', $1)
          ON CONFLICT (user_id, key) DO UPDATE SET value = $1, updated_at = NOW()",
     )
     .bind(json!(new_cash))
+    .bind(uid)
     .execute(&mut *tx)
     .await?;
 
@@ -4098,15 +4081,15 @@ mod profit_import_tests {
     }
 }
 
-async fn read_portfolio(pool: &sqlx::PgPool) -> Vec<PortfolioHolding> {
+async fn read_portfolio(pool: &sqlx::PgPool, uid: i32) -> Vec<PortfolioHolding> {
     // Transactions are the source of truth; holdings are derived from them.
-    let txns = read_transactions(pool).await;
+    let txns = read_transactions(pool, uid).await;
     // Keep the legacy snapshot as a fallback when the ledger is malformed,
     // empty, or contains only fully sold positions.
     use sqlx::Row;
     let legacy = if let Ok(Some(row)) =
         sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2")
-            .bind(1i32)
+            .bind(uid)
             .bind("nepse_portfolio")
             .fetch_optional(pool)
             .await
@@ -4120,7 +4103,7 @@ async fn read_portfolio(pool: &sqlx::PgPool) -> Vec<PortfolioHolding> {
 }
 
 /// Write the stored portfolio to a temp CSV (MIH's minimal schema) for `mih --file`.
-fn write_temp_portfolio_csv(holdings: &[PortfolioHolding]) -> Option<String> {
+fn write_temp_portfolio_csv(holdings: &[PortfolioHolding], uid: i32) -> Option<String> {
     let mut csv = String::from("symbol,quantity,purchase_price\n");
     for h in holdings {
         csv.push_str(&format!(
@@ -4128,17 +4111,17 @@ fn write_temp_portfolio_csv(holdings: &[PortfolioHolding]) -> Option<String> {
             h.symbol, h.quantity, h.purchase_price
         ));
     }
-    let path = std::env::temp_dir().join("nepse-portfolio.csv");
+    let path = std::env::temp_dir().join(format!("nepse-portfolio-{uid}.csv"));
     std::fs::write(&path, csv).ok()?;
     Some(path.to_string_lossy().to_string())
 }
 
-pub async fn get_portfolio_handler(State(state): State<AppState>) -> impl IntoResponse {
-    Json(json!({ "holdings": read_portfolio(&state.database_pool).await }))
+pub async fn get_portfolio_handler(State(state): State<AppState>, Uid(uid): Uid,) -> impl IntoResponse {
+    Json(json!({ "holdings": read_portfolio(&state.database_pool, uid).await }))
 }
 
 pub async fn set_portfolio_csv_handler(
-    State(state): State<AppState>,
+    State(state): State<AppState>, Uid(uid): Uid,
     Json(body): Json<CsvBody>,
 ) -> impl IntoResponse {
     let holdings = parse_portfolio_csv(&body.csv);
@@ -4163,8 +4146,8 @@ pub async fn set_portfolio_csv_handler(
             include_dp_charge: None,
         })
         .collect();
-    invalidate_portfolio_cache(&state.database_pool).await;
-    match save_transactions(&state.database_pool, &txns).await {
+    invalidate_portfolio_cache(&state.database_pool, uid).await;
+    match save_transactions(&state.database_pool, uid, &txns).await {
         Ok(_) => Json(json!({"ok": true, "count": holdings.len(), "holdings": holdings, "transactions": txns})).into_response(),
         Err(e) => (
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
@@ -4178,7 +4161,7 @@ pub async fn set_portfolio_csv_handler(
 /// right/ipo). Holdings are re-derived; cash is left untouched (a bulk import is a
 /// records reconciliation, not live trades).
 pub async fn set_transactions_csv_handler(
-    State(state): State<AppState>,
+    State(state): State<AppState>, Uid(uid): Uid,
     Json(body): Json<CsvBody>,
 ) -> impl IntoResponse {
     let (txns, undated) = parse_transactions_csv(&body.csv);
@@ -4209,8 +4192,8 @@ pub async fn set_transactions_csv_handler(
         )
             .into_response();
     }
-    invalidate_portfolio_cache(&state.database_pool).await;
-    match save_transactions(&state.database_pool, &txns).await {
+    invalidate_portfolio_cache(&state.database_pool, uid).await;
+    match save_transactions(&state.database_pool, uid, &txns).await {
         Ok(_) => {
             let holdings = derive_holdings(&txns);
             Json(json!({"ok": true, "count": txns.len(), "positions": holdings.len(), "holdings": holdings})).into_response()
@@ -4223,14 +4206,14 @@ pub async fn set_transactions_csv_handler(
     }
 }
 
-pub async fn get_transactions_handler(State(state): State<AppState>) -> impl IntoResponse {
-    let txns = read_transactions(&state.database_pool).await;
+pub async fn get_transactions_handler(State(state): State<AppState>, Uid(uid): Uid,) -> impl IntoResponse {
+    let txns = read_transactions(&state.database_pool, uid).await;
     let holdings = derive_holdings(&txns);
     Json(json!({ "transactions": txns, "holdings": holdings }))
 }
 
 pub async fn add_transaction_handler(
-    State(state): State<AppState>,
+    State(state): State<AppState>, Uid(uid): Uid,
     Json(t): Json<Transaction>,
 ) -> impl IntoResponse {
     let kind = t.kind.to_lowercase();
@@ -4263,8 +4246,8 @@ pub async fn add_transaction_handler(
         },
         include_dp_charge: t.include_dp_charge,
     };
-    invalidate_portfolio_cache(&state.database_pool).await;
-    match mutate_ledger(&state.database_pool, move |txns| {
+    invalidate_portfolio_cache(&state.database_pool, uid).await;
+    match mutate_ledger(&state.database_pool, uid, move |txns| {
         let delta = txn_cash_delta(&new_txn);
         txns.push(new_txn);
         delta
@@ -4280,12 +4263,12 @@ pub async fn add_transaction_handler(
 }
 
 pub async fn delete_transaction_handler(
-    State(state): State<AppState>,
+    State(state): State<AppState>, Uid(uid): Uid,
     Path(index): Path<usize>,
 ) -> impl IntoResponse {
-    invalidate_portfolio_cache(&state.database_pool).await;
+    invalidate_portfolio_cache(&state.database_pool, uid).await;
     // Deleting a transaction reverses whatever cash effect it had.
-    match mutate_ledger(&state.database_pool, move |txns| {
+    match mutate_ledger(&state.database_pool, uid, move |txns| {
         if index < txns.len() {
             let delta = -txn_cash_delta(&txns[index]);
             txns.remove(index);
@@ -4312,22 +4295,22 @@ pub struct CashBody {
     pub amount: f64,
 }
 
-pub async fn get_cash_handler(State(state): State<AppState>) -> impl IntoResponse {
-    Json(json!({ "cash": read_cash(&state.database_pool).await }))
+pub async fn get_cash_handler(State(state): State<AppState>, Uid(uid): Uid,) -> impl IntoResponse {
+    Json(json!({ "cash": read_cash(&state.database_pool, uid).await }))
 }
 
 pub async fn set_cash_handler(
-    State(state): State<AppState>,
+    State(state): State<AppState>, Uid(uid): Uid,
     Json(b): Json<CashBody>,
 ) -> impl IntoResponse {
-    let cur = read_cash(&state.database_pool).await;
+    let cur = read_cash(&state.database_pool, uid).await;
     let next = match b.op.to_lowercase().as_str() {
         "add" => cur + b.amount,
         "withdraw" => cur - b.amount,
         _ => b.amount, // "set" (default)
     };
-    match save_cash(&state.database_pool, next).await {
-        Ok(_) => Json(json!({ "ok": true, "cash": read_cash(&state.database_pool).await }))
+    match save_cash(&state.database_pool, uid, next).await {
+        Ok(_) => Json(json!({ "ok": true, "cash": read_cash(&state.database_pool, uid).await }))
             .into_response(),
         Err(e) => (
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
@@ -4405,14 +4388,7 @@ async fn check_parliament_live() -> Option<(bool, String, String)> {
 /// Read the stored live target → `(live_now, video_id, title)`. Present whenever we have a
 /// broadcast id (live OR most-recently concluded); None only if never polled / no id.
 async fn read_parliament_live(pool: &sqlx::PgPool) -> Option<(bool, String, String)> {
-    use sqlx::Row;
-    let row = sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2")
-        .bind(1i32)
-        .bind("parliament_live")
-        .fetch_optional(pool)
-        .await
-        .ok()??;
-    let v: serde_json::Value = row.get("value");
+    let v = read_cache_value(pool, "parliament_live").await?;
     let vid = v.get("video_id")?.as_str()?.to_string();
     if vid.is_empty() {
         return None;
@@ -4433,15 +4409,7 @@ pub async fn refresh_parliament_live(pool: &sqlx::PgPool) {
         None => (false, String::new(), String::new()),
     };
     let val = json!({ "live": live, "video_id": vid, "title": title });
-    let _ = sqlx::query(
-        "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)
-         ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = NOW()",
-    )
-    .bind(1i32)
-    .bind("parliament_live")
-    .bind(val)
-    .execute(pool)
-    .await;
+    save_cache_value(pool, "parliament_live", val).await;
     // Note: we intentionally do NOT accumulate a blocklist of every live id here.
     // Concluded sittings archive under the id they streamed live on, so blocklisting
     // past live ids wrongly hid real sessions. Only the *current* live id is filtered
@@ -4516,7 +4484,7 @@ pub async fn parliament_live_handler(
 async fn read_news_section(pool: &sqlx::PgPool) -> String {
     use sqlx::Row;
     let rows = sqlx::query(
-        "SELECT source_name, title, url FROM news_items WHERE is_primary = TRUE
+        "SELECT source_name, title, url FROM news_items WHERE is_primary = TRUE AND source_key NOT IN (SELECT source_key FROM news_source_admin WHERE NOT enabled)
          ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT 8",
     )
     .fetch_all(pool)
@@ -4695,9 +4663,9 @@ function mdToHtml(s){
 "#;
 
 /// Appended to every LLM prompt: tells the model it may emit HTML directly.
-const LLM_HTML_HINT: &str = "\n\nOUTPUT FORMAT — your answer is an HTML fragment rendered directly on the page (NOT escaped; do not wrap it in <html>/<head>/<body> or code fences). Make it genuinely well-designed and useful, not a wall of text. You have full HTML+CSS+inline-SVG at your disposal:\n\
+const LLM_HTML_HINT: &str = "\n\nOUTPUT FORMAT — your answer is an HTML fragment rendered directly on the page (NOT escaped; do not wrap it in <html>/<head>/<body> or code fences). Make it genuinely well-designed and useful, not a wall of text. You have HTML with inline CSS at your disposal (no SVG, images, scripts or <style> blocks — they are removed):\n\
 - Visual hierarchy: bold section headings, tight paragraphs, and cards or callout boxes to group or spotlight the key takeaway — e.g. <div style=\"border:1px solid #e5e7eb;border-left:4px solid #7c3aed;border-radius:10px;padding:10px 12px;margin:8px 0\">…</div>.\n\
-- Show data the clearest way for the task: a <table> with aligned columns when exact values matter (holdings, comparisons); ordered horizontal bars for rankings/magnitude; inline <svg> line/area sparklines for trends over time. Pick the form that fits — avoid pie charts (use bars or a table for proportions).\n\
+- Show data the clearest way for the task: a <table> with aligned columns when exact values matter (holdings, comparisons); ordered horizontal bars (divs with a percentage width) for rankings/magnitude and for trends over time. Pick the form that fits — avoid pie charts (use bars or a table for proportions).\n\
 - Colour with meaning: green #16a34a = up, red #dc2626 = down, violet #7c3aed = accent; keep status colours distinct and NEVER rely on colour alone (also add +/-, ▲/▼, or a word).\n\
 - Self-contained & responsive: all CSS inline; no external images/scripts/fonts; wrap anything wide (tables, charts) in <div style=\"overflow-x:auto\"> and keep widths <=100% so the page never scrolls sideways; keep essential numbers visible (no hover-only content).\n\
 - Stay grounded: use ONLY facts from the context, label units/dates/ranges, and mark anything missing or estimated plainly — never fabricate numbers or invent chart data.\n\
@@ -4706,7 +4674,7 @@ const LLM_HTML_HINT: &str = "\n\nOUTPUT FORMAT — your answer is an HTML fragme
 /// The model the user picked in Settings, or the `OLLAMA_SUMMARY_MODEL` env default.
 /// This is the raw preference — see `resolved_model` for what actually gets called.
 pub(crate) async fn main_model(pool: &sqlx::PgPool) -> String {
-    read_preference_value(pool, "nepse_ollama_model")
+    read_cache_value(pool, "nepse_ollama_model")
         .await
         .and_then(|v| v.as_str().map(str::to_string))
         .filter(|s| !s.trim().is_empty())
@@ -4730,7 +4698,7 @@ async fn local_fallback_model_inner(pool: &sqlx::PgPool) -> Option<String> {
     // brief and Ask, where one good answer matters more than throughput. So a dedicated
     // choice wins, and the translation model is only the default when none is set.
     for key in [FALLBACK_MODEL_KEY, TRANSLATION_MODEL_KEY] {
-        if let Some(model) = read_preference_value(pool, key)
+        if let Some(model) = read_cache_value(pool, key)
             .await
             .and_then(|v| v.as_str().map(str::to_string))
             .filter(|s| !s.trim().is_empty())
@@ -4847,15 +4815,7 @@ pub async fn set_ollama_model_handler(
     Json(b): Json<ModelBody>,
 ) -> impl IntoResponse {
     let model = b.model.trim().to_string();
-    let _ = sqlx::query(
-        "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)
-         ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = NOW()",
-    )
-    .bind(1i32)
-    .bind("nepse_ollama_model")
-    .bind(json!(model))
-    .execute(&state.database_pool)
-    .await;
+    save_cache_value(&state.database_pool, "nepse_ollama_model", json!(model)).await;
     Json(json!({ "ok": true, "model": model }))
 }
 
@@ -4867,7 +4827,7 @@ pub(crate) async fn translation_model(pool: &sqlx::PgPool) -> String {
     // Reads its own key, not the fallback resolver. Routing through the latter would report
     // the quota-fallback model as the translator the moment the two were set differently —
     // which is the normal configuration, not an edge case.
-    if let Some(model) = read_preference_value(pool, TRANSLATION_MODEL_KEY)
+    if let Some(model) = read_cache_value(pool, TRANSLATION_MODEL_KEY)
         .await
         .and_then(|v| v.as_str().map(str::to_string))
         .filter(|s| !s.trim().is_empty())
@@ -4890,7 +4850,7 @@ pub(crate) const TRANSLATION_MODEL_KEY: &str = "news_translation_model";
 pub(crate) const FALLBACK_MODEL_KEY: &str = "ollama_fallback_model";
 
 pub async fn get_translation_model_handler(State(state): State<AppState>) -> impl IntoResponse {
-    let explicit = read_preference_value(&state.database_pool, TRANSLATION_MODEL_KEY)
+    let explicit = read_cache_value(&state.database_pool, TRANSLATION_MODEL_KEY)
         .await
         .and_then(|v| v.as_str().map(str::to_string))
         .filter(|s| !s.trim().is_empty());
@@ -4962,7 +4922,7 @@ pub(crate) async fn translation_progress(pool: &sqlx::PgPool) -> serde_json::Val
 }
 
 pub async fn get_fallback_model_handler(State(state): State<AppState>) -> impl IntoResponse {
-    let explicit = read_preference_value(&state.database_pool, FALLBACK_MODEL_KEY)
+    let explicit = read_cache_value(&state.database_pool, FALLBACK_MODEL_KEY)
         .await
         .and_then(|v| v.as_str().map(str::to_string))
         .filter(|s| !s.trim().is_empty());
@@ -4981,15 +4941,7 @@ pub async fn set_fallback_model_handler(
     Json(b): Json<ModelBody>,
 ) -> impl IntoResponse {
     let model = b.model.trim().to_string();
-    let _ = sqlx::query(
-        "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)
-         ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = NOW()",
-    )
-    .bind(1i32)
-    .bind(FALLBACK_MODEL_KEY)
-    .bind(json!(model))
-    .execute(&state.database_pool)
-    .await;
+    save_cache_value(&state.database_pool, FALLBACK_MODEL_KEY, json!(model)).await;
     Json(json!({
         "ok": true,
         "model": model,
@@ -5003,15 +4955,7 @@ pub async fn set_translation_model_handler(
     Json(b): Json<ModelBody>,
 ) -> impl IntoResponse {
     let model = b.model.trim().to_string();
-    let _ = sqlx::query(
-        "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)
-         ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = NOW()",
-    )
-    .bind(1i32)
-    .bind(TRANSLATION_MODEL_KEY)
-    .bind(json!(model))
-    .execute(&state.database_pool)
-    .await;
+    save_cache_value(&state.database_pool, TRANSLATION_MODEL_KEY, json!(model)).await;
     Json(json!({
         "ok": true,
         "model": model,
@@ -5032,35 +4976,20 @@ pub async fn set_translation_paused_handler(
     State(state): State<AppState>,
     Json(b): Json<PausedBody>,
 ) -> impl IntoResponse {
-    let _ = sqlx::query(
-        "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)
-         ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = NOW()",
-    )
-    .bind(1i32)
-    .bind(ARCHIVE_PAUSED_KEY)
-    .bind(json!(b.paused))
-    .execute(&state.database_pool)
-    .await;
+    save_cache_value(&state.database_pool, ARCHIVE_PAUSED_KEY, json!(b.paused)).await;
     Json(json!({ "ok": true, "paused": b.paused }))
 }
 
 /// True when the backlog drain is paused. Fresh news is unaffected either way.
 pub(crate) async fn archive_translation_paused(pool: &sqlx::PgPool) -> bool {
-    read_preference_value(pool, ARCHIVE_PAUSED_KEY)
+    read_cache_value(pool, ARCHIVE_PAUSED_KEY)
         .await
         .and_then(|v| v.as_bool())
         .unwrap_or(false)
 }
 
 async fn read_cached_summary(pool: &sqlx::PgPool, key: &str) -> Option<(String, String, String)> {
-    use sqlx::Row;
-    let row = sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2")
-        .bind(1i32)
-        .bind(key)
-        .fetch_optional(pool)
-        .await
-        .ok()??;
-    let v: serde_json::Value = row.get("value");
+    let v = read_cache_value(pool, key).await?;
     Some((
         v.get("date")?.as_str()?.to_string(),
         v.get("text")?.as_str()?.to_string(),
@@ -5075,22 +5004,12 @@ async fn read_cached_summary(pool: &sqlx::PgPool, key: &str) -> Option<(String, 
 /// `at` field; falls back to the row's `updated_at` (so briefs cached before this field
 /// existed still show a time), formatted in Nepal time.
 async fn read_cached_at(pool: &sqlx::PgPool, key: &str) -> Option<String> {
-    use sqlx::Row;
-    let row = sqlx::query(
-        "SELECT value, updated_at FROM user_preferences WHERE user_id = $1 AND key = $2",
-    )
-    .bind(1i32)
-    .bind(key)
-    .fetch_optional(pool)
-    .await
-    .ok()??;
-    let v: serde_json::Value = row.get("value");
+    let (v, updated) = read_cache_entry(pool, key).await?;
     if let Some(at) = v.get("at").and_then(|x| x.as_str()) {
         if !at.is_empty() {
             return Some(at.to_string());
         }
     }
-    let updated: chrono::DateTime<chrono::Utc> = row.try_get("updated_at").ok()?;
     let npt = chrono::FixedOffset::east_opt(5 * 3600 + 45 * 60).unwrap();
     Some(
         updated
@@ -5102,15 +5021,7 @@ async fn read_cached_at(pool: &sqlx::PgPool, key: &str) -> Option<String> {
 
 async fn save_cached_summary(pool: &sqlx::PgPool, key: &str, date: &str, text: &str, model: &str) {
     let value = json!({ "date": date, "text": text, "model": model, "at": npt_now_str() });
-    let _ = sqlx::query(
-        "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)
-         ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = NOW()",
-    )
-    .bind(1i32)
-    .bind(key)
-    .bind(value)
-    .execute(pool)
-    .await;
+    save_cache_value(pool, key, value).await;
 }
 
 pub(crate) async fn ollama_generate(
@@ -5146,7 +5057,9 @@ pub(crate) async fn ollama_generate_to(
 ) -> Result<String, String> {
     // Human-facing answers present as HTML — prepend the formatting guidance.
     let prompt = format!("{}\n\n{}", LLM_HTML_HINT.trim(), prompt);
-    ollama_generate_with(url, model, &prompt, timeout_secs, Thinking::Allow, None).await
+    ollama_generate_with(url, model, &prompt, timeout_secs, Thinking::Allow, None)
+        .await
+        .map(|html| crate::llm_guard::sanitize_html(&html))
 }
 
 /// Like `ollama_generate_to` but WITHOUT the HTML-output hint — for prompts that must
@@ -5264,6 +5177,7 @@ async fn ollama_generate_once(
     thinking: Thinking,
     max_tokens: Option<u32>,
 ) -> Result<String, String> {
+    crate::llm_guard::spend(prompt.chars().count()).await?;
     let client = reqwest::Client::new();
     let mut body = json!({ "model": model, "prompt": prompt, "stream": false });
     if let Some(max_tokens) = max_tokens {
@@ -5338,7 +5252,8 @@ async fn news_summary(
     use sqlx::Row;
     let rows = sqlx::query(
         "SELECT source_name, title, COALESCE(excerpt, '') AS excerpt FROM news_items
-         WHERE is_primary = TRUE ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT 25",
+         WHERE is_primary = TRUE AND source_key NOT IN (SELECT source_key FROM news_source_admin WHERE NOT enabled)
+         ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT 25",
     )
     .fetch_all(pool)
     .await
@@ -5396,6 +5311,7 @@ async fn news_summary(
 /// On-demand, day-cached LLM summary + sentiment of today's news.
 pub async fn news_summary_handler(
     State(state): State<AppState>,
+    crate::auth::CurrentUser(user): crate::auth::CurrentUser,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
     let refresh = params
@@ -5407,6 +5323,13 @@ pub async fn news_summary_handler(
         _ => "news",
     };
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    // Only the admin can make a model call; everyone else reads the last summary.
+    if !user.is_admin() {
+        return match read_cached_summary(&state.database_pool, &format!("nepse_news_summary_{mode}")).await {
+            Some((date, text, model)) => Json(json!({ "summary": text, "cached": true, "date": date, "model": model })).into_response(),
+            None => Json(json!({ "error": "No AI summary yet today. It appears after the admin or the daily job generates one." })).into_response(),
+        };
+    }
     match news_summary(&state.database_pool, mode, refresh).await {
         Ok((text, cached, model)) => {
             Json(json!({ "summary": text, "cached": cached, "date": today, "model": model })).into_response()
@@ -5420,15 +5343,19 @@ pub async fn news_summary_handler(
 }
 
 // ── recommended actions (trim / rebalance), cached ────────────────────────────
-async fn read_cached_actions(pool: &sqlx::PgPool, kind: &str) -> Option<(String, Vec<String>)> {
-    use sqlx::Row;
-    let row = sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2")
-        .bind(1i32)
-        .bind(format!("nepse_actions_{kind}"))
-        .fetch_optional(pool)
-        .await
-        .ok()??;
-    let v: serde_json::Value = row.get("value");
+
+/// Market-wide scans (opportunities, per-symbol signals) are the same for everyone.
+fn actions_are_shared(kind: &str) -> bool {
+    kind == "opportunities" || kind.starts_with("stocksig:")
+}
+
+async fn read_cached_actions(pool: &sqlx::PgPool, uid: i32, kind: &str) -> Option<(String, Vec<String>)> {
+    let key = format!("nepse_actions_{kind}");
+    let v = if actions_are_shared(kind) {
+        read_cache_value(pool, &key).await?
+    } else {
+        read_preference_value(pool, uid, &key).await?
+    };
     let date = v.get("date")?.as_str()?.to_string();
     let actions = v
         .get("actions")?
@@ -5439,22 +5366,19 @@ async fn read_cached_actions(pool: &sqlx::PgPool, kind: &str) -> Option<(String,
     Some((date, actions))
 }
 
-async fn save_cached_actions(pool: &sqlx::PgPool, kind: &str, date: &str, actions: &[String]) {
+async fn save_cached_actions(pool: &sqlx::PgPool, uid: i32, kind: &str, date: &str, actions: &[String]) {
+    let key = format!("nepse_actions_{kind}");
     let value = json!({ "date": date, "actions": actions });
-    let _ = sqlx::query(
-        "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)
-         ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = NOW()",
-    )
-    .bind(1i32)
-    .bind(format!("nepse_actions_{kind}"))
-    .bind(value)
-    .execute(pool)
-    .await;
+    if actions_are_shared(kind) {
+        save_cache_value(pool, &key, value).await;
+    } else {
+        save_preference_value(pool, uid, &key, value).await;
+    }
 }
 
 /// Recommended actions from the latest trim/rebalance run (cached; `refresh=1` re-runs).
 pub async fn nepse_actions_handler(
-    State(state): State<AppState>,
+    State(state): State<AppState>, Uid(uid): Uid,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
     let kind = match params.get("kind").map(String::as_str) {
@@ -5468,7 +5392,7 @@ pub async fn nepse_actions_handler(
         .unwrap_or(false);
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
     if !refresh {
-        if let Some((date, actions)) = read_cached_actions(&state.database_pool, kind).await {
+        if let Some((date, actions)) = read_cached_actions(&state.database_pool, uid, kind).await {
             return Json(json!({ "actions": actions, "cached": true, "date": date }));
         }
     }
@@ -5476,16 +5400,16 @@ pub async fn nepse_actions_handler(
     let path = if kind == "opportunities" {
         None
     } else {
-        let holdings = read_portfolio(&state.database_pool).await;
+        let holdings = read_portfolio(&state.database_pool, uid).await;
         if holdings.is_empty() {
             return Json(
                 json!({ "actions": ["No portfolio configured — record transactions in Settings → NEPSE Portfolio."], "cached": false }),
             );
         }
-        write_temp_portfolio_csv(&holdings)
+        write_temp_portfolio_csv(&holdings, uid)
     };
     let actions = nepse_plugin::recommended_actions(kind, path.as_deref()).await;
-    save_cached_actions(&state.database_pool, kind, &today, &actions).await;
+    save_cached_actions(&state.database_pool, uid, kind, &today, &actions).await;
     Json(json!({ "actions": actions, "cached": false, "date": today }))
 }
 
@@ -5513,10 +5437,10 @@ fn render_actions_list(cached: &Option<(String, Vec<String>)>, kind: &str) -> St
     )
 }
 
-async fn render_actions_section(pool: &sqlx::PgPool) -> String {
-    let trim = read_cached_actions(pool, "trim").await;
-    let reb = read_cached_actions(pool, "rebalance").await;
-    let opp = read_cached_actions(pool, "opportunities").await;
+async fn render_actions_section(pool: &sqlx::PgPool, uid: i32) -> String {
+    let trim = read_cached_actions(pool, uid, "trim").await;
+    let reb = read_cached_actions(pool, uid, "rebalance").await;
+    let opp = read_cached_actions(pool, uid, "opportunities").await;
     format!(
         r#"<section class="np-block" id="suggest-block"><h2>💡 AI Suggestions — opportunities / buy / trim / rebalance <button class="np-aibtn" id="suggest-all" style="margin-left:8px;font-size:12px;padding:5px 11px">✨ Generate all</button></h2>
         <p class="np-note"><b>Opportunities</b> scans the whole market for names worth researching (independent of what you hold); <b>Rebalance</b> proposes buys &amp; trims toward sector-balanced target weights; <b>Trim</b> flags overweight or weakening positions to reduce. Each runs a fresh <code>mih</code> analysis (~1 min). Pair with the market read above &amp; the Daily Brief for context.</p>
@@ -5529,8 +5453,8 @@ async fn render_actions_section(pool: &sqlx::PgPool) -> String {
 
 /// Per-stock signals for the portfolio (evidence / stance / opportunity / action),
 /// one `mih prepare stock` per holding — slow, so cached per symbol for the day.
-pub async fn nepse_portfolio_signals_handler(State(state): State<AppState>) -> impl IntoResponse {
-    let holdings = read_portfolio(&state.database_pool).await;
+pub async fn nepse_portfolio_signals_handler(State(state): State<AppState>, Uid(uid): Uid,) -> impl IntoResponse {
+    let holdings = read_portfolio(&state.database_pool, uid).await;
     if holdings.is_empty() {
         return Html(r#"<div class="error">No portfolio configured.</div>"#.to_string());
     }
@@ -5539,12 +5463,12 @@ pub async fn nepse_portfolio_signals_handler(State(state): State<AppState>) -> i
     for h in &holdings {
         let key = format!("stocksig:{}", h.symbol);
         // per-symbol day cache
-        let cached = read_cached_actions(&state.database_pool, &key).await;
+        let cached = read_cached_actions(&state.database_pool, uid, &key).await;
         let sig = if cached.as_ref().map(|(d, _)| d == &today).unwrap_or(false) {
             cached.unwrap().1
         } else if let Some((ev, st, op, ac)) = nepse_plugin::stock_signal(&h.symbol).await {
             let v = vec![ev, st, op, ac];
-            save_cached_actions(&state.database_pool, &key, &today, &v).await;
+            save_cached_actions(&state.database_pool, uid, &key, &today, &v).await;
             v
         } else {
             vec!["—".into(), "—".into(), "—".into(), "n/a".into()]
@@ -5585,11 +5509,11 @@ pub struct NewAlert {
     pub label: String,
 }
 
-async fn read_alerts(pool: &sqlx::PgPool) -> Vec<Alert> {
+async fn read_alerts(pool: &sqlx::PgPool, uid: i32) -> Vec<Alert> {
     use sqlx::Row;
     if let Ok(Some(row)) =
         sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2")
-            .bind(1i32)
+            .bind(uid)
             .bind("nepse_alerts")
             .fetch_optional(pool)
             .await
@@ -5602,13 +5526,13 @@ async fn read_alerts(pool: &sqlx::PgPool) -> Vec<Alert> {
     Vec::new()
 }
 
-async fn save_alerts(pool: &sqlx::PgPool, alerts: &[Alert]) {
+async fn save_alerts(pool: &sqlx::PgPool, uid: i32, alerts: &[Alert]) {
     let value = serde_json::to_value(alerts).unwrap_or_else(|_| json!([]));
     let _ = sqlx::query(
         "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)
          ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = NOW()",
     )
-    .bind(1i32)
+    .bind(uid)
     .bind("nepse_alerts")
     .bind(value)
     .execute(pool)
@@ -5618,14 +5542,15 @@ async fn save_alerts(pool: &sqlx::PgPool, alerts: &[Alert]) {
 /// Current LTP + today's % change per holding, cached ~5 min in historical_data
 /// (source MIH_PRICES) as `{sym: {"ltp":x,"pct":y}}`. One `mih prepare portfolio`
 /// run feeds prices, daily P/L and alerts.
-async fn current_quotes(pool: &sqlx::PgPool) -> std::collections::HashMap<String, (f64, f64)> {
+async fn current_quotes(pool: &sqlx::PgPool, uid: i32) -> std::collections::HashMap<String, (f64, f64)> {
     use sqlx::Row;
     let cutoff = chrono::Utc::now() - chrono::Duration::seconds(300);
     if let Ok(Some(row)) = sqlx::query(
-        "SELECT value FROM historical_data WHERE source = 'MIH_PRICES' AND timestamp > $1
+        "SELECT value FROM historical_data WHERE source = 'MIH_PRICES' AND data_type = $2 AND timestamp > $1
          ORDER BY timestamp DESC LIMIT 1",
     )
     .bind(cutoff)
+    .bind(quotes_key(uid))
     .fetch_optional(pool)
     .await
     {
@@ -5650,18 +5575,23 @@ async fn current_quotes(pool: &sqlx::PgPool) -> std::collections::HashMap<String
                 .collect();
         }
     }
-    let holdings = read_portfolio(pool).await;
+    let holdings = read_portfolio(pool, uid).await;
     if holdings.is_empty() {
         return std::collections::HashMap::new();
     }
-    let csv = write_temp_portfolio_csv(&holdings);
+    let csv = write_temp_portfolio_csv(&holdings, uid);
     let quotes = nepse_plugin::holding_quotes(csv.as_deref()).await;
     let snapshot: serde_json::Value = json!(quotes
         .iter()
         .map(|(s, ltp, pct)| (s.clone(), json!({ "ltp": ltp, "pct": pct })))
         .collect::<serde_json::Map<String, serde_json::Value>>());
-    let _ = sqlx::query("INSERT INTO historical_data (source, data_type, timestamp, value) VALUES ('MIH_PRICES', 'prices', NOW(), $1)")
+    let _ = sqlx::query("DELETE FROM historical_data WHERE source = 'MIH_PRICES' AND data_type = $1 AND timestamp < NOW() - INTERVAL '1 day'")
+        .bind(quotes_key(uid))
+        .execute(pool)
+        .await;
+    let _ = sqlx::query("INSERT INTO historical_data (source, data_type, timestamp, value) VALUES ('MIH_PRICES', $2, NOW(), $1)")
         .bind(snapshot)
+        .bind(quotes_key(uid))
         .execute(pool)
         .await;
     quotes
@@ -5670,9 +5600,14 @@ async fn current_quotes(pool: &sqlx::PgPool) -> std::collections::HashMap<String
         .collect()
 }
 
+/// Each user's holdings are quoted separately, so their snapshots are stored apart.
+pub(crate) fn quotes_key(uid: i32) -> String {
+    format!("prices:u{uid}")
+}
+
 /// Current LTP per holding (see `current_quotes`).
-async fn current_prices(pool: &sqlx::PgPool) -> std::collections::HashMap<String, f64> {
-    current_quotes(pool)
+async fn current_prices(pool: &sqlx::PgPool, uid: i32) -> std::collections::HashMap<String, f64> {
+    current_quotes(pool, uid)
         .await
         .into_iter()
         .map(|(s, (ltp, _))| (s, ltp))
@@ -5681,8 +5616,8 @@ async fn current_prices(pool: &sqlx::PgPool) -> std::collections::HashMap<String
 
 /// Current/last cached LTP per holding for small portfolio tools. The first
 /// request may refresh MIH prices; later requests use the five-minute cache.
-pub async fn nepse_quotes_handler(State(state): State<AppState>) -> impl IntoResponse {
-    let quotes = current_quotes(&state.database_pool).await;
+pub async fn nepse_quotes_handler(State(state): State<AppState>, Uid(uid): Uid,) -> impl IntoResponse {
+    let quotes = current_quotes(&state.database_pool, uid).await;
     Json(
         json!({ "quotes": quotes.into_iter().map(|(symbol, (ltp, pct))| {
         (symbol, json!({ "ltp": ltp, "pct": pct }))
@@ -6013,15 +5948,16 @@ pub async fn tv_search_handler(Query(q): Query<TvSearchQuery>) -> Response {
 /// response is cache-first; the page asks for `?refresh=1` in the background
 /// to revalidate stale entries without blocking the first paint.
 pub async fn tv_shows_list_handler(
-    State(state): State<AppState>,
+    State(state): State<AppState>, Uid(uid): Uid,
     Query(query): Query<TvShowsQuery>,
 ) -> Response {
     use sqlx::Row;
     let rows = match sqlx::query(
         "SELECT show_id, name, permalink, image, network, status, last_watched_season,
                 last_watched_episode, episodes_json, refreshed_at
-         FROM tv_tracked_shows WHERE user_id = 1 ORDER BY added_at ASC",
+         FROM tv_tracked_shows WHERE user_id = $1 ORDER BY added_at ASC",
     )
+    .bind(uid)
     .fetch_all(&state.database_pool)
     .await
     {
@@ -6068,12 +6004,13 @@ pub async fn tv_shows_list_handler(
                 let ev = serde_json::to_value(&show.episodes).unwrap_or_else(|_| json!([]));
                 let _ = sqlx::query(
                     "UPDATE tv_tracked_shows SET episodes_json = $2, status = $3, image = $4, refreshed_at = NOW()
-                     WHERE user_id = 1 AND show_id = $1",
+                     WHERE user_id = $5 AND show_id = $1",
                 )
                 .bind(show_id)
                 .bind(ev)
                 .bind(&status)
                 .bind(&image)
+                .bind(uid)
                 .execute(&state.database_pool)
                 .await;
                 fresh = Some(show.episodes);
@@ -6135,7 +6072,7 @@ pub struct TvTrackBody {
 /// Track a show. Seeds the episode cache and defaults the watch pointer to the
 /// latest aired episode, so the tracker opens on a countdown to the *next* one.
 pub async fn tv_track_handler(
-    State(state): State<AppState>,
+    State(state): State<AppState>, Uid(uid): Uid,
     Json(b): Json<TvTrackBody>,
 ) -> Response {
     let now = chrono::Utc::now();
@@ -6175,7 +6112,7 @@ pub async fn tv_track_handler(
         "INSERT INTO tv_tracked_shows
             (user_id, show_id, name, permalink, image, network, status,
              last_watched_season, last_watched_episode, episodes_json, refreshed_at)
-         VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
+         VALUES ($10, $1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
          ON CONFLICT (user_id, show_id) DO NOTHING",
     )
     .bind(b.show_id)
@@ -6187,6 +6124,7 @@ pub async fn tv_track_handler(
     .bind(lws)
     .bind(lwe)
     .bind(episodes_val)
+    .bind(uid)
     .execute(&state.database_pool)
     .await;
 
@@ -6211,15 +6149,16 @@ pub struct TvShowIdBody {
 /// Mark the current next-to-watch episode as viewed, advancing the pointer so the
 /// following episode's countdown surfaces.
 pub async fn tv_viewed_handler(
-    State(state): State<AppState>,
+    State(state): State<AppState>, Uid(uid): Uid,
     Json(b): Json<TvShowIdBody>,
 ) -> Response {
     use sqlx::Row;
     let row = match sqlx::query(
         "SELECT last_watched_season, last_watched_episode, episodes_json
-         FROM tv_tracked_shows WHERE user_id = 1 AND show_id = $1",
+         FROM tv_tracked_shows WHERE user_id = $2 AND show_id = $1",
     )
     .bind(b.show_id)
+    .bind(uid)
     .fetch_optional(&state.database_pool)
     .await
     {
@@ -6254,11 +6193,12 @@ pub async fn tv_viewed_handler(
     }) {
         let _ = sqlx::query(
             "UPDATE tv_tracked_shows SET last_watched_season = $2, last_watched_episode = $3
-             WHERE user_id = 1 AND show_id = $1",
+             WHERE user_id = $4 AND show_id = $1",
         )
         .bind(b.show_id)
         .bind(next.season)
         .bind(next.episode)
+        .bind(uid)
         .execute(&state.database_pool)
         .await;
     }
@@ -6267,11 +6207,12 @@ pub async fn tv_viewed_handler(
 
 /// Stop tracking a show.
 pub async fn tv_untrack_handler(
-    State(state): State<AppState>,
+    State(state): State<AppState>, Uid(uid): Uid,
     Json(b): Json<TvShowIdBody>,
 ) -> Response {
-    let res = sqlx::query("DELETE FROM tv_tracked_shows WHERE user_id = 1 AND show_id = $1")
+    let res = sqlx::query("DELETE FROM tv_tracked_shows WHERE user_id = $2 AND show_id = $1")
         .bind(b.show_id)
+        .bind(uid)
         .execute(&state.database_pool)
         .await;
     match res {
@@ -6292,12 +6233,13 @@ pub async fn tv_shows_page_handler() -> impl IntoResponse {
 /// Compact dashboard widget: the soonest upcoming episodes across tracked shows,
 /// with an "airs today" highlight. Reads the cached episode lists only (no
 /// episodate calls) so the dashboard stays fast; the /shows page keeps them fresh.
-pub async fn tv_shows_widget_handler(State(state): State<AppState>) -> impl IntoResponse {
+pub async fn tv_shows_widget_handler(State(state): State<AppState>, Uid(uid): Uid,) -> impl IntoResponse {
     use sqlx::Row;
     let rows = sqlx::query(
         "SELECT name, image, last_watched_season, last_watched_episode, episodes_json
-         FROM tv_tracked_shows WHERE user_id = 1",
+         FROM tv_tracked_shows WHERE user_id = $1",
     )
+    .bind(uid)
     .fetch_all(&state.database_pool)
     .await
     .unwrap_or_default();
@@ -6837,6 +6779,7 @@ pub(crate) fn nav_bar(active: &str) -> String {
         ("/gov-notices", "gov", "Gov Notices"),
         ("/parliament", "parliament", "Parliament"),
         ("/ird-prizes", "ird", "IRD Prizes"),
+        ("/bank-rates", "bank", "Bank Rates"),
         ("/settings", "settings", "Settings"),
     ];
     let links: String = items
@@ -6851,22 +6794,23 @@ pub(crate) fn nav_bar(active: &str) -> String {
         })
         .collect();
     format!(
-        r#"<nav class="mdnav" aria-label="Primary"><div class="mdnav-in"><button class="mdnav-menu" type="button" data-md-nav-toggle aria-label="Toggle navigation" aria-expanded="false">☰</button><div class="mdnav-links">{links}</div><div class="mdnav-actions"><button type="button" class="mdnav-icon" data-md-notifications aria-label="Open notifications">🔔<span class="mdnav-badge" data-md-notification-count hidden></span></button><button type="button" class="mdnav-assistant" data-md-assistant-open aria-keyshortcuts="Control+K Meta+K">Ask <kbd>⌘K</kbd></button></div></div></nav>
-<div class="md-overlay" data-md-assistant-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-assistant-title"><header><strong id="md-assistant-title">Ask ModularDash</strong><button type="button" data-md-overlay-close aria-label="Close assistant">×</button></header><p>Ask about recent news, government records, macro data, or your portfolio. The assistant is read-only and does not retain a chat history.</p><textarea rows="4" data-md-assistant-input placeholder="What do you want to understand?"></textarea><div class="md-state" data-md-assistant-output hidden></div><div class="md-dialog-actions"><button type="button" data-md-overlay-close>Cancel</button><button type="button" data-md-research-submit disabled>Deep research</button><button type="button" data-md-assistant-submit disabled>Ask</button></div></section></div>
-<div class="md-overlay" data-md-notifications-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-notifications-title"><header><strong id="md-notifications-title">Notifications</strong><button type="button" data-md-overlay-close aria-label="Close notifications">×</button></header><div class="md-state md-state-empty" data-md-notifications-list>No notifications yet.</div></section></div><script src="/static/app.js?v=20260924-reports" defer></script><style>
+        r#"<nav class="mdnav" aria-label="Primary"><div class="mdnav-in"><button class="mdnav-menu" type="button" data-md-nav-toggle aria-label="Toggle navigation" aria-controls="mdnav-links" aria-expanded="false">☰</button><a class="mdnav-brand" href="/"><img src="/static/icons/icon-32.png" alt="" width="22" height="22"><span>Nepal Glance</span></a><div class="mdnav-links" id="mdnav-links">{links}</div><div class="mdnav-actions"><button type="button" class="mdnav-icon" data-md-notifications aria-label="Open notifications">🔔<span class="mdnav-badge" data-md-notification-count hidden></span></button><a class="mdnav-icon mdnav-account" href="/account" aria-label="Account" title="Account">👤</a><button type="button" class="mdnav-assistant" data-md-assistant-open aria-keyshortcuts="Control+K Meta+K">Ask <kbd>⌘K</kbd></button></div></div></nav>
+<div class="md-overlay" data-md-assistant-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-assistant-title"><header><strong id="md-assistant-title">Ask Nepal Glance</strong><button type="button" data-md-overlay-close aria-label="Close assistant">×</button></header><p>Ask about recent news, government records, macro data, or your portfolio. The assistant is read-only and does not retain a chat history.</p><textarea rows="4" data-md-assistant-input placeholder="What do you want to understand?"></textarea><div class="md-state" data-md-assistant-output hidden></div><div class="md-dialog-actions"><button type="button" data-md-overlay-close>Cancel</button><button type="button" data-md-research-submit disabled>Deep research</button><button type="button" data-md-assistant-submit disabled>Ask</button></div></section></div>
+<div class="md-overlay" data-md-notifications-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-notifications-title"><header><strong id="md-notifications-title">Notifications</strong><button type="button" data-md-overlay-close aria-label="Close notifications">×</button></header><div class="md-state md-state-empty" data-md-notifications-list>No notifications yet.</div></section></div><script src="/static/app.js?v=20260926-listen" defer></script><style>
 .mdnav{{background:rgba(15,23,42,.94);backdrop-filter:blur(16px);position:sticky;top:0;z-index:50;border-bottom:1px solid rgba(148,163,184,.16);box-shadow:0 8px 24px rgba(15,23,42,.08);}}
 .mdnav-in{{max-width:1280px;margin:0 auto;display:flex;align-items:center;gap:4px;padding:0 24px;overflow-x:auto;scrollbar-width:none;}}
 .mdnav-links{{display:flex;align-items:center;min-width:0;overflow-x:auto;scrollbar-width:none;}}
 .mdnav-actions{{display:flex;align-items:center;gap:6px;margin-left:auto;padding-left:12px;position:sticky;right:0;background:#111a2c;}}
+.mdnav button,.mdnav a{{margin:0;box-sizing:border-box}}.mdnav-icon,.mdnav-menu{{padding:0}}.mdnav-brand{{display:none}}
 .mdnav-icon,.mdnav-assistant,.mdnav-menu{{border:1px solid rgba(148,163,184,.25);background:rgba(255,255,255,.07);color:#fff;border-radius:8px;height:32px;cursor:pointer;}}
-.mdnav-icon{{width:34px;position:relative}}.mdnav-assistant{{padding:0 10px;font-weight:650}}.mdnav-assistant kbd{{font:11px inherit;opacity:.7;margin-left:5px}}.mdnav-menu{{display:none;width:34px}}
+.mdnav-icon{{width:34px;position:relative}}.mdnav-account{{display:inline-flex;align-items:center;justify-content:center;text-decoration:none;box-sizing:border-box}}.mdnav-assistant{{padding:0 10px;font-weight:650}}.mdnav-assistant kbd{{font:11px inherit;opacity:.7;margin-left:5px}}.mdnav-menu{{display:none;width:34px}}
 .mdnav-badge{{position:absolute;right:-4px;top:-5px;background:#dc2626;border-radius:99px;padding:1px 5px;font-size:10px}}
 .mdnav-in::-webkit-scrollbar{{display:none;}}
 .mdnav-a{{color:#cbd5e1;text-decoration:none;font:650 13px -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;letter-spacing:.01em;padding:14px 14px;border-bottom:2px solid transparent;white-space:nowrap;transition:color .18s ease,background .18s ease,border-color .18s ease;}}
 .mdnav-a:hover{{color:#fff;background:rgba(255,255,255,.08);}}
 .mdnav-a.active{{color:#fff;border-bottom-color:#a78bfa;background:rgba(124,58,237,.18);}}
 body.md-overlay-open{{overflow:hidden}}.md-overlay{{position:fixed;inset:0;z-index:10000;background:rgba(2,6,23,.66);display:grid;place-items:start center;padding:10vh 16px}}.md-overlay[hidden]{{display:none}}.md-dialog{{max-height:80vh;overflow-y:auto;width:min(780px,100%);background:#fff;color:#172033;border-radius:16px;box-shadow:0 24px 70px rgba(0,0,0,.35);padding:18px}}.md-dialog header{{display:flex;align-items:center;justify-content:space-between;font-size:18px}}.md-dialog header button{{border:0;background:none;font-size:26px;cursor:pointer}}.md-dialog textarea{{width:100%;resize:vertical;border:1px solid #cbd5e1;border-radius:10px;padding:12px;font:inherit}}.md-dialog-actions{{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}}.md-dialog-actions button{{padding:8px 14px;border-radius:8px;border:1px solid #cbd5e1;cursor:pointer}}.md-research button,.md-research a.nf{{display:inline-block;padding:8px 14px;border:1px solid #cbd5e1;border-radius:8px;background:#f8fafc;color:#4c1d95;cursor:pointer;text-decoration:none;font:inherit}}.md-research p{{margin:10px 0}}.md-research h3{{margin:14px 0 8px}}.md-state{{padding:28px;text-align:center;color:#64748b}}
-@media (max-width:640px){{.mdnav-in{{padding:7px 12px;overflow:visible}}.mdnav-menu{{display:block}}.mdnav-links{{display:none;position:absolute;left:8px;right:8px;top:48px;background:#111827;border:1px solid #334155;border-radius:10px;padding:6px;flex-direction:column;align-items:stretch;max-height:70vh}}.mdnav-links.open{{display:flex}}.mdnav-a{{font-size:13px;padding:10px 12px;border:0;border-radius:7px}}.mdnav-actions{{padding-left:4px}}.mdnav-assistant kbd{{display:none}}}}
+@media (max-width:640px){{.mdnav-brand{{display:flex;align-items:center;gap:8px;color:#fff;text-decoration:none;font:700 15px -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;margin-left:8px;white-space:nowrap}}.mdnav-brand img{{border-radius:6px}}.mdnav-icon,.mdnav-assistant,.mdnav-menu{{height:40px}}.mdnav-icon,.mdnav-menu{{width:40px}}.mdnav-links.open .mdnav-a{{padding:13px 14px;font-size:15px}}.mdnav-links.open .mdnav-a.active{{box-shadow:inset 3px 0 0 #a78bfa}}.mdnav-in{{padding:7px 12px;overflow:visible}}.mdnav-menu{{display:block}}.mdnav-links{{display:none;position:absolute;left:8px;right:8px;top:48px;background:#111827;border:1px solid #334155;border-radius:10px;padding:6px;flex-direction:column;align-items:stretch;max-height:70vh}}.mdnav-links.open{{display:flex}}.mdnav-a{{font-size:13px;padding:10px 12px;border:0;border-radius:7px}}.mdnav-actions{{padding-left:4px}}.mdnav-assistant kbd{{display:none}}}}
 </style>"#
     )
 }
@@ -6888,10 +6832,10 @@ pub(crate) fn npt_now_str() -> String {
         .to_string()
 }
 
-async fn render_portfolio_metrics(pool: &sqlx::PgPool) -> String {
+async fn render_portfolio_metrics(pool: &sqlx::PgPool, uid: i32) -> String {
     use sqlx::Row;
     let row = sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2")
-        .bind(1i32)
+        .bind(uid)
         .bind("nepse_portfolio_summary")
         .fetch_optional(pool)
         .await
@@ -6909,7 +6853,7 @@ async fn render_portfolio_metrics(pool: &sqlx::PgPool) -> String {
     let daily_pct = f("daily_pct").unwrap_or(0.0);
     let realized = f("realized").unwrap_or(0.0);
     let xirr = f("xirr");
-    let cash = read_cash(pool).await;
+    let cash = read_cash(pool, uid).await;
 
     // signed amount with color
     let money = |n: f64| -> String {
@@ -6980,9 +6924,9 @@ async fn render_portfolio_metrics(pool: &sqlx::PgPool) -> String {
 
 /// Portfolio performance metrics fragment (for the dashboard widget). Recomputes the
 /// summary first so numbers are fresh (quotes are 5-min cached underneath).
-pub async fn nepse_metrics_handler(State(state): State<AppState>) -> impl IntoResponse {
-    compute_portfolio_summary(&state.database_pool).await;
-    let html = render_portfolio_metrics(&state.database_pool).await;
+pub async fn nepse_metrics_handler(State(state): State<AppState>, Uid(uid): Uid,) -> impl IntoResponse {
+    compute_portfolio_summary(&state.database_pool, uid).await;
+    let html = render_portfolio_metrics(&state.database_pool, uid).await;
     if html.is_empty() {
         Html(r#"<div class="loading">No portfolio yet — record transactions in Settings → NEPSE Portfolio.</div>"#.to_string())
     } else {
@@ -6991,17 +6935,17 @@ pub async fn nepse_metrics_handler(State(state): State<AppState>) -> impl IntoRe
 }
 
 // ── Portfolio allocation chart (holdings by market-value weight) ────────────
-pub async fn nepse_allocation_handler(State(state): State<AppState>) -> impl IntoResponse {
-    Html(render_allocation(&state.database_pool).await)
+pub async fn nepse_allocation_handler(State(state): State<AppState>, Uid(uid): Uid,) -> impl IntoResponse {
+    Html(render_allocation(&state.database_pool, uid).await)
 }
 
-async fn render_allocation(pool: &sqlx::PgPool) -> String {
-    let txns = read_transactions(pool).await;
+async fn render_allocation(pool: &sqlx::PgPool, uid: i32) -> String {
+    let txns = read_transactions(pool, uid).await;
     let holdings = derive_holdings(&txns);
     if holdings.is_empty() {
         return r#"<div class="np-note">No holdings yet — record transactions in Settings → NEPSE Portfolio.</div>"#.to_string();
     }
-    let prices = current_prices(pool).await;
+    let prices = current_prices(pool, uid).await;
     let mut rows: Vec<(String, f64)> = holdings
         .iter()
         .filter_map(|h| {
@@ -7091,13 +7035,14 @@ async fn render_allocation(pool: &sqlx::PgPool) -> String {
 // ── Sector allocation donut (holdings grouped by MIH sector) ────────────────
 /// Read a cached HTML fragment + its age from a preference key.
 async fn read_html_cache(
-    pool: &sqlx::PgPool,
+    pool: &sqlx::PgPool, uid: i32,
     key: &str,
 ) -> Option<(String, chrono::DateTime<chrono::Utc>)> {
     use sqlx::Row;
     let row = sqlx::query(
-        "SELECT value, updated_at FROM user_preferences WHERE user_id = 1 AND key = $1",
+        "SELECT value, updated_at FROM user_preferences WHERE user_id = $1 AND key = $2",
     )
+    .bind(uid)
     .bind(key)
     .fetch_optional(pool)
     .await
@@ -7108,34 +7053,35 @@ async fn read_html_cache(
     Some((html, updated))
 }
 
-async fn save_html_cache(pool: &sqlx::PgPool, key: &str, html: &str) {
+async fn save_html_cache(pool: &sqlx::PgPool, uid: i32, key: &str, html: &str) {
     let value = json!({ "html": html });
     let _ = sqlx::query(
-        "INSERT INTO user_preferences (user_id, key, value) VALUES (1, $1, $2)
+        "INSERT INTO user_preferences (user_id, key, value) VALUES ($3, $1, $2)
          ON CONFLICT (user_id, key) DO UPDATE SET value = $2, updated_at = NOW()",
     )
     .bind(key)
     .bind(value)
+    .bind(uid)
     .execute(pool)
     .await;
 }
 
-pub async fn nepse_sectors_handler(State(state): State<AppState>) -> impl IntoResponse {
-    Html(render_sectors(&state.database_pool).await)
+pub async fn nepse_sectors_handler(State(state): State<AppState>, Uid(uid): Uid,) -> impl IntoResponse {
+    Html(render_sectors(&state.database_pool, uid).await)
 }
 
-async fn render_sectors(pool: &sqlx::PgPool) -> String {
+async fn render_sectors(pool: &sqlx::PgPool, uid: i32) -> String {
     // MIH portfolio is a heavy call; the sector mix is stable intraday → cache ~30 min.
-    if let Some((html, updated)) = read_html_cache(pool, "nepse_sector_cache").await {
+    if let Some((html, updated)) = read_html_cache(pool, uid, "nepse_sector_cache").await {
         if (chrono::Utc::now() - updated).num_seconds() < 1800 {
             return html;
         }
     }
-    let holdings = read_portfolio(pool).await;
+    let holdings = read_portfolio(pool, uid).await;
     if holdings.is_empty() {
         return r#"<div class="np-note">No holdings yet — record transactions in Settings → NEPSE Portfolio.</div>"#.to_string();
     }
-    let csv = write_temp_portfolio_csv(&holdings);
+    let csv = write_temp_portfolio_csv(&holdings, uid);
     let breakdown = nepse_plugin::portfolio_breakdown(csv.as_deref()).await;
     if breakdown.is_empty() {
         return r#"<div class="np-note">Sector data unavailable (MIH didn't return holdings) — try again shortly.</div>"#.to_string();
@@ -7194,7 +7140,7 @@ async fn render_sectors(pool: &sqlx::PgPool) -> String {
         n = sectors.len(),
         top = top,
     );
-    save_html_cache(pool, "nepse_sector_cache", &html).await;
+    save_html_cache(pool, uid, "nepse_sector_cache", &html).await;
     html
 }
 
@@ -7205,7 +7151,7 @@ async fn read_fund_cache(pool: &sqlx::PgPool, symbol: &str) -> Option<(f64, f64,
     use sqlx::Row;
     let key = format!("nepse_fund_{symbol}");
     let row = sqlx::query(
-        "SELECT value FROM user_preferences WHERE user_id = 1 AND key = $1
+        "SELECT value FROM app_cache WHERE key = $1
          AND updated_at > NOW() - INTERVAL '26 hours'",
     )
     .bind(&key)
@@ -7225,24 +7171,17 @@ async fn read_fund_cache(pool: &sqlx::PgPool, symbol: &str) -> Option<(f64, f64,
 async fn save_fund_cache(pool: &sqlx::PgPool, symbol: &str, eps: f64, pe: f64, pbv: f64, div: f64) {
     let key = format!("nepse_fund_{symbol}");
     let value = json!({ "eps": eps, "pe": pe, "pbv": pbv, "div": div });
-    let _ = sqlx::query(
-        "INSERT INTO user_preferences (user_id, key, value) VALUES (1, $1, $2)
-         ON CONFLICT (user_id, key) DO UPDATE SET value = $2, updated_at = NOW()",
-    )
-    .bind(&key)
-    .bind(value)
-    .execute(pool)
-    .await;
+    save_cache_value(pool, &key, value).await;
 }
 
 /// The symbols we track fundamentals for: current holdings + watchlist.
-async fn fundamentals_symbols(pool: &sqlx::PgPool) -> Vec<String> {
-    let mut syms: std::collections::BTreeSet<String> = read_portfolio(pool)
+async fn fundamentals_symbols(pool: &sqlx::PgPool, uid: i32) -> Vec<String> {
+    let mut syms: std::collections::BTreeSet<String> = read_portfolio(pool, uid)
         .await
         .into_iter()
         .map(|h| h.symbol)
         .collect();
-    for w in read_nepse_watchlist(pool).await {
+    for w in read_nepse_watchlist(pool, uid).await {
         syms.insert(w);
     }
     syms.into_iter().collect()
@@ -7252,7 +7191,10 @@ async fn fundamentals_symbols(pool: &sqlx::PgPool) -> Vec<String> {
 /// Sequential on purpose — Merolagani rate-limits. Called on startup and daily at noon.
 pub async fn warm_fundamentals(state: &AppState) {
     let pool = &state.database_pool;
-    let syms = fundamentals_symbols(pool).await;
+    let mut syms = std::collections::BTreeSet::new();
+    for uid in active_user_ids(pool).await {
+        syms.extend(fundamentals_symbols(pool, uid).await);
+    }
     let mut fetched = 0;
     for sym in syms {
         if read_fund_cache(pool, &sym).await.is_some() {
@@ -7268,12 +7210,12 @@ pub async fn warm_fundamentals(state: &AppState) {
     }
 }
 
-pub async fn nepse_fundamentals_handler(State(state): State<AppState>) -> impl IntoResponse {
-    Html(render_fundamentals(&state.database_pool).await)
+pub async fn nepse_fundamentals_handler(State(state): State<AppState>, Uid(uid): Uid,) -> impl IntoResponse {
+    Html(render_fundamentals(&state.database_pool, uid).await)
 }
 
-async fn render_fundamentals(pool: &sqlx::PgPool) -> String {
-    let syms = fundamentals_symbols(pool).await;
+async fn render_fundamentals(pool: &sqlx::PgPool, uid: i32) -> String {
+    let syms = fundamentals_symbols(pool, uid).await;
     if syms.is_empty() {
         return r#"<div class="np-note">No holdings or watchlist yet — add them to see valuation fundamentals.</div>"#.to_string();
     }
@@ -7367,16 +7309,16 @@ fn aqi_band(aqi: i64) -> (&'static str, &'static str) {
     }
 }
 
-pub async fn weather_handler(State(state): State<AppState>) -> impl IntoResponse {
-    Html(weather_widget(&state.database_pool).await)
+pub async fn weather_handler(State(state): State<AppState>, Uid(uid): Uid,) -> impl IntoResponse {
+    Html(weather_widget(&state.database_pool, uid).await)
 }
 
 /// The weather location: (lat, lon, label). Defaults to Kathmandu.
-async fn weather_location(pool: &sqlx::PgPool) -> (String, String, String) {
+async fn weather_location(pool: &sqlx::PgPool, uid: i32) -> (String, String, String) {
     use sqlx::Row;
     if let Ok(Some(row)) =
         sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2")
-            .bind(1i32)
+            .bind(uid)
             .bind("weather_location")
             .fetch_optional(pool)
             .await
@@ -7406,44 +7348,23 @@ async fn weather_location(pool: &sqlx::PgPool) -> (String, String, String) {
 }
 
 /// Weather widget with a server-side cache so repeated loads don't hit Open-Meteo each
-/// time (refetches at most ~every 20 min, per location).
-async fn weather_widget(pool: &sqlx::PgPool) -> String {
-    let (lat, lon, label) = weather_location(pool).await;
-    let loc_key = format!("{lat},{lon}");
-    if let Some((cached_loc, html, updated)) = read_weather_cache(pool).await {
-        if cached_loc == loc_key && (chrono::Utc::now() - updated).num_seconds() < 1200 {
-            return html;
+/// time (refetches at most ~every 20 min, per location). The cache is keyed by place,
+/// so everyone in the same city shares one fetch.
+async fn weather_widget(pool: &sqlx::PgPool, uid: i32) -> String {
+    let (lat, lon, label) = weather_location(pool, uid).await;
+    let key = format!("weather:{lat},{lon}");
+    if let Some((value, updated)) = read_cache_entry(pool, &key).await {
+        if let Some(html) = value.get("html").and_then(|h| h.as_str()) {
+            if (chrono::Utc::now() - updated).num_seconds() < 1200 {
+                return html.to_string();
+            }
         }
     }
     let html = render_weather(&lat, &lon, &label).await;
     if !html.contains("unavailable") {
-        let value = json!({ "loc": loc_key, "html": html });
-        let _ = sqlx::query(
-            "INSERT INTO user_preferences (user_id, key, value) VALUES (1, 'weather_cache', $1)
-             ON CONFLICT (user_id, key) DO UPDATE SET value = $1, updated_at = NOW()",
-        )
-        .bind(value)
-        .execute(pool)
-        .await;
+        save_cache_value(pool, &key, json!({ "html": html })).await;
     }
     html
-}
-
-async fn read_weather_cache(
-    pool: &sqlx::PgPool,
-) -> Option<(String, String, chrono::DateTime<chrono::Utc>)> {
-    use sqlx::Row;
-    let row = sqlx::query(
-        "SELECT value, updated_at FROM user_preferences WHERE user_id = 1 AND key = 'weather_cache'",
-    )
-    .fetch_optional(pool)
-    .await
-    .ok()??;
-    let v: serde_json::Value = row.get("value");
-    let loc = v.get("loc")?.as_str()?.to_string();
-    let html = v.get("html")?.as_str()?.to_string();
-    let updated: chrono::DateTime<chrono::Utc> = row.try_get("updated_at").ok()?;
-    Some((loc, html, updated))
 }
 
 async fn render_weather(lat: &str, lon: &str, label: &str) -> String {
@@ -7574,15 +7495,16 @@ pub struct WeatherLocBody {
 }
 
 pub async fn set_weather_location_handler(
-    State(state): State<AppState>,
+    State(state): State<AppState>, Uid(uid): Uid,
     Json(b): Json<WeatherLocBody>,
 ) -> impl IntoResponse {
     let city = b.city.trim().to_string();
     if city.is_empty() {
         // Reset to the Kathmandu default and clear the cache.
         let _ = sqlx::query(
-            "DELETE FROM user_preferences WHERE user_id = 1 AND key IN ('weather_location','weather_cache')",
+            "DELETE FROM user_preferences WHERE user_id = $1 AND key = 'weather_location'",
         )
+        .bind(uid)
         .execute(&state.database_pool)
         .await;
         return Json(json!({ "ok": true, "label": "Kathmandu" }));
@@ -7590,19 +7512,7 @@ pub async fn set_weather_location_handler(
     match geocode_city(&city).await {
         Some((lat, lon, label)) => {
             let value = json!({ "lat": lat, "lon": lon, "label": label });
-            let _ = sqlx::query(
-                "INSERT INTO user_preferences (user_id, key, value) VALUES (1, 'weather_location', $1)
-                 ON CONFLICT (user_id, key) DO UPDATE SET value = $1, updated_at = NOW()",
-            )
-            .bind(value)
-            .execute(&state.database_pool)
-            .await;
-            // Bust the cache so the new location loads immediately.
-            let _ = sqlx::query(
-                "DELETE FROM user_preferences WHERE user_id = 1 AND key = 'weather_cache'",
-            )
-            .execute(&state.database_pool)
-            .await;
+            save_preference_value(&state.database_pool, uid, "weather_location", value).await;
             Json(json!({ "ok": true, "label": label }))
         }
         None => {
@@ -7611,8 +7521,8 @@ pub async fn set_weather_location_handler(
     }
 }
 
-pub async fn get_weather_location_handler(State(state): State<AppState>) -> impl IntoResponse {
-    let (_lat, _lon, label) = weather_location(&state.database_pool).await;
+pub async fn get_weather_location_handler(State(state): State<AppState>, Uid(uid): Uid,) -> impl IntoResponse {
+    let (_lat, _lon, label) = weather_location(&state.database_pool, uid).await;
     Json(json!({ "label": label }))
 }
 
@@ -7796,12 +7706,13 @@ fn render_patro() -> String {
 
 // ── GitHub developer cockpit ───────────────────────────────────────────────
 // Token comes from Settings (stored as the `github_token` preference); falls back to
-// the GITHUB_TOKEN env var. Degrades gracefully if neither is set.
-async fn github_token(pool: &sqlx::PgPool) -> Option<String> {
+// the GITHUB_TOKEN env var. Degrades gracefully if neither is set. It shows the token
+// owner's own PRs, so only the admin gets it.
+pub(crate) async fn github_token(pool: &sqlx::PgPool, uid: i32) -> Option<String> {
     use sqlx::Row;
     if let Ok(Some(row)) =
         sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2")
-            .bind(1i32)
+            .bind(uid)
             .bind("github_token")
             .fetch_optional(pool)
             .await
@@ -7826,12 +7737,15 @@ pub struct GithubTokenBody {
 /// Save (or, with an empty token, clear) the GitHub personal access token.
 pub async fn set_github_token_handler(
     State(state): State<AppState>,
+    crate::auth::AdminUser(admin): crate::auth::AdminUser,
     Json(b): Json<GithubTokenBody>,
 ) -> impl IntoResponse {
+    let uid = admin.id;
     let token = b.token.trim().to_string();
     if token.is_empty() {
         let _ =
-            sqlx::query("DELETE FROM user_preferences WHERE user_id = 1 AND key = 'github_token'")
+            sqlx::query("DELETE FROM user_preferences WHERE user_id = $1 AND key = 'github_token'")
+                .bind(uid)
                 .execute(&state.database_pool)
                 .await;
         return Json(json!({ "ok": true, "connected": false }));
@@ -7840,7 +7754,7 @@ pub async fn set_github_token_handler(
         "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)
          ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = NOW()",
     )
-    .bind(1i32)
+    .bind(uid)
     .bind("github_token")
     .bind(json!(token))
     .execute(&state.database_pool)
@@ -7849,8 +7763,12 @@ pub async fn set_github_token_handler(
 }
 
 /// Whether a GitHub token is configured (never returns the token itself).
-pub async fn github_status_handler(State(state): State<AppState>) -> impl IntoResponse {
-    Json(json!({ "connected": github_token(&state.database_pool).await.is_some() }))
+pub async fn github_status_handler(
+    State(state): State<AppState>,
+    crate::auth::CurrentUser(user): crate::auth::CurrentUser,
+) -> impl IntoResponse {
+    let connected = user.is_admin() && github_token(&state.database_pool, user.id).await.is_some();
+    Json(json!({ "connected": connected, "available": user.is_admin() }))
 }
 
 async fn gh_search(
@@ -7895,12 +7813,18 @@ async fn gh_search(
     Some((total, items))
 }
 
-pub async fn github_handler(State(state): State<AppState>) -> impl IntoResponse {
-    Html(render_github(&state.database_pool).await)
+pub async fn github_handler(
+    State(state): State<AppState>,
+    crate::auth::CurrentUser(user): crate::auth::CurrentUser,
+) -> impl IntoResponse {
+    if !user.is_admin() {
+        return Html(r#"<div style="color:#6b7280;font-size:13px">The GitHub panel is only available to the admin.</div>"#.to_string());
+    }
+    Html(render_github(&state.database_pool, user.id).await)
 }
 
-async fn render_github(pool: &sqlx::PgPool) -> String {
-    let Some(token) = github_token(pool).await else {
+async fn render_github(pool: &sqlx::PgPool, uid: i32) -> String {
+    let Some(token) = github_token(pool, uid).await else {
         return r#"<div style="color:#6b7280;font-size:13px">Connect GitHub in <a href="/settings" style="color:#6d28d9">Settings → GitHub</a> (paste a personal access token) to see PRs awaiting your review and your open PRs.</div>"#.to_string();
     };
     let client = reqwest::Client::new();
@@ -7973,7 +7897,7 @@ pub async fn refresh_one_handler(
             let _ = sqlx::query("DELETE FROM historical_data WHERE source = 'MIH_PRICES'")
                 .execute(&pool)
                 .await;
-            compute_portfolio_summary(&pool).await;
+            refresh_all_portfolio_summaries(&pool).await;
         }
         // Parliament isn't a plugin — its sessions come from the news scrape, plus its own
         // live/roster state. Refresh the live target and re-scrape the news feed.
@@ -8028,7 +7952,7 @@ pub async fn data_freshness_handler(State(state): State<AppState>) -> impl IntoR
         "SELECT GREATEST(
             (SELECT MAX(first_seen_at) FROM news_items WHERE source_key='parliament'),
             (SELECT MAX(updated_at) FROM parliament_sessions),
-            (SELECT updated_at FROM user_preferences WHERE user_id=1 AND key='parliament_live')
+            (SELECT updated_at FROM app_cache WHERE key='parliament_live')
         )",
     )
     .await;
@@ -8041,13 +7965,13 @@ pub async fn data_freshness_handler(State(state): State<AppState>) -> impl IntoR
 
 /// Compact dashboard "at a glance": NEPSE index, portfolio value + P/L, and counts of new
 /// news / gov notices since last seen.
-pub async fn glance_handler(State(state): State<AppState>) -> impl IntoResponse {
+pub async fn glance_handler(State(state): State<AppState>, Uid(uid): Uid) -> impl IntoResponse {
     use sqlx::Row;
     let pool = &state.database_pool;
-    let ns = news_last_seen(pool).await;
-    let gs = gov_last_seen(pool).await;
+    let ns = news_last_seen(pool, uid).await;
+    let gs = gov_last_seen(pool, uid).await;
     let new_news: i64 = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM news_items WHERE is_primary AND first_seen_at > $1",
+        "SELECT COUNT(*) FROM news_items WHERE is_primary AND source_key NOT IN (SELECT source_key FROM news_source_admin WHERE NOT enabled) AND first_seen_at > $1",
     )
     .bind(ns)
     .fetch_one(pool)
@@ -8060,13 +7984,14 @@ pub async fn glance_handler(State(state): State<AppState>) -> impl IntoResponse 
     .fetch_one(pool)
     .await
     .unwrap_or(0);
-    let bs = parliament_bills_last_seen(pool).await;
+    let bs = parliament_bills_last_seen(pool, uid).await;
     let new_bills: i64 = sqlx::query_scalar::<_, i64>(
         "SELECT COUNT(*) FROM news_items WHERE source_key='bills' AND is_primary AND first_seen_at > $1",
     ).bind(bs).fetch_one(pool).await.unwrap_or(0);
     let portfolio: Option<serde_json::Value> = sqlx::query(
-        "SELECT value FROM user_preferences WHERE user_id=1 AND key='nepse_portfolio_summary'",
+        "SELECT value FROM user_preferences WHERE user_id=$1 AND key='nepse_portfolio_summary'",
     )
+    .bind(uid)
     .fetch_optional(pool)
     .await
     .ok()
@@ -8236,7 +8161,7 @@ pub async fn ird_widget_handler(State(state): State<AppState>) -> impl IntoRespo
 pub async fn ird_prizes_page_handler(State(_state): State<AppState>) -> impl IntoResponse {
     Html(r##"<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>IRD Bill Prizes — ModularDash</title>
+<title>IRD Bill Prizes — Nepal Glance</title>
 <style>
   body { font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; margin:0; background:#f4f5f7; color:#1f2937; }
   .wrap { max-width:900px; margin:0 auto; padding:18px 20px 60px; }
@@ -8363,7 +8288,7 @@ pub async fn refresh_all_handler(State(state): State<AppState>) -> impl IntoResp
             }
         }
         let _guard = Guard;
-        invalidate_portfolio_cache(&pool).await;
+        invalidate_all_portfolio_caches(&pool).await;
         let _ = sqlx::query("DELETE FROM historical_data WHERE source = 'MIH_PRICES'")
             .execute(&pool)
             .await;
@@ -8373,7 +8298,7 @@ pub async fn refresh_all_handler(State(state): State<AppState>) -> impl IntoResp
                 let _ = pm.refresh_plugin(p).await;
             }
         }
-        compute_portfolio_summary(&pool).await;
+        refresh_all_portfolio_summaries(&pool).await;
         refresh_parliament_live(&pool).await;
         if pm.is_plugin_loaded("news").await {
             let _ = pm.refresh_plugin("news").await;
@@ -8382,12 +8307,26 @@ pub async fn refresh_all_handler(State(state): State<AppState>) -> impl IntoResp
     Json(json!({ "ok": true, "started": true }))
 }
 
-pub async fn compute_portfolio_summary(pool: &sqlx::PgPool) {
-    let holdings = read_portfolio(pool).await;
+/// Drop every user's portfolio-derived lookups (after a market-wide refresh).
+async fn invalidate_all_portfolio_caches(pool: &sqlx::PgPool) {
+    let _ = sqlx::query("DELETE FROM historical_data WHERE source = 'MIH_LOOKUP' AND data_type ~ '^u[0-9]+:'")
+        .execute(pool)
+        .await;
+}
+
+/// Recompute the stored portfolio summary for every active user.
+pub async fn refresh_all_portfolio_summaries(pool: &sqlx::PgPool) {
+    for uid in active_user_ids(pool).await {
+        compute_portfolio_summary(pool, uid).await;
+    }
+}
+
+pub async fn compute_portfolio_summary(pool: &sqlx::PgPool, uid: i32) {
+    let holdings = read_portfolio(pool, uid).await;
     if holdings.is_empty() {
         return;
     }
-    let quotes = current_quotes(pool).await;
+    let quotes = current_quotes(pool, uid).await;
     let mut value = 0.0;
     let mut cost = 0.0;
     let mut daily_gain = 0.0;
@@ -8412,7 +8351,7 @@ pub async fn compute_portfolio_summary(pool: &sqlx::PgPool) {
     } else {
         0.0
     };
-    let txns = read_transactions(pool).await;
+    let txns = read_transactions(pool, uid).await;
     let realized = realized_gain(&txns);
     let today = chrono::Utc::now().date_naive();
     let xirr_val = xirr(&txns, value, today);
@@ -8426,7 +8365,7 @@ pub async fn compute_portfolio_summary(pool: &sqlx::PgPool) {
         "INSERT INTO user_preferences (user_id, key, value) VALUES ($1, $2, $3)
          ON CONFLICT (user_id, key) DO UPDATE SET value = $3, updated_at = NOW()",
     )
-    .bind(1i32)
+    .bind(uid)
     .bind("nepse_portfolio_summary")
     .bind(val)
     .execute(pool)
@@ -8440,12 +8379,12 @@ fn alert_triggered(a: &Alert, price: f64) -> bool {
     }
 }
 
-pub async fn get_alerts_handler(State(state): State<AppState>) -> impl IntoResponse {
-    let alerts = read_alerts(&state.database_pool).await;
+pub async fn get_alerts_handler(State(state): State<AppState>, Uid(uid): Uid,) -> impl IntoResponse {
+    let alerts = read_alerts(&state.database_pool, uid).await;
     let prices = if alerts.is_empty() {
         std::collections::HashMap::new()
     } else {
-        current_prices(&state.database_pool).await
+        current_prices(&state.database_pool, uid).await
     };
     let mut triggered = 0;
     let out: Vec<serde_json::Value> = alerts
@@ -8464,7 +8403,7 @@ pub async fn get_alerts_handler(State(state): State<AppState>) -> impl IntoRespo
 }
 
 pub async fn add_alert_handler(
-    State(state): State<AppState>,
+    State(state): State<AppState>, Uid(uid): Uid,
     Json(n): Json<NewAlert>,
 ) -> impl IntoResponse {
     let sym = sanitize_symbol(&n.symbol);
@@ -8480,7 +8419,7 @@ pub async fn add_alert_handler(
     } else {
         "above"
     };
-    let mut alerts = read_alerts(&state.database_pool).await;
+    let mut alerts = read_alerts(&state.database_pool, uid).await;
     alerts.push(Alert {
         id: uuid::Uuid::new_v4().to_string(),
         symbol: sym,
@@ -8489,28 +8428,28 @@ pub async fn add_alert_handler(
         label: n.label,
         created: chrono::Utc::now().to_rfc3339(),
     });
-    save_alerts(&state.database_pool, &alerts).await;
+    save_alerts(&state.database_pool, uid, &alerts).await;
     Json(json!({ "ok": true })).into_response()
 }
 
 pub async fn delete_alert_handler(
-    State(state): State<AppState>,
+    State(state): State<AppState>, Uid(uid): Uid,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let mut alerts = read_alerts(&state.database_pool).await;
+    let mut alerts = read_alerts(&state.database_pool, uid).await;
     alerts.retain(|a| a.id != id);
-    save_alerts(&state.database_pool, &alerts).await;
+    save_alerts(&state.database_pool, uid, &alerts).await;
     Json(json!({ "ok": true }))
 }
 
 /// Alerts whose condition is currently met (with the current price) — for the
 /// background watcher that fires WebSocket toasts.
-pub async fn triggered_alerts(pool: &sqlx::PgPool) -> Vec<(Alert, f64)> {
-    let alerts = read_alerts(pool).await;
+pub async fn triggered_alerts(pool: &sqlx::PgPool, uid: i32) -> Vec<(Alert, f64)> {
+    let alerts = read_alerts(pool, uid).await;
     if alerts.is_empty() {
         return Vec::new();
     }
-    let prices = current_prices(pool).await;
+    let prices = current_prices(pool, uid).await;
     alerts
         .into_iter()
         .filter_map(|a| {
@@ -8751,9 +8690,10 @@ fn nepal_today() -> String {
 }
 
 /// Assemble the cross-domain context for a Daily Brief. Pulls MIH's own analysis
-/// modules (EOD core questions, sector rotation, opportunity scan, trim/rebalance) plus
-/// portfolio, forex, gold, government notices, parliament bills and news headlines — all
-/// from cache (no slow mih calls on this path). The LLM ties the streams to the holdings.
+/// modules (EOD core questions, sector rotation, opportunity scan) plus forex, gold,
+/// government notices, parliament bills and news headlines — all from cache (no slow mih
+/// calls on this path). The brief is shared by every user, so nothing personal goes in:
+/// no holdings, cash, watchlist or trim/rebalance proposals.
 async fn assemble_brief_context(state: &AppState, focus: BriefFocus) -> String {
     use sqlx::Row;
     let pool = &state.database_pool;
@@ -8823,16 +8763,11 @@ async fn assemble_brief_context(state: &AppState, focus: BriefFocus) -> String {
     // The detailed NEPSE brief can use the slow-changing action context. The home brief
     // stays short and news-led, so it only gets a market/portfolio snapshot below.
     if focus == BriefFocus::Nepse {
-        // MIH's own action modules (cached from the AI Suggestions section): a market-wide
-        // opportunities scan, plus portfolio trim/rebalance proposals when the user has run them.
+        // MIH's market-wide opportunities scan (cached from the AI Suggestions section).
         {
             let mut blocks: Vec<String> = Vec::new();
-            for (kind, label) in [
-                ("opportunities", "Opportunities (market scan)"),
-                ("trim", "Trim candidates"),
-                ("rebalance", "Rebalance proposal"),
-            ] {
-                if let Some((_, actions)) = read_cached_actions(pool, kind).await {
+            for (kind, label) in [("opportunities", "Opportunities (market scan)")] {
+                if let Some((_, actions)) = read_cached_actions(pool, 0, kind).await {
                     if !actions.is_empty() {
                         blocks.push(format!(
                             "### {label}\n{}",
@@ -8846,7 +8781,7 @@ async fn assemble_brief_context(state: &AppState, focus: BriefFocus) -> String {
                 }
             }
             if !blocks.is_empty() {
-                ctx.push_str("\n## MIH portfolio & opportunity actions\n");
+                ctx.push_str("\n## MIH opportunity scan\n");
                 ctx.push_str(&blocks.join("\n"));
                 ctx.push('\n');
             }
@@ -8855,59 +8790,6 @@ async fn assemble_brief_context(state: &AppState, focus: BriefFocus) -> String {
         // Multi-session trend so the brief weighs the last ~5 sessions, not just today.
         if let Some(trend) = nepse_session_trend(pool, 5).await {
             ctx.push_str(&trend);
-        }
-    }
-
-    // Portfolio: headline numbers + holdings (so the LLM can tie news/policy to them).
-    if let Ok(Some(row)) = sqlx::query(
-        "SELECT value FROM user_preferences WHERE user_id = 1 AND key = 'nepse_portfolio_summary'",
-    )
-    .fetch_optional(pool)
-    .await
-    {
-        let v: serde_json::Value = row.get("value");
-        let f = |k: &str| v.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0);
-        ctx.push_str(&format!(
-            "\n## My portfolio\nValue NPR {:.0} · invested NPR {:.0} · P/L {:+.1}% · today {:+.2}% · realized NPR {:.0}\n",
-            f("value"), f("cost"), f("pl_pct"), f("daily_pct"), f("realized"),
-        ));
-    }
-    let holdings = read_portfolio(pool).await;
-    if !holdings.is_empty() {
-        let prices = current_prices(pool).await;
-        ctx.push_str("Holdings: ");
-        let list: Vec<String> = holdings
-            .iter()
-            .map(|h| match prices.get(&h.symbol).copied() {
-                Some(p) => format!(
-                    "{} ({:+.0}%)",
-                    h.symbol,
-                    (p - h.purchase_price) / h.purchase_price * 100.0
-                ),
-                None => h.symbol.clone(),
-            })
-            .collect();
-        ctx.push_str(&list.join(", "));
-        ctx.push('\n');
-    }
-
-    if focus == BriefFocus::Nepse {
-        // Valuation fundamentals (cached) for holdings + watchlist, so the brief can weigh
-        // cheap vs rich names. Cache-only — no slow mih calls on the brief path.
-        {
-            let mut fl: Vec<String> = Vec::new();
-            for sym in fundamentals_symbols(pool).await {
-                if let Some((eps, pe, pbv, div)) = read_fund_cache(pool, &sym).await {
-                    fl.push(format!(
-                        "{sym}: EPS {eps:.1}, P/E {pe:.1}, PBV {pbv:.2}, Div {div:.1}%"
-                    ));
-                }
-            }
-            if !fl.is_empty() {
-                ctx.push_str("\n## Fundamentals (EPS/PE/PBV/Div — cached, valuation)\n");
-                ctx.push_str(&fl.join("\n"));
-                ctx.push('\n');
-            }
         }
     }
 
@@ -8978,7 +8860,7 @@ async fn assemble_brief_context(state: &AppState, focus: BriefFocus) -> String {
              SELECT id, cluster_id, source_name, title, url, COALESCE(excerpt, '') AS excerpt,
                     COALESCE(cluster_id, id) AS grouping_id, published_at, first_seen_at
              FROM news_items
-             WHERE source_key NOT IN ('bills')
+             WHERE source_key NOT IN ('bills') AND source_key NOT IN (SELECT source_key FROM news_source_admin WHERE NOT enabled)
                AND (COALESCE(published_at, first_seen_at) AT TIME ZONE 'Asia/Kathmandu')::date = (NOW() AT TIME ZONE 'Asia/Kathmandu')::date
          ), cluster_coverage AS (
              SELECT grouping_id, COUNT(*) AS report_count, COUNT(DISTINCT source_name) AS source_count
@@ -9019,38 +8901,20 @@ async fn assemble_brief_context(state: &AppState, focus: BriefFocus) -> String {
 }
 
 async fn set_brief_generating(pool: &sqlx::PgPool, focus: BriefFocus) {
-    let _ = sqlx::query(
-        "INSERT INTO user_preferences (user_id, key, value) VALUES (1, $1, to_jsonb('generating'::text))
-         ON CONFLICT (user_id, key) DO UPDATE SET value = to_jsonb('generating'::text), updated_at = NOW()",
-    )
-    .bind(focus.generating_key())
-    .execute(pool)
-    .await;
+    save_cache_value(pool, focus.generating_key(), json!("generating")).await;
 }
 
 async fn clear_brief_generating(pool: &sqlx::PgPool, focus: BriefFocus) {
-    let _ = sqlx::query("DELETE FROM user_preferences WHERE user_id = 1 AND key = $1")
-        .bind(focus.generating_key())
-        .execute(pool)
-        .await;
+    delete_cache_value(pool, focus.generating_key()).await;
 }
 
 /// True if a brief generation is in flight — the marker exists and was set within the
 /// last 10 minutes (so a crashed generation doesn't peg "generating" forever). This is
 /// DB-backed, so it survives a browser refresh: the client resumes polling.
 async fn is_brief_generating(pool: &sqlx::PgPool, focus: BriefFocus) -> bool {
-    use sqlx::Row;
-    sqlx::query(
-        "SELECT (updated_at > NOW() - INTERVAL '10 minutes') AS fresh
-         FROM user_preferences WHERE user_id = 1 AND key = $1",
-    )
-    .bind(focus.generating_key())
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
-    .map(|r| r.get::<bool, _>("fresh"))
-    .unwrap_or(false)
+    read_cache_entry(pool, focus.generating_key())
+        .await
+        .is_some_and(|(_, at)| chrono::Utc::now() - at < chrono::Duration::minutes(10))
 }
 
 /// Daily Brief: an LLM synthesis across all data streams, tying news/notices/bills to
@@ -9068,7 +8932,7 @@ pub async fn nepse_brief_handler(
     let today = nepal_today();
     let key = focus.cache_key();
     let error_key = focus.error_key();
-    let last_attempt = read_preference_value(&state.database_pool, focus.attempt_key()).await;
+    let last_attempt = read_cache_value(&state.database_pool, focus.attempt_key()).await;
 
     // Peek: return the latest stored brief (never blank if one exists — a brief from a
     // previous day is shown flagged `stale` until today's is generated), whether a
@@ -9104,12 +8968,9 @@ pub async fn nepse_brief_handler(
         );
         return Json(json!({ "started": true, "generating": true })).into_response();
     }
-    let _ = sqlx::query("DELETE FROM user_preferences WHERE user_id = 1 AND key = $1")
-        .bind(error_key)
-        .execute(&state.database_pool)
-        .await;
+    delete_cache_value(&state.database_pool, error_key).await;
     set_brief_generating(&state.database_pool, focus).await;
-    save_preference_value(
+    save_cache_value(
         &state.database_pool,
         focus.attempt_key(),
         json!({
@@ -9130,7 +8991,7 @@ pub async fn nepse_brief_handler(
 pub async fn generate_and_cache_brief(state: &AppState, focus: BriefFocus) {
     let started_at = std::time::Instant::now();
     set_brief_generating(&state.database_pool, focus).await;
-    save_preference_value(
+    save_cache_value(
         &state.database_pool,
         focus.attempt_key(),
         json!({
@@ -9153,17 +9014,17 @@ pub async fn generate_and_cache_brief(state: &AppState, focus: BriefFocus) {
     let today = nepal_today();
     let (brief_kind, brief_instructions) = match focus {
         BriefFocus::Home => ("homepage", "\
-         This is the HOMEPAGE DAILY BRIEF. Write a readable news flow, not an exhaustive headline catalog. Help the reader understand what changed today, which developments matter most, and what remains unresolved. Rank developments by their likely effect on Nepal, the economy, public policy, or the reader's portfolio; whether there was a meaningful new development today; support from independent outlets; and recency. Coverage is evidence of attention, not proof of importance. Do not rank a minor story first only because several outlets repeated it. Start with **Today in brief** and summarize the highest-signal developments so the reader can quickly understand the day. Continue with **News flow**. Organize the important developments into clear themes, and let the amount of reliable news determine the number and depth of themes. For each theme, use a short factual heading, explain what happened, explain why it matters only when the context supports that conclusion, and mention what is new, disputed, or still unknown when relevant. Combine equivalent reports into one development. Place relevant outlet links after the claim they support and preserve supplied URLs exactly. Build coherence through ordering and grouping. Never invent causal connections or imply that developments are related unless the context supports that relationship. Use **Also today** for useful developments that do not need full treatment, and omit it when it adds no value. Use **NEPSE and your portfolio** for a short status read; keep detailed market analysis on the NEPSE page. Use **Policy and regulation** only for notices or bills dated within the supplied seven-day window. Show the supplied date and omit the section when nothing is current. End with **Watch next**. Highlight concrete unresolved events, upcoming decisions, or observable signals worth following. Omit speculative items that cannot be traced to the context. Use clear English while preserving Nepali names and titles. Let the importance and reliability of the available news determine the final length."),
+         This is the HOMEPAGE DAILY BRIEF. Write a readable news flow, not an exhaustive headline catalog. Help the reader understand what changed today, which developments matter most, and what remains unresolved. Rank developments by their likely effect on Nepal, the economy, public policy, or markets; whether there was a meaningful new development today; support from independent outlets; and recency. Coverage is evidence of attention, not proof of importance. Do not rank a minor story first only because several outlets repeated it. Start with **Today in brief** and summarize the highest-signal developments so the reader can quickly understand the day. Continue with **News flow**. Organize the important developments into clear themes, and let the amount of reliable news determine the number and depth of themes. For each theme, use a short factual heading, explain what happened, explain why it matters only when the context supports that conclusion, and mention what is new, disputed, or still unknown when relevant. Combine equivalent reports into one development. Place relevant outlet links after the claim they support and preserve supplied URLs exactly. Build coherence through ordering and grouping. Never invent causal connections or imply that developments are related unless the context supports that relationship. Use **Also today** for useful developments that do not need full treatment, and omit it when it adds no value. Use **NEPSE today** for a short market status read; keep detailed market analysis on the NEPSE page. Use **Policy and regulation** only for notices or bills dated within the supplied seven-day window. Show the supplied date and omit the section when nothing is current. End with **Watch next**. Highlight concrete unresolved events, upcoming decisions, or observable signals worth following. Omit speculative items that cannot be traced to the context. Use clear English while preserving Nepali names and titles. Let the importance and reliability of the available news determine the final length."),
         BriefFocus::Nepse => ("NEPSE", "\
-         This is the NEPSE PAGE BRIEF. It is the detailed market and portfolio companion to the homepage's news brief. Lead with **📈 Market & portfolio**: explain the multi-session NEPSE trend, sector rotation, portfolio performance, holdings, and relevant MIH ideas/actions when present. Add **🗞 News moving markets** only for today-dated stories that affect markets or the portfolio. Make each news outlet label a clickable link to its exact supplied article URL. Include **🏛 Policy & regulation** only for notices or bills dated in the supplied seven-day window, always show the supplied date, and explain the market or sector relevance. End with **👀 Watch next** with market-specific signals. Do not turn this into a general-news roundup."),
+         This is the NEPSE PAGE BRIEF. It is the detailed market companion to the homepage's news brief. Lead with **📈 Market**: explain the multi-session NEPSE trend, sector rotation, and MIH's market-wide opportunity ideas when present. Add **🗞 News moving markets** only for today-dated stories that affect markets. Make each news outlet label a clickable link to its exact supplied article URL. Include **🏛 Policy & regulation** only for notices or bills dated in the supplied seven-day window, always show the supplied date, and explain the market or sector relevance. End with **👀 Watch next** with market-specific signals. Do not turn this into a general-news roundup."),
     };
     let prompt = format!(
         "You are MIH, a Nepal daily-intelligence assistant. Your goal is not just to report \
          the day — it is to present it in a way that ENGAGES the reader and tells a coherent \
          STORY they actually want to read. The reader is a NEPSE investor: design around their \
          decisions and understanding, not a generic outline. Synthesize MIH's own analysis — its \
-         end-of-day market read (the core questions + sector rotation) and its opportunity / \
-         trim / rebalance actions — together with the news, government notices, parliament bills, \
+         end-of-day market read (the core questions + sector rotation) and its market-wide \
+         opportunity scan — together with the news, government notices, parliament bills, \
          forex and gold from the context into one narrative. Use ONLY the context.\n\
          Present it as a rich, self-contained HTML fragment (follow OUTPUT FORMAT above). Use \
          compact headings and tight lists rather than a wall of text. The brief date is \
@@ -9219,7 +9080,7 @@ pub async fn generate_and_cache_brief(state: &AppState, focus: BriefFocus) {
                 &model,
             )
             .await;
-            save_preference_value(
+            save_cache_value(
                 &state.database_pool,
                 focus.attempt_key(),
                 json!({
@@ -9228,10 +9089,7 @@ pub async fn generate_and_cache_brief(state: &AppState, focus: BriefFocus) {
             )
             .await;
             // Clear any prior failure marker on success.
-            let _ = sqlx::query("DELETE FROM user_preferences WHERE user_id = 1 AND key = $1")
-                .bind(focus.error_key())
-                .execute(&state.database_pool)
-                .await;
+            delete_cache_value(&state.database_pool, focus.error_key()).await;
             info!(
                 brief = focus.log_name(),
                 output_chars = text.chars().count(),
@@ -9256,7 +9114,7 @@ pub async fn generate_and_cache_brief(state: &AppState, focus: BriefFocus) {
                 "error",
             )
             .await;
-            save_preference_value(
+            save_cache_value(
                 &state.database_pool,
                 focus.attempt_key(),
                 json!({
@@ -9302,6 +9160,7 @@ fn find_bill_pdf(page: &str) -> Option<String> {
 /// Cached per bill so the LLM runs at most once (unless `refresh=1`) — on-demand to save tokens.
 pub async fn bill_analyze_handler(
     State(state): State<AppState>,
+    crate::auth::CurrentUser(user): crate::auth::CurrentUser,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
     let url = params
@@ -9326,11 +9185,14 @@ pub async fn bill_analyze_handler(
         .filter(|c| c.is_ascii_alphanumeric())
         .collect();
     let key = format!("bill_analysis_{code}");
-    if !refresh {
+    if !refresh || !user.is_admin() {
         if let Some((_d, text, model)) = read_cached_summary(&state.database_pool, &key).await {
             return Json(json!({ "analysis": text, "cached": true, "model": model }))
                 .into_response();
         }
+    }
+    if !user.is_admin() {
+        return Json(json!({ "error": "This bill hasn't been analyzed yet. Only the admin can run AI analysis." })).into_response();
     }
     let client = match reqwest::Client::builder()
         .danger_accept_invalid_certs(true) // gov TLS chain is incomplete
@@ -9393,8 +9255,7 @@ pub async fn bill_analyze_handler(
         return Json(json!({ "error": "The PDF had no extractable text (it may be a scan)." }))
             .into_response();
     }
-    let holdings = read_portfolio(&state.database_pool).await;
-    let syms: Vec<String> = holdings.iter().map(|h| h.symbol.clone()).collect();
+    // The analysis is cached for every user, so it stays portfolio-neutral.
     let prompt = format!(
         "You are MIH, a Nepal legislative + investment analyst. Analyze this parliament bill using \
          ONLY the extracted text below (it may have minor encoding glitches from PDF extraction — \
@@ -9406,11 +9267,9 @@ pub async fn bill_analyze_handler(
          **उद्देश्य / Objectives** — the stated rationale.\n\
          **📈 NEPSE impact** — put this in a spotlight callout box: which sectors and listed \
          companies are affected and how; if none clearly, say so plainly.\n\
-         **Relevance to my holdings** — from this list, name any affected and why: {syms}.\n\
          **Dates / next steps** — any dates in the text.\n\
          Be specific and grounded. This is information, not investment advice.\n\n\
          BILL TEXT\n{text}\n\nANALYSIS:",
-        syms = syms.join(", "),
         text = text
     );
     let ourl = ollama_url();
@@ -11222,9 +11081,10 @@ pub async fn parliament_sessions_handler(
 /// Registered bills (scraped as `source_key='bills'` news_items) for the Parliament page's
 /// Bills tab. The scraper stored each as "<title> — <ministry>" with an AD registration date.
 /// When the user last viewed the Bills tab — bills first seen after this are "NEW".
-async fn parliament_bills_last_seen(pool: &sqlx::PgPool) -> chrono::DateTime<chrono::Utc> {
+async fn parliament_bills_last_seen(pool: &sqlx::PgPool, uid: i32) -> chrono::DateTime<chrono::Utc> {
     use sqlx::Row;
-    let row = sqlx::query("SELECT value FROM user_preferences WHERE user_id = 1 AND key = 'parliament_bills_last_seen'")
+    let row = sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = 'parliament_bills_last_seen'")
+        .bind(uid)
         .fetch_optional(pool)
         .await
         .ok()
@@ -11239,12 +11099,12 @@ async fn parliament_bills_last_seen(pool: &sqlx::PgPool) -> chrono::DateTime<chr
     .unwrap_or_else(|| chrono::DateTime::from_timestamp(0, 0).unwrap())
 }
 
-pub async fn parliament_bills_handler(State(state): State<AppState>) -> impl IntoResponse {
+pub async fn parliament_bills_handler(State(state): State<AppState>, Uid(uid): Uid,) -> impl IntoResponse {
     use sqlx::Row;
-    let since = parliament_bills_last_seen(&state.database_pool).await;
-    // Bill codes that already have a cached AI analysis (`bill_analysis_<code>` prefs).
+    let since = parliament_bills_last_seen(&state.database_pool, uid).await;
+    // Bill codes that already have a cached AI analysis (`bill_analysis_<code>` keys).
     let analyzed_codes: std::collections::HashSet<String> = sqlx::query(
-        "SELECT key FROM user_preferences WHERE user_id = 1 AND key LIKE 'bill_analysis_%'",
+        "SELECT key FROM app_cache WHERE key LIKE 'bill_analysis_%'",
     )
     .fetch_all(&state.database_pool)
     .await
@@ -11357,13 +11217,14 @@ pub async fn parliament_bills_handler(State(state): State<AppState>) -> impl Int
 }
 
 /// Advance the Bills "seen" baseline (called when the user opens the Bills tab).
-pub async fn parliament_bills_seen_handler(State(state): State<AppState>) -> impl IntoResponse {
+pub async fn parliament_bills_seen_handler(State(state): State<AppState>, Uid(uid): Uid,) -> impl IntoResponse {
     let now = chrono::Utc::now().to_rfc3339();
     let _ = sqlx::query(
-        "INSERT INTO user_preferences (user_id, key, value) VALUES (1, 'parliament_bills_last_seen', $1)
+        "INSERT INTO user_preferences (user_id, key, value) VALUES ($2, 'parliament_bills_last_seen', $1)
          ON CONFLICT (user_id, key) DO UPDATE SET value = $1, updated_at = NOW()",
     )
     .bind(json!(now))
+    .bind(uid)
     .execute(&state.database_pool)
     .await;
     Json(json!({ "success": true }))
@@ -11519,7 +11380,7 @@ pub async fn parliament_bill_status_handler(
     let key = format!("bill_status_v2_{house}_{code}");
     if let Ok(Some(row)) = sqlx::query(
         "SELECT value, (updated_at > NOW() - INTERVAL '6 hours') AS fresh
-         FROM user_preferences WHERE user_id = 1 AND key = $1",
+         FROM app_cache WHERE key = $1",
     )
     .bind(&key)
     .fetch_optional(&state.database_pool)
@@ -11542,14 +11403,7 @@ pub async fn parliament_bill_status_handler(
         Err(_) => String::new(),
     };
     let val = parse_bill_status_json(&html, &url);
-    let _ = sqlx::query(
-        "INSERT INTO user_preferences (user_id, key, value) VALUES (1, $1, $2)
-         ON CONFLICT (user_id, key) DO UPDATE SET value = $2, updated_at = NOW()",
-    )
-    .bind(&key)
-    .bind(&val)
-    .execute(&state.database_pool)
-    .await;
+    save_cache_value(&state.database_pool, &key, val.clone()).await;
     Json(val)
 }
 
@@ -11823,7 +11677,7 @@ pub async fn parliament_mp_handler(
 pub async fn parliament_page_handler(State(_state): State<AppState>) -> impl IntoResponse {
     Html(r##"<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Parliament — ModularDash</title>
+<title>Parliament — Nepal Glance</title>
 <style>
   body { font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; margin:0; background:#f4f5f7; color:#1f2937; }
   .wrap { max-width:1100px; margin:0 auto; padding:18px 20px 60px; }
@@ -12370,6 +12224,7 @@ fn detect_tickers(question: &str) -> Vec<String> {
 
 pub(crate) async fn report_financial_context(
     pool: &sqlx::PgPool,
+    uid: i32,
     portfolio: bool,
     watchlist: bool,
 ) -> String {
@@ -12378,16 +12233,17 @@ pub(crate) async fn report_financial_context(
     if portfolio {
         context.push_str(&format!(
             "Holdings (quantity and average cost): {}\n",
-            serde_json::to_string(&read_portfolio(pool).await).unwrap_or_default()
+            serde_json::to_string(&read_portfolio(pool, uid).await).unwrap_or_default()
         ));
     }
     if watchlist {
         context.push_str(&format!(
             "Watchlist: {}\n",
-            read_nepse_watchlist(pool).await.join(", ")
+            read_nepse_watchlist(pool, uid).await.join(", ")
         ));
     }
-    match sqlx::query("SELECT DISTINCT ON (source) source,value,timestamp FROM historical_data WHERE source IN ('MIH','MIH_PRICES') AND (source='MIH_PRICES' OR data_type='eod') ORDER BY source,timestamp DESC")
+    match sqlx::query("SELECT DISTINCT ON (source) source,value,timestamp FROM historical_data WHERE source IN ('MIH','MIH_PRICES') AND ((source='MIH_PRICES' AND data_type=$1) OR data_type='eod') ORDER BY source,timestamp DESC")
+        .bind(quotes_key(uid))
         .fetch_all(pool).await {
         Ok(rows) => for row in rows {
             context.push_str(&format!("{} stored at {}: {}\n", row.get::<String,_>("source"), row.get::<chrono::DateTime<chrono::Utc>,_>("timestamp"), row.get::<serde_json::Value,_>("value")));
@@ -12397,7 +12253,7 @@ pub(crate) async fn report_financial_context(
     context
 }
 
-pub(crate) async fn assemble_ask_context(pool: &sqlx::PgPool, question: &str) -> String {
+pub(crate) async fn assemble_ask_context(pool: &sqlx::PgPool, uid: i32, question: &str) -> String {
     let mut ctx = String::new();
 
     // Market news AI summary + sentiment (day-cached; generated once/day).
@@ -12441,9 +12297,9 @@ pub(crate) async fn assemble_ask_context(pool: &sqlx::PgPool, question: &str) ->
         }
     }
 
-    let holdings = read_portfolio(pool).await;
+    let holdings = read_portfolio(pool, uid).await;
     if !holdings.is_empty() {
-        let prices = current_prices(pool).await;
+        let prices = current_prices(pool, uid).await;
         ctx.push_str("\n## My portfolio holdings\n");
         for h in &holdings {
             match prices.get(&h.symbol).copied() {
@@ -12462,7 +12318,7 @@ pub(crate) async fn assemble_ask_context(pool: &sqlx::PgPool, question: &str) ->
         }
     }
 
-    let wl = read_nepse_watchlist(pool).await;
+    let wl = read_nepse_watchlist(pool, uid).await;
     if !wl.is_empty() {
         ctx.push_str(&format!("\n## Watchlist: {}\n", wl.join(", ")));
     }
@@ -12470,7 +12326,7 @@ pub(crate) async fn assemble_ask_context(pool: &sqlx::PgPool, question: &str) ->
     // Cached valuation fundamentals for holdings + watchlist (cheap; always-on).
     {
         let mut fl: Vec<String> = Vec::new();
-        for sym in fundamentals_symbols(pool).await {
+        for sym in fundamentals_symbols(pool, uid).await {
             if let Some((eps, pe, pbv, div)) = read_fund_cache(pool, &sym).await {
                 fl.push(format!(
                     "{sym}: EPS {eps:.1}, P/E {pe:.1}, PBV {pbv:.2}, Div {div:.1}%"
@@ -12520,12 +12376,12 @@ pub(crate) async fn assemble_ask_context(pool: &sqlx::PgPool, question: &str) ->
             .filter(|s| s.len() >= 2)
             .map(|s| s.to_string())
             .collect();
-        let mut known: Vec<String> = read_portfolio(pool)
+        let mut known: Vec<String> = read_portfolio(pool, uid)
             .await
             .into_iter()
             .map(|h| h.symbol)
             .collect();
-        known.extend(read_nepse_watchlist(pool).await);
+        known.extend(read_nepse_watchlist(pool, uid).await);
         for sym in known {
             if qtokens.contains(&sym) && !tickers.iter().any(|t| t.eq_ignore_ascii_case(&sym)) {
                 tickers.push(sym);
@@ -12551,19 +12407,19 @@ pub(crate) async fn assemble_ask_context(pool: &sqlx::PgPool, question: &str) ->
     .iter()
     .any(|k| ql.contains(k));
     if buy_intent {
-        for w in read_nepse_watchlist(pool).await {
+        for w in read_nepse_watchlist(pool, uid).await {
             if !tickers.iter().any(|t| t.eq_ignore_ascii_case(&w)) {
                 tickers.push(w);
             }
         }
     }
     if !tickers.is_empty() {
-        let mut known: std::collections::BTreeSet<String> = read_portfolio(pool)
+        let mut known: std::collections::BTreeSet<String> = read_portfolio(pool, uid)
             .await
             .into_iter()
             .map(|h| h.symbol)
             .collect();
-        for w in read_nepse_watchlist(pool).await {
+        for w in read_nepse_watchlist(pool, uid).await {
             known.insert(w);
         }
         let mut ordered: Vec<String> = tickers
@@ -12589,7 +12445,7 @@ pub(crate) async fn assemble_ask_context(pool: &sqlx::PgPool, question: &str) ->
 
 /// Ask MIH a question — answered by the LLM using the assembled live context.
 pub async fn nepse_ask_handler(
-    State(state): State<AppState>,
+    State(state): State<AppState>, Uid(uid): Uid,
     Json(body): Json<AskBody>,
 ) -> impl IntoResponse {
     let q = body.question.trim();
@@ -12597,7 +12453,7 @@ pub async fn nepse_ask_handler(
         return Json(json!({ "answer": "Ask a question about the market or your portfolio." }))
             .into_response();
     }
-    let ctx = assemble_ask_context(&state.database_pool, q).await;
+    let ctx = assemble_ask_context(&state.database_pool, uid, q).await;
     let prompt = format!(
         "You are MIH, a NEPSE (Nepal stock market) intelligence assistant. Answer the user's question \
          using ONLY the live context below. Be concise and specific, cite the relevant numbers and signals \
@@ -12674,16 +12530,16 @@ pub async fn news_ask_handler(
 }
 
 /// Full NEPSE analysis page (`/nepse`): full EOD + watchlist reports + on-demand lookup.
-pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoResponse {
-    compute_portfolio_summary(&state.database_pool).await;
-    let watchlist = read_nepse_watchlist(&state.database_pool).await;
+pub async fn nepse_page_handler(State(state): State<AppState>, Uid(uid): Uid,) -> impl IntoResponse {
+    compute_portfolio_summary(&state.database_pool, uid).await;
+    let watchlist = read_nepse_watchlist(&state.database_pool, uid).await;
     let body = nepse_plugin::details_body(&state.database_pool, &watchlist).await;
     let watchlist_body =
         nepse_plugin::details_watchlist_body(&state.database_pool, &watchlist).await;
     let news = read_news_section(&state.database_pool).await;
     // Permanent portfolio block (cached; refreshed on ledger change or via lookup refresh).
     let portfolio = {
-        let holdings = read_portfolio(&state.database_pool).await;
+        let holdings = read_portfolio(&state.database_pool, uid).await;
         if holdings.is_empty() {
             r#"<section class="np-block np-primary"><h2>💼 Portfolio</h2>
               <p class="np-note">No open holdings were found. Add a transaction or import your portfolio in <a href="/settings">Settings → NEPSE Portfolio</a>.</p>
@@ -12694,9 +12550,9 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
             // user has run it; otherwise use the fast cached view. Never invoke MIH
             // inline here: a cold cache would otherwise block the first page response
             // for up to the subprocess timeout.
-            let (frag, pending) = match cache_get_latest(&state.database_pool, "portfolio::deep").await {
+            let (frag, pending) = match cache_get_latest(&state.database_pool, &format!("u{uid}:portfolio::deep")).await {
                 Some(h) => (h, false),
-                None => match cache_get_latest(&state.database_pool, "portfolio::std").await {
+                None => match cache_get_latest(&state.database_pool, &format!("u{uid}:portfolio::std")).await {
                     Some(h) => (h, false),
                     None => (
                         r#"<div id="portfolio-analysis-pending" class="np-analysis-loading">
@@ -12717,10 +12573,10 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
         }
     };
     // Recommended actions (last trim + rebalance).
-    let actions = render_actions_section(&state.database_pool).await;
+    let actions = render_actions_section(&state.database_pool, uid).await;
     // Portfolio performance metrics (value / return / daily / XIRR).
     let metrics = {
-        let rendered = render_portfolio_metrics(&state.database_pool).await;
+        let rendered = render_portfolio_metrics(&state.database_pool, uid).await;
         if rendered.is_empty() {
             r#"<div class="np-note">Portfolio metrics will appear here after you add an open holding.</div>"#.to_string()
         } else {
@@ -12728,7 +12584,7 @@ pub async fn nepse_page_handler(State(state): State<AppState>) -> impl IntoRespo
         }
     };
     // Investable-cash card: sells top it up automatically; also editable here.
-    let cash = read_cash(&state.database_pool).await;
+    let cash = read_cash(&state.database_pool, uid).await;
     let cash_card = format!(
         r#"<section class="np-block" id="cash-block"><h2>💵 Investable cash</h2>
         <p class="np-note">Grows automatically when you record a <b>sell</b> and shrinks on a <b>buy</b> (<a href="/settings">Settings → NEPSE Portfolio</a> ledger). Seeds thesis position-sizing.</p>
@@ -13376,56 +13232,64 @@ async fn cache_put(pool: &sqlx::PgPool, key: &str, html: &str) {
     .await;
 }
 
-/// Drop cached lookups that depend on the portfolio (call when the ledger changes).
-async fn invalidate_portfolio_cache(pool: &sqlx::PgPool) {
-    let _ = sqlx::query(
-        "DELETE FROM historical_data WHERE source = 'MIH_LOOKUP'
-         AND (data_type LIKE 'portfolio:%' OR data_type LIKE 'trim:%' OR data_type LIKE 'rebalance:%' OR data_type LIKE 'risk:%')",
-    )
-    .execute(pool)
-    .await;
+/// Drop this user's cached lookups that depend on the portfolio (call when the ledger changes).
+pub(crate) async fn invalidate_portfolio_cache(pool: &sqlx::PgPool, uid: i32) {
+    let _ = sqlx::query("DELETE FROM historical_data WHERE source = 'MIH_LOOKUP' AND data_type LIKE $1")
+        .bind(format!("u{uid}:%"))
+        .execute(pool)
+        .await;
+}
+
+fn is_portfolio_lookup(kind: &str) -> bool {
+    matches!(kind, "portfolio" | "trim" | "rebalance" | "risk")
+}
+
+/// Cache key for a lookup. Anything built from the user's portfolio or cash is
+/// prefixed with their id so users never see each other's results.
+async fn lookup_key(pool: &sqlx::PgPool, uid: i32, kind: &str, arg: &str, deep: bool, no_loss: bool) -> (String, Option<f64>) {
+    // Thesis position-sizing is seeded with the live investable-cash balance, so the
+    // budget is part of the cache key (a different balance ⇒ different sizing line).
+    let budget = if kind == "thesis" {
+        Some(read_cash(pool, uid).await).filter(|c| *c > 0.0)
+    } else {
+        None
+    };
+    let depth = if deep { "deep" } else { "std" };
+    let mut key = match budget {
+        Some(b) => format!("u{uid}:{kind}:{arg}:{depth}:b{b:.0}"),
+        None if is_portfolio_lookup(kind) => format!("u{uid}:{kind}:{arg}:{depth}"),
+        None => format!("{kind}:{arg}:{depth}"),
+    };
+    // no-loss only affects trim/rebalance; fold into the key so both variants cache.
+    if no_loss && matches!(kind, "trim" | "rebalance") {
+        key.push_str(":noloss");
+    }
+    (key, budget)
 }
 
 /// Produce a lookup fragment, using the cache unless `refresh`. Errors aren't cached.
 async fn lookup_cached(
     pool: &sqlx::PgPool,
+    uid: i32,
     kind: &str,
     arg: &str,
     deep: bool,
     no_loss: bool,
     refresh: bool,
 ) -> String {
-    // Thesis position-sizing is seeded with the live investable-cash balance, so the
-    // budget is part of the cache key (a different balance ⇒ different sizing line).
-    let budget = if kind == "thesis" {
-        Some(read_cash(pool).await).filter(|c| *c > 0.0)
-    } else {
-        None
-    };
-    // no-loss only affects trim/rebalance; fold into the key so both variants cache.
+    let (key, budget) = lookup_key(pool, uid, kind, arg, deep, no_loss).await;
     let nl = no_loss && matches!(kind, "trim" | "rebalance");
-    let mut key = match budget {
-        Some(b) => format!(
-            "{kind}:{arg}:{}:b{:.0}",
-            if deep { "deep" } else { "std" },
-            b
-        ),
-        None => format!("{kind}:{arg}:{}", if deep { "deep" } else { "std" }),
-    };
-    if nl {
-        key.push_str(":noloss");
-    }
     if !refresh {
         if let Some(html) = cache_get(pool, &key).await {
             return html;
         }
     }
-    let html = if matches!(kind, "portfolio" | "trim" | "rebalance" | "risk") {
-        let holdings = read_portfolio(pool).await;
+    let html = if is_portfolio_lookup(kind) {
+        let holdings = read_portfolio(pool, uid).await;
         if holdings.is_empty() {
             return r#"<div class="error">No portfolio configured. Record transactions in Settings → NEPSE Portfolio.</div>"#.to_string();
         }
-        let path = write_temp_portfolio_csv(&holdings);
+        let path = write_temp_portfolio_csv(&holdings, uid);
         nepse_plugin::lookup_fragment(kind, "", path.as_deref(), deep, None, nl).await
     } else {
         nepse_plugin::lookup_fragment(kind, arg, None, deep, budget, false).await
@@ -13438,7 +13302,7 @@ async fn lookup_cached(
 
 /// On-demand MIH lookup fragment for the details page (cached; `refresh=1` bypasses).
 pub async fn nepse_lookup_handler(
-    State(state): State<AppState>,
+    State(state): State<AppState>, Uid(uid): Uid,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
     let kind = params.get("kind").map(String::as_str).unwrap_or("");
@@ -13455,11 +13319,12 @@ pub async fn nepse_lookup_handler(
         .get("refresh")
         .map(|v| v == "1" || v == "true")
         .unwrap_or(false);
-    Html(lookup_cached(&state.database_pool, kind, &arg, deep, no_loss, refresh).await)
+    Html(lookup_cached(&state.database_pool, uid, kind, &arg, deep, no_loss, refresh).await)
 }
 
 // ── background lookup jobs (non-blocking UI with progress) ─────────────────────
 struct LookupJob {
+    owner: i32,
     done: bool,
     html: Option<String>,
     key: String,
@@ -13496,7 +13361,7 @@ fn lookup_jobs() -> &'static std::sync::Mutex<std::collections::HashMap<String, 
 /// Start a lookup in the background. Returns immediately with `{done:true,html}` on
 /// a cache hit, otherwise `{done:false, job_id, slow, holdings}` for the UI to poll.
 pub async fn nepse_lookup_start_handler(
-    State(state): State<AppState>,
+    State(state): State<AppState>, Uid(uid): Uid,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
     let kind = params
@@ -13518,20 +13383,7 @@ pub async fn nepse_lookup_start_handler(
         .map(|v| v == "1" || v == "true")
         .unwrap_or(false);
 
-    // Mirror lookup_cached's key so the fast-path cache check matches its stored entry.
-    let mut key = format!("{kind}:{arg}:{}", if deep { "deep" } else { "std" });
-    if kind == "thesis" {
-        if let Some(b) = Some(read_cash(&state.database_pool).await).filter(|c| *c > 0.0) {
-            key = format!(
-                "{kind}:{arg}:{}:b{:.0}",
-                if deep { "deep" } else { "std" },
-                b
-            );
-        }
-    }
-    if no_loss && matches!(kind.as_str(), "trim" | "rebalance") {
-        key.push_str(":noloss");
-    }
+    let (key, _) = lookup_key(&state.database_pool, uid, &kind, &arg, deep, no_loss).await;
     if !refresh {
         if let Some(html) = cache_get(&state.database_pool, &key).await {
             return Json(json!({ "done": true, "html": html }));
@@ -13539,7 +13391,7 @@ pub async fn nepse_lookup_start_handler(
     }
 
     let (slow, holdings) = if matches!(kind.as_str(), "portfolio" | "trim" | "rebalance" | "risk") {
-        let n = read_portfolio(&state.database_pool).await.len();
+        let n = read_portfolio(&state.database_pool, uid).await.len();
         (kind == "trim" || kind == "rebalance" || deep, n)
     } else {
         (false, 1usize)
@@ -13553,7 +13405,7 @@ pub async fn nepse_lookup_start_handler(
         m.retain(|_, j| j.created.elapsed() < std::time::Duration::from_secs(600));
         // Dedup: if an identical lookup is already running, reuse it instead of
         // spawning another mih subprocess.
-        if let Some((id, _)) = m.iter().find(|(_, j)| !j.done && j.key == key) {
+        if let Some((id, _)) = m.iter().find(|(_, j)| !j.done && j.key == key && j.owner == uid) {
             let id = id.clone();
             return Json(
                 json!({ "done": false, "job_id": id, "slow": slow, "holdings": holdings }),
@@ -13563,6 +13415,7 @@ pub async fn nepse_lookup_start_handler(
         m.insert(
             id.clone(),
             LookupJob {
+                owner: uid,
                 done: false,
                 html: None,
                 key: key.clone(),
@@ -13575,7 +13428,7 @@ pub async fn nepse_lookup_start_handler(
     let pool = state.database_pool.clone();
     let jid = job_id.clone();
     tokio::spawn(async move {
-        let html = lookup_cached(&pool, &kind, &arg, deep, no_loss, true).await;
+        let html = lookup_cached(&pool, uid, &kind, &arg, deep, no_loss, true).await;
         if let Ok(mut m) = lookup_jobs().lock() {
             if let Some(j) = m.get_mut(&jid) {
                 j.done = true;
@@ -13589,11 +13442,12 @@ pub async fn nepse_lookup_start_handler(
 
 /// Poll a background lookup. Returns `{done:false}` while running, `{done:true,html}` when finished.
 pub async fn nepse_lookup_status_handler(
+    Uid(uid): Uid,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
     let id = params.get("job").cloned().unwrap_or_default();
     let mut m = lookup_jobs().lock().unwrap_or_else(|e| e.into_inner());
-    match m.get(&id) {
+    match m.get(&id).filter(|j| j.owner == uid) {
         Some(j) if j.done => {
             let html = j.html.clone();
             m.remove(&id);
@@ -13774,11 +13628,11 @@ pub async fn price_data_handler(State(state): State<AppState>) -> impl IntoRespo
 }
 
 /// Get user preferences
-pub async fn user_preferences_handler(State(state): State<AppState>) -> impl IntoResponse {
+pub async fn user_preferences_handler(State(state): State<AppState>, Uid(uid): Uid,) -> impl IntoResponse {
     match state
         .plugin_manager
         .get_data_store()
-        .get_user_preferences(1)
+        .get_user_preferences(uid as u32)
         .await
     {
         Some(prefs) => Json(json!({
@@ -13793,13 +13647,14 @@ pub async fn user_preferences_handler(State(state): State<AppState>) -> impl Int
 
 /// Update user preferences
 pub async fn update_user_preferences_handler(
-    State(state): State<AppState>,
-    Json(preferences): Json<modular_dash_plugins::UserPreferences>,
+    State(state): State<AppState>, Uid(uid): Uid,
+    Json(mut preferences): Json<modular_dash_plugins::UserPreferences>,
 ) -> Response {
+    preferences.user_id = uid as u32;
     match state
         .plugin_manager
         .get_data_store()
-        .set_user_preferences(1, preferences)
+        .set_user_preferences(uid as u32, preferences)
         .await
     {
         Ok(_) => Json(json!({
@@ -13839,22 +13694,24 @@ pub async fn static_file_handler(
             let js = include_str!("../../static/nepse-targets.js");
             ([("content-type", "application/javascript")], js).into_response()
         }
-        _ => (StatusCode::NOT_FOUND, "File not found").into_response(),
+        other => crate::pwa::static_asset(other)
+            .unwrap_or_else(|| (StatusCode::NOT_FOUND, "File not found").into_response()),
     }
 }
 
 /// Update purchase prices handler
 pub async fn update_purchase_prices_handler(
-    State(state): State<AppState>,
+    State(state): State<AppState>, Uid(uid): Uid,
     Json(updates): Json<HashMap<String, String>>,
 ) -> Response {
     // Get current user preferences or create default
     let mut user_prefs = state
         .plugin_manager
         .get_data_store()
-        .get_user_preferences(1)
+        .get_user_preferences(uid as u32)
         .await
         .unwrap_or_else(|| modular_dash_plugins::UserPreferences::default());
+    user_prefs.user_id = uid as u32;
 
     // Update the widget_layout with purchase prices
     let mut layout = if user_prefs.widget_layout.is_null() {
@@ -13880,7 +13737,7 @@ pub async fn update_purchase_prices_handler(
     match state
         .plugin_manager
         .get_data_store()
-        .set_user_preferences(1, user_prefs)
+        .set_user_preferences(uid as u32, user_prefs)
         .await
     {
         Ok(_) => Json(json!({

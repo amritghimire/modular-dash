@@ -26,7 +26,7 @@ document.addEventListener('DOMContentLoaded', function() {
     console.log('ModularDash dashboard initialized');
 
     // Initialize dashboard functionality
-    initializeWebSocket();
+    initializeLiveEvents();
     initializeErrorHandling();
     initializePerformanceMonitoring();
     initializeSharedShell();
@@ -104,11 +104,20 @@ function initializeSharedShell() {
     });
     const menu = document.querySelector('[data-md-nav-toggle]');
     const links = document.querySelector('.mdnav-links');
-    menu?.addEventListener('click', () => {
-        const expanded = menu.getAttribute('aria-expanded') === 'true';
-        menu.setAttribute('aria-expanded', String(!expanded));
-        links?.classList.toggle('open', !expanded);
+    const setMenu = (open) => {
+        menu?.setAttribute('aria-expanded', String(open));
+        links?.classList.toggle('open', open);
+    };
+    menu?.addEventListener('click', (event) => {
+        event.stopPropagation();
+        setMenu(menu.getAttribute('aria-expanded') !== 'true');
     });
+    // Close the phone menu on a tap outside it, on Escape, or when the screen gets wide.
+    document.addEventListener('click', (event) => {
+        if (links?.classList.contains('open') && !links.contains(event.target)) setMenu(false);
+    });
+    document.addEventListener('keydown', (event) => { if (event.key === 'Escape') setMenu(false); });
+    window.matchMedia('(min-width: 641px)').addEventListener('change', (e) => { if (e.matches) setMenu(false); });
     const input = document.querySelector('[data-md-assistant-input]');
     const submit = document.querySelector('[data-md-assistant-submit]');
     const research = document.querySelector('[data-md-research-submit]');
@@ -146,7 +155,7 @@ function initializeSharedShell() {
             const reader=response.body.getReader(),decoder=new TextDecoder();let buffer='',streamed='';
             while(true){const {value,done}=await reader.read();if(done)break;buffer+=decoder.decode(value,{stream:true});let split;while((split=buffer.indexOf('\n\n'))>=0){const block=buffer.slice(0,split);buffer=buffer.slice(split+2);let kind='message',data='';block.split('\n').forEach(line=>{if(line.startsWith('event:'))kind=line.slice(6).trim();else if(line.startsWith('data:'))data+=line.slice(5).trim();});if(!data)continue;const payload=JSON.parse(data);if(kind==='progress')output.textContent=payload.label||'Working…';else if(kind==='token'){streamed+=payload.text||'';output.textContent=streamed;}else if(kind==='answer')renderAssistantAnswer(output,payload.answer||'The assistant did not return an answer.');else if(kind==='error')throw new Error(payload.error||'Assistant request failed.');}}
         } catch (error) {
-            output.textContent = error.name === 'AbortError' ? 'Cancelled.' : (error.message || 'Could not reach the assistant. Check that ModularDash and Ollama are running.');
+            output.textContent = error.name === 'AbortError' ? 'Cancelled.' : (error.message || 'Could not reach the assistant. Check that Nepal Glance and Ollama are running.');
         } finally {
             assistantController = null;
             submit.disabled = false;
@@ -257,15 +266,62 @@ function initializeSharedShell() {
     loadNotifications();
 }
 
+// Read an article aloud with the device's own voices, so it costs nothing on the server.
+// Nepali text uses a Nepali voice, or a Hindi one (same script) when there is none.
+window.readerSpeech = window.readerSpeech || (() => {
+    const synth = window.speechSynthesis;
+    let queue = [];
+    let button = null;
+    const label = state => { if (button) button.textContent = { playing: '⏸ Pause', paused: '▶ Resume' }[state] || '🔊 Listen'; };
+    const pickVoice = text => {
+        const voices = synth.getVoices();
+        const prefixes = /[ऀ-ॿ]/.test(text) ? ['ne', 'hi'] : ['en'];
+        for (const prefix of prefixes) {
+            const voice = voices.find(v => v.lang.toLowerCase().startsWith(prefix));
+            if (voice) return voice;
+        }
+        return null;
+    };
+    // Short pieces: some browsers stop long utterances part way.
+    const pieces = text => text.split(/(?<=[।.!?])\s+/).reduce((out, sentence) => {
+        const last = out[out.length - 1];
+        if (last && last.length + sentence.length < 220) out[out.length - 1] = last + ' ' + sentence;
+        else if (sentence.trim()) out.push(sentence);
+        return out;
+    }, []);
+    function speakNext(voice) {
+        const text = queue.shift();
+        if (!text) { label('idle'); return; }
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.voice = voice;
+        utterance.lang = voice.lang;
+        utterance.rate = 0.95;
+        utterance.onend = () => speakNext(voice);
+        synth.speak(utterance);
+    }
+    function stop() { queue = []; if (synth) synth.cancel(); label('idle'); }
+    function toggle(target, text) {
+        button = target;
+        if (synth.speaking && !synth.paused) { synth.pause(); label('paused'); return; }
+        if (synth.paused) { synth.resume(); label('playing'); return; }
+        const voice = pickVoice(text);
+        if (!voice) { target.textContent = 'No voice for this language on this device'; return; }
+        queue = pieces(text);
+        label('playing');
+        speakNext(voice);
+    }
+    return { available: Boolean(synth), toggle, stop };
+})();
+
 window.openNewsReader = async function(id, originalUrl, retry = false) {
     let overlay = document.getElementById('news-reader-overlay');
     if (!overlay) {
         overlay = document.createElement('div');
         overlay.id = 'news-reader-overlay';
         overlay.style.cssText = 'position:fixed;inset:0;z-index:9000;background:rgba(15,23,42,.72);padding:3vh 12px;overflow:auto';
-        overlay.innerHTML = '<article style="max-width:820px;margin:auto;background:#fff;border-radius:16px;min-height:90vh;padding:22px"><div style="display:flex;gap:8px;align-items:center;position:sticky;top:0;z-index:2;background:#fff;padding:8px 0;border-bottom:1px solid #e5e7eb;flex-wrap:wrap"><button type="button" data-reader-close class="nf">← Back</button><a data-reader-original class="nf" target="_blank" rel="noopener">Open original ↗</a><button type="button" data-reader-up class="nf" title="More like this">👍</button><button type="button" data-reader-down class="nf" title="Less like this">👎</button><button type="button" data-reader-save class="nf" style="margin-left:auto">Save</button><button type="button" data-reader-ask class="nf">Ask about this</button><button type="button" data-reader-summary class="nf">Summarize</button><button type="button" data-reader-regenerate class="nf" hidden>Regenerate</button></div><div data-reader-status class="state">Loading article…</div><div data-reader-content style="max-width:680px;margin:30px auto;font:17px/1.75 Georgia,serif"></div><div data-reader-summary-output style="max-width:680px;margin:20px auto;padding:16px;background:#f5f3ff;border-radius:10px;white-space:pre-wrap" hidden></div></article>';
+        overlay.innerHTML = '<article style="max-width:820px;margin:auto;background:#fff;border-radius:16px;min-height:90vh;padding:22px"><div style="display:flex;gap:8px;align-items:center;position:sticky;top:0;z-index:2;background:#fff;padding:8px 0;border-bottom:1px solid #e5e7eb;flex-wrap:wrap"><button type="button" data-reader-close class="nf">← Back</button><a data-reader-original class="nf" target="_blank" rel="noopener">Open original ↗</a><button type="button" data-reader-up class="nf" title="More like this">👍</button><button type="button" data-reader-down class="nf" title="Less like this">👎</button><button type="button" data-reader-listen class="nf" title="Read this article aloud" hidden>🔊 Listen</button><button type="button" data-reader-save class="nf" style="margin-left:auto">Save</button><button type="button" data-reader-ask class="nf">Ask about this</button><button type="button" data-reader-summary class="nf">Summarize</button><button type="button" data-reader-regenerate class="nf" hidden>Regenerate</button></div><div data-reader-status class="state">Loading article…</div><div data-reader-content style="max-width:680px;margin:30px auto;font:17px/1.75 Georgia,serif"></div><div data-reader-summary-output style="max-width:680px;margin:20px auto;padding:16px;background:#f5f3ff;border-radius:10px;white-space:pre-wrap" hidden></div></article>';
         document.body.appendChild(overlay);
-        const close = () => { overlay.hidden = true; document.body.style.overflow = ''; if (overlay._dwellTimer) { clearInterval(overlay._dwellTimer); overlay._dwellTimer = null; } };
+        const close = () => { readerSpeech.stop(); overlay.hidden = true; document.body.style.overflow = ''; if (overlay._dwellTimer) { clearInterval(overlay._dwellTimer); overlay._dwellTimer = null; } };
         overlay.querySelector('[data-reader-close]').onclick = close;
         overlay.addEventListener('click', event => { if (event.target === overlay) close(); });
         document.addEventListener('keydown', event => { if (event.key === 'Escape' && !overlay.hidden) close(); });
@@ -280,6 +336,10 @@ window.openNewsReader = async function(id, originalUrl, retry = false) {
     const regenerate = overlay.querySelector('[data-reader-regenerate]');
     status.style.display = 'block'; status.textContent = 'Loading article…';
     content.replaceChildren(); summary.hidden = true; regenerate.hidden = true; save.textContent = 'Save';
+    const listen = overlay.querySelector('[data-reader-listen]');
+    readerSpeech.stop();
+    listen.hidden = true;
+    listen.onclick = () => readerSpeech.toggle(listen, [...content.querySelectorAll('h1,h2,p,li,blockquote')].map(el => el.textContent).join('\n'));
     const feedback = action => fetch('/api/news/items/' + id + '/feedback', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action})}).catch(() => {});
     overlay.querySelector('[data-reader-up]').onclick = event => { feedback('up'); event.currentTarget.textContent = '👍 ✓'; overlay.querySelector('[data-reader-down]').textContent = '👎'; };
     overlay.querySelector('[data-reader-down]').onclick = event => { feedback('down'); event.currentTarget.textContent = '👎 ✓'; overlay.querySelector('[data-reader-up]').textContent = '👍'; };
@@ -331,6 +391,7 @@ window.openNewsReader = async function(id, originalUrl, retry = false) {
         }
         const heading = document.createElement('h1'); heading.textContent = data.title || 'Article'; content.appendChild(heading);
         (data.blocks || []).forEach(block => { const tag = block.type === 'heading' ? 'h2' : block.type === 'quote' ? 'blockquote' : block.type === 'list_item' ? 'li' : 'p'; const element = document.createElement(tag); element.textContent = block.text; content.appendChild(element); });
+        listen.hidden = !readerSpeech.available;
         fetch('/api/news/read', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:originalUrl})}).catch(() => {});
         feedback('open');
         if (overlay._dwellTimer) clearInterval(overlay._dwellTimer);
@@ -341,138 +402,62 @@ window.openNewsReader = async function(id, originalUrl, retry = false) {
     }
 };
 
-// WebSocket connection management
-function initializeWebSocket() {
-    let wsConnection = null;
-    let reconnectAttempts = 0;
-    let reconnectTimer = null;
-    let intentionallyClosed = false;
+// Live events (price alerts, market updates) over long polling: each request waits on the
+// server until something happens or ~25 s pass, then the next one starts. Pauses while
+// the tab is hidden and backs off after errors.
+function initializeLiveEvents() {
+    let cursor = null;
+    let failures = 0;
+    let running = false;
 
-    function connectWebSocket() {
-        try {
-            const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-            const wsUrl = `${protocol}//${window.location.host}/ws`;
-
-            wsConnection = new WebSocket(wsUrl);
-
-            wsConnection.onopen = function(event) {
-                console.log('WebSocket connected');
-                reconnectAttempts = 0;
-                updateConnectionStatus('connected');
-            };
-
-            wsConnection.onmessage = function(event) {
-                try {
-                    const data = JSON.parse(event.data);
-                    handleWebSocketMessage(data);
-                } catch (e) {
-                    console.error('Error parsing WebSocket message:', e);
-                }
-            };
-
-            wsConnection.onclose = function(event) {
-                console.log('WebSocket connection closed');
-                updateConnectionStatus('disconnected');
-
-                if (!intentionallyClosed) scheduleReconnect();
-            };
-
-            wsConnection.onerror = function(error) {
-                console.error('WebSocket error:', error);
-                updateConnectionStatus('error');
-            };
-
-        } catch (e) {
-            console.error('Failed to create WebSocket connection:', e);
-            updateConnectionStatus('error');
+    async function poll() {
+        if (running) return;
+        running = true;
+        while (document.visibilityState === 'visible') {
+            try {
+                const query = cursor === null ? '' : '?after=' + cursor;
+                const response = await fetch('/api/events' + query, { cache: 'no-store' });
+                if (response.status === 401 || response.status === 403) break;
+                if (!response.ok) throw new Error('HTTP ' + response.status);
+                const data = await response.json();
+                cursor = data.cursor;
+                failures = 0;
+                data.events.forEach(handlePluginEvent);
+            } catch (e) {
+                const delay = Math.min(60000, 2000 * Math.pow(2, failures++));
+                await new Promise(resolve => setTimeout(resolve, delay));
+            }
         }
-    }
-
-    function handleWebSocketMessage(data) {
-        switch (data.type) {
-            case 'connection':
-                console.log('WebSocket connection confirmed:', data.connection_id);
-                break;
-
-            case 'event':
-                handlePluginEvent(data.data);
-                break;
-
-            case 'heartbeat':
-                // Update last seen timestamp
-                console.debug('Heartbeat received');
-                break;
-
-            case 'data':
-                updateWidgetData(data.plugin, data.data);
-                break;
-
-            case 'widget_refresh':
-                refreshWidget(data.plugin);
-                break;
-
-            case 'error':
-                console.error('WebSocket error message:', data.message);
-                showNotification(data.message, 'error');
-                break;
-
-            default:
-                console.log('Unknown WebSocket message type:', data.type);
-        }
-    }
-
-    function scheduleReconnect() {
-        if (reconnectTimer || document.visibilityState === 'hidden') return;
-        const delay = Math.min(30000, 1000 * Math.pow(2, reconnectAttempts++));
-        reconnectTimer = setTimeout(() => {
-            reconnectTimer = null;
-            connectWebSocket();
-        }, delay);
+        running = false;
     }
 
     document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible' && (!wsConnection || wsConnection.readyState !== WebSocket.OPEN)) {
-            scheduleReconnect();
-        }
+        if (document.visibilityState === 'visible') poll();
     });
-
-    // Start WebSocket connection
-    connectWebSocket();
-
-    // Send periodic health check
-    setInterval(() => {
-        if (wsConnection && wsConnection.readyState === WebSocket.OPEN) {
-            wsConnection.send(JSON.stringify({
-                type: 'get_data',
-                plugin: 'health',
-                timestamp: new Date().toISOString()
-            }));
-        }
-    }, 60000); // Every minute
+    poll();
 }
 
-// Update connection status indicator
-function updateConnectionStatus(status) {
-    const statusElement = document.getElementById('connection-status');
-    if (!statusElement) return;
-
-    statusElement.className = `connection-status ${status}`;
-
-    const statusText = {
-        'connected': 'Connected',
-        'disconnected': 'Disconnected',
-        'error': 'Connection Error',
-        'failed': 'Connection Failed'
-    };
-
-    statusElement.textContent = statusText[status] || status;
+function showAlertToast(text) {
+    let wrap = document.getElementById('md-toasts');
+    if (!wrap) {
+        wrap = document.createElement('div');
+        wrap.id = 'md-toasts';
+        wrap.style.cssText = 'position:fixed;top:16px;right:16px;z-index:9999;display:flex;flex-direction:column;gap:8px;';
+        document.body.appendChild(wrap);
+    }
+    const toast = document.createElement('div');
+    toast.setAttribute('role', 'status');
+    toast.style.cssText = 'background:#fef3c7;color:#92400e;border:1px solid #fcd34d;border-radius:8px;padding:10px 14px;font-weight:600;box-shadow:0 2px 8px rgba(0,0,0,.15);max-width:340px;cursor:pointer;';
+    toast.textContent = text;
+    toast.onclick = () => toast.remove();
+    wrap.appendChild(toast);
+    setTimeout(() => toast.remove(), 30000);
 }
 
-// Handle plugin events from WebSocket
-function handlePluginEvent(event) {
-    console.log('Plugin event received:', event);
-
-    switch (event.type || event) {
+// Events arrive as serde's externally tagged JSON: {"TargetReached": {...}}.
+function handlePluginEvent(message) {
+    const [type, event] = Object.entries(message)[0] || [];
+    switch (type) {
         case 'PriceUpdated':
             updatePriceDisplay(event.asset, event.price, event.currency);
             break;
@@ -482,15 +467,12 @@ function handlePluginEvent(event) {
             break;
 
         case 'TargetReached':
-            showNotification(`Price target reached for ${event.asset}: ${event.current_price}`, 'success');
+            showAlertToast('🔔 ' + event.asset + ' ' + event.condition + ' ' + event.target_price + ' reached (now ' + event.current_price + ')');
             break;
 
         case 'DataFetchError':
             showNotification(`Data fetch error for ${event.plugin}: ${event.error}`, 'error');
             break;
-
-        default:
-            console.log('Unhandled plugin event:', event);
     }
 }
 
@@ -520,35 +502,6 @@ function updateForexDisplay(fromCurrency, toCurrency, buyRate, sellRate) {
         sellElement.textContent = sellRate.toFixed(4);
         sellElement.classList.add('updated');
         setTimeout(() => sellElement.classList.remove('updated'), 1000);
-    }
-}
-
-// Update widget data
-function updateWidgetData(plugin, data) {
-    const widgetElement = document.getElementById(`${plugin}-widget`);
-    if (!widgetElement) return;
-
-    // Add timestamp to show last update
-    const timestampElement = widgetElement.querySelector('.last-updated') ||
-                            document.createElement('div');
-    timestampElement.className = 'last-updated text-muted text-sm';
-    timestampElement.textContent = `Last updated: ${new Date().toLocaleTimeString()}`;
-
-    if (!widgetElement.querySelector('.last-updated')) {
-        widgetElement.appendChild(timestampElement);
-    }
-
-    // Flash update indicator
-    widgetElement.classList.add('widget-updated');
-    setTimeout(() => widgetElement.classList.remove('widget-updated'), 500);
-}
-
-// Refresh specific widget
-function refreshWidget(plugin) {
-    console.log(`Refreshing widget: ${plugin}`);
-    const widgetContent = document.querySelector(`#${plugin}-widget .widget-content`);
-    if (widgetContent) {
-        htmx.trigger(widgetContent, 'refresh');
     }
 }
 
@@ -661,3 +614,26 @@ window.ModularDash = {
         return new Intl.NumberFormat('en-NP').format(value);
     }
 };
+
+// Only the admin can run AI jobs or refreshes. Everyone else still reads the cached
+// results, so hide the controls that would start one instead of leaving dead buttons.
+(function () {
+    const AI_CONTROLS = [
+        '[data-md-assistant-open]', '[data-md-research-submit]', '[data-md-assistant-overlay]',
+        '#news-ask-btn', '#news-ask-q', '#news-sum-refresh', '#ns-refresh',
+        '#brief-gen', '#brief-refresh', '#brief-btn', '#ask-form', '#refresh-all',
+        '#run-btn', '[onclick^="analyze("]', '[onclick^="recheck("]', '[onclick^="refreshOne("]',
+        '.widget-refresh[onclick*="\',"]', '.np-act-refresh', '#suggest-all',
+        '#ai-settings', '#routines', 'a[href="#ai-settings"]', 'a[href="#routines"]'
+    ];
+    fetch('/api/me', { credentials: 'same-origin' })
+        .then(r => r.ok ? r.json() : null)
+        .then(me => {
+            if (!me || me.is_admin) return;
+            document.documentElement.classList.add('md-viewer');
+            const style = document.createElement('style');
+            style.textContent = AI_CONTROLS.map(s => '.md-viewer ' + s).join(',') + '{display:none!important}';
+            document.head.appendChild(style);
+        })
+        .catch(() => {});
+})();

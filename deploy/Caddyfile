@@ -1,0 +1,24 @@
+# Cloudflare proxies PUBLIC_HOST (orange cloud) to this VM and connects with
+# SSL/TLS mode "Full (strict)". Caddy presents the Cloudflare Origin Certificate,
+# which Cloudflare trusts, so no public CA or port 80 challenge is needed.
+{
+	auto_https off
+	admin off
+}
+
+https://{$PUBLIC_HOST}:443 {
+	tls /certs/origin.pem /certs/origin.key
+
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Frame-Options "DENY"
+		-Server
+	}
+
+	# Keep the Host header so the app's same-origin check sees the public hostname.
+	reverse_proxy app:8080
+}

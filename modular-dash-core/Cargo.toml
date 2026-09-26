@@ -20,7 +20,6 @@ chrono = { workspace = true }
 reqwest = { workspace = true }
 rust_decimal = { workspace = true }
 askama = { workspace = true }
-tokio-tungstenite = { workspace = true }
 config = { workspace = true }
 dotenvy = { workspace = true }
 tracing = { workspace = true }
@@ -47,3 +46,8 @@ macro-plugin = { path = "../plugins/macro-plugin" }
 # Additional dependencies
 futures = { workspace = true }
 uuid = { workspace = true }
+argon2 = "0.5"
+rand = "0.8"
+ammonia = "4"
+calamine = "0.36"
+csv = "1"

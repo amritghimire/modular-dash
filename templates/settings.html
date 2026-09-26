@@ -3,9 +3,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Settings - ModularDash</title>
+    <title>Settings - Nepal Glance</title>
     <script src="https://unpkg.com/htmx.org@1.9.10"></script>
-    <script src="/static/app.js?v=20260921-3" defer></script>
+    <script src="/static/app.js?v=20260926-listen" defer></script>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
@@ -113,6 +113,22 @@
         details.section > summary::after { content: "▸"; margin-left: auto; color: #9ca3af; font-size: 13px; }
         details.section[open] > summary::after { content: "▾"; }
         details.section > summary + * { margin-top: 14px; }
+        .lc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 6px 16px; }
+        .lc-item { display: grid; grid-template-columns: auto 1fr; column-gap: 8px; align-items: baseline; font-size: 14px; color: #1f2937; cursor: pointer; }
+        .lc-item span { grid-column: 2; color: #6b7280; font-size: 12px; }
+        .bi-drop { display: block; border: 2px dashed #c4b5fd; border-radius: 12px; padding: 18px; text-align: center; color: #4b5563; cursor: pointer; background: #faf8ff; }
+        .bi-drop.dragging { background: #ede9fe; border-color: #7c3aed; }
+        .bi-drop u { color: #6d28d9; }
+        .bi-list { list-style: none; padding: 0; margin: 10px 0; font-size: 13px; }
+        .bi-list li { padding: 3px 0; overflow-wrap: anywhere; }
+        .bi-note { font-size: 13px; border-radius: 8px; padding: 8px 12px; margin: 8px 0; background: #f3f4f6; color: #374151; }
+        .bi-note.warn { background: #fffbeb; color: #92400e; }
+        .bi-note.block { background: #fef2f2; color: #991b1b; }
+        .bi-note.done { background: #ecfdf5; color: #065f46; }
+        .bi-table-wrap { overflow-x: auto; }
+        .bi-table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 8px 0; }
+        .bi-table th, .bi-table td { text-align: left; padding: 4px 6px; border-bottom: 1px solid #eee; white-space: nowrap; }
+        .bi-table .num { text-align: right; font-variant-numeric: tabular-nums; }
         /* Inline "bulk import" fold inside the portfolio card. */
         .subfold { border: 1px dashed #d8d5ec; border-radius: 10px; padding: 8px 12px; margin: 12px 0; }
         .subfold > summary { list-style: none; cursor: pointer; font-weight: 600; font-size: 13px; color: #6d28d9; }
@@ -190,6 +206,13 @@
             </div>
         </section>
 
+        <section class="section" id="dashboard-layout">
+            <h3>🧩 Dashboard</h3>
+            <p>Choose the widgets on your dashboard. Hidden widgets don't load at all.</p>
+            <div id="layout-list" class="lc-grid" aria-live="polite"><div class="source-empty">Loading widgets…</div></div>
+            <div id="layout-message" class="source-summary" role="status"></div>
+        </section>
+
         <section class="section" id="news-sources">
             <h3>📰 News Sources</h3>
             <p>Choose what appears in News. Disabled sources are not fetched. Muted sources stay available for duplicate detection but are hidden from your feed.</p>
@@ -207,6 +230,24 @@
                 Record transactions (buy / sell / bonus); holdings and average cost are derived
                 automatically and used by the NEPSE portfolio / trim / rebalance analysis.
             </p>
+
+            <div id="broker-import">
+                <h4 style="margin:10px 0 6px;">Import from MeroShare / TMS</h4>
+                <p style="color:#6b7280; font-size:13px; margin-bottom:8px;">
+                    Download <b>My Transaction History</b> and <b>My WACC</b> from MeroShare and drop them here.
+                    Add the TMS <b>Trade Book</b> for real buy and sale prices; My Shares and Transfer Request (EDIS) help too.
+                    Files are read once and not stored.
+                </p>
+                <label class="bi-drop" id="bi-drop" for="bi-files">
+                    Drop files here or <u>choose files</u> <span style="color:#9ca3af">(.csv, .xlsx)</span>
+                    <input type="file" id="bi-files" multiple accept=".csv,.xlsx,.xls" hidden>
+                </label>
+                <div id="bi-result" aria-live="polite"></div>
+                <div class="button-group" id="bi-actions" hidden>
+                    <button type="button" id="bi-apply" class="btn btn-primary">Replace my portfolio</button>
+                    <button type="button" id="bi-clear" class="btn btn-secondary">Clear files</button>
+                </div>
+            </div>
 
             <details class="subfold">
                 <summary>Bulk import (CSV)</summary>
@@ -522,11 +563,20 @@
             document.getElementById('source-desks').innerHTML = desks.map(d => `<button type="button" class="desk-tab ${activeDesk===d?'active':''}" data-desk="${d}">${d === 'all' ? 'All' : d[0].toUpperCase()+d.slice(1)}</button>`).join('');
             const q = document.getElementById('source-search').value.trim().toLowerCase();
             const visible = newsSources.filter(s => (activeDesk === 'all' || s.desk === activeDesk) && (!q || `${s.name} ${s.key}`.toLowerCase().includes(q)));
-            const enabled = newsSources.filter(s => s.enabled).length, failing = newsSources.filter(s => s.consecutive_failures > 0).length;
-            document.getElementById('source-summary').textContent = `${enabled} of ${newsSources.length} enabled${failing ? ` · ${failing} need attention` : ' · all checked sources healthy'}`;
+            const admin = newsSources.some(s => s.can_toggle);
+            const enabled = newsSources.filter(s => s.enabled).length, failing = newsSources.filter(s => s.enabled && s.consecutive_failures > 0).length;
+            const health = failing ? ` · ${failing} need attention` : ' · all checked sources healthy';
+            // The admin switches sources on or off for everyone; other users only ever see the ones that are on.
+            document.getElementById('source-summary').textContent = admin
+                ? `${enabled} of ${newsSources.length} on for everyone${health}`
+                : `${newsSources.length} sources${health}`;
             document.getElementById('source-list').innerHTML = visible.length ? visible.map(s => {
                 const h = sourceHealth(s), detail = s.error_category ? ` · ${esc(s.error_category.replaceAll('_',' '))}` : '';
-                return `<article class="source-row ${s.muted?'is-muted':''}" data-source="${esc(s.key)}"><div><div class="source-name">${esc(s.name)}</div><div class="source-meta"><span class="source-badge">${esc(s.desk)}</span><span class="source-badge ${h.cls}">${h.text}</span><span>Last success: ${sourceAge(s.last_success_at)}${detail}</span></div></div><div class="source-actions"><button type="button" class="source-action ${s.enabled?'on':''}" data-source-action="enabled" aria-pressed="${s.enabled}">${s.enabled?'Enabled':'Disabled'}</button><button type="button" class="source-action ${s.followed?'on':''}" data-source-action="followed" aria-pressed="${s.followed}">${s.followed?'Following':'Follow'}</button><button type="button" class="source-action danger ${s.muted?'on':''}" data-source-action="muted" aria-pressed="${s.muted}">${s.muted?'Muted':'Mute'}</button><button type="button" class="source-action" data-source-action="refresh">Refresh</button></div></article>`;
+                const toggle = s.can_toggle
+                    ? `<button type="button" class="source-action ${s.enabled?'on':''}" data-source-action="enabled" aria-pressed="${s.enabled}" title="Switches this source on or off for every user">${s.enabled?'On for everyone':'Off for everyone'}</button>`
+                    : '';
+                const refresh = s.can_toggle ? '<button type="button" class="source-action" data-source-action="refresh">Refresh</button>' : '';
+                return `<article class="source-row ${s.muted||!s.enabled?'is-muted':''}" data-source="${esc(s.key)}"><div><div class="source-name">${esc(s.name)}</div><div class="source-meta"><span class="source-badge">${esc(s.desk)}</span><span class="source-badge ${h.cls}">${h.text}</span><span>Last success: ${sourceAge(s.last_success_at)}${detail}</span></div></div><div class="source-actions">${toggle}<button type="button" class="source-action ${s.followed?'on':''}" data-source-action="followed" aria-pressed="${s.followed}">${s.followed?'Following':'Follow'}</button><button type="button" class="source-action danger ${s.muted?'on':''}" data-source-action="muted" aria-pressed="${s.muted}">${s.muted?'Muted':'Mute'}</button>${refresh}</div></article>`;
             }).join('') : '<div class="source-empty">No sources match this filter.</div>';
         }
         async function loadSources() {
@@ -691,6 +741,109 @@
             } catch (e) { alert('Error importing transactions'); }
             finally { btn.disabled = false; btn.textContent = 'Import transactions (replace all)'; }
         });
+        // Dashboard widgets: each tick saves straight away.
+        (async function () {
+            const list = document.getElementById('layout-list');
+            const message = document.getElementById('layout-message');
+            try {
+                const d = await (await fetch('/api/dashboard/widgets')).json();
+                list.replaceChildren(...d.widgets.map(w => {
+                    const box = Object.assign(document.createElement('input'), { type: 'checkbox', value: w.id, checked: w.visible });
+                    const label = document.createElement('label');
+                    label.className = 'lc-item';
+                    label.append(box, ' ', Object.assign(document.createElement('b'), { textContent: w.label }), ' ', Object.assign(document.createElement('span'), { textContent: w.hint }));
+                    return label;
+                }));
+            } catch (e) { list.textContent = 'Could not load the widget list.'; return; }
+            list.addEventListener('change', async () => {
+                const hidden = [...list.querySelectorAll('input:not(:checked)')].map(i => i.value);
+                const r = await fetch('/api/dashboard/widgets', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ hidden }) });
+                message.textContent = r.ok ? `Saved. ${hidden.length ? hidden.length + ' hidden.' : 'Showing everything.'}` : 'Could not save.';
+            });
+        })();
+        // Import from MeroShare / TMS exports: preview on every change, save on confirm.
+        // Files stay in the browser between the two calls; the server keeps nothing.
+        (function () {
+            let files = [];
+            const input = document.getElementById('bi-files');
+            const drop = document.getElementById('bi-drop');
+            const result = document.getElementById('bi-result');
+            const actions = document.getElementById('bi-actions');
+            const apply = document.getElementById('bi-apply');
+            const el = (tag, props = {}, children = []) => {
+                const node = Object.assign(document.createElement(tag), props);
+                node.append(...children);
+                return node;
+            };
+            const note = (kind, text) => el('div', { className: 'bi-note ' + kind, textContent: text });
+            const form = () => { const f = new FormData(); files.forEach(file => f.append('files', file, file.name)); return f; };
+            const money = n => Number(n).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+
+            function render(d) {
+                result.replaceChildren(el('ul', { className: 'bi-list' }, d.files.map(f => el('li', {
+                    textContent: f.kind ? `✅ ${f.label} · ${f.rows} rows (${f.name})` : `⚠️ ${f.name}: ${f.error}`
+                }))));
+                d.missing.forEach(m => result.append(note(m.optional ? '' : 'warn', `${m.optional ? 'Optional' : 'Recommended'}: add ${m.label} for ${m.why}.`)));
+                if (d.blocked) result.append(note('block', d.blocked));
+                d.warnings.forEach(w => result.append(note('warn', w)));
+                if (d.holdings.length) {
+                    const range = d.first_date ? `, ${d.first_date} to ${d.last_date}` : '';
+                    result.append(el('p', { style: 'font-size:13px;margin:10px 0 4px', textContent: `${d.transaction_count} transactions${range} → ${d.holdings.length} holdings:` }));
+                    const head = el('tr', {}, ['Symbol', 'Qty', 'Avg cost', 'Priced from'].map((h, i) => el('th', { className: i === 1 || i === 2 ? 'num' : '', textContent: h })));
+                    const rows = d.holdings.map(h => el('tr', {}, [
+                        el('td', { textContent: h.symbol }),
+                        el('td', { className: 'num', textContent: money(h.quantity) }),
+                        el('td', { className: 'num', textContent: money(h.avg_cost) }),
+                        el('td', { textContent: h.cost_from.join(', ') }),
+                    ]));
+                    result.append(el('div', { className: 'bi-table-wrap' }, [el('table', { className: 'bi-table' }, [el('thead', {}, [head]), el('tbody', {}, rows)])]));
+                }
+                actions.hidden = false;
+                apply.hidden = Boolean(d.blocked);
+            }
+
+            async function preview() {
+                if (!files.length) { result.replaceChildren(); actions.hidden = true; return; }
+                result.replaceChildren(el('p', { style: 'font-size:13px;color:#6b7280', textContent: 'Reading files…' }));
+                try {
+                    const r = await fetch('/api/nepse/import/preview', { method: 'POST', body: form() });
+                    const d = await r.json();
+                    if (!r.ok) throw new Error(d.error || 'Could not read the files');
+                    render(d);
+                } catch (e) {
+                    result.replaceChildren(note('block', e.message));
+                    actions.hidden = false; apply.hidden = true;
+                }
+            }
+
+            function add(list) {
+                for (const file of list) {
+                    if (!files.some(f => f.name === file.name && f.size === file.size)) files.push(file);
+                }
+                preview();
+            }
+            input.addEventListener('change', () => { add(input.files); input.value = ''; });
+            drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('dragging'); });
+            drop.addEventListener('dragleave', () => drop.classList.remove('dragging'));
+            drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('dragging'); add(e.dataTransfer.files); });
+            document.getElementById('bi-clear').addEventListener('click', () => { files = []; preview(); });
+            apply.addEventListener('click', async () => {
+                if (!confirm('This REPLACES your whole transaction ledger with the imported one (cash is not changed). Download a backup first if you may want the old one back. Continue?')) return;
+                apply.disabled = true; apply.textContent = 'Importing…';
+                try {
+                    const r = await fetch('/api/nepse/import/apply', { method: 'POST', body: form() });
+                    const d = await r.json();
+                    if (!r.ok) throw new Error(d.error || 'Import failed');
+                    files = [];
+                    result.replaceChildren(note('done', `Imported ${d.count} transactions → ${d.positions} holdings.`));
+                    actions.hidden = true;
+                    loadTx();
+                    pfToast();
+                } catch (e) {
+                    result.append(note('block', e.message));
+                } finally { apply.disabled = false; apply.textContent = 'Replace my portfolio'; }
+            });
+        })();
         // Default to today so a required date is one less thing to fill in.
         (function () {
             const box = document.getElementById('tx-date');
@@ -1150,7 +1303,7 @@
         document.getElementById('notification-settings-save').addEventListener('click',async()=>{const enabled=document.getElementById('browser-notifications').checked,message=document.getElementById('notification-settings-message');if(enabled&&'Notification'in window&&Notification.permission==='default'){const permission=await Notification.requestPermission();if(permission!=='granted'){document.getElementById('browser-notifications').checked=false;message.textContent='Browser permission was not granted.';return;}}const body={browser_enabled:document.getElementById('browser-notifications').checked,quiet_start:document.getElementById('quiet-start').value,quiet_end:document.getElementById('quiet-end').value};try{const response=await fetch('/api/notifications/settings',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(!response.ok)throw new Error();message.textContent='Saved in Asia/Kathmandu time.';}catch(_){message.textContent='Could not save notification settings.';}});
         let inspectedBackup=null;
         document.getElementById('backup-inspect').addEventListener('click',async()=>{const file=document.getElementById('backup-file').files[0],result=document.getElementById('backup-result');if(!file){result.textContent='Choose a ZIP backup first.';return;}result.textContent='Validating checksums and compatibility…';try{const bytes=await file.arrayBuffer(),response=await fetch('/api/backup/inspect',{method:'POST',headers:{'Content-Type':'application/zip'},body:bytes}),data=await response.json();if(!response.ok)throw new Error(data.error||'Backup validation failed.');inspectedBackup=bytes;const files=data.manifest.files||[];result.innerHTML='<div class="source-row"><div><strong>Compatible backup</strong><div class="source-meta">Version '+esc(data.manifest.version)+' · '+files.reduce((sum,x)=>sum+(x.records||0),0)+' records · checksums valid</div><div class="source-meta">'+files.map(x=>esc(x.name)+': '+x.records).join(' · ')+'</div></div><button type="button" id="backup-restore" class="btn btn-primary">Restore this backup</button></div>';document.getElementById('backup-restore').onclick=restoreBackup;}catch(error){inspectedBackup=null;result.innerHTML='<div class="source-empty">'+esc(error.message)+'</div>';}});
-        async function restoreBackup(){if(!inspectedBackup||!confirm('Restore this backup? Included ModularDash data will be replaced. If validation or import fails, your current data will remain unchanged.'))return;const button=document.getElementById('backup-restore'),result=document.getElementById('backup-result');button.disabled=true;button.textContent='Restoring…';try{const response=await fetch('/api/backup/restore',{method:'POST',headers:{'Content-Type':'application/zip'},body:inspectedBackup}),data=await response.json();if(!response.ok)throw new Error(data.error||'Restore failed.');result.innerHTML='<div class="source-empty" style="color:#047857">Backup restored successfully.</div>';loadSystem();}catch(error){button.disabled=false;button.textContent='Restore this backup';alert(error.message);}}
+        async function restoreBackup(){if(!inspectedBackup||!confirm('Restore this backup? Included Nepal Glance data will be replaced. If validation or import fails, your current data will remain unchanged.'))return;const button=document.getElementById('backup-restore'),result=document.getElementById('backup-result');button.disabled=true;button.textContent='Restoring…';try{const response=await fetch('/api/backup/restore',{method:'POST',headers:{'Content-Type':'application/zip'},body:inspectedBackup}),data=await response.json();if(!response.ok)throw new Error(data.error||'Restore failed.');result.innerHTML='<div class="source-empty" style="color:#047857">Backup restored successfully.</div>';loadSystem();}catch(error){button.disabled=false;button.textContent='Restore this backup';alert(error.message);}}
         loadAssistantPermissions();loadNotificationSettings();
 
         // Price alerts.

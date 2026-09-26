@@ -159,6 +159,26 @@ pub fn feed_by_key(key: &str) -> Option<&'static Feed> {
     FEEDS.iter().find(|f| f.key == key)
 }
 
+/// SQL subquery of the source keys the admin switched off for everyone. Use it as
+/// `source_key NOT IN {HIDDEN_SOURCES}` wherever stories are shown to people.
+pub const HIDDEN_SOURCES: &str = "(SELECT source_key FROM news_source_admin WHERE NOT enabled)";
+
+/// Whether each feed is on for everyone: the admin's switch if set, otherwise the
+/// feed's built-in default.
+pub async fn source_switches(pool: &sqlx::PgPool) -> std::collections::HashMap<&'static str, bool> {
+    let overrides: std::collections::HashMap<String, bool> =
+        sqlx::query_as::<_, (String, bool)>("SELECT source_key, enabled FROM news_source_admin")
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+    FEEDS
+        .iter()
+        .map(|f| (f.key, overrides.get(f.key).copied().unwrap_or(f.default_enabled)))
+        .collect()
+}
+
 /// Homepages scraped in addition to a source's RSS feed. Several outlets put
 /// stories on the homepage before (or without) pushing them to `/feed`; anchors
 /// matching `is_article` are collected under the same source_key and dedupe

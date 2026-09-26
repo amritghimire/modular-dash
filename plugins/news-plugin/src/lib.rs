@@ -23,7 +23,7 @@ mod ollama;
 pub mod sections;
 mod sources;
 
-pub use sources::{feed_by_key, Feed, Homepage, EXTRA_FEED_URLS, FEEDS, HOMEPAGES};
+pub use sources::{feed_by_key, source_switches, Feed, Homepage, EXTRA_FEED_URLS, FEEDS, HIDDEN_SOURCES, HOMEPAGES};
 
 const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
     AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
@@ -185,10 +185,10 @@ const PAUSE_CHECK_EVERY: usize = 20;
 /// Preference key for pausing the archive backlog drain (Settings -> Translation model).
 pub const ARCHIVE_PAUSED_KEY: &str = "news_archive_translation_paused";
 
-/// Read a boolean user preference, defaulting to false when unset or unreadable.
+/// Read a boolean app-wide setting, defaulting to false when unset or unreadable.
 async fn preferred_flag(pool: &PgPool, key: &str) -> bool {
     use sqlx::Row;
-    sqlx::query("SELECT value FROM user_preferences WHERE user_id = 1 AND key = $1")
+    sqlx::query("SELECT value FROM app_cache WHERE key = $1")
         .bind(key)
         .fetch_optional(pool)
         .await
@@ -657,12 +657,9 @@ impl NewsPlugin {
     }
 
     async fn scrape_all(&self, pool: &PgPool) {
-        use sqlx::Row;
-        let preferences = sqlx::query("SELECT source_key, enabled FROM news_source_preferences WHERE user_id = 1")
-            .fetch_all(pool).await.unwrap_or_default()
-            .into_iter().map(|row| (row.get::<String, _>("source_key"), row.get::<bool, _>("enabled")))
-            .collect::<std::collections::HashMap<_, _>>();
-        let feeds = FEEDS.iter().filter(|feed| preferences.get(feed.key).copied().unwrap_or(feed.default_enabled)).collect::<Vec<_>>();
+        // The admin's switch decides which feeds are scraped; follow/mute stay per user.
+        let switches = source_switches(pool).await;
+        let feeds = FEEDS.iter().filter(|feed| switches.get(feed.key).copied().unwrap_or(false)).collect::<Vec<_>>();
         info!("news: fetching {} enabled feeds", feeds.len());
         let results = join_all(feeds.iter().map(|f| Self::fetch_feed(&self.client, f))).await;
 
@@ -742,7 +739,7 @@ impl NewsPlugin {
         // cloud model free for the occasional brief and Ask. Falls back to the main model when
         // no override is set, which is the historical behaviour.
         let preferred = |key: &'static str| async move {
-            sqlx::query("SELECT value FROM user_preferences WHERE user_id = 1 AND key = $1")
+            sqlx::query("SELECT value FROM app_cache WHERE key = $1")
                 .bind(key)
                 .fetch_optional(pool)
                 .await
@@ -825,6 +822,17 @@ impl NewsPlugin {
             let context = dated_at.map(|d| d.date_naive());
             let title = bs_dates::rewrite(&title, context);
             let excerpt = excerpt.map(|e| bs_dates::rewrite(&e, context));
+
+            // A metered cloud model counts against the daily translation budget; a local
+            // model only costs CPU, so it runs freely.
+            let tag = model.rsplit(':').next().unwrap_or_default().to_ascii_lowercase();
+            if tag == "cloud" || tag.ends_with("-cloud") {
+                let chars = title.chars().count() + excerpt.as_deref().map(|e| e.chars().count()).unwrap_or(0);
+                if let Err(reason) = llm_budget::try_spend(pool, llm_budget::Group::Translation, chars).await {
+                    info!("news: {reason} ({done} translated this batch)");
+                    return Translated::OllamaUnavailable;
+                }
+            }
 
             let Some((translated_title, translated_excerpt)) =
                 ollama.translate(&model, &title, excerpt.as_deref()).await
@@ -1088,12 +1096,12 @@ impl NewsPlugin {
         Ok(())
     }
 
-    async fn last_seen(pool: &PgPool) -> DateTime<Utc> {
+    async fn last_seen(pool: &PgPool, user_id: i32) -> DateTime<Utc> {
         use sqlx::Row;
         let row = sqlx::query(
             "SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2",
         )
-        .bind(1i32)
+        .bind(user_id)
         .bind("news_last_seen")
         .fetch_optional(pool)
         .await
@@ -1106,18 +1114,23 @@ impl NewsPlugin {
             .unwrap_or_else(|| DateTime::from_timestamp(0, 0).unwrap())
     }
 
-    async fn render_news_widget(&self, pool: &PgPool) -> Result<String> {
+    async fn render_news_widget(&self, pool: &PgPool, user_id: i32) -> Result<String> {
         use sqlx::Row;
-        let since = Self::last_seen(pool).await;
+        let since = Self::last_seen(pool, user_id).await;
+        // Read = before the user's "mark all read" cutoff, or opened since.
         let rows = sqlx::query(
-            "SELECT source_name, title, url, published_at, first_seen_at, also_sources, comments_url,
-                    (first_seen_at > $1) AS is_new, (read_at IS NOT NULL) AS is_read
-             FROM news_items
-             WHERE is_primary = TRUE
-             ORDER BY COALESCE(published_at, first_seen_at) DESC
+            "SELECT n.source_name, n.title, n.url, n.published_at, n.first_seen_at, n.also_sources, n.comments_url,
+                    (n.first_seen_at > $1) AS is_new,
+                    (n.first_seen_at <= COALESCE((SELECT (value #>> '{}')::timestamptz FROM user_preferences
+                                                  WHERE user_id = $2 AND key = 'news_read_before'), 'epoch'::timestamptz)
+                     OR EXISTS (SELECT 1 FROM news_item_reads r WHERE r.user_id = $2 AND r.news_item_id = n.id)) AS is_read
+             FROM news_items n
+             WHERE n.is_primary = TRUE AND n.source_key NOT IN (SELECT source_key FROM news_source_admin WHERE NOT enabled)
+             ORDER BY COALESCE(n.published_at, n.first_seen_at) DESC
              LIMIT 12",
         )
         .bind(since)
+        .bind(user_id)
         .fetch_all(pool)
         .await?;
 
@@ -1285,10 +1298,10 @@ impl DashboardPlugin for NewsPlugin {
         Ok(Vec::new())
     }
 
-    async fn render_widget(&self, _user_id: u32) -> Result<WidgetHtml, PluginError> {
+    async fn render_widget(&self, user_id: u32) -> Result<WidgetHtml, PluginError> {
         let content = match &self.context {
             Some(ctx) => self
-                .render_news_widget(&ctx.database_pool)
+                .render_news_widget(&ctx.database_pool, user_id as i32)
                 .await
                 .unwrap_or_else(|e| {
                     warn!("news: widget render failed: {}", e);

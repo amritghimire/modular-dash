@@ -76,15 +76,43 @@ fn stock_data_type(ticker: &str) -> String {
     format!("stock:{ticker}")
 }
 
-/// Effective watchlist: the `nepse_watchlist` user preference (editable from the
+/// Most tickers the hourly refresh will run `mih prepare stock` for. Each one is a
+/// rate-limited subprocess, so the union of everyone's watchlists is capped.
+const MAX_REFRESH_TICKERS: usize = 40;
+
+/// Tickers to refresh: every recently active user's watchlist, or the env seed when
+/// nobody has saved one yet.
+async fn refresh_watchlist(pool: &PgPool, env_default: &[String]) -> Vec<String> {
+    let lists: Vec<serde_json::Value> = sqlx::query_scalar(
+        "SELECT p.value FROM user_preferences p JOIN users u ON u.id = p.user_id
+         WHERE p.key = 'nepse_watchlist' AND u.status = 'active'
+           AND (u.last_login_at > NOW() - INTERVAL '14 days'
+                OR EXISTS (SELECT 1 FROM sessions s WHERE s.user_id = u.id AND s.last_seen_at > NOW() - INTERVAL '14 days'))",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    if lists.is_empty() {
+        return env_default.to_vec();
+    }
+    let tickers: std::collections::BTreeSet<String> = lists
+        .iter()
+        .filter_map(|v| v.as_array())
+        .flatten()
+        .filter_map(|x| x.as_str().map(str::to_string))
+        .collect();
+    tickers.into_iter().take(MAX_REFRESH_TICKERS).collect()
+}
+
+/// Effective watchlist: the user's `nepse_watchlist` preference (editable from the
 /// Settings page) if set, otherwise the env seed. An explicitly-saved empty list
 /// is honored (the user cleared it).
-async fn db_watchlist(pool: &PgPool, env_default: &[String]) -> Vec<String> {
+async fn db_watchlist(pool: &PgPool, user_id: i32, env_default: &[String]) -> Vec<String> {
     use sqlx::Row;
     if let Ok(Some(row)) = sqlx::query(
         "SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2",
     )
-    .bind(1i32)
+    .bind(user_id)
     .bind("nepse_watchlist")
     .fetch_optional(pool)
     .await
@@ -112,8 +140,8 @@ impl NepsePlugin {
 
     /// Render the configured watchlist as a section of compact per-stock rows,
     /// each from that ticker's latest stored `mih prepare stock` report.
-    async fn render_watchlist(&self, pool: &PgPool) -> String {
-        let watchlist = db_watchlist(pool, &self.watchlist).await;
+    async fn render_watchlist(&self, pool: &PgPool, user_id: i32) -> String {
+        let watchlist = db_watchlist(pool, user_id, &self.watchlist).await;
         if watchlist.is_empty() {
             return String::new();
         }
@@ -297,10 +325,10 @@ async fn latest_reports(
 /// Portfolio (value, cost, pl, pl_pct) stored by the core `compute_portfolio_summary`.
 /// Portfolio summary (value, cost, pl, pl_pct, daily_gain, daily_pct) stored by the
 /// core `compute_portfolio_summary`. Daily fields default to 0 for older snapshots.
-async fn portfolio_summary(pool: &PgPool) -> Option<(f64, f64, f64, f64, f64, f64)> {
+async fn portfolio_summary(pool: &PgPool, user_id: i32) -> Option<(f64, f64, f64, f64, f64, f64)> {
     use sqlx::Row;
     let row = sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2")
-        .bind(1i32)
+        .bind(user_id)
         .bind("nepse_portfolio_summary")
         .fetch_optional(pool)
         .await
@@ -317,10 +345,10 @@ async fn portfolio_summary(pool: &PgPool) -> Option<(f64, f64, f64, f64, f64, f6
 }
 
 /// Investable-cash balance stored by the core (`nepse_cash`), shown in the banner.
-async fn cash_balance(pool: &PgPool) -> Option<f64> {
+async fn cash_balance(pool: &PgPool, user_id: i32) -> Option<f64> {
     use sqlx::Row;
     let row = sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2")
-        .bind(1i32)
+        .bind(user_id)
         .bind("nepse_cash")
         .fetch_optional(pool)
         .await
@@ -381,13 +409,13 @@ impl DashboardPlugin for NepsePlugin {
         tokio::spawn(async move {
             // Re-read the (editable) watchlist each cycle so Settings edits take
             // effect on the next fetch without a restart.
-            let wl = db_watchlist(&pool, &env_default).await;
+            let wl = refresh_watchlist(&pool, &env_default).await;
             fetch_and_store(&pool, &mode, &wl, &bus).await;
             let mut ticker = tokio::time::interval(Duration::from_secs(interval));
             ticker.tick().await; // the first tick fires immediately; skip it
             loop {
                 ticker.tick().await;
-                let wl = db_watchlist(&pool, &env_default).await;
+                let wl = refresh_watchlist(&pool, &env_default).await;
                 fetch_and_store(&pool, &mode, &wl, &bus).await;
             }
         });
@@ -402,12 +430,13 @@ impl DashboardPlugin for NepsePlugin {
         Ok(Vec::new())
     }
 
-    async fn render_widget(&self, _user_id: u32) -> Result<WidgetHtml, PluginError> {
+    async fn render_widget(&self, user_id: u32) -> Result<WidgetHtml, PluginError> {
+        let user_id = user_id as i32;
         let content = match &self.context {
             Some(ctx) => {
                 let pool = &ctx.database_pool;
-                let pf = portfolio_summary(pool).await;
-                let cash = cash_balance(pool).await;
+                let pf = portfolio_summary(pool, user_id).await;
+                let cash = cash_balance(pool, user_id).await;
                 let pulse = match latest_reports(pool, DATA_TYPE, 60).await {
                     Ok(reports) if !reports.is_empty() => {
                         let (cur0, ts) = &reports[0];
@@ -432,7 +461,7 @@ impl DashboardPlugin for NepsePlugin {
                         r#"<div class="loading">NEPSE data temporarily unavailable.</div>"#.to_string()
                     }
                 };
-                format!("{pulse}{}", self.render_watchlist(pool).await)
+                format!("{pulse}{}", self.render_watchlist(pool, user_id).await)
             }
             None => r#"<div class="loading">Loading…</div>"#.to_string(),
         };
@@ -446,7 +475,7 @@ impl DashboardPlugin for NepsePlugin {
     async fn refresh(&mut self) -> Result<(), PluginError> {
         info!("nepse: manual refresh requested");
         if let Some(ctx) = &self.context {
-            let wl = db_watchlist(&ctx.database_pool, &self.watchlist).await;
+            let wl = refresh_watchlist(&ctx.database_pool, &self.watchlist).await;
             fetch_and_store(&ctx.database_pool, &self.provider_mode, &wl, &ctx.event_bus).await;
         }
         Ok(())

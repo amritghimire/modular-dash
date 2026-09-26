@@ -17,6 +17,9 @@
   .banks { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; margin-top: 12px; }
   .bank { display: flex; align-items: center; gap: 9px; border: 1px solid #e5e7eb; border-radius: 9px; padding: 9px 11px; cursor: pointer; font-size: 13.5px; }
   .bank:hover { background: #faf5ff; border-color: #ddd6fe; }
+  .tenure-toggle { background: none; border: 0; padding: 2px 0; text-align: left; cursor: pointer; font: inherit; color: #6d28d9; }
+  .tenure-list { display: block; white-space: pre-line; font-size: 12px; color: #4b5563; margin-top: 4px; line-height: 1.5; }
+  .tenure-list[hidden] { display: none; }
   .bank input { accent-color: #7c3aed; width: 15px; height: 15px; flex: none; }
   .bank.on { background: #f5f3ff; border-color: #c4b5fd; }
   .bank .rate { margin-left: auto; color: #6d28d9; font-weight: 650; font-variant-numeric: tabular-nums; }
@@ -54,6 +57,7 @@
 </style>
 </head>
 <body>
+<!--NAV-->
 <div class="topbar">
   <h1>🏦 Bank Rates</h1>
   <a class="back-link" href="/">← Dashboard</a>
@@ -61,7 +65,7 @@
 <div class="wrap">
   <div class="card">
     <h2>Banks you follow</h2>
-    <div class="muted">Showing each bank's one year rate, the only tenure they all quote. Hover a bank for every tenure it offers. The NEPSE calculator still matches the tenure to how long you actually held a stock.</div>
+    <div class="muted">Showing each bank's one year rate, the only tenure they all quote. Tap "tenures" on a bank to see every tenure it offers. The NEPSE calculator still matches the tenure to how long you actually held a stock.</div>
     <div class="banks" id="banks"><div class="state">Loading…</div></div>
     <div class="actions">
       <button class="primary" id="save">Save selection</button>
@@ -181,8 +185,18 @@ function render() {
     label.className = 'bank' + (chosen.has(name) ? ' on' : '');
     label.title = tenureTip(list);
     label.innerHTML = `<input type="checkbox"${chosen.has(name) ? ' checked' : ''}>
-      <span class="stack"><span>${esc(name)}</span><span class="sub">${list.length} tenures · hover for all</span></span>
+      <span class="stack"><span>${esc(name)}</span><button type="button" class="sub tenure-toggle" aria-expanded="false">${list.length} tenures ▾</button><span class="tenure-list" hidden>${esc(tenureTip(list))}</span></span>
       <span class="rate">${headline == null ? '—' : headline.toFixed(2) + '%'}</span>`;
+    // A tooltip never shows on touch screens, so the tenures open in place instead.
+    const toggle = label.querySelector('.tenure-toggle');
+    toggle.addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      const panel = label.querySelector('.tenure-list');
+      panel.hidden = !panel.hidden;
+      toggle.setAttribute('aria-expanded', String(!panel.hidden));
+      toggle.textContent = `${list.length} tenures ${panel.hidden ? '▾' : '▴'}`;
+    });
     label.querySelector('input').addEventListener('change', e => {
       if (e.target.checked) chosen.add(name); else chosen.delete(name);
       label.classList.toggle('on', e.target.checked);
