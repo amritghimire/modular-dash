@@ -24,17 +24,24 @@ apply() {
     done
     "$ipt" -A "$CHAIN" -j DROP
 
-    # Drop the first version of the hook: it also matched Caddy's replies (which come
-    # from the container's address, not Cloudflare's) and dropped them.
+    # Remove earlier versions of the hook. Without an interface match they also caught
+    # Caddy's replies and the app's own outgoing HTTPS calls (news feeds, MIH, APIs).
     while "$ipt" -D DOCKER-USER -p tcp -m conntrack --ctorigdstport 443 -j "$CHAIN" 2>/dev/null; do :; done
+    while "$ipt" -D DOCKER-USER -p tcp -m conntrack --ctorigdstport 443 --ctdir ORIGINAL -j "$CHAIN" 2>/dev/null; do :; done
 
-    # Match on the port the client connected to, before Docker's DNAT rewrote it, and only
-    # in the client -> server direction so replies go back out untouched.
-    if ! "$ipt" -C DOCKER-USER -p tcp -m conntrack --ctorigdstport 443 --ctdir ORIGINAL -j "$CHAIN" 2>/dev/null; then
-        "$ipt" -I DOCKER-USER -p tcp -m conntrack --ctorigdstport 443 --ctdir ORIGINAL -j "$CHAIN"
+    # Only new traffic arriving from the internet on the external interface, addressed to
+    # port 443 before Docker's DNAT rewrote it. Containers' outbound traffic comes in on
+    # Docker's bridge, and replies travel in the other direction, so neither is touched.
+    local hook=(-i "$EXT_IF" -p tcp -m conntrack --ctorigdstport 443 --ctdir ORIGINAL -j "$CHAIN")
+    if ! "$ipt" -C DOCKER-USER "${hook[@]}" 2>/dev/null; then
+        "$ipt" -I DOCKER-USER "${hook[@]}"
     fi
     echo "$ipt: port 443 limited to $(echo "$ranges" | wc -w | tr -d ' ') Cloudflare ranges"
 }
+
+EXT_IF="${EXT_IF:-$(ip -4 route show default | awk '{print $5; exit}')}"
+[ -n "$EXT_IF" ] || { echo "could not find the external interface; set EXT_IF" >&2; exit 1; }
+echo "external interface: $EXT_IF"
 
 if ! iptables -L DOCKER-USER -n >/dev/null 2>&1; then
     echo "DOCKER-USER chain not found; start Docker first" >&2
