@@ -189,6 +189,30 @@ Migrations run on startup.
 - The admin page at `/admin/users` shows today's usage.
 - Set a cap to `0` to turn that group off.
 
+## Capacity diagnostics and load test
+
+The admin-only endpoint `/api/admin/diagnostics` reports what the server is doing right now: request counts and p50/p95/p99 latency per request group (pages, API calls, event long polls, expensive jobs, static files), in-flight requests, active and rejected expensive work, database pool size and idle connections, process and child-process memory, and running job rows. Histogram buckets are fixed, so the endpoint costs the same however much traffic arrives. Poll it while a job runs to see which limit is being hit.
+
+`tests/load-test.cjs` drives a repeatable mixed workload against a running instance using only Node built-ins. Every signed-in session keeps one event long poll open, ordinary page and API requests arrive at a steady rate, and optional cold lookups, a burst, and background jobs are triggered under test control so the run does not depend on daily timers. Use the admin account, since the script reads the diagnostics endpoint.
+
+```sh
+# Release floor: 20 sessions, 10 req/s for 30 minutes, with one refresh and one routine during the run.
+node tests/load-test.cjs --base https://your.host --email admin@example.com --password '…' \
+  --sessions 20 --rps 10 --duration 1800 --lookups NABIL,NICA \
+  --jobs news:setopati,refresh:nepse,routine:1 --out floor.json
+
+# Stepped ramp: 5-minute steps until the first failing rate; then rerun the highest passing step.
+node tests/load-test.cjs --base https://your.host --email … --password … \
+  --sessions 20 --ramp 10,20,40,80 --step-seconds 300 --burst 50 --out ramp.json
+
+# Cold start: restart the app first, then start the script; it waits for /health and times the first requests.
+docker compose -f deploy/docker-compose.prod.yml restart app && node tests/load-test.cjs --cold --base … --email … --password …
+```
+
+Job specs are `news:<source key>`, `refresh:<plugin>`, `routine:<id>`, `parliament`, and `situation`. A job that answers HTTP 503 was correctly refused at capacity and is recorded as busy, not as an error.
+
+The result file records the configuration, the cold-start timing, and one entry per step with throughput, p50/p95/p99 and max latency per group, error and timeout counts, the HTTP status mix, diagnostics samples every 10 seconds (memory, pool, active and rejected work, running jobs, in-flight requests), which jobs were accepted, and a verdict. A step passes when ordinary page and API traffic stays under 2 s at p95 and 5 s at p99 with fewer than 0.1% errors or timeouts, and peak app plus child memory stays under 1.6 GB. Event long polls and expensive jobs are reported separately so a 25-second wait does not distort page latency. The process exits 0 when every step passed, 1 when a step failed, and 2 on a setup error.
+
 ## Limits to know
 
 - One VM means no redundancy. If it goes down, the site is down until it comes back. Backups are what protect the data.

@@ -49,6 +49,7 @@ mod routines;
 mod assistant;
 mod research;
 mod backup;
+mod diagnostics;
 mod extract;
 mod situation;
 mod work_admission;
@@ -770,10 +771,12 @@ async fn main() -> Result<()> {
             put(update_entry_handler),
         )
         .route("/api/events", get(event_feed::events_handler))
+        .route("/api/admin/diagnostics", get(diagnostics::handler))
         // Static file serving
         .route("/static/*file", get(static_file_handler))
         .layer(axum::middleware::from_fn_with_state(state.clone(), auth::layer))
         .layer(axum::middleware::from_fn(pwa::inject_head))
+        .layer(axum::middleware::from_fn(diagnostics::layer))
         .with_state(state);
 
     // Start server
