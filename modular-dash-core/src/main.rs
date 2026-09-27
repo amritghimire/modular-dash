@@ -722,8 +722,14 @@ async fn main() -> Result<()> {
         .route("/api/research/:id/cancel", post(research::cancel))
         .route("/api/research/:id/download", get(research::download))
         .route("/api/backup/export", get(backup::export))
-        .route("/api/backup/inspect", post(backup::inspect))
-        .route("/api/backup/restore", post(backup::restore))
+        .route(
+            "/api/backup/inspect",
+            post(backup::inspect).layer(axum::extract::DefaultBodyLimit::max(backup::MAX_ARCHIVE)),
+        )
+        .route(
+            "/api/backup/restore",
+            post(backup::restore).layer(axum::extract::DefaultBodyLimit::max(backup::MAX_ARCHIVE)),
+        )
         .route("/api/notifications/settings", get(notifications::settings).put(notifications::save_settings))
         .route("/api/news/topics", get(news_topics_handler))
         .route(
