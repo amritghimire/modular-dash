@@ -202,6 +202,7 @@ pub fn static_asset(path: &str) -> Option<Response> {
         "icons/maskable-192.png" => binary("image/png", include_bytes!("../../static/icons/maskable-192.png")),
         "icons/maskable-512.png" => binary("image/png", include_bytes!("../../static/icons/maskable-512.png")),
         "icons/apple-touch-icon.png" => binary("image/png", include_bytes!("../../static/icons/apple-touch-icon.png")),
+        "og-image.png" => binary("image/png", include_bytes!("../../static/og-image.png")),
         _ => return None,
     };
     Some(response)

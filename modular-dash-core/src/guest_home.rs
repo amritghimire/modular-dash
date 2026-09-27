@@ -1,6 +1,6 @@
 use axum::{
     extract::State,
-    http::{header, HeaderValue},
+    http::{header, HeaderMap, HeaderValue},
     response::{Html, IntoResponse, Redirect, Response},
 };
 use chrono::{DateTime, FixedOffset, Utc};
@@ -162,8 +162,9 @@ fn render_nepse(index: &Result<Option<MarketIndex>, sqlx::Error>) -> String {
     }
 }
 
-fn render_guest_home(feeds: &GuestFeeds) -> String {
+fn render_guest_home(feeds: &GuestFeeds, origin: &str) -> String {
     GUEST_HOME_HTML
+        .replace("__ORIGIN__", origin)
         .replace(
             "<!-- GUEST_NEWS -->",
             &render_stories(
@@ -200,11 +201,15 @@ fn home_destination(user: Option<&Identity>) -> HomeDestination {
     }
 }
 
-pub async fn home_handler(State(state): State<AppState>, MaybeUser(user): MaybeUser) -> Response {
+pub async fn home_handler(
+    State(state): State<AppState>,
+    MaybeUser(user): MaybeUser,
+    headers: HeaderMap,
+) -> Response {
     let mut response = match home_destination(user.as_ref()) {
         HomeDestination::Guest => {
             let feeds = load_guest_feeds(&state.database_pool).await;
-            Html(render_guest_home(&feeds)).into_response()
+            Html(render_guest_home(&feeds, &crate::seo::origin(&headers))).into_response()
         }
         HomeDestination::Dashboard => {
             dashboard_handler(State(state), CurrentUser(user.expect("active user")))
@@ -282,7 +287,7 @@ mod tests {
                 dated,
             })),
         };
-        let html = render_guest_home(&feeds);
+        let html = render_guest_home(&feeds, "https://nepalglance.com");
         assert!(html.contains("&lt;script&gt;alert('x')&lt;/script&gt;"));
         assert!(html.contains("News &amp; more"));
         assert!(!html.contains("href=\"javascript:"));
@@ -294,7 +299,11 @@ mod tests {
         assert!(html.contains("href=\"/signup\""));
         assert!(!html.contains("/api/"));
         assert!(!html.contains("static/app.js"));
-        assert!(!html.contains("<script"));
+        // The only script is the JSON-LD data block; nothing executable.
+        assert_eq!(html.matches("<script").count(), html.matches(r#"<script type="application/ld+json">"#).count());
+        assert!(html.contains(r#"<link rel="canonical" href="https://nepalglance.com/">"#));
+        assert!(html.contains(r#"content="https://nepalglance.com/static/og-image.png""#));
+        assert!(!html.contains("__ORIGIN__"));
     }
 
     #[test]
@@ -304,7 +313,7 @@ mod tests {
             parliament: Ok(Vec::new()),
             nepse: Err(sqlx::Error::RowNotFound),
         };
-        let html = render_guest_home(&feeds);
+        let html = render_guest_home(&feeds, "https://nepalglance.com");
         assert!(html.contains("Recent news is temporarily unavailable."));
         assert!(html.contains("No Parliament updates are available yet."));
         assert!(html.contains("The end of day index is temporarily unavailable."));
