@@ -255,6 +255,7 @@ pub fn access_for(method: &Method, path: &str, query: Option<&str>) -> Access {
         ["health"] | ["login"] | ["signup"] | ["setup"] => return Access::Public,
         ["static", ..] | ["favicon.ico"] | ["apple-touch-icon.png"] => return Access::Public,
         ["manifest.webmanifest"] | ["sw.js"] => return Access::Public,
+        ["robots.txt"] | ["sitemap.xml"] if get => return Access::Public,
         ["logout"] | ["account", ..] | ["api", "me"] => return Access::Session,
         ["admin", ..] | ["api", "admin", ..] => return Access::Admin,
         _ => {}
