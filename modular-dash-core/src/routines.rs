@@ -281,7 +281,7 @@ async fn finish(
 }
 
 /// Start a routine run. `owner` restricts it to that user's routine; the scheduler passes `None`.
-async fn execute(pool: &PgPool, id: i64, owner: Option<i32>, scheduled: bool) -> Result<i64, sqlx::Error> {
+async fn execute(pool: &PgPool, _work_limits: &modular_dash_plugins::WorkLimits, id: i64, owner: Option<i32>, scheduled: bool) -> Result<i64, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let routine=sqlx::query("SELECT user_id,kind,cadence,local_time,weekday,enabled,next_run_at FROM routines WHERE id=$1 AND ($2::int IS NULL OR user_id=$2) FOR UPDATE").bind(id).bind(owner).fetch_one(&mut *tx).await?;
     let uid: i32 = routine.get("user_id");
@@ -359,7 +359,7 @@ pub async fn recover(pool: &PgPool) -> Result<(), sqlx::Error> {
     Ok(())
 }
 pub async fn run_now(State(state): State<AppState>, Uid(uid): Uid, Path(id): Path<i64>) -> Response {
-    match execute(&state.database_pool, id, Some(uid), false).await {
+    match execute(&state.database_pool, &state.work_limits, id, Some(uid), false).await {
         Ok(run_id) => (
             StatusCode::ACCEPTED,
             Json(json!({"success":true,"status":"running","run_id":run_id})),
@@ -375,12 +375,12 @@ pub async fn run_now(State(state): State<AppState>, Uid(uid): Uid, Path(id): Pat
         }
     }
 }
-pub async fn scheduler(pool: PgPool) {
+pub async fn scheduler(pool: PgPool, work_limits: modular_dash_plugins::WorkLimits) {
     loop {
         // Routines call the model, so only admins' routines run on a schedule.
         let ids=sqlx::query_scalar::<_,i64>("SELECT r.id FROM routines r JOIN users u ON u.id=r.user_id WHERE r.enabled AND r.next_run_at<=NOW() AND u.role='admin' AND u.status='active' ORDER BY r.next_run_at LIMIT 10").fetch_all(&pool).await.unwrap_or_default();
         for id in ids {
-            if let Err(error) = execute(&pool, id, None, true).await {
+            if let Err(error) = execute(&pool, &work_limits, id, None, true).await {
                 tracing::warn!(id,%error,"Could not schedule routine");
             }
         }
@@ -400,7 +400,8 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let first = execute(&pool, id, Some(1), false).await.unwrap();
+        let work_limits = modular_dash_plugins::WorkLimits::new(Default::default()).unwrap();
+        let first = execute(&pool, &work_limits, id, Some(1), false).await.unwrap();
         for _ in 0..100 {
             let status =
                 sqlx::query_scalar::<_, String>("SELECT status FROM routine_runs WHERE id=$1")
@@ -431,7 +432,7 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(execute(&pool, id, Some(1), false).await.unwrap(), pending);
+        assert_eq!(execute(&pool, &work_limits, id, Some(1), false).await.unwrap(), pending);
         recover(&pool).await.unwrap();
         assert_eq!(
             sqlx::query_scalar::<_, String>("SELECT status FROM routine_runs WHERE id=$1")

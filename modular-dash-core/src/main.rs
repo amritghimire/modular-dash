@@ -9,7 +9,7 @@ use axum::{
     routing::{delete, get, post, put},
     Router,
 };
-use modular_dash_plugins::PluginManager;
+use modular_dash_plugins::{LimitConfig, PluginManager, WorkLimits};
 
 // Import our plugins
 extern crate bank_rates_plugin;
@@ -66,6 +66,7 @@ pub struct AppState {
     pub database_pool: sqlx::PgPool,
     pub config: AppConfig,
     pub events: Arc<event_feed::EventFeed>,
+    pub work_limits: WorkLimits,
 }
 
 #[tokio::main]
@@ -78,6 +79,9 @@ async fn main() -> Result<()> {
     // Load configuration
     let config = AppConfig::load().await?;
     info!("Configuration loaded");
+    let limit_config = LimitConfig::from_env().map_err(anyhow::Error::msg)?;
+    let work_limits = WorkLimits::new(limit_config).map_err(anyhow::Error::msg)?;
+    info!(?limit_config, "Work limits loaded");
 
     // Connect to database
     let pool = database::connect(&config.database_url).await?;
@@ -95,7 +99,7 @@ async fn main() -> Result<()> {
     llm_guard::init(pool.clone());
     research::recover(&pool).await?;
     routines::recover(&pool).await?;
-    tokio::spawn(routines::scheduler(pool.clone()));
+    tokio::spawn(routines::scheduler(pool.clone(), work_limits.clone()));
 
     // Prime the local-model cache so the very first cloud usage-limit trip already has
     // somewhere to fail over to.
@@ -104,7 +108,7 @@ async fn main() -> Result<()> {
     }
 
     // Initialize plugin manager
-    let plugin_manager = Arc::new(PluginManager::new(pool.clone()));
+    let plugin_manager = Arc::new(PluginManager::new(pool.clone(), work_limits.clone()));
     info!("Plugin manager initialized");
 
     // Load built-in plugins
@@ -171,6 +175,7 @@ async fn main() -> Result<()> {
         database_pool: pool,
         config: config.clone(),
         events,
+        work_limits,
     };
 
     // Scheduled Daily Brief: generate every evening at 8 PM Nepal time (NPT = UTC+5:45,

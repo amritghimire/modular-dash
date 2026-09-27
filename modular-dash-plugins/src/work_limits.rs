@@ -1,0 +1,331 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WorkKind {
+    Research,
+    Situation,
+    Assistant,
+    MihLookup,
+    MihRefresh,
+    BillPdf,
+    ParliamentPdf,
+    Captions,
+    SessionAnalysis,
+    ParliamentAnalysis,
+    ManualRefresh,
+    NewsSourceRefresh,
+    Routine,
+    DailyBrief,
+    RatesRefresh,
+    FundamentalsWarm,
+    ParliamentRefresh,
+    IrdRefresh,
+    AlertsRefresh,
+    MarketRefresh,
+    NewsScrape,
+    NewsTranslation,
+    NewsEmbedding,
+    FeedFetch,
+}
+
+impl WorkKind {
+    pub const ALL: &[Self] = &[
+        Self::Research,
+        Self::Situation,
+        Self::Assistant,
+        Self::MihLookup,
+        Self::MihRefresh,
+        Self::BillPdf,
+        Self::ParliamentPdf,
+        Self::Captions,
+        Self::SessionAnalysis,
+        Self::ParliamentAnalysis,
+        Self::ManualRefresh,
+        Self::NewsSourceRefresh,
+        Self::Routine,
+        Self::DailyBrief,
+        Self::RatesRefresh,
+        Self::FundamentalsWarm,
+        Self::ParliamentRefresh,
+        Self::IrdRefresh,
+        Self::AlertsRefresh,
+        Self::MarketRefresh,
+        Self::NewsScrape,
+        Self::NewsTranslation,
+        Self::NewsEmbedding,
+        Self::FeedFetch,
+    ];
+
+    fn dedicated(self) -> Option<Dedicated> {
+        match self {
+            Self::MihLookup | Self::MihRefresh => Some(Dedicated::Mih),
+            Self::Research
+            | Self::Situation
+            | Self::Assistant
+            | Self::BillPdf
+            | Self::SessionAnalysis
+            | Self::ParliamentAnalysis
+            | Self::Routine
+            | Self::DailyBrief
+            | Self::NewsTranslation
+            | Self::NewsEmbedding => Some(Dedicated::Model),
+            Self::FeedFetch => Some(Dedicated::Feed),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Dedicated {
+    Mih,
+    Model,
+    Feed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LimitConfig {
+    pub costly: usize,
+    pub mih: usize,
+    pub model: usize,
+    pub feed_fetch: usize,
+}
+
+impl Default for LimitConfig {
+    fn default() -> Self {
+        Self {
+            costly: 4,
+            mih: 1,
+            model: 2,
+            feed_fetch: 4,
+        }
+    }
+}
+
+impl LimitConfig {
+    pub fn from_env() -> Result<Self, String> {
+        let defaults = Self::default();
+        let config = Self {
+            costly: env_limit("COSTLY_WORK_LIMIT", defaults.costly)?,
+            mih: env_limit("MIH_WORK_LIMIT", defaults.mih)?,
+            model: env_limit("MODEL_WORK_LIMIT", defaults.model)?,
+            feed_fetch: env_limit("FEED_FETCH_LIMIT", defaults.feed_fetch)?,
+        };
+        config.validate()?;
+        Ok(config)
+    }
+
+    fn validate(self) -> Result<(), String> {
+        for (name, value, maximum) in [
+            ("COSTLY_WORK_LIMIT", self.costly, 64),
+            ("MIH_WORK_LIMIT", self.mih, 16),
+            ("MODEL_WORK_LIMIT", self.model, 16),
+            ("FEED_FETCH_LIMIT", self.feed_fetch, 32),
+        ] {
+            if value == 0 || value > maximum {
+                return Err(format!("{name} must be between 1 and {maximum}"));
+            }
+        }
+        if self.mih > self.costly || self.model > self.costly {
+            return Err(
+                "MIH_WORK_LIMIT and MODEL_WORK_LIMIT cannot exceed COSTLY_WORK_LIMIT".into(),
+            );
+        }
+        Ok(())
+    }
+}
+
+fn env_limit(name: &str, default: usize) -> Result<usize, String> {
+    match std::env::var(name) {
+        Ok(value) => value
+            .parse()
+            .map_err(|_| format!("{name} must be an integer")),
+        Err(std::env::VarError::NotPresent) => Ok(default),
+        Err(error) => Err(format!("{name}: {error}")),
+    }
+}
+
+#[derive(Clone)]
+pub struct WorkLimits(Arc<Inner>);
+
+struct Inner {
+    costly: Arc<Semaphore>,
+    mih: Arc<Semaphore>,
+    model: Arc<Semaphore>,
+    feed: Arc<Semaphore>,
+    active: AtomicUsize,
+    rejected: AtomicUsize,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Busy {
+    Costly,
+    Mih,
+    Model,
+    FeedFetch,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WorkCounts {
+    pub active: usize,
+    pub rejected: usize,
+}
+
+pub struct WorkPermit {
+    limits: WorkLimits,
+    _costly: Option<OwnedSemaphorePermit>,
+    _dedicated: Option<OwnedSemaphorePermit>,
+}
+
+impl Drop for WorkPermit {
+    fn drop(&mut self) {
+        self.limits.0.active.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl WorkLimits {
+    pub fn new(config: LimitConfig) -> Result<Self, String> {
+        config.validate()?;
+        Ok(Self(Arc::new(Inner {
+            costly: Arc::new(Semaphore::new(config.costly)),
+            mih: Arc::new(Semaphore::new(config.mih)),
+            model: Arc::new(Semaphore::new(config.model)),
+            feed: Arc::new(Semaphore::new(config.feed_fetch)),
+            active: AtomicUsize::new(0),
+            rejected: AtomicUsize::new(0),
+        })))
+    }
+
+    pub fn try_acquire(&self, kind: WorkKind) -> Result<WorkPermit, Busy> {
+        let costly = if kind == WorkKind::FeedFetch {
+            None
+        } else {
+            Some(self.0.costly.clone().try_acquire_owned().map_err(|_| {
+                self.0.rejected.fetch_add(1, Ordering::Relaxed);
+                Busy::Costly
+            })?)
+        };
+        let dedicated = match kind.dedicated() {
+            Some(group) => {
+                let (semaphore, reason) = match group {
+                    Dedicated::Mih => (&self.0.mih, Busy::Mih),
+                    Dedicated::Model => (&self.0.model, Busy::Model),
+                    Dedicated::Feed => (&self.0.feed, Busy::FeedFetch),
+                };
+                Some(semaphore.clone().try_acquire_owned().map_err(|_| {
+                    self.0.rejected.fetch_add(1, Ordering::Relaxed);
+                    reason
+                })?)
+            }
+            None => None,
+        };
+        self.0.active.fetch_add(1, Ordering::Relaxed);
+        Ok(WorkPermit {
+            limits: self.clone(),
+            _costly: costly,
+            _dedicated: dedicated,
+        })
+    }
+
+    pub fn counts(&self) -> WorkCounts {
+        WorkCounts {
+            active: self.0.active.load(Ordering::Relaxed),
+            rejected: self.0.rejected.load(Ordering::Relaxed),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_entry_point_is_bounded_and_releases_its_permit() {
+        let limits = WorkLimits::new(LimitConfig::default()).unwrap();
+        for &kind in WorkKind::ALL {
+            let mut held = Vec::new();
+            while let Ok(permit) = limits.try_acquire(kind) {
+                held.push(permit);
+            }
+            assert!(!held.is_empty(), "{kind:?} has no capacity");
+            assert!(limits.counts().rejected > 0, "{kind:?} did not reject");
+            drop(held);
+            assert_eq!(limits.counts().active, 0, "{kind:?} leaked a permit");
+        }
+    }
+
+    #[test]
+    fn clones_share_global_and_dedicated_capacity() {
+        let limits = WorkLimits::new(LimitConfig {
+            costly: 2,
+            mih: 1,
+            model: 1,
+            feed_fetch: 1,
+        })
+        .unwrap();
+        let other = limits.clone();
+        let mih = limits.try_acquire(WorkKind::MihLookup).unwrap();
+        assert!(matches!(
+            other.try_acquire(WorkKind::MihLookup),
+            Err(Busy::Mih)
+        ));
+        let model = other.try_acquire(WorkKind::Assistant).unwrap();
+        assert!(matches!(
+            limits.try_acquire(WorkKind::Research),
+            Err(Busy::Costly)
+        ));
+        let feed = other.try_acquire(WorkKind::FeedFetch).unwrap();
+        assert!(matches!(
+            limits.try_acquire(WorkKind::FeedFetch),
+            Err(Busy::FeedFetch)
+        ));
+        assert_eq!(
+            limits.counts(),
+            WorkCounts {
+                active: 3,
+                rejected: 3
+            }
+        );
+        drop((mih, model, feed));
+        assert_eq!(other.counts().active, 0);
+    }
+
+    #[test]
+    fn invalid_limits_fail_at_startup() {
+        assert!(WorkLimits::new(LimitConfig {
+            costly: 0,
+            ..LimitConfig::default()
+        })
+        .is_err());
+        assert!(WorkLimits::new(LimitConfig {
+            model: 5,
+            ..LimitConfig::default()
+        })
+        .is_err());
+        assert!(WorkLimits::new(LimitConfig {
+            feed_fetch: 100,
+            ..LimitConfig::default()
+        })
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_worker_releases_its_capacity() {
+        let limits = WorkLimits::new(LimitConfig::default()).unwrap();
+        let worker_limits = limits.clone();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let worker = tokio::spawn(async move {
+            let _permit = worker_limits.try_acquire(WorkKind::MihLookup).unwrap();
+            started.send(()).unwrap();
+            std::future::pending::<()>().await;
+        });
+        ready.await.unwrap();
+        assert_eq!(limits.counts().active, 1);
+        worker.abort();
+        worker.await.unwrap_err();
+        assert_eq!(limits.counts().active, 0);
+        assert!(limits.try_acquire(WorkKind::MihLookup).is_ok());
+    }
+}
