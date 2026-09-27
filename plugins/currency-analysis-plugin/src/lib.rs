@@ -706,7 +706,7 @@ impl CurrencyAnalysisPlugin {
                                 </div>
                                 <div class="analytics-item">
                                     <div class="analytics-label">Current Rate</div>
-                                    <div class="analytics-value">{:.2}</div>
+                                    <div class="analytics-value">{}</div>
                                 </div>
                                 <div class="analytics-item">
                                     <div class="analytics-label">Portfolio Gain</div>
@@ -1062,7 +1062,10 @@ impl CurrencyAnalysisPlugin {
             benefit_sign,
             format!("{:.2}", analysis.benefit_percentage.abs()),
             chrono::Utc::now().date_naive().format("%b %d, %Y"), // Current date
-            analysis.total_npr_if_converted_optimally / analysis.total_usd_income, // Current effective rate
+            // Decimal division panics on zero, which happens before the first entry.
+            analysis.total_npr_if_converted_optimally
+                .checked_div(analysis.total_usd_income)
+                .map_or_else(|| "N/A".to_string(), |r| format!("{:.2}", r)), // Current effective rate
             format!("{:.2}", analysis.benefit_percentage.abs()), // Portfolio Gain (same as benefit percentage)
             analysis.xirr.map_or_else(|| "N/A".to_string(), |x| format!("{:.2}", x)) // XIRR value
         )
@@ -1258,5 +1261,25 @@ impl DashboardPlugin for CurrencyAnalysisPlugin {
     async fn shutdown(&mut self) -> Result<(), PluginError> {
         info!("Shutting down Currency Analysis Plugin");
         Ok(())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn widget_renders_without_entries() {
+        let empty = CurrencyAnalysis {
+            total_usd_income: Decimal::ZERO,
+            total_npr_if_converted_immediately: Decimal::ZERO,
+            total_npr_if_converted_optimally: Decimal::ZERO,
+            benefit_amount: Decimal::ZERO,
+            benefit_percentage: Decimal::ZERO,
+            xirr: None,
+            recommendations: Vec::new(),
+        };
+        let html = CurrencyAnalysisPlugin::new().render_currency_widget(&empty, &[]);
+        assert!(html.contains("No entries yet"));
+        assert!(html.contains(r#"<div class="analytics-value">N/A</div>"#));
     }
 }
