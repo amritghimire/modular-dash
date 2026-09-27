@@ -11,7 +11,6 @@ pub enum WorkKind {
     MihLookup,
     MihRefresh,
     BillPdf,
-    ParliamentPdf,
     Captions,
     SessionAnalysis,
     ParliamentAnalysis,
@@ -24,10 +23,10 @@ pub enum WorkKind {
     ParliamentRefresh,
     IrdRefresh,
     AlertsRefresh,
-    MarketRefresh,
     NewsScrape,
     NewsTranslation,
     NewsEmbedding,
+    EmbeddingTrim,
     FeedFetch,
 }
 
@@ -39,7 +38,6 @@ impl WorkKind {
         Self::MihLookup,
         Self::MihRefresh,
         Self::BillPdf,
-        Self::ParliamentPdf,
         Self::Captions,
         Self::SessionAnalysis,
         Self::ParliamentAnalysis,
@@ -52,10 +50,10 @@ impl WorkKind {
         Self::ParliamentRefresh,
         Self::IrdRefresh,
         Self::AlertsRefresh,
-        Self::MarketRefresh,
         Self::NewsScrape,
         Self::NewsTranslation,
         Self::NewsEmbedding,
+        Self::EmbeddingTrim,
         Self::FeedFetch,
     ];
 
@@ -199,7 +197,7 @@ impl WorkLimits {
     }
 
     pub fn try_acquire(&self, kind: WorkKind) -> Result<WorkPermit, Busy> {
-        let costly = if kind == WorkKind::FeedFetch {
+        let costly = if matches!(kind, WorkKind::FeedFetch | WorkKind::NewsEmbedding) {
             None
         } else {
             Some(self.0.costly.clone().try_acquire_owned().map_err(|_| {
@@ -327,5 +325,18 @@ mod tests {
         worker.await.unwrap_err();
         assert_eq!(limits.counts().active, 0);
         assert!(limits.try_acquire(WorkKind::MihLookup).is_ok());
+    }
+
+    #[tokio::test]
+    async fn panicking_worker_releases_its_capacity() {
+        let limits = WorkLimits::new(LimitConfig::default()).unwrap();
+        let worker_limits = limits.clone();
+        let worker = tokio::spawn(async move {
+            let _permit = worker_limits.try_acquire(WorkKind::Research).unwrap();
+            panic!("worker failed");
+        });
+        assert!(worker.await.unwrap_err().is_panic());
+        assert_eq!(limits.counts().active, 0);
+        assert!(limits.try_acquire(WorkKind::Research).is_ok());
     }
 }

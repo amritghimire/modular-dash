@@ -83,10 +83,18 @@ async fn answer(state:AppState,uid:i32,body:Request)->Value{
 pub async fn stream(State(state):State<AppState>,Uid(uid):Uid,Json(body):Json<Request>)->Response{
     if body.question.trim().is_empty(){return bad("Ask a question first.")}
     if !matches!(body.context_type.as_str(),"home"|"news_item"|"bill"|"notice"|"stock"|"sector"|"portfolio"|"macro"|"country_situation"){return bad("Unknown assistant context type.")}
+    let permit = match crate::work_admission::admit(&state.work_limits, modular_dash_plugins::WorkKind::Assistant) {
+        Ok(permit) => permit,
+        Err(response) => return response,
+    };
     // Answer generation remains server-side and stateless, but the completed
     // response is delivered as incremental SSE token chunks so the overlay can
     // show progress while a long model response is being finalized.
-    let stream=stream::unfold((0u8,Some((state,body)),None::<Value>,Vec::<String>::new()),move |(phase,pair,result,mut chunks)|async move{
+    let mut permit = Some(permit);
+    let stream=stream::unfold((0u8,Some((state,body)),None::<Value>,Vec::<String>::new()),move |(phase,pair,result,mut chunks)|{
+        let answer_permit = if phase == 1 { permit.take() } else { None };
+        async move {
+        let _permit = answer_permit;
         match phase {
             0=>Some((event("progress",json!({"label":"Resolving trusted local context…"})),(1,pair,result,chunks))),
             1=>{
@@ -112,6 +120,6 @@ pub async fn stream(State(state):State<AppState>,Uid(uid):Uid,Json(body):Json<Re
             }
             _=>None,
         }
-    });
+    }});
     Sse::new(Box::pin(stream) as std::pin::Pin<Box<dyn Stream<Item=Result<Event,Infallible>>+Send>>).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))).into_response()
 }

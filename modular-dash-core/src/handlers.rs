@@ -7917,12 +7917,27 @@ async fn render_github(pool: &sqlx::PgPool, uid: i32) -> String {
 pub async fn refresh_one_handler(
     State(state): State<AppState>,
     Path(plugin): Path<String>,
-) -> impl IntoResponse {
+) -> Response {
+    if plugin != "parliament" && plugin != "ird" && !state.plugin_manager.is_plugin_loaded(&plugin).await {
+        return (StatusCode::NOT_FOUND, Json(json!({ "error": "Plugin not found" }))).into_response();
+    }
+    let kind = if plugin == "nepse" {
+        modular_dash_plugins::WorkKind::MihRefresh
+    } else {
+        modular_dash_plugins::WorkKind::ManualRefresh
+    };
+    let permit = match crate::work_admission::admit(&state.work_limits, kind) {
+        Ok(permit) => permit,
+        Err(response) => return response,
+    };
     let pm = state.plugin_manager.clone();
     let pool = state.database_pool.clone();
     tokio::spawn(async move {
+        let _permit = permit;
         if pm.is_plugin_loaded(&plugin).await {
-            let _ = pm.refresh_plugin(&plugin).await;
+            if let Err(error) = pm.refresh_plugin(&plugin).await {
+                tracing::warn!(plugin, %error, "plugin refresh failed");
+            }
         }
         if plugin == "nepse" {
             let _ = sqlx::query("DELETE FROM historical_data WHERE source = 'MIH_PRICES'")
@@ -7943,7 +7958,7 @@ pub async fn refresh_one_handler(
             fetch_ird_prizes(&pool).await;
         }
     });
-    Json(json!({ "ok": true, "started": true }))
+    Json(json!({ "ok": true, "started": true })).into_response()
 }
 
 /// "5 min ago" style relative label for a timestamp (None → None).
@@ -8299,18 +8314,26 @@ load();
 static REFRESH_ALL_RUNNING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-pub async fn refresh_all_handler(State(state): State<AppState>) -> impl IntoResponse {
+pub async fn refresh_all_handler(State(state): State<AppState>) -> Response {
     use std::sync::atomic::Ordering;
     // Claim the slot; if one is already running, don't spawn another.
     if REFRESH_ALL_RUNNING.swap(true, Ordering::SeqCst) {
-        return Json(json!({ "ok": true, "started": false, "already_running": true }));
+        return Json(json!({ "ok": true, "started": false, "already_running": true })).into_response();
     }
+    let permit = match crate::work_admission::admit(&state.work_limits, modular_dash_plugins::WorkKind::MihRefresh) {
+        Ok(permit) => permit,
+        Err(response) => {
+            REFRESH_ALL_RUNNING.store(false, Ordering::SeqCst);
+            return response;
+        }
+    };
     // The full refresh takes ~1 min (the news re-scrape + embedding dominates), so run
     // it in the background and return at once — the page reloads after a short delay to
     // pick up the fast, page-critical data first (EOD, portfolio, parliament).
     let pool = state.database_pool.clone();
     let pm = state.plugin_manager.clone();
     tokio::spawn(async move {
+        let _permit = permit;
         // Release the slot however this task exits (including a panic unwind).
         struct Guard;
         impl Drop for Guard {
@@ -8335,7 +8358,7 @@ pub async fn refresh_all_handler(State(state): State<AppState>) -> impl IntoResp
             let _ = pm.refresh_plugin("news").await;
         }
     });
-    Json(json!({ "ok": true, "started": true }))
+    Json(json!({ "ok": true, "started": true })).into_response()
 }
 
 /// Drop every user's portfolio-derived lookups (after a market-wide refresh).
@@ -8999,6 +9022,10 @@ pub async fn nepse_brief_handler(
         );
         return Json(json!({ "started": true, "generating": true })).into_response();
     }
+    let permit = match crate::work_admission::admit(&state.work_limits, modular_dash_plugins::WorkKind::DailyBrief) {
+        Ok(permit) => permit,
+        Err(response) => return response,
+    };
     delete_cache_value(&state.database_pool, error_key).await;
     set_brief_generating(&state.database_pool, focus).await;
     save_cache_value(
@@ -9012,9 +9039,26 @@ pub async fn nepse_brief_handler(
     info!(brief = focus.log_name(), "daily brief generation queued");
     let st = state.clone();
     tokio::spawn(async move {
-        generate_and_cache_brief(&st, focus).await;
+        let _permit = permit;
+        generate_brief_guarded(st, focus).await;
     });
     Json(json!({ "started": true, "generating": true })).into_response()
+}
+
+pub(crate) async fn generate_brief_guarded(state: AppState, focus: BriefFocus) {
+    let pool = state.database_pool.clone();
+    let worker = tokio::spawn(async move {
+        generate_and_cache_brief(&state, focus).await;
+    });
+    if let Err(error) = worker.await {
+        warn!(brief = focus.log_name(), %error, "daily brief worker stopped");
+        let message = "Daily brief generation stopped. Please retry.";
+        save_cached_summary(&pool, focus.error_key(), &nepal_today(), message, "error").await;
+        save_cache_value(&pool, focus.attempt_key(), json!({
+            "status": "failed", "at": npt_now_str(), "error": message
+        })).await;
+        clear_brief_generating(&pool, focus).await;
+    }
 }
 
 /// Assemble the cross-domain context, run the LLM, and cache today's Daily Brief.
@@ -9225,6 +9269,10 @@ pub async fn bill_analyze_handler(
     if !user.is_admin() {
         return Json(json!({ "error": "This bill hasn't been analyzed yet. Only the admin can run AI analysis." })).into_response();
     }
+    let permit = match crate::work_admission::admit(&state.work_limits, modular_dash_plugins::WorkKind::BillPdf) {
+        Ok(permit) => std::sync::Arc::new(permit),
+        Err(response) => return response,
+    };
     let client = match reqwest::Client::builder()
         .danger_accept_invalid_certs(true) // gov TLS chain is incomplete
         .user_agent("Mozilla/5.0")
@@ -9258,7 +9306,9 @@ pub async fn bill_analyze_handler(
     }
     // Extract with pdftotext (first 20 pages) off the async executor.
     let p2 = path.clone();
+    let child_permit = permit.clone();
     let out = tokio::task::spawn_blocking(move || {
+        let _permit = child_permit;
         std::process::Command::new("pdftotext")
             .arg("-q")
             .arg("-l")
@@ -9476,6 +9526,10 @@ pub async fn session_analyze_handler(
                 .into_response();
         }
     }
+    let permit = match crate::work_admission::admit(&state.work_limits, modular_dash_plugins::WorkKind::SessionAnalysis) {
+        Ok(permit) => std::sync::Arc::new(permit),
+        Err(response) => return response,
+    };
     // Reuse a cached transcript if we already fetched it (e.g. via the transcript link).
     let text = if let Some((_d, t, _)) =
         read_cached_summary(&state.database_pool, &format!("session_transcript_{id}")).await
@@ -9483,7 +9537,11 @@ pub async fn session_analyze_handler(
         t
     } else {
         let (idc, urlc) = (id.clone(), url.clone());
-        match tokio::task::spawn_blocking(move || fetch_youtube_captions(&idc, &urlc)).await {
+        let child_permit = permit.clone();
+        match tokio::task::spawn_blocking(move || {
+            let _permit = child_permit;
+            fetch_youtube_captions(&idc, &urlc)
+        }).await {
             Ok(Ok(t)) => t,
             Ok(Err(e)) => return Json(json!({ "error": e })).into_response(),
             Err(e) => {
@@ -9562,8 +9620,15 @@ pub async fn session_transcript_handler(
     if let Some((_d, text, _)) = read_cached_summary(&state.database_pool, &key).await {
         return Json(json!({ "transcript": text })).into_response();
     }
+    let permit = match crate::work_admission::admit(&state.work_limits, modular_dash_plugins::WorkKind::Captions) {
+        Ok(permit) => std::sync::Arc::new(permit),
+        Err(response) => return response,
+    };
     let (idc, urlc) = (id.clone(), url.clone());
-    match tokio::task::spawn_blocking(move || fetch_youtube_captions(&idc, &urlc)).await {
+    match tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        fetch_youtube_captions(&idc, &urlc)
+    }).await {
         Ok(Ok(text)) => {
             let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
             save_cached_summary(&state.database_pool, &key, &today, &text, "transcript").await;
@@ -10867,12 +10932,17 @@ pub async fn validate_session_against_order_paper(state: AppState, video_id: Str
 
 pub async fn parliament_members_refresh_handler(
     State(state): State<AppState>,
-) -> impl IntoResponse {
+) -> Response {
+    let permit = match crate::work_admission::admit(&state.work_limits, modular_dash_plugins::WorkKind::ParliamentRefresh) {
+        Ok(permit) => permit,
+        Err(response) => return response,
+    };
     let pool = state.database_pool.clone();
     tokio::spawn(async move {
+        let _permit = permit;
         fetch_parliament_members(&pool).await;
     });
-    Json(json!({ "ok": true, "started": true }))
+    Json(json!({ "ok": true, "started": true })).into_response()
 }
 
 pub async fn parliament_members_handler(
@@ -11459,6 +11529,10 @@ pub async fn parliament_session_analyze_handler(
     if existing.as_deref() == Some("running") {
         return Json(json!({ "ok": true, "status": "running" })).into_response();
     }
+    let permit = match crate::work_admission::admit(&state.work_limits, modular_dash_plugins::WorkKind::ParliamentAnalysis) {
+        Ok(permit) => permit,
+        Err(response) => return response,
+    };
     let title: Option<String> =
         sqlx::query_scalar("SELECT title FROM news_items WHERE url=$1 LIMIT 1")
             .bind(&url)
@@ -11466,14 +11540,24 @@ pub async fn parliament_session_analyze_handler(
             .await
             .ok()
             .flatten();
-    let _ = sqlx::query(
+    if let Err(error) = sqlx::query(
         "INSERT INTO parliament_sessions (video_id, title, url, status, chunks_done, chunks_total, updated_at)
          VALUES ($1,$2,$3,'running',0,0,NOW())
          ON CONFLICT (video_id) DO UPDATE SET status='running', title=$2, url=$3, error=NULL, updated_at=NOW()",
-    ).bind(&id).bind(&title).bind(&url).execute(&state.database_pool).await;
+    ).bind(&id).bind(&title).bind(&url).execute(&state.database_pool).await {
+        error!(%error, "Could not start parliament analysis");
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "Could not start analysis." }))).into_response();
+    }
     let (st, idc, urlc) = (state.clone(), id.clone(), url.clone());
     tokio::spawn(async move {
-        analyze_parliament_session(st, idc, urlc).await;
+        let _permit = permit;
+        let pool = st.database_pool.clone();
+        let worker = tokio::spawn(analyze_parliament_session(st, idc.clone(), urlc));
+        if let Err(error) = worker.await {
+            tracing::error!(%error, "Parliament analysis worker stopped");
+            let _ = sqlx::query("UPDATE parliament_sessions SET status='failed', error='Analysis worker stopped.', updated_at=NOW() WHERE video_id=$1 AND status='running'")
+                .bind(&idc).execute(&pool).await;
+        }
     });
     Json(json!({ "ok": true, "status": "running" })).into_response()
 }
@@ -11491,8 +11575,13 @@ pub async fn parliament_session_validate_handler(
     if vid.is_empty() {
         return Json(json!({ "error": "missing video id" })).into_response();
     }
+    let permit = match crate::work_admission::admit(&state.work_limits, modular_dash_plugins::WorkKind::ParliamentAnalysis) {
+        Ok(permit) => permit,
+        Err(response) => return response,
+    };
     let st = state.clone();
     tokio::spawn(async move {
+        let _permit = permit;
         validate_session_against_order_paper(st, vid).await;
     });
     Json(json!({ "ok": true, "started": true })).into_response()
@@ -13336,7 +13425,7 @@ async fn lookup_cached(
 pub async fn nepse_lookup_handler(
     State(state): State<AppState>, Uid(uid): Uid,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
-) -> impl IntoResponse {
+) -> Response {
     let kind = params.get("kind").map(String::as_str).unwrap_or("");
     let arg = sanitize_lookup_arg(params.get("arg").map(String::as_str).unwrap_or(""));
     let deep = params
@@ -13351,7 +13440,17 @@ pub async fn nepse_lookup_handler(
         .get("refresh")
         .map(|v| v == "1" || v == "true")
         .unwrap_or(false);
-    Html(lookup_cached(&state.database_pool, uid, kind, &arg, deep, no_loss, refresh).await)
+    if !refresh {
+        let (key, _) = lookup_key(&state.database_pool, uid, kind, &arg, deep, no_loss).await;
+        if let Some(html) = cache_get(&state.database_pool, &key).await {
+            return Html(html).into_response();
+        }
+    }
+    let _permit = match crate::work_admission::admit(&state.work_limits, modular_dash_plugins::WorkKind::MihLookup) {
+        Ok(permit) => permit,
+        Err(response) => return response,
+    };
+    Html(lookup_cached(&state.database_pool, uid, kind, &arg, deep, no_loss, refresh).await).into_response()
 }
 
 // ── background lookup jobs (non-blocking UI with progress) ─────────────────────
@@ -13395,7 +13494,7 @@ fn lookup_jobs() -> &'static std::sync::Mutex<std::collections::HashMap<String, 
 pub async fn nepse_lookup_start_handler(
     State(state): State<AppState>, Uid(uid): Uid,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
-) -> impl IntoResponse {
+) -> Response {
     let kind = params
         .get("kind")
         .map(String::as_str)
@@ -13418,7 +13517,7 @@ pub async fn nepse_lookup_start_handler(
     let (key, _) = lookup_key(&state.database_pool, uid, &kind, &arg, deep, no_loss).await;
     if !refresh {
         if let Some(html) = cache_get(&state.database_pool, &key).await {
-            return Json(json!({ "done": true, "html": html }));
+            return Json(json!({ "done": true, "html": html })).into_response();
         }
     }
 
@@ -13429,7 +13528,7 @@ pub async fn nepse_lookup_start_handler(
         (false, 1usize)
     };
 
-    let job_id = {
+    let (job_id, permit) = {
         // Poison-safe lock; recover the guard rather than panicking the whole endpoint.
         let mut m = lookup_jobs().lock().unwrap_or_else(|e| e.into_inner());
         // Expire finished-and-collected or long-abandoned jobs so the map can't grow
@@ -13441,8 +13540,12 @@ pub async fn nepse_lookup_start_handler(
             let id = id.clone();
             return Json(
                 json!({ "done": false, "job_id": id, "slow": slow, "holdings": holdings }),
-            );
+            ).into_response();
         }
+        let permit = match crate::work_admission::admit(&state.work_limits, modular_dash_plugins::WorkKind::MihLookup) {
+            Ok(permit) => permit,
+            Err(response) => return response,
+        };
         let id = uuid::Uuid::new_v4().to_string();
         m.insert(
             id.clone(),
@@ -13454,13 +13557,23 @@ pub async fn nepse_lookup_start_handler(
                 created: std::time::Instant::now(),
             },
         );
-        id
+        (id, permit)
     };
 
     let pool = state.database_pool.clone();
     let jid = job_id.clone();
     tokio::spawn(async move {
-        let html = lookup_cached(&pool, uid, &kind, &arg, deep, no_loss, true).await;
+        let _permit = permit;
+        let worker_pool = pool.clone();
+        let html = match tokio::spawn(async move {
+            lookup_cached(&worker_pool, uid, &kind, &arg, deep, no_loss, true).await
+        }).await {
+            Ok(html) => html,
+            Err(error) => {
+                tracing::error!(%error, "MIH lookup worker stopped");
+                "<div class=\"error\">Lookup stopped. Please retry.</div>".to_string()
+            }
+        };
         if let Ok(mut m) = lookup_jobs().lock() {
             if let Some(j) = m.get_mut(&jid) {
                 j.done = true;
@@ -13469,7 +13582,7 @@ pub async fn nepse_lookup_start_handler(
         }
     });
 
-    Json(json!({ "done": false, "job_id": job_id, "slow": slow, "holdings": holdings }))
+    Json(json!({ "done": false, "job_id": job_id, "slow": slow, "holdings": holdings })).into_response()
 }
 
 /// Poll a background lookup. Returns `{done:false}` while running, `{done:true,html}` when finished.
@@ -13603,6 +13716,16 @@ pub async fn plugin_refresh_handler(
         )
             .into_response();
     }
+
+    let kind = if plugin_name == "nepse" {
+        modular_dash_plugins::WorkKind::MihRefresh
+    } else {
+        modular_dash_plugins::WorkKind::ManualRefresh
+    };
+    let _permit = match crate::work_admission::admit(&state.work_limits, kind) {
+        Ok(permit) => permit,
+        Err(response) => return response,
+    };
 
     // Re-fetch fresh data from the plugin's upstream source before the widget is
     // reloaded, so the refresh button reflects live prices/rates rather than

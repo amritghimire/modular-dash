@@ -9,7 +9,7 @@ use axum::{
     routing::{delete, get, post, put},
     Router,
 };
-use modular_dash_plugins::{LimitConfig, PluginManager, WorkLimits};
+use modular_dash_plugins::{LimitConfig, PluginManager, WorkKind, WorkLimits};
 
 // Import our plugins
 extern crate bank_rates_plugin;
@@ -50,6 +50,7 @@ mod assistant;
 mod research;
 mod backup;
 mod situation;
+mod work_admission;
 
 use config::AppConfig;
 use bank_rates::{bank_rates_handler, bank_rates_page_handler, bank_rates_selection_handler};
@@ -122,6 +123,7 @@ async fn main() -> Result<()> {
     {
         let pool = pool.clone();
         let pm = plugin_manager.clone();
+        let limits = work_limits.clone();
         tokio::spawn(async move {
             use std::collections::HashSet;
             let mut fired: HashSet<(i32, String)> = HashSet::new();
@@ -129,6 +131,7 @@ async fn main() -> Result<()> {
             tick.tick().await; // skip the immediate first tick
             loop {
                 tick.tick().await;
+                let Some(_permit) = work_admission::scheduled(&limits, WorkKind::AlertsRefresh, "price alerts") else { continue; };
                 let mut now: HashSet<(i32, String)> = HashSet::new();
                 for uid in handlers::active_user_ids(&pool).await {
                 handlers::compute_portfolio_summary(&pool, uid).await;
@@ -160,10 +163,12 @@ async fn main() -> Result<()> {
     // cache the status so the news section can show a 🔴 LIVE embed when it is.
     {
         let pool = pool.clone();
+        let limits = work_limits.clone();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(std::time::Duration::from_secs(180));
             loop {
                 tick.tick().await;
+                let Some(_permit) = work_admission::scheduled(&limits, WorkKind::ParliamentRefresh, "parliament live") else { continue; };
                 handlers::refresh_parliament_live(&pool).await;
             }
         });
@@ -203,9 +208,10 @@ async fn main() -> Result<()> {
                     wait.as_secs()
                 );
                 tokio::time::sleep(wait).await;
+                let _permit = work_admission::scheduled_retry(&state.work_limits, WorkKind::DailyBrief, "daily brief").await;
                 info!("running scheduled 8 PM daily brief");
-                handlers::generate_and_cache_brief(&state, handlers::BriefFocus::Home).await;
-                handlers::generate_and_cache_brief(&state, handlers::BriefFocus::Nepse).await;
+                handlers::generate_brief_guarded(state.clone(), handlers::BriefFocus::Home).await;
+                handlers::generate_brief_guarded(state.clone(), handlers::BriefFocus::Nepse).await;
             }
         });
     }
@@ -233,6 +239,7 @@ async fn main() -> Result<()> {
                     wait.as_secs()
                 );
                 tokio::time::sleep(wait).await;
+                let _permit = work_admission::scheduled_retry(&state.work_limits, WorkKind::RatesRefresh, "rates refresh").await;
                 info!("running scheduled noon gold/forex refresh");
                 for p in ["gold-silver", "forex"] {
                     if state.plugin_manager.is_plugin_loaded(p).await {
@@ -250,6 +257,7 @@ async fn main() -> Result<()> {
         let state = state.clone();
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+            let _permit = work_admission::scheduled_retry(&state.work_limits, WorkKind::FundamentalsWarm, "startup fundamentals").await;
             handlers::warm_fundamentals(&state).await;
         });
     }
@@ -258,11 +266,13 @@ async fn main() -> Result<()> {
     // while retaining the news rows and their persisted cluster metadata.
     {
         let pool = state.database_pool.clone();
+        let limits = state.work_limits.clone();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(std::time::Duration::from_secs(7 * 24 * 3600));
             tick.tick().await; // wait a full week before the first cleanup
             loop {
                 tick.tick().await;
+                let Some(_permit) = work_admission::scheduled(&limits, WorkKind::EmbeddingTrim, "embedding trim") else { continue; };
                 match database::trim_old_news_embeddings(&pool).await {
                     Ok(n) => info!("weekly news embedding trim cleared {} vectors", n),
                     Err(e) => tracing::warn!("weekly news embedding trim failed: {e}"),
@@ -369,6 +379,7 @@ async fn main() -> Result<()> {
             let mut tick = tokio::time::interval(std::time::Duration::from_secs(21600));
             loop {
                 tick.tick().await;
+                let Some(_permit) = work_admission::scheduled(&state.work_limits, WorkKind::IrdRefresh, "IRD prizes") else { continue; };
                 handlers::fetch_ird_prizes(&state.database_pool).await;
             }
         });
@@ -393,6 +404,7 @@ async fn main() -> Result<()> {
         let state = state.clone();
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+            let _permit = work_admission::scheduled_retry(&state.work_limits, WorkKind::ParliamentRefresh, "parliament roster").await;
             let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM parliament_members")
                 .fetch_one(&state.database_pool)
                 .await
@@ -410,8 +422,10 @@ async fn main() -> Result<()> {
 
     {
         let pool = state.database_pool.clone();
+        let limits = state.work_limits.clone();
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+            let _permit = work_admission::scheduled_retry(&limits, WorkKind::ParliamentRefresh, "official parliament refresh").await;
             let stale: bool = sqlx::query_scalar(
                 "SELECT COALESCE(MAX(fetched_at) < NOW() - INTERVAL '6 hours', TRUE) FROM parliament_meetings",
             )

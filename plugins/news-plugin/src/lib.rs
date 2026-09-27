@@ -657,7 +657,7 @@ impl NewsPlugin {
         parse_nepal_gov_updates(&raw, feed)
     }
 
-    async fn scrape_all(&self, pool: &PgPool) {
+    async fn scrape_all(&self, pool: &PgPool, limits: &modular_dash_plugins::WorkLimits) {
         // The admin's switch decides which feeds are scraped; follow/mute stay per user.
         let switches = source_switches(pool).await;
         let feeds = FEEDS.iter().filter(|feed| switches.get(feed.key).copied().unwrap_or(false)).collect::<Vec<_>>();
@@ -693,10 +693,15 @@ impl NewsPlugin {
         if let Err(e) = Self::recluster(pool, self.sim_threshold).await {
             warn!("news: reclustering failed: {}", e);
         }
-        if self.embed_missing(pool).await > 0 {
-            if let Err(e) = Self::recluster(pool, self.sim_threshold).await {
-                warn!("news: reclustering embedded titles failed: {}", e);
+        match limits.try_acquire(modular_dash_plugins::WorkKind::NewsEmbedding) {
+            Ok(_permit) => {
+                if self.embed_missing(pool).await > 0 {
+                    if let Err(e) = Self::recluster(pool, self.sim_threshold).await {
+                        warn!("news: reclustering embedded titles failed: {}", e);
+                    }
+                }
             }
+            Err(reason) => warn!(?reason, "news: embedding deferred at capacity"),
         }
     }
 
@@ -1258,6 +1263,7 @@ impl DashboardPlugin for NewsPlugin {
         let client = self.client.clone();
         let threshold = self.sim_threshold;
         let pool = context.database_pool.clone();
+        let scrape_limits = context.work_limits.clone();
         tokio::spawn(async move {
             let plugin = NewsPlugin {
                 client,
@@ -1265,25 +1271,40 @@ impl DashboardPlugin for NewsPlugin {
                 sim_threshold: threshold,
                 context: None,
             };
-            plugin.scrape_all(&pool).await;
+            if let Ok(_permit) = scrape_limits.try_acquire(modular_dash_plugins::WorkKind::NewsScrape) {
+                plugin.scrape_all(&pool, &scrape_limits).await;
+            } else {
+                warn!("news: startup scrape skipped at capacity");
+            }
             let mut ticker = tokio::time::interval(scrape_interval());
             ticker.tick().await;
             loop {
                 ticker.tick().await;
-                plugin.scrape_all(&pool).await;
+                if let Ok(_permit) = scrape_limits.try_acquire(modular_dash_plugins::WorkKind::NewsScrape) {
+                    plugin.scrape_all(&pool, &scrape_limits).await;
+                } else {
+                    warn!("news: scheduled scrape skipped at capacity");
+                }
             }
         });
 
         // Translation runs on its own clock so a slow model never holds up the
         // scrape, and so the backlog keeps draining between scrapes.
         let translate_pool = context.database_pool.clone();
+        let translate_limits = context.work_limits.clone();
         tokio::spawn(async move {
             let ollama = ollama::Ollama::new(ollama_base(), embed_model());
             loop {
-                let wait = match NewsPlugin::translate_missing(&translate_pool, &ollama).await {
-                    Translated::Some => TRANSLATE_NEXT,
-                    Translated::NothingPending => TRANSLATE_IDLE,
-                    Translated::OllamaUnavailable => TRANSLATE_BACKOFF,
+                let wait = match translate_limits.try_acquire(modular_dash_plugins::WorkKind::NewsTranslation) {
+                    Ok(_permit) => match NewsPlugin::translate_missing(&translate_pool, &ollama).await {
+                        Translated::Some => TRANSLATE_NEXT,
+                        Translated::NothingPending => TRANSLATE_IDLE,
+                        Translated::OllamaUnavailable => TRANSLATE_BACKOFF,
+                    },
+                    Err(reason) => {
+                        warn!(?reason, "news: translation deferred at capacity");
+                        TRANSLATE_BACKOFF
+                    }
                 };
                 tokio::time::sleep(wait).await;
             }
@@ -1320,7 +1341,7 @@ impl DashboardPlugin for NewsPlugin {
     async fn refresh(&mut self) -> Result<(), PluginError> {
         info!("news: manual refresh requested");
         if let Some(ctx) = &self.context {
-            self.scrape_all(&ctx.database_pool).await;
+            self.scrape_all(&ctx.database_pool, &ctx.work_limits).await;
         }
         Ok(())
     }
