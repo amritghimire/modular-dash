@@ -101,6 +101,10 @@ pub async fn dashboard_handler(State(state): State<AppState>, crate::auth::Curre
             box-shadow: 0 2px 10px rgba(15,23,42,.06);
             border: 1px solid rgba(148,163,184,.18);
             transition: box-shadow 0.2s ease;
+            /* Grid items won't shrink below their content by default, so one long line
+               in any widget would widen every card past a phone screen. */
+            min-width: 0;
+            overflow-wrap: break-word;
         }
         .widget:hover {
             box-shadow: 0 12px 32px rgba(15,23,42,.10);
@@ -288,7 +292,7 @@ pub async fn dashboard_handler(State(state): State<AppState>, crate::auth::Curre
             to { transform: rotate(360deg); }
         }
         @media (max-width: 768px) {
-            .dashboard { grid-template-columns: 1fr; padding: 8px 16px 32px; }
+            .dashboard { grid-template-columns: minmax(0, 1fr); padding: 8px 16px 32px; }
             .header { padding: 16px; }
             .header h1 { font-size: 1.4rem; }
             .widget { padding: 20px; }
