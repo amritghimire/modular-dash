@@ -9269,8 +9269,8 @@ pub async fn bill_analyze_handler(
     if !user.is_admin() {
         return Json(json!({ "error": "This bill hasn't been analyzed yet. Only the admin can run AI analysis." })).into_response();
     }
-    let permit = match crate::work_admission::admit(&state.work_limits, modular_dash_plugins::WorkKind::BillPdf) {
-        Ok(permit) => std::sync::Arc::new(permit),
+    let _permit = match crate::work_admission::admit(&state.work_limits, modular_dash_plugins::WorkKind::BillPdf) {
+        Ok(permit) => permit,
         Err(response) => return response,
     };
     let client = match reqwest::Client::builder()
@@ -9283,7 +9283,9 @@ pub async fn bill_analyze_handler(
         Err(e) => return Json(json!({ "error": e.to_string() })).into_response(),
     };
     let page = match client.get(&url).send().await {
-        Ok(r) => r.text().await.unwrap_or_default(),
+        Ok(r) => crate::extract::download_text(r, crate::extract::MAX_PAGE_BYTES)
+            .await
+            .unwrap_or_default(),
         Err(e) => {
             return Json(json!({ "error": format!("Couldn't load bill page: {e}") }))
                 .into_response()
@@ -9294,42 +9296,22 @@ pub async fn bill_analyze_handler(
             .into_response();
     };
     let bytes = match client.get(&pdf_url).send().await {
-        Ok(r) => r.bytes().await.unwrap_or_default(),
+        Ok(r) => match crate::extract::download(r, crate::extract::MAX_PDF_BYTES).await {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                return Json(json!({ "error": format!("Couldn't download the bill PDF: {e}") }))
+                    .into_response()
+            }
+        },
         Err(e) => {
             return Json(json!({ "error": format!("Couldn't download the bill PDF: {e}") }))
                 .into_response()
         }
     };
-    let path = std::env::temp_dir().join(format!("bill-{code}.pdf"));
-    if std::fs::write(&path, &bytes).is_err() {
-        return Json(json!({ "error": "Couldn't write the PDF temporarily." })).into_response();
-    }
-    // Extract with pdftotext (first 20 pages) off the async executor.
-    let p2 = path.clone();
-    let child_permit = permit.clone();
-    let out = tokio::task::spawn_blocking(move || {
-        let _permit = child_permit;
-        std::process::Command::new("pdftotext")
-            .arg("-q")
-            .arg("-l")
-            .arg("20")
-            .arg(&p2)
-            .arg("-")
-            .output()
-    })
-    .await;
-    let _ = std::fs::remove_file(&path);
-    let text = match out {
-        Ok(Ok(o)) if o.status.success() => String::from_utf8_lossy(&o.stdout).to_string(),
-        Ok(Ok(_)) => {
-            return Json(json!({ "error": "pdftotext couldn't read this PDF." })).into_response()
-        }
-        Ok(Err(e)) => {
-            return Json(json!({ "error": format!("pdftotext unavailable: {e}") })).into_response()
-        }
-        Err(e) => {
-            return Json(json!({ "error": format!("extraction task failed: {e}") })).into_response()
-        }
+    // Extract the first 20 pages with pdftotext, bounded in time, output, and disk.
+    let text = match crate::extract::pdf_text(&bytes, "bill", Some(20), false).await {
+        Ok(text) => text,
+        Err(e) => return Json(json!({ "error": e })).into_response(),
     };
     let text: String = text.chars().take(12000).collect();
     if text.trim().chars().count() < 40 {
@@ -9435,67 +9417,9 @@ fn parse_vtt(content: &str) -> String {
 }
 
 /// Fetch a YouTube video's captions (auto or uploaded, Nepali preferred) via yt-dlp and
-/// return the de-rolled transcript. Blocking — run under spawn_blocking.
-fn fetch_youtube_captions(id: &str, _url: &str) -> Result<String, String> {
-    // Reconstruct a canonical YouTube URL from the already-validated id rather than
-    // handing the raw user-supplied URL to yt-dlp — that URL could point at an
-    // internal host or a non-YouTube extractor (SSRF). `id` is [A-Za-z0-9_-]{6,}.
-    let canonical = format!("https://www.youtube.com/watch?v={id}");
-    let dir = std::env::temp_dir().join(format!("sess-{id}"));
-    let _ = std::fs::create_dir_all(&dir);
-    let out_tmpl = dir.join("s.%(ext)s");
-    let output = std::process::Command::new("yt-dlp")
-        .args([
-            "--skip-download",
-            "--write-auto-subs",
-            "--write-subs",
-            "--sub-langs",
-            "ne.*,en.*,en",
-            "--sub-format",
-            "vtt",
-            "--no-playlist",
-            "--no-warnings",
-            "-o",
-        ])
-        .arg(&out_tmpl)
-        .arg(&canonical)
-        .output();
-    let output = match output {
-        Ok(o) => o,
-        Err(e) => {
-            let _ = std::fs::remove_dir_all(&dir);
-            return Err(format!("yt-dlp unavailable: {e}"));
-        }
-    };
-    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
-        .into_iter()
-        .flatten()
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().and_then(|x| x.to_str()) == Some("vtt"))
-        .collect();
-    // Prefer Nepali captions, then English.
-    files.sort_by_key(|p| {
-        let s = p.to_string_lossy().to_lowercase();
-        if s.contains(".ne") {
-            0
-        } else if s.contains(".en") {
-            1
-        } else {
-            2
-        }
-    });
-    let vtt = files.first().and_then(|p| std::fs::read_to_string(p).ok());
-    let _ = std::fs::remove_dir_all(&dir);
-    match vtt {
-        Some(v) => Ok(parse_vtt(&v)),
-        None => Err(format!(
-            "No captions available for this session yet. {}",
-            String::from_utf8_lossy(&output.stderr)
-                .chars()
-                .take(160)
-                .collect::<String>()
-        )),
-    }
+/// return the de-rolled transcript. The child is bounded in time, output, and disk.
+async fn fetch_youtube_captions(id: &str) -> Result<String, String> {
+    crate::extract::youtube_vtt(id).await.map(|vtt| parse_vtt(&vtt))
 }
 
 /// On-demand AI summary of a parliament HoR session from its YouTube captions. Cached
@@ -9526,8 +9450,8 @@ pub async fn session_analyze_handler(
                 .into_response();
         }
     }
-    let permit = match crate::work_admission::admit(&state.work_limits, modular_dash_plugins::WorkKind::SessionAnalysis) {
-        Ok(permit) => std::sync::Arc::new(permit),
+    let _permit = match crate::work_admission::admit(&state.work_limits, modular_dash_plugins::WorkKind::SessionAnalysis) {
+        Ok(permit) => permit,
         Err(response) => return response,
     };
     // Reuse a cached transcript if we already fetched it (e.g. via the transcript link).
@@ -9536,18 +9460,9 @@ pub async fn session_analyze_handler(
     {
         t
     } else {
-        let (idc, urlc) = (id.clone(), url.clone());
-        let child_permit = permit.clone();
-        match tokio::task::spawn_blocking(move || {
-            let _permit = child_permit;
-            fetch_youtube_captions(&idc, &urlc)
-        }).await {
-            Ok(Ok(t)) => t,
-            Ok(Err(e)) => return Json(json!({ "error": e })).into_response(),
-            Err(e) => {
-                return Json(json!({ "error": format!("caption task failed: {e}") }))
-                    .into_response()
-            }
+        match fetch_youtube_captions(&id).await {
+            Ok(t) => t,
+            Err(e) => return Json(json!({ "error": e })).into_response(),
         }
     };
     if text.trim().chars().count() < 80 {
@@ -9620,22 +9535,17 @@ pub async fn session_transcript_handler(
     if let Some((_d, text, _)) = read_cached_summary(&state.database_pool, &key).await {
         return Json(json!({ "transcript": text })).into_response();
     }
-    let permit = match crate::work_admission::admit(&state.work_limits, modular_dash_plugins::WorkKind::Captions) {
-        Ok(permit) => std::sync::Arc::new(permit),
+    let _permit = match crate::work_admission::admit(&state.work_limits, modular_dash_plugins::WorkKind::Captions) {
+        Ok(permit) => permit,
         Err(response) => return response,
     };
-    let (idc, urlc) = (id.clone(), url.clone());
-    match tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        fetch_youtube_captions(&idc, &urlc)
-    }).await {
-        Ok(Ok(text)) => {
+    match fetch_youtube_captions(&id).await {
+        Ok(text) => {
             let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
             save_cached_summary(&state.database_pool, &key, &today, &text, "transcript").await;
             Json(json!({ "transcript": text })).into_response()
         }
-        Ok(Err(e)) => Json(json!({ "error": e })).into_response(),
-        Err(e) => Json(json!({ "error": format!("caption task failed: {e}") })).into_response(),
+        Err(e) => Json(json!({ "error": e })).into_response(),
     }
 }
 
@@ -10324,9 +10234,8 @@ pub async fn analyze_parliament_session(state: AppState, video_id: String, url: 
         t
     } else {
         info!("parliament analyze: {video_id} fetching captions via yt-dlp…");
-        let (idc, urlc) = (video_id.clone(), url.clone());
-        match tokio::task::spawn_blocking(move || fetch_youtube_captions(&idc, &urlc)).await {
-            Ok(Ok(t)) => {
+        match fetch_youtube_captions(&video_id).await {
+            Ok(t) => {
                 info!(
                     "parliament analyze: {video_id} captions fetched ({} chars)",
                     t.len()
@@ -10335,14 +10244,10 @@ pub async fn analyze_parliament_session(state: AppState, video_id: String, url: 
                 save_cached_summary(pool, &tkey, &today, &t, "transcript").await;
                 t
             }
-            Ok(Err(e)) => {
+            Err(e) => {
                 // Surface yt-dlp's real reason (e.g. "has no automatic captions" for a
                 // just-ended/live session) instead of a generic message.
                 fail(&format!("No captions available yet — {e}")).await;
-                return;
-            }
-            Err(e) => {
-                fail(&format!("Caption task crashed: {e}")).await;
                 return;
             }
         }
@@ -10791,7 +10696,7 @@ pub async fn validate_session_against_order_paper(state: AppState, video_id: Str
             return;
         };
         let bytes = match client.get(&pdf_url).send().await {
-            Ok(r) => r.bytes().await.ok(),
+            Ok(r) => crate::extract::download(r, crate::extract::MAX_PDF_BYTES).await.ok(),
             Err(_) => None,
         };
         let Some(bytes) = bytes else {
@@ -10805,28 +10710,9 @@ pub async fn validate_session_against_order_paper(state: AppState, video_id: Str
             .await;
             return;
         };
-        let vid2 = video_id.clone();
-        let text = tokio::task::spawn_blocking(move || {
-            let dir = std::env::temp_dir().join(format!("op-{vid2}"));
-            let _ = std::fs::create_dir_all(&dir);
-            let pdf = dir.join("o.pdf");
-            let txt = dir.join("o.txt");
-            let out = if std::fs::write(&pdf, &bytes).is_ok() {
-                std::process::Command::new("pdftotext")
-                    .args(["-layout"])
-                    .arg(&pdf)
-                    .arg(&txt)
-                    .output()
-                    .ok()
-                    .and_then(|_| std::fs::read_to_string(&txt).ok())
-            } else {
-                None
-            };
-            let _ = std::fs::remove_dir_all(&dir);
-            out.unwrap_or_default()
-        })
-        .await
-        .unwrap_or_default();
+        let text = crate::extract::pdf_text(&bytes, "order-paper", None, true)
+            .await
+            .unwrap_or_default();
         if text.trim().chars().count() < 40 {
             save(
                 pool,

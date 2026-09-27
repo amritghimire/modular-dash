@@ -2008,6 +2008,7 @@ dependencies = [
  "futures",
  "gold-silver-plugin",
  "gov-notices-plugin",
+ "http 0.2.12",
  "macro-plugin",
  "modular-dash-plugins",
  "nepse-plugin",

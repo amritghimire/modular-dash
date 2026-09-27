@@ -7,6 +7,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
+pub mod child_process;
 pub mod events;
 pub mod manager;
 pub mod data_store;
