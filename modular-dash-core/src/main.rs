@@ -33,6 +33,7 @@ mod config;
 mod database;
 mod economy;
 mod guide;
+mod guest_home;
 mod intelligence;
 mod handlers;
 mod llm_guard;
@@ -437,7 +438,7 @@ async fn main() -> Result<()> {
     // Build router
     let app = Router::new()
         // Dashboard routes
-        .route("/", get(dashboard_handler))
+        .route("/", get(guest_home::home_handler))
         .route("/settings", get(settings_handler))
         .route("/currency-analysis", get(currency_analysis_page_handler))
         .route("/gov-notices", get(gov_notices_page_handler))

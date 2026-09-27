@@ -8502,7 +8502,7 @@ pub struct AskBody {
 
 /// Pull the numeric NEPSE index out of a stored EOD report (it appears as
 /// "NEPSE Index: 2,679.72 …" in the exec summary / key findings).
-fn extract_index_value(v: &serde_json::Value) -> Option<f64> {
+pub(crate) fn extract_index_value(v: &serde_json::Value) -> Option<f64> {
     let mut texts: Vec<&str> = Vec::new();
     if let Some(s) = v.get("executive_summary").and_then(|x| x.as_str()) {
         texts.push(s);
