@@ -212,7 +212,7 @@ pub async fn logout_handler(State(state): State<AppState>, MaybeUser(user): Mayb
             .execute(&state.database_pool)
             .await;
     }
-    with_cookie(auth::clear_session_cookie(), Redirect::to("/login").into_response())
+    with_cookie(auth::clear_session_cookie(), Redirect::to("/").into_response())
 }
 
 // ── Signup ─────────────────────────────────────────────────────────────────
