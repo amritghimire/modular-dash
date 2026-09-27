@@ -233,6 +233,10 @@ impl WorkLimits {
             rejected: self.0.rejected.load(Ordering::Relaxed),
         }
     }
+
+    pub fn available_feed_slots(&self) -> usize {
+        self.0.feed.available_permits()
+    }
 }
 
 #[cfg(test)]

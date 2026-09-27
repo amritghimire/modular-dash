@@ -136,21 +136,29 @@ async fn main() -> Result<()> {
                 for uid in handlers::active_user_ids(&pool).await {
                 handlers::compute_portfolio_summary(&pool, uid).await;
                 let triggered = handlers::triggered_alerts(&pool, uid).await;
-                now.extend(triggered.iter().map(|(a, _)| (uid, a.id.clone())));
                 for (a, price) in &triggered {
-                    if !fired.contains(&(uid, a.id.clone())) {
-                        info!("alert reached for user {uid}: {} {} {}", a.symbol, a.condition, a.target);
-                        let _ = pm
-                            .get_event_bus()
-                            .publish(modular_dash_plugins::DashboardEvent::TargetReached {
-                                user_id: uid as u32,
-                                target_id: 0,
-                                asset: a.symbol.clone(),
-                                target_price: a.target,
-                                current_price: *price,
-                                condition: a.condition.clone(),
-                            })
-                            .await;
+                    let key = (uid, a.id.clone());
+                    if fired.contains(&key) {
+                        now.insert(key);
+                        continue;
+                    }
+                    match notifications::record_price_alert(&pool, uid, a, *price).await {
+                        Ok(()) => {
+                            now.insert(key);
+                            info!("alert reached for user {uid}: {} {} {}", a.symbol, a.condition, a.target);
+                            let _ = pm
+                                .get_event_bus()
+                                .publish(modular_dash_plugins::DashboardEvent::TargetReached {
+                                    user_id: uid as u32,
+                                    target_id: 0,
+                                    asset: a.symbol.clone(),
+                                    target_price: a.target,
+                                    current_price: *price,
+                                    condition: a.condition.clone(),
+                                })
+                                .await;
+                        }
+                        Err(error) => tracing::warn!(uid, alert_id = %a.id, %error, "Could not save price alert; will retry"),
                     }
                 }
                 }

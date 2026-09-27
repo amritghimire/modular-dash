@@ -12,7 +12,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use chrono::{DateTime, FixedOffset, TimeZone, Utc};
 use feed_rs::parser;
-use futures::future::join_all;
+use futures::stream::{FuturesUnordered, StreamExt};
 use sqlx::{PgPool, Postgres, QueryBuilder};
 use tracing::{debug, info, warn};
 
@@ -26,6 +26,25 @@ mod sources;
 
 pub use sources::{feed_by_key, source_switches, Feed, Homepage, EXTRA_FEED_URLS, FEEDS, HIDDEN_SOURCES, HOMEPAGES};
 
+#[cfg(test)]
+mod fetch_limit_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn occupied_feed_slot_defers_a_fetch_without_starting_it() {
+        let limits = WorkLimits::new(LimitConfig {
+            costly: 1,
+            mih: 1,
+            model: 1,
+            feed_fetch: 1,
+        }).unwrap();
+        let _held = limits.try_acquire(WorkKind::FeedFetch).unwrap();
+        let (_, result) = NewsPlugin::fetch_limited(reqwest::Client::new(), limits.clone(), &FEEDS[0]).await;
+        assert!(result.is_none());
+        assert_eq!(limits.counts().rejected, 1);
+    }
+}
+
 const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
     AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
 /// How often the homepage reloads collected news, without fetching upstream feeds.
@@ -36,6 +55,7 @@ const WINDOW: &str = "3 days";
 /// Max bytes we read from any single feed/page — a hostile or misbehaving upstream
 /// (or a redirect to a huge body) can't OOM the process. Feeds are tens of KB.
 const MAX_FEED_BYTES: usize = 8 * 1024 * 1024;
+const MAX_CONCURRENT_FEEDS: usize = 4;
 
 /// Read a response body but abort once it exceeds `max` bytes. Request timeouts
 /// bound time, not size, so we stream and cap the accumulation ourselves.
@@ -237,7 +257,7 @@ impl NewsPlugin {
         }
     }
 
-    pub async fn refresh_source(pool: &PgPool, key: &str) -> Result<usize> {
+    pub async fn refresh_source(pool: &PgPool, key: &str, _feed_permit: WorkPermit) -> Result<usize> {
         let feed = feed_by_key(key).ok_or_else(|| anyhow::anyhow!("unknown news source"))?;
         let plugin = Self::new();
         let result = Self::fetch_feed(&plugin.client, feed).await;
@@ -657,17 +677,32 @@ impl NewsPlugin {
         parse_nepal_gov_updates(&raw, feed)
     }
 
+    async fn fetch_limited(client: reqwest::Client, limits: WorkLimits, feed: &'static Feed) -> (&'static Feed, Option<Result<Vec<Item>>>) {
+        let result = match limits.try_acquire(WorkKind::FeedFetch) {
+            Ok(_permit) => Some(Self::fetch_feed(&client, feed).await),
+            Err(reason) => {
+                warn!(?reason, feed = feed.key, "news: feed deferred at capacity");
+                None
+            }
+        };
+        (feed, result)
+    }
+
     async fn scrape_all(&self, pool: &PgPool, limits: &modular_dash_plugins::WorkLimits) {
         // The admin's switch decides which feeds are scraped; follow/mute stay per user.
         let switches = source_switches(pool).await;
-        let feeds = FEEDS.iter().filter(|feed| switches.get(feed.key).copied().unwrap_or(false)).collect::<Vec<_>>();
+        let feeds: Vec<&'static Feed> = FEEDS.iter().filter(|feed| switches.get(feed.key).copied().unwrap_or(false)).collect();
         info!("news: fetching {} enabled feeds", feeds.len());
-        let results = join_all(feeds.iter().map(|f| Self::fetch_feed(&self.client, f))).await;
-
         let mut total = 0;
-        for (feed, res) in feeds.into_iter().zip(results) {
+        let mut remaining = feeds.into_iter();
+        let mut results = FuturesUnordered::new();
+        let concurrency = MAX_CONCURRENT_FEEDS.min(limits.available_feed_slots().max(1));
+        for feed in remaining.by_ref().take(concurrency) {
+            results.push(Self::fetch_limited(self.client.clone(), limits.clone(), feed));
+        }
+        while let Some((feed, res)) = results.next().await {
             match res {
-                Ok(items) => {
+                Some(Ok(items)) => {
                     let n = items.len();
                     total += n;
                     for it in items {
@@ -681,12 +716,16 @@ impl NewsPlugin {
                         .bind(feed.key).bind(latest).execute(pool).await;
                     debug!("news: {} -> {} items", feed.key, n);
                 }
-                Err(e) => {
+                Some(Err(e)) => {
                     let category = if e.to_string().contains("exceeded") { "response_too_large" } else if e.to_string().contains("timed out") { "timeout" } else { "fetch_failed" };
                     let _ = sqlx::query("INSERT INTO news_source_status(source_key, last_attempt_at, consecutive_failures, error_category, updated_at) VALUES($1,NOW(),1,$2,NOW()) ON CONFLICT(source_key) DO UPDATE SET last_attempt_at=NOW(), consecutive_failures=news_source_status.consecutive_failures+1, error_category=$2, updated_at=NOW()")
                         .bind(feed.key).bind(category).execute(pool).await;
                     warn!("news: feed '{}' failed: {}", feed.key, e)
                 },
+                None => {},
+            }
+            if let Some(feed) = remaining.next() {
+                results.push(Self::fetch_limited(self.client.clone(), limits.clone(), feed));
             }
         }
         info!("news: fetched {} items; embedding + clustering", total);
