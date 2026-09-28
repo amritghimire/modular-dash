@@ -33,11 +33,13 @@ mod config;
 mod database;
 mod economy;
 mod guide;
+mod guest_home;
 mod intelligence;
 mod handlers;
 mod llm_guard;
 mod event_feed;
 mod pwa;
+mod seo;
 mod mp_score;
 mod news;
 mod news_reader;
@@ -470,7 +472,9 @@ async fn main() -> Result<()> {
     // Build router
     let app = Router::new()
         // Dashboard routes
-        .route("/", get(dashboard_handler))
+        .route("/", get(guest_home::home_handler))
+        .route("/robots.txt", get(seo::robots_handler))
+        .route("/sitemap.xml", get(seo::sitemap_handler))
         .route("/settings", get(settings_handler))
         .route("/currency-analysis", get(currency_analysis_page_handler))
         .route("/gov-notices", get(gov_notices_page_handler))
@@ -780,6 +784,7 @@ async fn main() -> Result<()> {
         .route("/static/*file", get(static_file_handler))
         .layer(axum::middleware::from_fn_with_state(state.clone(), auth::layer))
         .layer(axum::middleware::from_fn(pwa::inject_head))
+        .layer(axum::middleware::from_fn(seo::robots_header))
         .layer(axum::middleware::from_fn_with_state(state.request_limit.clone(), load_shed::layer))
         .layer(axum::middleware::from_fn(diagnostics::layer))
         .with_state(state);

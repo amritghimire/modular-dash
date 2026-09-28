@@ -251,9 +251,11 @@ pub fn access_for(method: &Method, path: &str, query: Option<&str>) -> Access {
     let write = !get;
 
     match s.as_slice() {
+        [] if get => return Access::Public,
         ["health"] | ["login"] | ["signup"] | ["setup"] => return Access::Public,
         ["static", ..] | ["favicon.ico"] | ["apple-touch-icon.png"] => return Access::Public,
         ["manifest.webmanifest"] | ["sw.js"] => return Access::Public,
+        ["robots.txt"] | ["sitemap.xml"] if get => return Access::Public,
         ["logout"] | ["account", ..] | ["api", "me"] => return Access::Session,
         ["admin", ..] | ["api", "admin", ..] => return Access::Admin,
         _ => {}
@@ -610,6 +612,8 @@ mod tests {
 
     #[test]
     fn open_routes_are_public() {
+        assert_eq!(access_for(&Method::GET, "/", None), Access::Public);
+        assert_eq!(access_for(&Method::HEAD, "/", None), Access::Public);
         assert_eq!(access_for(&Method::GET, "/login", None), Access::Public);
         assert_eq!(access_for(&Method::POST, "/signup", None), Access::Public);
         assert_eq!(access_for(&Method::GET, "/static/app.js", None), Access::Public);
@@ -618,7 +622,12 @@ mod tests {
 
     #[test]
     fn unknown_routes_need_an_account() {
-        assert_eq!(access_for(&Method::GET, "/", None), Access::User);
+        for method in [Method::POST, Method::PUT, Method::PATCH, Method::DELETE] {
+            assert_eq!(access_for(&method, "/", None), Access::User, "{method} /");
+        }
+        for path in ["/news", "/parliament", "/nepse", "/api/user-preferences"] {
+            assert_eq!(access_for(&Method::GET, path, None), Access::User, "GET {path}");
+        }
         assert_eq!(access_for(&Method::GET, "/api/nepse/portfolio", None), Access::User);
         assert_eq!(access_for(&Method::POST, "/api/nepse/transactions", None), Access::User);
         assert_eq!(access_for(&Method::GET, "/api/something-new", None), Access::User);

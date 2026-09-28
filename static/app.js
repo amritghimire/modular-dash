@@ -30,7 +30,91 @@ document.addEventListener('DOMContentLoaded', function() {
     initializeErrorHandling();
     initializePerformanceMonitoring();
     initializeSharedShell();
+    initializeInstallHint();
 });
+
+// One-time card explaining how to install the app in this browser. Chromium browsers can
+// show their own install prompt; everywhere else the card lists the menu steps.
+var INSTALL_HINT_KEY = 'md-install-hint';
+var INSTALL_STEPS = [
+    [ua => /FBAN|FBAV|Instagram|Line\/|Messenger|Viber/i.test(ua), 'Open this page in your browser', ['Tap the ⋯ menu', 'Choose “Open in browser”', 'Install it from there']],
+    [ua => /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1), 'Add Nepal Glance to your Home Screen', ['Tap the Share button (the square with an arrow)', 'Scroll and tap “Add to Home Screen”', 'Tap “Add”']],
+    [ua => /Macintosh/.test(ua) && /Safari/.test(ua) && !/Chrome|Chromium|Edg\/|Firefox/.test(ua), 'Add Nepal Glance to your Dock', ['In the menu bar, choose File → “Add to Dock”', 'Click “Add”']],
+    [ua => /SamsungBrowser/.test(ua), 'Add Nepal Glance to your Home screen', ['Tap the ☰ menu', 'Tap “Add page to” → “Home screen”']],
+    [ua => /Firefox/.test(ua) && /Android/.test(ua), 'Add Nepal Glance to your Home screen', ['Tap the ⋮ menu', 'Tap “Install” or “Add to Home screen”']],
+    [ua => /Firefox/.test(ua), 'Use Nepal Glance like an app', ['Firefox can’t install web apps yet', 'Bookmark this page, or open it in Chrome, Edge or Safari to install it']],
+    [ua => /Edg\//.test(ua), 'Install Nepal Glance', ['Click the “App available” icon in the address bar', 'Or open the ⋯ menu → Apps → “Install this site as an app”']],
+    [ua => /Android/.test(ua), 'Add Nepal Glance to your Home screen', ['Tap the ⋮ menu', 'Tap “Add to Home screen” → “Install”']],
+    [ua => /Chrome|Chromium/.test(ua), 'Install Nepal Glance', ['Click the install icon at the right of the address bar', 'Or open the ⋮ menu → “Cast, save and share” → “Install page as app”']],
+    [() => true, 'Install Nepal Glance', ['Open your browser’s menu', 'Look for “Install” or “Add to Home screen”']],
+];
+var INSTALL_HINT_CSS = `
+.md-install { position: fixed; right: 20px; bottom: 20px; z-index: 8000; width: min(360px, calc(100vw - 32px)); box-sizing: border-box; background: #fff; color: #1f2937; border: 1px solid #e5e7eb; border-left: 4px solid #7c3aed; border-radius: 14px; box-shadow: 0 12px 32px rgba(15,23,42,.18); padding: 16px 18px 14px; font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+.md-install strong { display: block; font-size: 15px; margin-right: 24px; }
+.md-install p { margin: 4px 0 8px; color: #4b5563; }
+.md-install ol { margin: 0 0 12px; padding-left: 20px; }
+.md-install li { margin: 2px 0; }
+.md-install-x { position: absolute; top: 8px; right: 10px; border: 0; background: none; font-size: 22px; line-height: 1; color: #6b7280; cursor: pointer; padding: 4px; }
+.md-install-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.md-install-actions button { border-radius: 999px; padding: 7px 16px; font-weight: 600; cursor: pointer; border: 1px solid #e5e7eb; background: #f3f4f6; color: #374151; }
+.md-install-actions .md-install-go { background: #7c3aed; border-color: #7c3aed; color: #fff; }
+@media (max-width: 640px) {
+    .md-install { left: 12px; right: 12px; bottom: 12px; width: auto; padding-bottom: calc(14px + env(safe-area-inset-bottom)); }
+}`;
+var deferredInstallPrompt = deferredInstallPrompt || null;
+window.addEventListener('beforeinstallprompt', event => {
+    event.preventDefault();
+    deferredInstallPrompt = event;
+    document.dispatchEvent(new Event('md-install-available'));
+});
+
+function initializeInstallHint() {
+    if (document.documentElement.dataset.mdInstallHint === 'true') return;
+    document.documentElement.dataset.mdInstallHint = 'true';
+    const installed = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+    let dismissed = true;
+    try { dismissed = localStorage.getItem(INSTALL_HINT_KEY) === '1'; } catch (_) { /* storage blocked: stay quiet */ }
+    if (installed || dismissed) return;
+
+    setTimeout(() => {
+        const [, title, steps] = INSTALL_STEPS.find(([test]) => test(navigator.userAgent));
+        const card = document.createElement('section');
+        card.className = 'md-install';
+        card.setAttribute('role', 'dialog');
+        card.setAttribute('aria-live', 'polite');
+        card.setAttribute('aria-label', title);
+        const close = () => {
+            try { localStorage.setItem(INSTALL_HINT_KEY, '1'); } catch (_) { /* nothing to remember */ }
+            card.remove();
+        };
+        const x = Object.assign(document.createElement('button'), { type: 'button', className: 'md-install-x', textContent: '×', onclick: close });
+        x.setAttribute('aria-label', 'Close');
+        const list = document.createElement('ol');
+        steps.forEach(step => list.appendChild(Object.assign(document.createElement('li'), { textContent: step })));
+        const actions = Object.assign(document.createElement('div'), { className: 'md-install-actions' });
+        const gotIt = Object.assign(document.createElement('button'), { type: 'button', className: 'md-install-later', textContent: 'Got it', onclick: close });
+        const showInstall = () => {
+            if (!deferredInstallPrompt || actions.querySelector('.md-install-go')) return;
+            const go = Object.assign(document.createElement('button'), { type: 'button', className: 'md-install-go', textContent: 'Install' });
+            go.onclick = async () => {
+                const prompt = deferredInstallPrompt;
+                deferredInstallPrompt = null;
+                prompt.prompt();
+                try { await prompt.userChoice; } catch (_) { /* either answer closes the card */ }
+                close();
+            };
+            actions.prepend(go);
+        };
+        actions.append(gotIt);
+        card.append(x, Object.assign(document.createElement('strong'), { textContent: '📲 ' + title }),
+            Object.assign(document.createElement('p'), { textContent: 'Open Nepal Glance straight from your screen, like any other app.' }), list, actions);
+        document.head.appendChild(Object.assign(document.createElement('style'), { textContent: INSTALL_HINT_CSS }));
+        document.body.appendChild(card);
+        showInstall();
+        document.addEventListener('md-install-available', showInstall);
+        window.addEventListener('appinstalled', close);
+    }, 2000);
+}
 
 function initializeSharedShell() {
     if (document.documentElement.dataset.mdShellReady === 'true') return;

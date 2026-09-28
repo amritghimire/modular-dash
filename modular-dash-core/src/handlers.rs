@@ -101,6 +101,10 @@ pub async fn dashboard_handler(State(state): State<AppState>, crate::auth::Curre
             box-shadow: 0 2px 10px rgba(15,23,42,.06);
             border: 1px solid rgba(148,163,184,.18);
             transition: box-shadow 0.2s ease;
+            /* Grid items won't shrink below their content by default, so one long line
+               in any widget would widen every card past a phone screen. */
+            min-width: 0;
+            overflow-wrap: break-word;
         }
         .widget:hover {
             box-shadow: 0 12px 32px rgba(15,23,42,.10);
@@ -288,7 +292,7 @@ pub async fn dashboard_handler(State(state): State<AppState>, crate::auth::Curre
             to { transform: rotate(360deg); }
         }
         @media (max-width: 768px) {
-            .dashboard { grid-template-columns: 1fr; padding: 8px 16px 32px; }
+            .dashboard { grid-template-columns: minmax(0, 1fr); padding: 8px 16px 32px; }
             .header { padding: 16px; }
             .header h1 { font-size: 1.4rem; }
             .widget { padding: 20px; }
@@ -6866,7 +6870,7 @@ pub(crate) fn nav_bar(active: &str) -> String {
     format!(
         r#"<nav class="mdnav" aria-label="Primary"><div class="mdnav-in"><button class="mdnav-menu" type="button" data-md-nav-toggle aria-label="Toggle navigation" aria-controls="mdnav-links" aria-expanded="false">☰</button><a class="mdnav-brand" href="/"><img src="/static/icons/icon-32.png" alt="" width="22" height="22"><span>Nepal Glance</span></a><div class="mdnav-links" id="mdnav-links">{links}</div><div class="mdnav-actions"><button type="button" class="mdnav-icon" data-md-notifications aria-label="Open notifications">🔔<span class="mdnav-badge" data-md-notification-count hidden></span></button><a class="mdnav-icon mdnav-account" href="/account" aria-label="Account" title="Account">👤</a><button type="button" class="mdnav-assistant" data-md-assistant-open aria-keyshortcuts="Control+K Meta+K">Ask <kbd>⌘K</kbd></button></div></div></nav>
 <div class="md-overlay" data-md-assistant-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-assistant-title"><header><strong id="md-assistant-title">Ask Nepal Glance</strong><button type="button" data-md-overlay-close aria-label="Close assistant">×</button></header><p>Ask about recent news, government records, macro data, or your portfolio. The assistant is read-only and does not retain a chat history.</p><textarea rows="4" data-md-assistant-input placeholder="What do you want to understand?"></textarea><div class="md-state" data-md-assistant-output hidden></div><div class="md-dialog-actions"><button type="button" data-md-overlay-close>Cancel</button><button type="button" data-md-research-submit disabled>Deep research</button><button type="button" data-md-assistant-submit disabled>Ask</button></div></section></div>
-<div class="md-overlay" data-md-notifications-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-notifications-title"><header><strong id="md-notifications-title">Notifications</strong><button type="button" data-md-overlay-close aria-label="Close notifications">×</button></header><div class="md-state md-state-empty" data-md-notifications-list>No notifications yet.</div></section></div><script src="/static/app.js?v=20260927-resync" defer></script><style>
+<div class="md-overlay" data-md-notifications-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-notifications-title"><header><strong id="md-notifications-title">Notifications</strong><button type="button" data-md-overlay-close aria-label="Close notifications">×</button></header><div class="md-state md-state-empty" data-md-notifications-list>No notifications yet.</div></section></div><script src="/static/app.js?v=20260928-resync" defer></script><style>
 .mdnav{{background:rgba(15,23,42,.94);backdrop-filter:blur(16px);position:sticky;top:0;z-index:50;border-bottom:1px solid rgba(148,163,184,.16);box-shadow:0 8px 24px rgba(15,23,42,.08);}}
 .mdnav-in{{max-width:1280px;margin:0 auto;display:flex;align-items:center;gap:4px;padding:0 24px;overflow-x:auto;scrollbar-width:none;}}
 .mdnav-links{{display:flex;align-items:center;min-width:0;overflow-x:auto;scrollbar-width:none;}}
@@ -8577,7 +8581,7 @@ pub struct AskBody {
 
 /// Pull the numeric NEPSE index out of a stored EOD report (it appears as
 /// "NEPSE Index: 2,679.72 …" in the exec summary / key findings).
-fn extract_index_value(v: &serde_json::Value) -> Option<f64> {
+pub(crate) fn extract_index_value(v: &serde_json::Value) -> Option<f64> {
     let mut texts: Vec<&str> = Vec::new();
     if let Some(s) = v.get("executive_summary").and_then(|x| x.as_str()) {
         texts.push(s);
