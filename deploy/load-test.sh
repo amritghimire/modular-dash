@@ -96,7 +96,8 @@ for run in $LOAD_RUNS; do
             command -v docker >/dev/null 2>&1 || { echo "Docker is required for the k6 high run" >&2; exit 2; }
             snapshot before-high
             echo "== high-rate k6 mix: 500, 1000, 2000, 4000 req/s"
-            docker run --rm --network host --cpuset-cpus=0 \
+            # k6 runs as a non-root user; match the owner of the results folder so it can write there.
+            docker run --rm --network host --cpuset-cpus=0 --user "$(id -u):$(id -g)" \
                 -e LOAD_HOST -e LOAD_EMAIL -e LOAD_PASSWORD -e LOAD_SESSIONS="$LOAD_SESSIONS" \
                 -v "$root:/repo:ro" -v "$out:/out" \
                 grafana/k6:0.56.0 run /repo/tests/load-mix.k6.js \

@@ -29,11 +29,16 @@ export const options = {
     preAllocatedVUs: Math.min(500, Math.max(100, Math.ceil(rate / 10))),
     maxVUs: 600,
   }])),
-  thresholds: {
+  // One set per rate as well, so the summary shows which rate the server stops keeping up at.
+  thresholds: Object.assign({
     http_req_failed: ['rate<0.01'],
     http_req_duration: ['p(95)<2000', 'p(99)<5000'],
     dropped_iterations: ['count==0'],
-  },
+  }, ...rates.map(rate => ({
+    [`http_req_failed{scenario:rate_${rate}}`]: ['rate<0.01'],
+    [`http_req_duration{scenario:rate_${rate}}`]: ['p(95)<2000', 'p(99)<5000'],
+    [`dropped_iterations{scenario:rate_${rate}}`]: ['count==0'],
+  }))),
 };
 
 export function setup() {
@@ -44,9 +49,11 @@ export function setup() {
       password: __ENV.LOAD_PASSWORD,
       next: '/',
     }, { redirects: 0 });
-    const cookie = res.cookies.md_session?.[0]?.value;
+    // With secure cookies on (production) the session cookie is `__Host-md_session`.
+    const name = Object.keys(res.cookies).find(key => key.endsWith('md_session'));
+    const cookie = name && res.cookies[name][0]?.value;
     if (!cookie) throw new Error(`login ${i + 1} failed: HTTP ${res.status}`);
-    cookies.push(`md_session=${cookie}`);
+    cookies.push(`${name}=${cookie}`);
   }
   return { cookies };
 }
