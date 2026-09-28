@@ -25,3 +25,4 @@ uuid = { workspace = true }
 # For async trait support
 async-trait = { workspace = true }
 tracing = { workspace = true }
+libc = "0.2"

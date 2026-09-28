@@ -112,10 +112,8 @@ struct CachedPreference {
 }
 
 impl PreferenceCache {
-    fn get(&mut self, user_id: u32) -> Option<UserPreferences> {
-        let entry = self.entries.get_mut(&user_id)?;
-        self.clock = self.clock.wrapping_add(1);
-        entry.last_used = self.clock;
+    fn get(&self, user_id: u32) -> Option<UserPreferences> {
+        let entry = self.entries.get(&user_id)?;
         Some(entry.value.clone())
     }
 
@@ -222,17 +220,12 @@ impl SharedDataStore {
     }
 
     pub async fn get_user_preferences(&self, user_id: u32) -> Option<UserPreferences> {
-        let epoch = self.user_preferences.read().await.write_epoch;
         if let Some(pool) = &self.database_pool {
             if let Ok(prefs) = self.load_preferences_from_db(pool, user_id).await {
-                let mut preferences = self.user_preferences.write().await;
-                if preferences.write_epoch == epoch {
-                    preferences.insert(user_id, prefs.clone(), false);
-                }
                 return Some(prefs);
             }
         }
-        self.user_preferences.write().await.get(user_id)
+        self.user_preferences.read().await.get(user_id)
     }
 
     pub async fn update_user_preference(
@@ -541,7 +534,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn preference_cache_evicts_the_least_recently_used_user() {
+    async fn preference_cache_evicts_the_oldest_written_user_without_touching_reads() {
         let store = SharedDataStore::new();
         for user_id in 0..MAX_CACHED_USERS as u32 {
             store
@@ -554,8 +547,8 @@ mod tests {
             .set_user_preferences(MAX_CACHED_USERS as u32, prefs(MAX_CACHED_USERS as u32))
             .await
             .unwrap();
-        assert!(store.get_user_preferences(1).await.is_none());
-        assert!(store.get_user_preferences(0).await.is_some());
+        assert!(store.get_user_preferences(0).await.is_none());
+        assert!(store.get_user_preferences(1).await.is_some());
         assert_eq!(store.get_data_summary().await.users_count, MAX_CACHED_USERS);
     }
 

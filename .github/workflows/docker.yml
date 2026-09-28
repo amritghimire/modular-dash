@@ -29,6 +29,7 @@ jobs:
         run: |
           cid=$(docker create modular-dash:ci)
           docker cp "$cid:/usr/local/bin/modular-dash" ./modular-dash-bin
+          docker cp "$cid:/opt/mih/mih" ./mih-bin
           docker rm "$cid" >/dev/null
           echo "GLIBC versions required by the binary:"
           strings ./modular-dash-bin | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -uV | tail -10 || true
@@ -37,6 +38,13 @@ jobs:
             exit 1
           fi
           echo "OK: binary is glibc <= 2.36 compatible."
+          if strings ./mih-bin | grep -qE 'GLIBC_2\.(3[7-9]|[4-9][0-9])'; then
+            echo "::error::mih requires a glibc newer than bookworm's 2.36."
+            exit 1
+          fi
+
+      - name: Smoke test MIH pulse
+        run: docker run --rm -e MIH_PROVIDER_MODE=demo modular-dash:ci mih prepare pulse --json >/dev/null
 
       # Smoke test: bring up the full stack and confirm the app actually starts and
       # serves /health (this is what fails when the glibc loader rejects the binary).

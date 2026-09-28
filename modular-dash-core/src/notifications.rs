@@ -9,7 +9,7 @@ use crate::AppState;
 #[derive(Deserialize)] pub struct ActionBody { action:String, snooze_minutes:Option<i64> }
 #[derive(Deserialize)] pub struct SettingsBody { browser_enabled:bool,quiet_start:String,quiet_end:String }
 
-fn error(message:&str)->Response {(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"success":false,"error":message}))).into_response()}
+fn error(error:&sqlx::Error,message:&str)->Response {if let Some(busy)=crate::work_admission::pool_busy(error){return busy;}tracing::error!(%error,"{message}");(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"success":false,"error":message}))).into_response()}
 
 pub async fn record_price_alert(pool: &sqlx::PgPool, uid: i32, alert: &crate::handlers::Alert, price: f64) -> Result<(), sqlx::Error> {
     let relation = if alert.condition == "below" { "at or below" } else { "at or above" };
@@ -27,24 +27,46 @@ async fn run_checks(state:&AppState,uid:i32) {
     // Clear an active source-failure notification as soon as that source has
     // recovered. The source status table is the authority; this keeps the
     // inbox from showing stale warnings after a successful retry.
-    let _=sqlx::query(&format!("UPDATE notifications n SET dismissed_at=NOW(),updated_at=NOW() FROM news_source_status s WHERE n.user_id={uid} AND n.kind='source_failure' AND n.dismissed_at IS NULL AND n.stable_key='source_failure:'||s.source_key AND s.consecutive_failures=0")).execute(&state.database_pool).await;
+    let _=sqlx::query("UPDATE notifications n SET dismissed_at=NOW(),updated_at=NOW() FROM news_source_status s WHERE n.user_id=$1 AND n.kind='source_failure' AND n.dismissed_at IS NULL AND n.stable_key='source_failure:'||s.source_key AND s.consecutive_failures=0").bind(uid).execute(&state.database_pool).await;
     let failures=sqlx::query("SELECT source_key,consecutive_failures,error_category FROM news_source_status WHERE consecutive_failures>=3").fetch_all(&state.database_pool).await.unwrap_or_default();
     for row in failures {
         let key:String=row.get("source_key"); let count:i32=row.get("consecutive_failures"); let category:Option<String>=row.get("error_category");
-        let _=sqlx::query(&format!("INSERT INTO notifications(user_id,stable_key,kind,severity,title,body,target_url,action_kind,action_payload) VALUES({uid},$1,'source_failure','warning',$2,$3,'/settings#news-sources','open',jsonb_build_object('source_key',$4::text)) ON CONFLICT(user_id,stable_key) DO UPDATE SET title=$2,body=$3,severity='warning',dismissed_at=NULL,updated_at=NOW()"))
+        let _=sqlx::query("INSERT INTO notifications(user_id,stable_key,kind,severity,title,body,target_url,action_kind,action_payload) VALUES($1,$2,'source_failure','warning',$3,$4,'/settings#news-sources','open',jsonb_build_object('source_key',$5::text)) ON CONFLICT(user_id,stable_key) DO UPDATE SET title=$3,body=$4,severity='warning',dismissed_at=NULL,updated_at=NOW()").bind(uid)
             .bind(format!("source_failure:{key}")).bind(format!("{key} needs attention")).bind(format!("{count} consecutive refresh failures ({})",category.unwrap_or_else(||"fetch_failed".into()))).bind(&key).execute(&state.database_pool).await;
     }
-    let latest_prices=sqlx::query("SELECT value,timestamp FROM historical_data WHERE source='MIH_PRICES' AND data_type=$1 ORDER BY timestamp DESC LIMIT 1").bind(crate::handlers::quotes_key(uid)).fetch_optional(&state.database_pool).await.ok().flatten();
-    if let Some(row)=latest_prices{
-        let prices:Value=row.get("value");let dated:chrono::DateTime<chrono::Utc>=row.get("timestamp");
-        if chrono::Utc::now()-dated>chrono::Duration::hours(36){let _=sqlx::query(&format!("INSERT INTO notifications(user_id,stable_key,kind,severity,title,body,target_url) VALUES({uid},'stale:mih_prices','stale_market_data','warning','Market prices are stale',$1,'/nepse') ON CONFLICT(user_id,stable_key) DO UPDATE SET body=$1,read_at=NULL,dismissed_at=NULL,updated_at=NOW()")).bind(format!("The latest MIH price snapshot is from {dated}. Refresh market data before relying on it.")).execute(&state.database_pool).await;}
-        let alerts=sqlx::query_scalar::<_,Value>(&format!("SELECT value FROM user_preferences WHERE user_id={uid} AND key='nepse_alerts'")).fetch_optional(&state.database_pool).await.ok().flatten().unwrap_or_else(||json!([]));
-        for alert in alerts.as_array().into_iter().flatten(){let symbol=alert.get("symbol").and_then(Value::as_str).unwrap_or("");let target=alert.get("target").and_then(Value::as_f64).unwrap_or(0.0);let condition=alert.get("condition").and_then(Value::as_str).unwrap_or("above");let id=alert.get("id").and_then(Value::as_str).unwrap_or(symbol);let price=prices.get(symbol).and_then(|v|v.get("ltp")).and_then(Value::as_f64);if let Some(price)=price{let hit=if condition=="below"{price<=target}else{price>=target};if hit{let _=sqlx::query(&format!("INSERT INTO notifications(user_id,stable_key,kind,severity,title,body,target_url) VALUES({uid},$1,'price_alert','important',$2,$3,'/nepse') ON CONFLICT(user_id,stable_key) DO UPDATE SET title=$2,body=$3,read_at=NULL,dismissed_at=NULL,updated_at=NOW()")).bind(format!("price_alert:{id}")).bind(format!("{symbol} price alert reached")).bind(format!("{symbol} is at {price:.2}, {} your {target:.2} target.",if condition=="below"{"at or below"}else{"at or above"})).execute(&state.database_pool).await;}}}
+    if let Some(snapshot) = nepse_plugin::quote_snapshot() {
+        if chrono::Utc::now() - snapshot.as_of > chrono::Duration::hours(36) {
+            let _ = sqlx::query("INSERT INTO notifications(user_id,stable_key,kind,severity,title,body,target_url) VALUES($1,'stale:mih_prices','stale_market_data','warning','Market prices are stale',$2,'/nepse') ON CONFLICT(user_id,stable_key) DO UPDATE SET body=$2,read_at=NULL,dismissed_at=NULL,updated_at=NOW()")
+                .bind(uid)
+                .bind(format!("The latest market pulse is from {}. Refresh market data before relying on it.", snapshot.as_of))
+                .execute(&state.database_pool).await;
+        }
+        let alerts = sqlx::query_scalar::<_, Value>("SELECT value FROM user_preferences WHERE user_id=$1 AND key='nepse_alerts'")
+            .bind(uid).fetch_optional(&state.database_pool).await.ok().flatten().unwrap_or_else(|| json!([]));
+        for alert in alerts.as_array().into_iter().flatten() {
+            let symbol = alert.get("symbol").and_then(Value::as_str).unwrap_or("");
+            let target = alert.get("target").and_then(Value::as_f64).unwrap_or(0.0);
+            let condition = alert.get("condition").and_then(Value::as_str).unwrap_or("above");
+            let id = alert.get("id").and_then(Value::as_str).unwrap_or(symbol);
+            let key = symbol.to_ascii_uppercase();
+            let recent = snapshot.times.get(&key).is_some_and(|ts| chrono::Utc::now() - *ts < chrono::Duration::hours(36));
+            let price = snapshot.quotes.get(&key).filter(|_| recent).map(|quote| quote.last_traded_price);
+            if let Some(price) = price {
+                let hit = if condition == "below" { price <= target } else { price >= target };
+                if hit {
+                    let _ = sqlx::query("INSERT INTO notifications(user_id,stable_key,kind,severity,title,body,target_url) VALUES($1,$2,'price_alert','important',$3,$4,'/nepse') ON CONFLICT(user_id,stable_key) DO UPDATE SET title=$3,body=$4,read_at=NULL,dismissed_at=NULL,updated_at=NOW()")
+                        .bind(uid).bind(format!("price_alert:{id}"))
+                        .bind(format!("{symbol} price alert reached"))
+                        .bind(format!("{symbol} is at {price:.2}, {} your {target:.2} target.", if condition == "below" { "at or below" } else { "at or above" }))
+                        .execute(&state.database_pool).await;
+                }
+            }
+        }
     }
-    let symbols=sqlx::query_scalar::<_,Value>(&format!("SELECT value FROM user_preferences WHERE user_id={uid} AND key='nepse_watchlist'")).fetch_optional(&state.database_pool).await.ok().flatten().unwrap_or_else(||json!([]));
-    for symbol in symbols.as_array().into_iter().flatten().filter_map(Value::as_str).take(20){if let Ok(Some(row))=sqlx::query("SELECT id,title,url FROM news_items WHERE is_primary AND COALESCE(published_at,first_seen_at)>NOW()-INTERVAL '24 hours' AND COALESCE(translated_title,title) ~* ('\\m'||$1||'\\M') ORDER BY COALESCE(published_at,first_seen_at) DESC LIMIT 1").bind(symbol).fetch_optional(&state.database_pool).await{let id:i32=row.get("id");let _=sqlx::query(&format!("INSERT INTO notifications(user_id,stable_key,kind,severity,title,body,target_url) VALUES({uid},$1,'watchlist_news','info',$2,$3,$4) ON CONFLICT(user_id,stable_key) DO NOTHING")).bind(format!("watchlist_news:{symbol}:{id}")).bind(format!("News mentions {symbol}")).bind(row.get::<String,_>("title")).bind(format!("/news?article={id}")).execute(&state.database_pool).await;}}
-    let interests=sqlx::query_scalar::<_,String>(&format!("SELECT value FROM news_interests WHERE user_id={uid} AND followed AND kind IN ('topic','sector') LIMIT 20")).fetch_all(&state.database_pool).await.unwrap_or_default();
-    for interest in interests{if let Ok(Some(row))=sqlx::query("SELECT id,title FROM government_notices WHERE first_seen_at>NOW()-INTERVAL '7 days' AND title ILIKE '%'||$1||'%' ORDER BY first_seen_at DESC LIMIT 1").bind(&interest).fetch_optional(&state.database_pool).await{let id:i32=row.get("id");let _=sqlx::query(&format!("INSERT INTO notifications(user_id,stable_key,kind,severity,title,body,target_url) VALUES({uid},$1,'government_match','info',$2,$3,'/gov-notices') ON CONFLICT(user_id,stable_key) DO NOTHING")).bind(format!("government_match:{interest}:{id}")).bind(format!("Government notice matches {interest}")).bind(row.get::<String,_>("title")).execute(&state.database_pool).await;}}
+    let symbols=sqlx::query_scalar::<_,Value>("SELECT value FROM user_preferences WHERE user_id=$1 AND key='nepse_watchlist'").bind(uid).fetch_optional(&state.database_pool).await.ok().flatten().unwrap_or_else(||json!([]));
+    for symbol in symbols.as_array().into_iter().flatten().filter_map(Value::as_str).take(20){if let Ok(Some(row))=sqlx::query("SELECT id,title,url FROM news_items WHERE is_primary AND COALESCE(published_at,first_seen_at)>NOW()-INTERVAL '24 hours' AND COALESCE(translated_title,title) ~* ('\\m'||$1||'\\M') ORDER BY COALESCE(published_at,first_seen_at) DESC LIMIT 1").bind(symbol).fetch_optional(&state.database_pool).await{let id:i32=row.get("id");let _=sqlx::query("INSERT INTO notifications(user_id,stable_key,kind,severity,title,body,target_url) VALUES($1,$2,'watchlist_news','info',$3,$4,$5) ON CONFLICT(user_id,stable_key) DO NOTHING").bind(uid).bind(format!("watchlist_news:{symbol}:{id}")).bind(format!("News mentions {symbol}")).bind(row.get::<String,_>("title")).bind(format!("/news?article={id}")).execute(&state.database_pool).await;}}
+    let interests=sqlx::query_scalar::<_,String>("SELECT value FROM news_interests WHERE user_id=$1 AND followed AND kind IN ('topic','sector') LIMIT 20").bind(uid).fetch_all(&state.database_pool).await.unwrap_or_default();
+    for interest in interests{if let Ok(Some(row))=sqlx::query("SELECT id,title FROM government_notices WHERE first_seen_at>NOW()-INTERVAL '7 days' AND title ILIKE '%'||$1||'%' ORDER BY first_seen_at DESC LIMIT 1").bind(&interest).fetch_optional(&state.database_pool).await{let id:i32=row.get("id");let _=sqlx::query("INSERT INTO notifications(user_id,stable_key,kind,severity,title,body,target_url) VALUES($1,$2,'government_match','info',$3,$4,'/gov-notices') ON CONFLICT(user_id,stable_key) DO NOTHING").bind(uid).bind(format!("government_match:{interest}:{id}")).bind(format!("Government notice matches {interest}")).bind(row.get::<String,_>("title")).execute(&state.database_pool).await;}}
 }
 
 // Page navigation should only read the inbox. Refresh checks in the background,
@@ -75,9 +97,9 @@ fn refresh_checks(state: &AppState, uid: i32) {
 
 pub async fn list(State(state):State<AppState>, Uid(uid): Uid,Query(query):Query<InboxQuery>)->Response {
     refresh_checks(&state,uid);
-    let rows=match sqlx::query(&format!("SELECT id,kind,severity,title,body,CASE WHEN kind='routine_complete' AND target_url='/settings#routines' AND stable_key ~ '^routine:[0-9]+$' THEN '/settings#routine-' || split_part(stable_key, ':', 2) ELSE target_url END AS target_url,action_kind,read_at,dismissed_at,snoozed_until,created_at,updated_at FROM notifications WHERE user_id={uid} AND dismissed_at IS NULL AND (snoozed_until IS NULL OR snoozed_until<=NOW()) AND ($1 OR read_at IS NULL) ORDER BY read_at NULLS FIRST,updated_at DESC LIMIT $2"))
-        .bind(query.include_read.unwrap_or(true)).bind(query.limit.unwrap_or(50).clamp(1,100)).fetch_all(&state.database_pool).await {Ok(v)=>v,Err(_)=>return error("Could not load notifications.")};
-    let unread=sqlx::query_scalar::<_,i64>(&format!("SELECT COUNT(*) FROM notifications WHERE user_id={uid} AND read_at IS NULL AND dismissed_at IS NULL AND (snoozed_until IS NULL OR snoozed_until<=NOW())")).fetch_one(&state.database_pool).await.unwrap_or(0);
+    let rows=match sqlx::query("SELECT id,kind,severity,title,body,CASE WHEN kind='routine_complete' AND target_url='/settings#routines' AND stable_key ~ '^routine:[0-9]+$' THEN '/settings#routine-' || split_part(stable_key, ':', 2) ELSE target_url END AS target_url,action_kind,read_at,dismissed_at,snoozed_until,created_at,updated_at FROM notifications WHERE user_id=$1 AND dismissed_at IS NULL AND (snoozed_until IS NULL OR snoozed_until<=NOW()) AND ($2 OR read_at IS NULL) ORDER BY read_at NULLS FIRST,updated_at DESC LIMIT $3").bind(uid)
+        .bind(query.include_read.unwrap_or(true)).bind(query.limit.unwrap_or(50).clamp(1,100)).fetch_all(&state.database_pool).await {Ok(v)=>v,Err(e)=>return error(&e,"Could not load notifications.")};
+    let unread=sqlx::query_scalar::<_,i64>("SELECT COUNT(*) FROM notifications WHERE user_id=$1 AND read_at IS NULL AND dismissed_at IS NULL AND (snoozed_until IS NULL OR snoozed_until<=NOW())").bind(uid).fetch_one(&state.database_pool).await.unwrap_or(0);
     let items=rows.into_iter().map(|r|json!({"id":r.get::<i64,_>("id"),"kind":r.get::<String,_>("kind"),"severity":r.get::<String,_>("severity"),"title":r.get::<String,_>("title"),"body":readable_body(&r.get::<String,_>("kind"),r.get::<String,_>("body")),"target_url":r.get::<Option<String>,_>("target_url"),"action_kind":r.get::<Option<String>,_>("action_kind"),"read":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("read_at").is_some(),"created_at":r.get::<chrono::DateTime<chrono::Utc>,_>("created_at"),"updated_at":r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")})).collect::<Vec<_>>();
     Json(json!({"success":true,"unread":unread,"items":items})).into_response()
 }
@@ -96,23 +118,23 @@ pub async fn action(State(state):State<AppState>, Uid(uid): Uid,Path(id):Path<i6
         "read"=>sqlx::query("UPDATE notifications SET read_at=NOW(),updated_at=NOW() WHERE id=$1 AND user_id=$2"),
         "unread"=>sqlx::query("UPDATE notifications SET read_at=NULL,updated_at=NOW() WHERE id=$1 AND user_id=$2"),
         "dismiss"=>sqlx::query("UPDATE notifications SET dismissed_at=NOW(),updated_at=NOW() WHERE id=$1 AND user_id=$2"),
-        "snooze"=>return match sqlx::query(&format!("UPDATE notifications SET snoozed_until=NOW()+($2::text||' minutes')::interval,updated_at=NOW() WHERE id=$1 AND user_id={uid}")).bind(id).bind(body.snooze_minutes.unwrap_or(60).clamp(5,10080)).execute(&state.database_pool).await {Ok(_)=>Json(json!({"success":true})).into_response(),Err(_)=>error("Could not snooze notification.")},
+        "snooze"=>return match sqlx::query("UPDATE notifications SET snoozed_until=NOW()+($3::text||' minutes')::interval,updated_at=NOW() WHERE id=$2 AND user_id=$1").bind(uid).bind(id).bind(body.snooze_minutes.unwrap_or(60).clamp(5,10080)).execute(&state.database_pool).await {Ok(_)=>Json(json!({"success":true})).into_response(),Err(e)=>error(&e,"Could not snooze notification.")},
         _=>return (StatusCode::BAD_REQUEST,Json(json!({"success":false,"error":"Unknown notification action."}))).into_response()
     };
-    match query.bind(id).bind(uid).execute(&state.database_pool).await {Ok(r) if r.rows_affected()>0=>Json(json!({"success":true})).into_response(),Ok(_)=>(StatusCode::NOT_FOUND,Json(json!({"success":false,"error":"Notification not found."}))).into_response(),Err(_)=>error("Could not update notification.")}
+    match query.bind(id).bind(uid).execute(&state.database_pool).await {Ok(r) if r.rows_affected()>0=>Json(json!({"success":true})).into_response(),Ok(_)=>(StatusCode::NOT_FOUND,Json(json!({"success":false,"error":"Notification not found."}))).into_response(),Err(e)=>error(&e,"Could not update notification.")}
 }
 
 pub async fn read_all(State(state):State<AppState>, Uid(uid): Uid,)->Response {
-    match sqlx::query(&format!("UPDATE notifications SET read_at=NOW(),updated_at=NOW() WHERE user_id={uid} AND read_at IS NULL AND dismissed_at IS NULL")).execute(&state.database_pool).await {Ok(r)=>Json(json!({"success":true,"updated":r.rows_affected()})).into_response(),Err(_)=>error("Could not mark notifications read.")}
+    match sqlx::query("UPDATE notifications SET read_at=NOW(),updated_at=NOW() WHERE user_id=$1 AND read_at IS NULL AND dismissed_at IS NULL").bind(uid).execute(&state.database_pool).await {Ok(r)=>Json(json!({"success":true,"updated":r.rows_affected()})).into_response(),Err(e)=>error(&e,"Could not mark notifications read.")}
 }
 
 pub async fn settings(State(state):State<AppState>, Uid(uid): Uid,)->Response{
-    let value=sqlx::query_scalar::<_,Value>(&format!("SELECT value FROM user_preferences WHERE user_id={uid} AND key='notification_preferences'")).fetch_optional(&state.database_pool).await.ok().flatten().unwrap_or_else(||json!({"browser_enabled":false,"quiet_start":"22:00","quiet_end":"07:00","timezone":"Asia/Kathmandu"}));
+    let value=sqlx::query_scalar::<_,Value>("SELECT value FROM user_preferences WHERE user_id=$1 AND key='notification_preferences'").bind(uid).fetch_optional(&state.database_pool).await.ok().flatten().unwrap_or_else(||json!({"browser_enabled":false,"quiet_start":"22:00","quiet_end":"07:00","timezone":"Asia/Kathmandu"}));
     Json(json!({"success":true,"settings":value})).into_response()
 }
 pub async fn save_settings(State(state):State<AppState>, Uid(uid): Uid,Json(body):Json<SettingsBody>)->Response{
     let valid=|s:&str|chrono::NaiveTime::parse_from_str(s,"%H:%M").is_ok();if !valid(&body.quiet_start)||!valid(&body.quiet_end){return (StatusCode::BAD_REQUEST,Json(json!({"success":false,"error":"Quiet hours must use HH:MM."}))).into_response()}
-    let value=json!({"browser_enabled":body.browser_enabled,"quiet_start":body.quiet_start,"quiet_end":body.quiet_end,"timezone":"Asia/Kathmandu"});match sqlx::query(&format!("INSERT INTO user_preferences(user_id,key,value) VALUES({uid},'notification_preferences',$1) ON CONFLICT(user_id,key) DO UPDATE SET value=$1,updated_at=NOW()")).bind(&value).execute(&state.database_pool).await{Ok(_)=>Json(json!({"success":true,"settings":value})).into_response(),Err(_)=>error("Could not save notification preferences.")}
+    let value=json!({"browser_enabled":body.browser_enabled,"quiet_start":body.quiet_start,"quiet_end":body.quiet_end,"timezone":"Asia/Kathmandu"});match sqlx::query("INSERT INTO user_preferences(user_id,key,value) VALUES($1,'notification_preferences',$2) ON CONFLICT(user_id,key) DO UPDATE SET value=$2,updated_at=NOW()").bind(uid).bind(&value).execute(&state.database_pool).await{Ok(_)=>Json(json!({"success":true,"settings":value})).into_response(),Err(e)=>error(&e,"Could not save notification preferences.")}
 }
 
 #[cfg(test)]

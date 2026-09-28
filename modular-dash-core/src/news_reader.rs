@@ -268,7 +268,8 @@ pub async fn saved_handler(
     sql.push(" ORDER BY s.saved_at DESC LIMIT ").push_bind(limit + 1).push(" OFFSET ").push_bind(offset);
     let mut rows = match sql.build().fetch_all(&state.database_pool).await {
         Ok(rows) => rows,
-        Err(_) => return error(StatusCode::INTERNAL_SERVER_ERROR, "Could not load saved news."),
+        Err(e) => return crate::work_admission::pool_busy(&e)
+            .unwrap_or_else(|| error(StatusCode::INTERNAL_SERVER_ERROR, "Could not load saved news.")),
     };
     let has_more = rows.len() as i64 > limit;
     rows.truncate(limit as usize);

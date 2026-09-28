@@ -14,6 +14,7 @@ use crate::PluginError;
 /// Events that can be sent between plugins
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum DashboardEvent {
+    NepseDataUpdated { key: String },
     /// Gold/silver price updated
     PriceUpdated {
         asset: String,
@@ -192,6 +193,7 @@ impl EventBus {
     /// Get the event type string for routing
     fn get_event_type(&self, event: &DashboardEvent) -> String {
         match event {
+            DashboardEvent::NepseDataUpdated { .. } => "nepse_data_updated".to_string(),
             DashboardEvent::PriceUpdated { .. } => "price_updated".to_string(),
             DashboardEvent::ForexRateUpdated { .. } => "forex_rate_updated".to_string(),
             DashboardEvent::TargetReached { .. } => "target_reached".to_string(),

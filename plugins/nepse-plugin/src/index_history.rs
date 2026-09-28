@@ -21,10 +21,10 @@ const MAX_SESSIONS: usize = 40;
 
 static SERIES: VersionedCache<Vec<(String, f64)>> = VersionedCache::new();
 
-/// Pull one index close per session, newest last. Reading the stored reports costs about
-/// 25 MB, so the series is cached until the next MIH refresh changes the data version.
+/// Pull one index close per session, newest last. Cached until a new EOD report or pulse is
+/// stored; the queries read only the fields the index is parsed from.
 pub async fn series(pool: &PgPool) -> Result<Vec<(String, f64)>> {
-    let version = crate::mih_version(pool).await;
+    let version = crate::data_version(pool, &["eod".to_string(), "pulse".to_string()]).await;
     SERIES
         .get_or_try_rebuild(version, || load_series(pool))
         .await
@@ -40,7 +40,8 @@ async fn load_series(pool: &PgPool) -> Result<Vec<(String, f64)>> {
     // Oldest first in each pass, so a later row overwrites an earlier one and the
     // last reading of a session wins.
     let eod = sqlx::query(
-        "SELECT (timestamp AT TIME ZONE 'Asia/Kathmandu')::date::text AS day, value
+        "SELECT (timestamp AT TIME ZONE 'Asia/Kathmandu')::date::text AS day,
+                jsonb_build_object('key_findings', value->'key_findings') AS value
          FROM historical_data
          WHERE source = 'MIH' AND data_type = 'eod'
          ORDER BY timestamp ASC",
@@ -57,7 +58,8 @@ async fn load_series(pool: &PgPool) -> Result<Vec<(String, f64)>> {
     }
 
     let pulse = sqlx::query(
-        "SELECT (timestamp AT TIME ZONE 'Asia/Kathmandu')::date::text AS day, value
+        "SELECT (timestamp AT TIME ZONE 'Asia/Kathmandu')::date::text AS day,
+                jsonb_build_object('indices', value->'indices') AS value
          FROM historical_data
          WHERE source = 'MIH' AND data_type = 'pulse'
          ORDER BY timestamp ASC",

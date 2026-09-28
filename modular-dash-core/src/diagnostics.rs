@@ -160,6 +160,7 @@ fn percentile(buckets: &[u64; 12], total: u64, max_ms: u64, p: f64) -> Option<u6
 
 pub struct RequestStats {
     started: Instant,
+    started_at: chrono::DateTime<chrono::Utc>,
     groups: [GroupStats; 5],
 }
 
@@ -175,6 +176,7 @@ impl RequestStats {
     fn new() -> Self {
         Self {
             started: Instant::now(),
+            started_at: chrono::Utc::now(),
             groups: Default::default(),
         }
     }
@@ -218,6 +220,8 @@ pub async fn layer(req: Request, next: Next) -> Response {
 struct Memory {
     rss_bytes: Option<u64>,
     children_rss_bytes: Option<u64>,
+    cgroup_current_bytes: Option<u64>,
+    cgroup_peak_bytes: Option<u64>,
 }
 
 #[cfg(target_os = "linux")]
@@ -228,24 +232,34 @@ fn memory() -> Memory {
             .find_map(|line| line.strip_prefix(name))
             .and_then(|rest| rest.trim().trim_end_matches("kB").trim().parse::<u64>().ok())
     }
-    let me = std::process::id().to_string();
+    let me = std::process::id();
     let rss_bytes = std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|status| field(&status, "VmRSS:"))
-        .map(|kb| kb * 1024);
+        .ok().and_then(|status| field(&status, "VmRSS:")).map(|kb| kb * 1024);
     let children_rss_bytes = std::fs::read_dir("/proc").ok().map(|entries| {
-        entries
-            .flatten()
-            .filter(|entry| entry.file_name().to_string_lossy().chars().all(|c| c.is_ascii_digit()))
-            .filter_map(|entry| std::fs::read_to_string(entry.path().join("status")).ok())
-            .filter(|status| field(status, "PPid:").map(|p| p.to_string()) == Some(me.clone()))
-            .filter_map(|status| field(&status, "VmRSS:"))
-            .map(|kb| kb * 1024)
-            .sum()
+        let processes: std::collections::HashMap<u32, (u32, u64)> = entries.flatten()
+            .filter_map(|entry| {
+                let pid = entry.file_name().to_string_lossy().parse::<u32>().ok()?;
+                let status = std::fs::read_to_string(entry.path().join("status")).ok()?;
+                Some((pid, (field(&status, "PPid:")? as u32, field(&status, "VmRSS:").unwrap_or(0) * 1024)))
+            }).collect();
+        processes.iter().filter(|(pid, _)| {
+            let mut parent = **pid;
+            let mut seen = std::collections::HashSet::new();
+            while let Some((ppid, _)) = processes.get(&parent) {
+                if *ppid == me { return true; }
+                if !seen.insert(parent) || *ppid == 0 { break; }
+                parent = *ppid;
+            }
+            false
+        }).map(|(_, (_, rss))| rss).sum()
     });
+    let cgroup_number = |name: &str| std::fs::read_to_string(format!("/sys/fs/cgroup/{name}"))
+        .ok().and_then(|s| s.trim().parse::<u64>().ok());
     Memory {
         rss_bytes,
         children_rss_bytes,
+        cgroup_current_bytes: cgroup_number("memory.current"),
+        cgroup_peak_bytes: cgroup_number("memory.peak"),
     }
 }
 
@@ -301,6 +315,7 @@ pub async fn handler(State(state): State<AppState>) -> Response {
     let work = state.work_limits.counts();
     Json(json!({
         "uptime_seconds": STATS.started.elapsed().as_secs(),
+        "started_at": STATS.started_at,
         "requests": STATS.snapshot(),
         "work": {
             "active": work.active,
@@ -315,6 +330,8 @@ pub async fn handler(State(state): State<AppState>) -> Response {
         "memory": {
             "rss_bytes": memory.rss_bytes,
             "children_rss_bytes": memory.children_rss_bytes,
+            "cgroup_current_bytes": memory.cgroup_current_bytes,
+            "cgroup_peak_bytes": memory.cgroup_peak_bytes,
         },
         "jobs": jobs(pool).await,
     }))

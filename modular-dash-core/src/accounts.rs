@@ -211,6 +211,7 @@ pub async fn logout_handler(State(state): State<AppState>, MaybeUser(user): Mayb
             .bind(&user.session_hash)
             .execute(&state.database_pool)
             .await;
+        auth::invalidate_session(&user.session_hash);
     }
     with_cookie(auth::clear_session_cookie(), Redirect::to("/").into_response())
 }
@@ -455,6 +456,7 @@ pub async fn change_password_handler(
         .bind(&user.session_hash)
         .execute(pool)
         .await;
+    auth::invalidate_user(user.id);
     Redirect::to("/account?ok=password").into_response()
 }
 
@@ -467,6 +469,7 @@ pub async fn revoke_sessions_handler(State(state): State<AppState>, MaybeUser(us
         .bind(&user.session_hash)
         .execute(&state.database_pool)
         .await;
+    auth::invalidate_user(user.id);
     Redirect::to("/account?ok=sessions").into_response()
 }
 
@@ -517,6 +520,7 @@ pub async fn delete_account_handler(
         error!("account delete failed for {}: {e}", user.id);
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
+    auth::invalidate_user(user.id);
     info!("user {} deleted their account", user.id);
     with_cookie(auth::clear_session_cookie(), Redirect::to("/login").into_response())
 }
@@ -739,6 +743,7 @@ pub async fn admin_user_action_handler(
             .flatten()
             .flatten();
             kill_sessions().await;
+            auth::invalidate_user(id);
             info!("admin {} reset the password for user {id}", admin.id);
             let who = email.unwrap_or_default();
             return render_admin_users(&state, &admin, None, Some((&who, &temp))).await;
@@ -753,6 +758,7 @@ pub async fn admin_user_action_handler(
     };
     match result {
         Ok(()) => {
+            auth::invalidate_user(id);
             info!("admin {} ran {action} on user {id}", admin.id);
             Redirect::to("/admin/users").into_response()
         }

@@ -56,18 +56,17 @@ a = Analysis(
 
 pyz = PYZ(a.pure)
 
-# onefile: a.binaries + a.datas live inside EXE and there is no COLLECT step.
+# onedir: keep Python and bundled data beside the executable, without unpacking on each run.
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
-    a.datas,
     [],
+    exclude_binaries=True,
     name="mih",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
-    runtime_tmpdir=None,
     console=True,
 )
+coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="mih")

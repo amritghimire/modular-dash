@@ -13,10 +13,13 @@
 use modular_dash_plugins::versioned_cache::VersionedCache;
 use std::cmp::Ordering;
 use std::time::Duration;
+use std::sync::{Arc, OnceLock, RwLock};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 
 use anyhow::Result;
 use async_trait::async_trait;
-use chrono::{DateTime, FixedOffset, Utc};
+use chrono::{DateTime, Datelike, FixedOffset, Timelike, Utc};
 use sqlx::PgPool;
 use tracing::{info, warn};
 
@@ -27,14 +30,88 @@ mod mih_client;
 mod models;
 
 use models::{
-    CoreQuestion, HoldingRow, IntelligenceReport, MarketPulse, PulseQuote, QuestionResult,
+    CoreQuestion, HoldingRow, IntelligenceReport, MarketPulse, QuestionResult,
 };
+pub use models::PulseQuote;
 
 const SOURCE: &str = "MIH";
 const DATA_TYPE: &str = "eod";
 const EOW_DATA_TYPE: &str = "eow";
 const PULSE_DATA_TYPE: &str = "pulse";
 const DEFAULT_INTERVAL_SECS: u64 = 3600; // NEPSE is EOD-oriented; hourly is plenty.
+
+#[derive(Clone)]
+pub struct QuoteSnapshot {
+    pub quotes: HashMap<String, PulseQuote>,
+    pub times: HashMap<String, DateTime<Utc>>,
+    pub as_of: DateTime<Utc>,
+}
+
+static QUOTES: OnceLock<RwLock<Option<Arc<QuoteSnapshot>>>> = OnceLock::new();
+static REFRESH_CONTEXT: OnceLock<PluginContext> = OnceLock::new();
+static PULSE_RUNNING: AtomicBool = AtomicBool::new(false);
+static NEXT_PULSE_ATTEMPT: AtomicU64 = AtomicU64::new(0);
+
+fn quote_slot() -> &'static RwLock<Option<Arc<QuoteSnapshot>>> {
+    QUOTES.get_or_init(|| RwLock::new(None))
+}
+
+fn set_quotes(pulse: &MarketPulse, as_of: DateTime<Utc>) {
+    let mut slot = quote_slot().write().unwrap_or_else(|e| e.into_inner());
+    *slot = Some(Arc::new(merge_quotes(slot.as_deref(), pulse, as_of)));
+}
+
+fn merge_quotes(previous: Option<&QuoteSnapshot>, pulse: &MarketPulse, as_of: DateTime<Utc>) -> QuoteSnapshot {
+    let mut quotes = previous.map(|s| s.quotes.clone()).unwrap_or_default();
+    let mut times = previous.map(|s| s.times.clone()).unwrap_or_default();
+    for quote in pulse.quotes.iter().filter(|q| !q.symbol.is_empty() && q.last_traded_price > 0.0) {
+        let symbol = quote.symbol.to_ascii_uppercase();
+        quotes.insert(symbol.clone(), quote.clone());
+        times.insert(symbol, as_of);
+    }
+    QuoteSnapshot { quotes, times, as_of }
+}
+
+pub fn quote_snapshot() -> Option<Arc<QuoteSnapshot>> {
+    let snapshot = quote_slot().read().unwrap_or_else(|e| e.into_inner()).clone();
+    let stale = quotes_stale(snapshot.as_deref());
+    if stale { request_pulse_refresh(); }
+    snapshot
+}
+
+pub fn quotes_stale(snapshot: Option<&QuoteSnapshot>) -> bool {
+    snapshot.is_none_or(|s| {
+        market_is_open(Utc::now()) && Utc::now().signed_duration_since(s.as_of).num_seconds() > (quote_interval() * 2) as i64
+    })
+}
+
+fn request_pulse_refresh() {
+    let Some(ctx) = REFRESH_CONTEXT.get().cloned() else { return };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs()).unwrap_or(0);
+    if now < NEXT_PULSE_ATTEMPT.load(AtomicOrdering::Relaxed) || PULSE_RUNNING.swap(true, AtomicOrdering::AcqRel) {
+        return;
+    }
+    tokio::spawn(async move {
+        for _ in 0..12 {
+            if let Ok(permit) = ctx.work_limits.try_acquire(WorkKind::MihLookup) {
+                match mih_client::run_mih_pulse(permit.mih().expect("MIH permit"), &provider_mode()).await {
+                    Ok(pulse) => {
+                        if store_value(&ctx.database_pool, PULSE_DATA_TYPE, &pulse).await.is_ok() {
+                            set_quotes(&pulse, Utc::now());
+                            let _ = ctx.event_bus.publish(DashboardEvent::NepseDataUpdated { key: "pulse".into() }).await;
+                        }
+                    }
+                    Err(error) => warn!(%error, "nepse: on-demand pulse failed"),
+                }
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+        NEXT_PULSE_ATTEMPT.store(now + 60, AtomicOrdering::Release);
+        PULSE_RUNNING.store(false, AtomicOrdering::Release);
+    });
+}
 
 fn local_timestamp(ts: DateTime<Utc>) -> String {
     let npt = FixedOffset::east_opt(5 * 3600 + 45 * 60).unwrap();
@@ -60,6 +137,17 @@ fn update_interval() -> u64 {
         .and_then(|s| s.parse().ok())
         .filter(|&n| n > 0)
         .unwrap_or(DEFAULT_INTERVAL_SECS)
+}
+
+fn quote_interval() -> u64 {
+    std::env::var("NEPSE_QUOTE_INTERVAL").ok().and_then(|s| s.parse().ok())
+        .filter(|&n| n > 0).unwrap_or(300)
+}
+
+fn market_is_open(now: DateTime<Utc>) -> bool {
+    let npt = now.with_timezone(&FixedOffset::east_opt(5 * 3600 + 45 * 60).unwrap());
+    matches!(npt.weekday(), chrono::Weekday::Sun | chrono::Weekday::Mon | chrono::Weekday::Tue | chrono::Weekday::Wed | chrono::Weekday::Thu)
+        && (11..15).contains(&npt.hour())
 }
 
 /// Comma-separated tickers from NEPSE_WATCHLIST (e.g. "NABIL,SHIVM,CHDC").
@@ -93,16 +181,40 @@ async fn refresh_watchlist(pool: &PgPool, env_default: &[String]) -> Vec<String>
     .fetch_all(pool)
     .await
     .unwrap_or_default();
-    if lists.is_empty() {
-        return env_default.to_vec();
-    }
-    let tickers: std::collections::BTreeSet<String> = lists
+    let mut tickers: std::collections::BTreeSet<String> = lists
         .iter()
         .filter_map(|v| v.as_array())
         .flatten()
         .filter_map(|x| x.as_str().map(str::to_string))
         .collect();
-    tickers.into_iter().take(MAX_REFRESH_TICKERS).collect()
+    tickers.extend(env_default.iter().cloned());
+    let watchlist_tickers: std::collections::BTreeSet<String> =
+        tickers.into_iter().take(MAX_REFRESH_TICKERS).collect();
+    let mut tickers = watchlist_tickers;
+    use sqlx::Row;
+    let rows = sqlx::query("SELECT key, value FROM user_preferences WHERE key IN ('nepse_transactions', 'nepse_portfolio')")
+        .fetch_all(pool).await.unwrap_or_default();
+    for row in rows {
+        let key: String = row.get("key");
+        let value: serde_json::Value = row.get("value");
+        if key == "nepse_portfolio" {
+            for holding in value.as_array().into_iter().flatten() {
+                if let Some(symbol) = holding.get("symbol").and_then(|v| v.as_str()) {
+                    tickers.insert(symbol.to_ascii_uppercase());
+                }
+            }
+        } else {
+            let mut net: HashMap<String, f64> = HashMap::new();
+            for txn in value.as_array().into_iter().flatten() {
+                let Some(symbol) = txn.get("symbol").and_then(|v| v.as_str()) else { continue };
+                let qty = txn.get("quantity").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let kind = txn.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+                *net.entry(symbol.to_ascii_uppercase()).or_default() += if kind == "sell" { -qty } else { qty };
+            }
+            tickers.extend(net.into_iter().filter(|(_, qty)| *qty > 0.0).map(|(s, _)| s));
+        }
+    }
+    tickers.into_iter().collect()
 }
 
 /// Effective watchlist: the user's `nepse_watchlist` preference (editable from the
@@ -180,7 +292,7 @@ impl Default for NepsePlugin {
 
 /// Fetch a fresh EOD report (and each watchlist stock) and persist; publish a
 /// DataFetchError on failure but keep going so one bad ticker can't sink the rest.
-async fn fetch_and_store(pool: &PgPool, mode: &str, watchlist: &[String], bus: &EventBus) {
+async fn fetch_and_store(permit: &work_limits::MihPermit, pool: &PgPool, mode: &str, watchlist: &[String], bus: &EventBus) {
     // Hand mih the session closes it cannot fetch for itself, so the report can
     // place today against the 5 and 20 session trend instead of saying it cannot.
     let history = index_history::write_for_mih(pool).await;
@@ -188,7 +300,7 @@ async fn fetch_and_store(pool: &PgPool, mode: &str, watchlist: &[String], bus: &
         .as_ref()
         .map(|path| vec![(index_history::ENV_VAR, path.to_string_lossy().into_owned())])
         .unwrap_or_default();
-    match mih_client::run_mih_with_env(&["prepare", "eod", "--json"], mode, &env).await {
+    match mih_client::run_mih_with_env(permit, &["prepare", "eod", "--json"], mode, &env).await {
         Ok(report) => match store_report(pool, DATA_TYPE, &report).await {
             Ok(()) => info!(
                 "nepse: stored EOD report (market={}, deploy={})",
@@ -204,13 +316,16 @@ async fn fetch_and_store(pool: &PgPool, mode: &str, watchlist: &[String], bus: &
 
     // Exact market dashboard payload (indices, session totals, ranked-table
     // quotes) — no harness, so it's a cheap fetch alongside the EOD analysis.
-    match mih_client::run_mih_pulse(mode).await {
+    match mih_client::run_mih_pulse(permit, mode).await {
         Ok(pulse) => match store_value(pool, PULSE_DATA_TYPE, &pulse).await {
-            Ok(()) => info!(
+            Ok(()) => {
+                set_quotes(&pulse, Utc::now());
+                info!(
                 "nepse: stored market pulse (session={}, quotes={})",
                 pulse.session_date.as_deref().unwrap_or("?"),
                 pulse.quotes.len()
-            ),
+                );
+            }
             Err(e) => warn!("nepse: failed to persist market pulse: {e}"),
         },
         Err(e) => {
@@ -220,7 +335,7 @@ async fn fetch_and_store(pool: &PgPool, mode: &str, watchlist: &[String], bus: &
     }
 
     // Weekly view (EOW) — same 9 questions, stored under its own data_type.
-    match mih_client::run_mih(&["prepare", "eow", "--json"], mode).await {
+    match mih_client::run_mih(permit, &["prepare", "eow", "--json"], mode).await {
         Ok(report) => {
             if let Err(e) = store_report(pool, EOW_DATA_TYPE, &report).await {
                 warn!("nepse: failed to persist EOW report: {e}");
@@ -233,7 +348,13 @@ async fn fetch_and_store(pool: &PgPool, mode: &str, watchlist: &[String], bus: &
     }
 
     for ticker in watchlist {
-        match mih_client::run_mih(&["prepare", "stock", ticker, "--json"], mode).await {
+        let npt = FixedOffset::east_opt(5 * 3600 + 45 * 60).unwrap();
+        if let Ok(Some((_, ts))) = latest_report(pool, &stock_data_type(ticker)).await {
+            if ts.with_timezone(&npt).date_naive() == Utc::now().with_timezone(&npt).date_naive() {
+                continue;
+            }
+        }
+        match mih_client::run_mih(permit, &["prepare", "stock", ticker, "--json"], mode).await {
             Ok(report) => {
                 if let Err(e) = store_report(pool, &stock_data_type(ticker), &report).await {
                     warn!("nepse: failed to persist stock {ticker}: {e}");
@@ -256,6 +377,18 @@ async fn publish_fetch_error(bus: &EventBus, source_detail: &str, err: &anyhow::
             timestamp: Utc::now(),
         })
         .await;
+}
+
+pub async fn refresh_stock(
+    permit: &work_limits::MihPermit,
+    pool: &PgPool,
+    bus: &EventBus,
+    symbol: &str,
+) -> anyhow::Result<()> {
+    let report = mih_client::run_mih(permit, &["prepare", "stock", symbol, "--json"], &provider_mode()).await?;
+    store_report(pool, &stock_data_type(symbol), &report).await?;
+    let _ = bus.publish(DashboardEvent::NepseDataUpdated { key: stock_data_type(symbol) }).await;
+    Ok(())
 }
 
 async fn store_report(pool: &PgPool, data_type: &str, report: &IntelligenceReport) -> Result<()> {
@@ -293,6 +426,18 @@ async fn latest_pulse(pool: &PgPool) -> Option<(MarketPulse, DateTime<Utc>)> {
     serde_json::from_value::<MarketPulse>(value)
         .ok()
         .map(|p| (p, ts))
+}
+
+async fn load_quote_history(pool: &PgPool) {
+    use sqlx::Row;
+    let rows = sqlx::query(
+        "SELECT value, timestamp FROM historical_data WHERE source = 'MIH' AND data_type = 'pulse' ORDER BY timestamp DESC LIMIT 64",
+    ).fetch_all(pool).await.unwrap_or_default();
+    for row in rows.iter().rev() {
+        if let Ok(pulse) = serde_json::from_value::<MarketPulse>(row.get("value")) {
+            set_quotes(&pulse, row.get("timestamp"));
+        }
+    }
 }
 
 /// The most recent `limit` stored reports of a data_type, newest first.
@@ -400,6 +545,9 @@ impl DashboardPlugin for NepsePlugin {
             self.provider_mode, self.update_interval, self.watchlist
         );
         self.context = Some(context.clone());
+        let _ = REFRESH_CONTEXT.set(context.clone());
+
+        load_quote_history(&context.database_pool).await;
 
         let pool = context.database_pool.clone();
         let bus = context.event_bus.clone();
@@ -419,9 +567,31 @@ impl DashboardPlugin for NepsePlugin {
                 match limits.try_acquire(modular_dash_plugins::WorkKind::MihRefresh) {
                     Ok(_permit) => {
                         let wl = refresh_watchlist(&pool, &env_default).await;
-                        fetch_and_store(&pool, &mode, &wl, &bus).await;
+                        fetch_and_store(_permit.mih().expect("MIH permit"), &pool, &mode, &wl, &bus).await;
                     }
                     Err(reason) => warn!(?reason, "nepse: scheduled refresh skipped at capacity"),
+                }
+            }
+        });
+
+        let quote_pool = context.database_pool.clone();
+        let quote_limits = context.work_limits.clone();
+        let quote_mode = self.provider_mode.clone();
+        tokio::spawn(async move {
+            let interval = Duration::from_secs(quote_interval());
+            let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
+            loop {
+                ticker.tick().await;
+                if !market_is_open(Utc::now()) { continue; }
+                let Ok(_permit) = quote_limits.try_acquire(WorkKind::MihRefresh) else { continue };
+                match mih_client::run_mih_pulse(_permit.mih().expect("MIH permit"), &quote_mode).await {
+                    Ok(pulse) => {
+                        if store_value(&quote_pool, PULSE_DATA_TYPE, &pulse).await.is_ok() {
+                            set_quotes(&pulse, Utc::now());
+                            let _ = context.event_bus.publish(DashboardEvent::NepseDataUpdated { key: "pulse".into() }).await;
+                        }
+                    }
+                    Err(error) => warn!(%error, "nepse: quote pulse refresh failed"),
                 }
             }
         });
@@ -481,8 +651,9 @@ impl DashboardPlugin for NepsePlugin {
     async fn refresh(&mut self) -> Result<(), PluginError> {
         info!("nepse: manual refresh requested");
         if let Some(ctx) = &self.context {
+            let Ok(permit) = ctx.work_limits.try_acquire(WorkKind::MihRefresh) else { return Ok(()) };
             let wl = refresh_watchlist(&ctx.database_pool, &self.watchlist).await;
-            fetch_and_store(&ctx.database_pool, &self.provider_mode, &wl, &ctx.event_bus).await;
+            fetch_and_store(permit.mih().expect("MIH permit"), &ctx.database_pool, &self.provider_mode, &wl, &ctx.event_bus).await;
         }
         Ok(())
     }
@@ -1693,9 +1864,6 @@ fn render_market_pulse(p: &MarketPulse, ts: DateTime<Utc>) -> String {
     )
 }
 
-/// MeroShare-style per-holding table: quantity, previous close, LTP, investment,
-/// value, daily P/L (amount + %), overall P/L, weight and the structural signal.
-
 /// Measured risk per holding. Blank cells mean the history was too short to compute the
 /// metric — deliberately left empty rather than filled with a zero that would read as calm.
 fn render_risk_metrics(metrics: &[models::RiskMetric]) -> String {
@@ -1881,30 +2049,39 @@ fn render_holdings_table(holdings: &[HoldingRow]) -> String {
 
 /// Details-page body: the full EOD report + each watchlist stock's full report,
 /// from stored data. Public so the core `/nepse` handler can embed it.
-/// Highest stored MIH row id: every refresh inserts rows, so it stands in for a data version.
-pub async fn mih_version(pool: &PgPool) -> i64 {
+/// Highest stored row id among the given data types: every refresh inserts rows, so it stands
+/// in for a data version. Caches key on only the types they read, because a version over all
+/// MIH rows moves with every stored stock report.
+pub async fn data_version(pool: &PgPool, data_types: &[String]) -> i64 {
     sqlx::query_scalar::<_, i64>(
-        "SELECT COALESCE(MAX(id), 0)::bigint FROM historical_data WHERE source = 'MIH'",
+        "SELECT COALESCE(MAX(id), 0)::bigint FROM historical_data WHERE source = 'MIH' AND data_type = ANY($1)",
     )
+    .bind(data_types)
     .fetch_one(pool)
     .await
     .unwrap_or(0)
+}
+
+pub async fn eod_version(pool: &PgPool) -> i64 {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT COALESCE(MAX(id), 0)::bigint FROM historical_data WHERE source = 'MIH' AND data_type = 'eod'",
+    ).fetch_one(pool).await.unwrap_or(0)
 }
 
 static DETAILS_BODY: VersionedCache<String> = VersionedCache::new();
 
 /// The market and EOD sections are the same for every user and read about 25 MB of stored
 /// reports to render, so one rendering is shared until the next MIH refresh.
-pub async fn details_body(pool: &PgPool, _watchlist: &[String]) -> String {
-    let version = mih_version(pool).await;
+pub async fn details_body(pool: &PgPool, _watchlist: &[String]) -> Arc<String> {
+    let version = data_version(pool, &[DATA_TYPE.to_string(), PULSE_DATA_TYPE.to_string()]).await;
     match DETAILS_BODY
         .get_or_try_rebuild(version, || render_details_body(pool))
         .await
     {
-        Ok(body) => body.as_ref().clone(),
+        Ok(body) => body,
         Err(error) => {
             warn!("nepse: details unavailable: {error:#}");
-            r#"<section class="np-block"><p class="loading">Market data is temporarily unavailable. Reload in a moment.</p></section>"#.to_string()
+            Arc::new(r#"<section class="np-block"><p class="loading">Market data is temporarily unavailable. Reload in a moment.</p></section>"#.to_string())
         }
     }
 }
@@ -1958,7 +2135,15 @@ async fn render_details_body(pool: &PgPool) -> Result<String> {
 
 /// The slower weekly and watchlist reports shown below the portfolio cards on
 /// the details page, so the current market and portfolio stay above research.
-pub async fn details_watchlist_body(pool: &PgPool, watchlist: &[String]) -> String {
+pub async fn details_watchlist_body(pool: &PgPool, watchlist: &[String]) -> Arc<String> {
+    type DetailsCache = tokio::sync::Mutex<HashMap<(i64, String), Arc<String>>>;
+    static CACHE: OnceLock<DetailsCache> = OnceLock::new();
+    let mut data_types: Vec<String> = watchlist.iter().map(|t| stock_data_type(t)).collect();
+    data_types.push(EOW_DATA_TYPE.to_string());
+    let version = data_version(pool, &data_types).await;
+    let key = (version, watchlist.join(","));
+    let cache = CACHE.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()));
+    if let Some(body) = cache.lock().await.get(&key).cloned() { return body; }
     let mut out = String::new();
     if let Ok(Some((eow, ts))) = latest_report(pool, EOW_DATA_TYPE).await {
         out.push_str(&format!(
@@ -1978,12 +2163,18 @@ pub async fn details_watchlist_body(pool: &PgPool, watchlist: &[String]) -> Stri
             body
         ));
     }
-    out
+    let body = Arc::new(out);
+    let mut cache = cache.lock().await;
+    // A body for an older version of the same watchlist is never read again.
+    cache.retain(|(v, list), _| *list != key.1 || *v > version);
+    if cache.len() >= 64 { cache.clear(); }
+    cache.insert(key, body.clone());
+    body
 }
 
 /// Recommended next actions from a trim/rebalance run (structured, for the
 /// /nepse "Recommended actions" section).
-pub async fn recommended_actions(kind: &str, portfolio_csv: Option<&str>) -> Vec<String> {
+pub async fn recommended_actions(permit: &work_limits::MihPermit, kind: &str, portfolio_csv: Option<&str>) -> Result<Vec<String>> {
     let mode = provider_mode();
     let mut args = vec!["prepare".to_string(), kind.to_string()];
     if let Some(p) = portfolio_csv {
@@ -1992,7 +2183,7 @@ pub async fn recommended_actions(kind: &str, portfolio_csv: Option<&str>) -> Vec
     }
     args.push("--json".into());
     let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-    match mih_client::run_mih(&argv, &mode).await {
+    match mih_client::run_mih(permit, &argv, &mode).await {
         // The opportunities scan fills `opportunities`; trim/rebalance fill
         // `recommended_next_actions`. Fall back to the other if the expected one is empty.
         Ok(report) => {
@@ -2001,15 +2192,15 @@ pub async fn recommended_actions(kind: &str, portfolio_csv: Option<&str>) -> Vec
             } else {
                 (report.recommended_next_actions, report.opportunities)
             };
-            if !primary.is_empty() { primary } else { fallback }
+            Ok(if !primary.is_empty() { primary } else { fallback })
         }
-        Err(e) => vec![format!("Unable to run {kind}: {e}")],
+        Err(e) => Err(e),
     }
 }
 
 /// Live LTP per holding (symbol, price) from a portfolio run — for evaluating alerts.
-pub async fn holding_prices(portfolio_csv: Option<&str>) -> Vec<(String, f64)> {
-    holding_quotes(portfolio_csv)
+pub async fn holding_prices(permit: &work_limits::MihPermit, portfolio_csv: Option<&str>) -> Vec<(String, f64)> {
+    holding_quotes(permit, portfolio_csv)
         .await
         .into_iter()
         .map(|(s, ltp, _)| (s, ltp))
@@ -2018,7 +2209,7 @@ pub async fn holding_prices(portfolio_csv: Option<&str>) -> Vec<(String, f64)> {
 
 /// Like `holding_prices` but also returns each holding's today % change (LTP, pct),
 /// so callers can compute daily P/L from a single `mih prepare portfolio` run.
-pub async fn holding_quotes(portfolio_csv: Option<&str>) -> Vec<(String, f64, f64)> {
+pub async fn holding_quotes(permit: &work_limits::MihPermit, portfolio_csv: Option<&str>) -> Vec<(String, f64, f64)> {
     let mode = provider_mode();
     let mut args = vec!["prepare".to_string(), "portfolio".to_string()];
     if let Some(p) = portfolio_csv {
@@ -2027,7 +2218,7 @@ pub async fn holding_quotes(portfolio_csv: Option<&str>) -> Vec<(String, f64, f6
     }
     args.push("--json".into());
     let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-    match mih_client::run_mih(&argv, &mode).await {
+    match mih_client::run_mih(permit, &argv, &mode).await {
         Ok(report) => report
             .holdings
             .iter()
@@ -2039,7 +2230,7 @@ pub async fn holding_quotes(portfolio_csv: Option<&str>) -> Vec<(String, f64, f6
 
 /// Per-holding (symbol, sector, market value) from `mih prepare portfolio` — for the
 /// sector-allocation chart. Empty on failure.
-pub async fn portfolio_breakdown(portfolio_csv: Option<&str>) -> Vec<(String, String, f64)> {
+pub async fn portfolio_breakdown(permit: &work_limits::MihPermit, portfolio_csv: Option<&str>) -> Vec<(String, String, f64)> {
     let mode = provider_mode();
     let mut args = vec!["prepare".to_string(), "portfolio".to_string()];
     if let Some(p) = portfolio_csv {
@@ -2048,7 +2239,7 @@ pub async fn portfolio_breakdown(portfolio_csv: Option<&str>) -> Vec<(String, St
     }
     args.push("--json".into());
     let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-    match mih_client::run_mih(&argv, &mode).await {
+    match mih_client::run_mih(permit, &argv, &mode).await {
         Ok(report) => report
             .holdings
             .iter()
@@ -2073,11 +2264,8 @@ pub async fn portfolio_breakdown(portfolio_csv: Option<&str>) -> Vec<(String, St
 
 /// Structured fundamentals (EPS, P/E, PBV, dividend %) for a symbol, parsed from the
 /// "Fundamentals:" key-finding in `mih prepare stock` (sourced from Merolagani).
-pub async fn stock_fundamentals(symbol: &str) -> Option<(f64, f64, f64, f64)> {
-    let mode = provider_mode();
-    let report = mih_client::run_mih(&["prepare", "stock", symbol, "--json"], &mode)
-        .await
-        .ok()?;
+pub async fn stock_fundamentals(pool: &PgPool, symbol: &str) -> Option<(f64, f64, f64, f64)> {
+    let (report, _) = latest_report(pool, &stock_data_type(symbol)).await.ok()??;
     let line = report
         .key_findings
         .iter()
@@ -2104,11 +2292,8 @@ pub async fn stock_fundamentals(symbol: &str) -> Option<(f64, f64, f64, f64)> {
 
 /// Per-stock assessment via `mih prepare stock` — evidence / stance / opportunity
 /// / action for one symbol. Returned as a small JSON-ish tuple for the caller.
-pub async fn stock_signal(symbol: &str) -> Option<(String, String, String, String)> {
-    let mode = provider_mode();
-    let report = mih_client::run_mih(&["prepare", "stock", symbol, "--json"], &mode)
-        .await
-        .ok()?;
+pub async fn stock_signal(pool: &PgPool, symbol: &str) -> Option<(String, String, String, String, DateTime<Utc>)> {
+    let (report, as_of) = latest_report(pool, &stock_data_type(symbol)).await.ok()??;
     let c = &report.confidence;
     let evidence = evidence_label(&c.market_confidence).to_string();
     let stance = stance_label(&c.capital_deployment).to_string();
@@ -2120,15 +2305,14 @@ pub async fn stock_signal(symbol: &str) -> Option<(String, String, String, Strin
         _ => "hold / watch",
     }
     .to_string();
-    Some((evidence, stance, opportunity, action))
+    Some((evidence, stance, opportunity, action, as_of))
 }
 
 /// Compact stock analysis text for a symbol (for the Ask-MIH LLM context) —
 /// executive summary + key findings + harness Q&A + confidence.
-pub async fn stock_context(symbol: &str) -> String {
-    let mode = provider_mode();
-    match mih_client::run_mih(&["prepare", "stock", symbol, "--json"], &mode).await {
-        Ok(r) => {
+pub async fn stock_context(pool: &PgPool, symbol: &str) -> String {
+    match latest_report(pool, &stock_data_type(symbol)).await {
+        Ok(Some((r, _))) => {
             let mut s = format!("### {}\n{}\n", symbol, r.executive_summary);
             for k in &r.key_findings {
                 s.push_str(&format!("- {k}\n"));
@@ -2142,13 +2326,14 @@ pub async fn stock_context(symbol: &str) -> String {
             ));
             s
         }
-        Err(e) => format!("### {symbol}: stock analysis unavailable ({e})\n"),
+        _ => format!("### {symbol}: stock analysis is loading\n"),
     }
 }
 
 /// Run an on-demand MIH command and render it as a full report (for the details
 /// page lookup form). `kind` ∈ stock|sector|thesis|portfolio|trim|rebalance.
 pub async fn lookup_fragment(
+    permit: &work_limits::MihPermit,
     kind: &str,
     arg: &str,
     portfolio_csv: Option<&str>,
@@ -2226,7 +2411,7 @@ pub async fn lookup_fragment(
     let argv: Vec<&str> = args.iter().map(String::as_str).collect();
     // These two return their own JSON shapes, not an IntelligenceReport.
     if matches!(kind, "backtest" | "history") {
-        return match mih_client::run_mih_value(&argv, &mode).await {
+        return match mih_client::run_mih_value(permit, &argv, &mode).await {
             Ok(value) if kind == "backtest" => {
                 // `args` was built as ["backtest", "--signal", <name>, ...] just above.
                 let requested = args
@@ -2245,7 +2430,7 @@ pub async fn lookup_fragment(
             ),
         };
     }
-    match mih_client::run_mih(&argv, &mode).await {
+    match mih_client::run_mih(permit, &argv, &mode).await {
         Ok(report) => render_full_report(&report, None),
         Err(e) => format!(
             r#"<div class="error">Lookup failed: {}</div>"#,
@@ -2748,6 +2933,27 @@ mod tests {
         assert!(html.contains("Turnover") && html.contains("Market cap"));
         assert!(html.contains("advanced") && html.contains("declined"));
         assert!(html.contains("Sector indices"));
+    }
+
+    #[test]
+    fn quote_snapshot_keeps_missing_symbols_with_their_original_time() {
+        let mut first: MarketPulse = serde_json::from_str(PULSE_FIXTURE).unwrap();
+        first.quotes = serde_json::from_str(
+            r#"[{"symbol":"NABIL","last_traded_price":500.0}]"#,
+        ).unwrap();
+        let first_at = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let initial = merge_quotes(None, &first, first_at);
+
+        let mut second = first.clone();
+        second.quotes = serde_json::from_str(
+            r#"[{"symbol":"NICA","last_traded_price":600.0}]"#,
+        ).unwrap();
+        let second_at = first_at + chrono::Duration::minutes(5);
+        let merged = merge_quotes(Some(&initial), &second, second_at);
+
+        assert_eq!(merged.quotes["NABIL"].last_traded_price, 500.0);
+        assert_eq!(merged.times["NABIL"], first_at);
+        assert_eq!(merged.times["NICA"], second_at);
     }
 
     #[test]

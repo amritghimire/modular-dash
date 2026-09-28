@@ -53,6 +53,11 @@ pub fn busy_response() -> Response {
     response
 }
 
+/// A full connection pool is overload, not a server fault: answer busy so clients retry.
+pub fn pool_busy(error: &sqlx::Error) -> Option<Response> {
+    matches!(error, sqlx::Error::PoolTimedOut).then(busy_response)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,5 +152,13 @@ mod tests {
             .into_response();
         assert_eq!(news_ask.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(limits.counts().active, 1);
+    }
+
+    #[test]
+    fn a_full_pool_is_busy_not_a_server_error() {
+        let busy = pool_busy(&sqlx::Error::PoolTimedOut).unwrap();
+        assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(busy.headers()[RETRY_AFTER], "5");
+        assert!(pool_busy(&sqlx::Error::RowNotFound).is_none());
     }
 }
