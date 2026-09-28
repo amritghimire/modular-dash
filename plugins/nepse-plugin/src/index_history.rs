@@ -19,21 +19,16 @@ pub const ENV_VAR: &str = "MIH_INDEX_HISTORY_FILE";
 /// nothing and covers gaps where a session was missed.
 const MAX_SESSIONS: usize = 40;
 
-static SERIES: VersionedCache<Result<Vec<(String, f64)>, String>> = VersionedCache::new();
+static SERIES: VersionedCache<Vec<(String, f64)>> = VersionedCache::new();
 
 /// Pull one index close per session, newest last. Reading the stored reports costs about
 /// 25 MB, so the series is cached until the next MIH refresh changes the data version.
 pub async fn series(pool: &PgPool) -> Result<Vec<(String, f64)>> {
     let version = crate::mih_version(pool).await;
-    let cached = SERIES
-        .get_or_rebuild(version, || async {
-            load_series(pool).await.map_err(|error| format!("{error:#}"))
-        })
-        .await;
-    match cached.as_ref() {
-        Ok(series) => Ok(series.clone()),
-        Err(message) => Err(anyhow::anyhow!("{message}")),
-    }
+    SERIES
+        .get_or_try_rebuild(version, || load_series(pool))
+        .await
+        .map(|series| series.as_ref().clone())
 }
 
 /// Two sources, because they cover different stretches. Pulse rows carry the

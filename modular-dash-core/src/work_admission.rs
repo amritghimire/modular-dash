@@ -6,6 +6,8 @@ use axum::{
 use modular_dash_plugins::{WorkKind, WorkLimits, WorkPermit};
 use serde_json::json;
 
+// The busy response is the cold path; boxing it would touch every call site for no gain.
+#[allow(clippy::result_large_err)]
 pub fn admit(limits: &WorkLimits, kind: WorkKind) -> Result<WorkPermit, Response> {
     limits.try_acquire(kind).map_err(|_| busy_response())
 }
@@ -96,6 +98,7 @@ mod tests {
             config: crate::config::AppConfig::load().await.unwrap(),
             events,
             work_limits: limits.clone(),
+            request_limit: crate::load_shed::RequestLimit::new(8).unwrap(),
         };
         let _held = limits.try_acquire(WorkKind::Research).unwrap();
         let body = serde_json::from_value(serde_json::json!({

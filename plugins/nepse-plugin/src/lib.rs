@@ -403,21 +403,26 @@ impl DashboardPlugin for NepsePlugin {
 
         let pool = context.database_pool.clone();
         let bus = context.event_bus.clone();
+        let limits = context.work_limits.clone();
         let mode = self.provider_mode.clone();
         let interval = self.update_interval;
         let env_default = self.watchlist.clone();
 
         tokio::spawn(async move {
             // Re-read the (editable) watchlist each cycle so Settings edits take
-            // effect on the next fetch without a restart.
-            let wl = refresh_watchlist(&pool, &env_default).await;
-            fetch_and_store(&pool, &mode, &wl, &bus).await;
+            // effect on the next fetch without a restart. Each cycle runs `mih` children,
+            // so it takes the same MIH permit as a manual refresh and skips the cycle when a
+            // lookup or refresh already holds it; the next tick tries again.
             let mut ticker = tokio::time::interval(Duration::from_secs(interval));
-            ticker.tick().await; // the first tick fires immediately; skip it
             loop {
                 ticker.tick().await;
-                let wl = refresh_watchlist(&pool, &env_default).await;
-                fetch_and_store(&pool, &mode, &wl, &bus).await;
+                match limits.try_acquire(modular_dash_plugins::WorkKind::MihRefresh) {
+                    Ok(_permit) => {
+                        let wl = refresh_watchlist(&pool, &env_default).await;
+                        fetch_and_store(&pool, &mode, &wl, &bus).await;
+                    }
+                    Err(reason) => warn!(?reason, "nepse: scheduled refresh skipped at capacity"),
+                }
             }
         });
 
@@ -1892,14 +1897,19 @@ static DETAILS_BODY: VersionedCache<String> = VersionedCache::new();
 /// reports to render, so one rendering is shared until the next MIH refresh.
 pub async fn details_body(pool: &PgPool, _watchlist: &[String]) -> String {
     let version = mih_version(pool).await;
-    DETAILS_BODY
-        .get_or_rebuild(version, || render_details_body(pool))
+    match DETAILS_BODY
+        .get_or_try_rebuild(version, || render_details_body(pool))
         .await
-        .as_ref()
-        .clone()
+    {
+        Ok(body) => body.as_ref().clone(),
+        Err(error) => {
+            warn!("nepse: details unavailable: {error:#}");
+            r#"<section class="np-block"><p class="loading">Market data is temporarily unavailable. Reload in a moment.</p></section>"#.to_string()
+        }
+    }
 }
 
-async fn render_details_body(pool: &PgPool) -> String {
+async fn render_details_body(pool: &PgPool) -> Result<String> {
     let mut out = String::new();
 
     // Exact market dashboard first — indices, session totals and ranked tables
@@ -1937,12 +1947,13 @@ async fn render_details_body(pool: &PgPool) -> String {
                 render_full_report(&cur, prev)
             ));
         }
-        _ => out.push_str(
+        Ok(_) => out.push_str(
             r#"<section class="np-block"><p class="loading">No EOD report stored yet.</p></section>"#,
         ),
+        Err(error) => return Err(error),
     }
 
-    out
+    Ok(out)
 }
 
 /// The slower weekly and watchlist reports shown below the portfolio cards on

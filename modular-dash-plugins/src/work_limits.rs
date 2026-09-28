@@ -237,11 +237,56 @@ impl WorkLimits {
     pub fn available_feed_slots(&self) -> usize {
         self.0.feed.available_permits()
     }
+
+    /// Wait for a feed-download slot. Feed fetches run inside an already bounded scrape loop,
+    /// so waiting is right: a feed that loses the race must still be fetched this cycle.
+    pub async fn acquire_feed(&self) -> WorkPermit {
+        let permit = self
+            .0
+            .feed
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("feed semaphore is never closed");
+        self.0.active.fetch_add(1, Ordering::Relaxed);
+        WorkPermit {
+            limits: self.clone(),
+            _costly: None,
+            _dedicated: Some(permit),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn feed_acquire_waits_for_a_free_slot() {
+        let limits = WorkLimits::new(LimitConfig {
+            costly: 1,
+            mih: 1,
+            model: 1,
+            feed_fetch: 1,
+        })
+        .unwrap();
+        let held = limits.try_acquire(WorkKind::FeedFetch).unwrap();
+        let waiting = tokio::spawn({
+            let limits = limits.clone();
+            async move { limits.acquire_feed().await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!waiting.is_finished(), "a held slot must make the fetch wait, not fail");
+        drop(held);
+        let permit = tokio::time::timeout(std::time::Duration::from_secs(2), waiting)
+            .await
+            .expect("released slot was not handed over")
+            .unwrap();
+        assert_eq!(limits.counts().active, 1);
+        assert_eq!(limits.counts().rejected, 0);
+        drop(permit);
+        assert_eq!(limits.counts().active, 0);
+    }
 
     #[test]
     fn every_entry_point_is_bounded_and_releases_its_permit() {

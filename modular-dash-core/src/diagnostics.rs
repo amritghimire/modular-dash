@@ -302,7 +302,11 @@ pub async fn handler(State(state): State<AppState>) -> Response {
     Json(json!({
         "uptime_seconds": STATS.started.elapsed().as_secs(),
         "requests": STATS.snapshot(),
-        "work": { "active": work.active, "rejected": work.rejected },
+        "work": {
+            "active": work.active,
+            "rejected": work.rejected,
+            "request_slots_free": state.request_limit.available(),
+        },
         "pool": {
             "size": pool.size(),
             "idle": pool.num_idle(),

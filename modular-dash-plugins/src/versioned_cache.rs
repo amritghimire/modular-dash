@@ -40,6 +40,24 @@ impl<T> VersionedCache<T> {
         value
     }
 
+    /// Like `get_or_rebuild`, but a failed rebuild is returned and not stored, so one bad
+    /// read cannot pin an empty or wrong value until the version next changes.
+    pub async fn get_or_try_rebuild<F, Fut, E>(&self, version: i64, rebuild: F) -> Result<Arc<T>, E>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<T, E>>,
+    {
+        let mut slot = self.slot.lock().await;
+        if let Some((cached_version, value)) = slot.as_ref() {
+            if *cached_version == version {
+                return Ok(value.clone());
+            }
+        }
+        let value = Arc::new(rebuild().await?);
+        *slot = Some((version, value.clone()));
+        Ok(value)
+    }
+
     pub async fn invalidate(&self) {
         *self.slot.lock().await = None;
     }
@@ -75,6 +93,17 @@ mod tests {
         cache.invalidate().await;
         cache.get_or_rebuild(2, build).await;
         assert_eq!(builds.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn failed_rebuilds_are_not_cached() {
+        let cache: VersionedCache<u32> = VersionedCache::new();
+        let error: Result<Arc<u32>, &str> = cache.get_or_try_rebuild(1, || async { Err("db down") }).await;
+        assert_eq!(error.unwrap_err(), "db down");
+        let value = cache.get_or_try_rebuild(1, || async { Ok::<_, &str>(5) }).await.unwrap();
+        assert_eq!(*value, 5);
+        let again = cache.get_or_try_rebuild(1, || async { Err("not called") }).await.unwrap();
+        assert_eq!(*again, 5);
     }
 
     #[tokio::test]

@@ -412,27 +412,31 @@ function initializeLiveEvents() {
     let cursor = null;
     let failures = 0;
     let running = false;
+    // Set when a resync could not reload notifications; retried before the next poll so a
+    // shed or failed fetch never leaves stale notifications behind.
+    let notificationsStale = false;
 
     async function poll() {
         if (running) return;
         running = true;
         while (document.visibilityState === 'visible') {
             try {
+                if (notificationsStale) notificationsStale = !await window.refreshDashboardNotifications();
                 const query = cursor === null ? '' : '?after=' + cursor;
                 const response = await fetch('/api/events' + query, { cache: 'no-store' });
                 if (response.status === 401 || response.status === 403) break;
                 if (!response.ok) throw new Error('HTTP ' + response.status);
                 const data = await response.json();
-                if (data.resync) {
-                    if (!await window.refreshDashboardNotifications()) throw new Error('Could not reload notifications');
-                    if (cursor !== null) {
-                        window.location.reload();
-                        running = false;
-                        return;
-                    }
-                }
+                const firstPoll = cursor === null;
                 cursor = data.cursor;
                 failures = 0;
+                if (data.resync) {
+                    // The server lost events (queue overflow, expired cursor, restart): reload the
+                    // durable notifications and tell the page to refetch what it shows, then keep
+                    // polling from the new cursor. A full page reload is never needed.
+                    notificationsStale = !await window.refreshDashboardNotifications();
+                    if (!firstPoll) document.dispatchEvent(new Event('live-events-resync'));
+                }
                 data.events.forEach(handlePluginEvent);
             } catch (e) {
                 const delay = Math.min(60000, 2000 * Math.pow(2, failures++));

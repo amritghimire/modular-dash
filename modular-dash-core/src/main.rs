@@ -71,6 +71,7 @@ pub struct AppState {
     pub config: AppConfig,
     pub events: Arc<event_feed::EventFeed>,
     pub work_limits: WorkLimits,
+    pub request_limit: load_shed::RequestLimit,
 }
 
 #[tokio::main]
@@ -193,6 +194,7 @@ async fn main() -> Result<()> {
         config: config.clone(),
         events,
         work_limits,
+        request_limit,
     };
 
     // Scheduled Daily Brief: generate every evening at 8 PM Nepal time (NPT = UTC+5:45,
@@ -778,7 +780,7 @@ async fn main() -> Result<()> {
         .route("/static/*file", get(static_file_handler))
         .layer(axum::middleware::from_fn_with_state(state.clone(), auth::layer))
         .layer(axum::middleware::from_fn(pwa::inject_head))
-        .layer(axum::middleware::from_fn_with_state(request_limit, load_shed::layer))
+        .layer(axum::middleware::from_fn_with_state(state.request_limit.clone(), load_shed::layer))
         .layer(axum::middleware::from_fn(diagnostics::layer))
         .with_state(state);
 

@@ -4519,25 +4519,29 @@ static NEWS_SECTION: modular_dash_plugins::versioned_cache::VersionedCache<Strin
 /// every 30 seconds instead of on every page load.
 async fn read_news_section(pool: &sqlx::PgPool) -> String {
     let version = modular_dash_plugins::versioned_cache::clock_version(30);
-    NEWS_SECTION
-        .get_or_rebuild(version, || render_news_section(pool))
+    match NEWS_SECTION
+        .get_or_try_rebuild(version, || render_news_section(pool))
         .await
-        .as_ref()
-        .clone()
+    {
+        Ok(section) => section.as_ref().clone(),
+        Err(error) => {
+            warn!("news section unavailable: {error}");
+            String::new()
+        }
+    }
 }
 
-async fn render_news_section(pool: &sqlx::PgPool) -> String {
+async fn render_news_section(pool: &sqlx::PgPool) -> Result<String, sqlx::Error> {
     use sqlx::Row;
-    let rows = sqlx::query(
+    let items = sqlx::query(
         "SELECT source_name, title, url FROM news_items WHERE is_primary = TRUE AND source_key NOT IN (SELECT source_key FROM news_source_admin WHERE NOT enabled)
          ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT 8",
     )
     .fetch_all(pool)
-    .await;
-    let items = match rows {
-        Ok(r) if !r.is_empty() => r,
-        _ => return String::new(),
-    };
+    .await?;
+    if items.is_empty() {
+        return Ok(String::new());
+    }
     let mut lis = String::new();
     for row in &items {
         let source: String = row.get("source_name");
@@ -4551,7 +4555,7 @@ async fn render_news_section(pool: &sqlx::PgPool) -> String {
         ));
     }
     let live = parliament_live_html(pool, false).await;
-    format!(
+    Ok(format!(
         r#"{live}<section class="np-block"><h2>📰 Market news &amp; chatter <span class="np-ts">(sentiment)</span></h2>
         <p class="np-note">Themes attracting discussion. Treat these as <b>ideas to investigate, not evidence to buy</b> — social/news sentiment must be confirmed by actual market behavior, and rumors verified independently.</p>
         <div class="np-summary-bar">
@@ -4563,7 +4567,7 @@ async fn render_news_section(pool: &sqlx::PgPool) -> String {
         <p class="np-note"><a href="/news">Full news →</a></p></section>"#,
         live = live,
         lis = lis,
-    )
+    ))
 }
 
 fn summary_model() -> String {
@@ -5284,11 +5288,12 @@ async fn news_summary(
     pool: &sqlx::PgPool,
     mode: &str,
     refresh: bool,
+    last: Option<(String, String, String)>,
 ) -> Result<(String, bool, String), String> {
     let cache_key = format!("nepse_news_summary_{mode}");
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
     if !refresh {
-        if let Some((date, text, model)) = read_cached_summary(pool, &cache_key).await {
+        if let Some((date, text, model)) = last {
             if date == today {
                 return Ok((text, true, model));
             }
@@ -5385,7 +5390,7 @@ pub async fn news_summary_handler(
     // One model call at a time per the model budget; while one runs, other admin page loads get
     // the last summary instead of starting their own generation.
     let stale = |reason: String| {
-        last.map(|(date, text, model)| {
+        last.clone().map(|(date, text, model)| {
             Json(json!({ "summary": text, "cached": true, "stale": true, "date": date, "model": model, "error": reason })).into_response()
         })
     };
@@ -5393,7 +5398,7 @@ pub async fn news_summary_handler(
         Ok(permit) => permit,
         Err(busy) => return stale("Another summary is being generated.".into()).unwrap_or(busy),
     };
-    match news_summary(&state.database_pool, mode, refresh).await {
+    match news_summary(&state.database_pool, mode, refresh, last.clone()).await {
         Ok((text, cached, model)) => {
             Json(json!({ "summary": text, "cached": cached, "date": today, "model": model })).into_response()
         }
@@ -8354,7 +8359,7 @@ pub async fn refresh_all_handler(State(state): State<AppState>) -> Response {
     if REFRESH_ALL_RUNNING.swap(true, Ordering::SeqCst) {
         return Json(json!({ "ok": true, "started": false, "already_running": true })).into_response();
     }
-    let permit = match crate::work_admission::admit(&state.work_limits, modular_dash_plugins::WorkKind::MihRefresh) {
+    let permit = match crate::work_admission::admit(&state.work_limits, modular_dash_plugins::WorkKind::ManualRefresh) {
         Ok(permit) => permit,
         Err(response) => {
             REFRESH_ALL_RUNNING.store(false, Ordering::SeqCst);
@@ -8366,6 +8371,7 @@ pub async fn refresh_all_handler(State(state): State<AppState>) -> Response {
     // pick up the fast, page-critical data first (EOD, portfolio, parliament).
     let pool = state.database_pool.clone();
     let pm = state.plugin_manager.clone();
+    let limits = state.work_limits.clone();
     tokio::spawn(async move {
         let _permit = permit;
         // Release the slot however this task exits (including a panic unwind).
@@ -8380,9 +8386,21 @@ pub async fn refresh_all_handler(State(state): State<AppState>) -> Response {
         let _ = sqlx::query("DELETE FROM historical_data WHERE source = 'MIH_PRICES'")
             .execute(&pool)
             .await;
-        // Fast, high-visibility refreshes first; the slow news scrape goes last.
+        // Fast, high-visibility refreshes first; the slow news scrape goes last. Only the
+        // NEPSE step runs `mih`, so the MIH permit is held for that step alone and user
+        // lookups are refused only while the binary is actually busy.
         for p in ["nepse", "gold-silver", "forex", "gov-notices"] {
-            if pm.is_plugin_loaded(p).await {
+            if !pm.is_plugin_loaded(p).await {
+                continue;
+            }
+            if p == "nepse" {
+                match limits.try_acquire(modular_dash_plugins::WorkKind::MihRefresh) {
+                    Ok(_mih) => {
+                        let _ = pm.refresh_plugin(p).await;
+                    }
+                    Err(reason) => warn!(?reason, "refresh-all: NEPSE refresh skipped at capacity"),
+                }
+            } else {
                 let _ = pm.refresh_plugin(p).await;
             }
         }
@@ -8592,21 +8610,26 @@ static INDEX_HISTORY: modular_dash_plugins::versioned_cache::VersionedCache<serd
 /// stored EOD report (about 15 MB), so the result is shared until the next MIH refresh.
 pub async fn nepse_index_history_handler(State(state): State<AppState>) -> impl IntoResponse {
     let version = nepse_plugin::mih_version(&state.database_pool).await;
-    let points = INDEX_HISTORY
-        .get_or_rebuild(version, || index_history_points(&state.database_pool))
-        .await;
-    Json(json!({ "points": points.as_ref() }))
+    match INDEX_HISTORY
+        .get_or_try_rebuild(version, || index_history_points(&state.database_pool))
+        .await
+    {
+        Ok(points) => Json(json!({ "points": points.as_ref() })),
+        Err(error) => {
+            warn!("index history unavailable: {error}");
+            Json(json!({ "points": [] }))
+        }
+    }
 }
 
-async fn index_history_points(pool: &sqlx::PgPool) -> serde_json::Value {
+async fn index_history_points(pool: &sqlx::PgPool) -> Result<serde_json::Value, sqlx::Error> {
     use sqlx::Row;
     let rows = sqlx::query(
         "SELECT timestamp, value FROM historical_data WHERE source = 'MIH' AND data_type = 'eod'
          ORDER BY timestamp ASC",
     )
     .fetch_all(pool)
-    .await
-    .unwrap_or_default();
+    .await?;
     // day -> index (later rows overwrite → latest snapshot of the day wins).
     let mut by_day: std::collections::BTreeMap<String, f64> = std::collections::BTreeMap::new();
     for r in &rows {
@@ -8620,7 +8643,7 @@ async fn index_history_points(pool: &sqlx::PgPool) -> serde_json::Value {
         .into_iter()
         .map(|(date, index)| json!({ "date": date, "index": index }))
         .collect();
-    serde_json::Value::Array(points)
+    Ok(serde_json::Value::Array(points))
 }
 
 async fn latest_eod_value(pool: &sqlx::PgPool) -> Option<serde_json::Value> {
@@ -8800,7 +8823,7 @@ async fn assemble_brief_context(state: &AppState, focus: BriefFocus) -> String {
     let ds = state.plugin_manager.get_data_store();
     let mut ctx = String::new();
 
-    if let Ok((summary, _, _)) = news_summary(pool, "market", false).await {
+    if let Ok((summary, _, _)) = news_summary(pool, "market", false, read_cached_summary(pool, "nepse_news_summary_market").await).await {
         if !summary.trim().is_empty() && summary != "No news available to summarize." {
             ctx.push_str("## Market news summary & sentiment\n");
             ctx.push_str(summary.trim());
@@ -12309,7 +12332,7 @@ pub(crate) async fn assemble_ask_context(pool: &sqlx::PgPool, uid: i32, question
     let mut ctx = String::new();
 
     // Market news AI summary + sentiment (day-cached; generated once/day).
-    if let Ok((summary, _cached, _model)) = news_summary(pool, "market", false).await {
+    if let Ok((summary, _cached, _model)) = news_summary(pool, "market", false, read_cached_summary(pool, "nepse_news_summary_market").await).await {
         if !summary.trim().is_empty() && summary != "No news available to summarize." {
             ctx.push_str("## Market news summary & sentiment\n");
             ctx.push_str(summary.trim());
@@ -13339,12 +13362,27 @@ async fn lookup_cached(
     refresh: bool,
 ) -> String {
     let (key, budget) = lookup_key(pool, uid, kind, arg, deep, no_loss).await;
-    let nl = no_loss && matches!(kind, "trim" | "rebalance");
     if !refresh {
         if let Some(html) = cache_get(pool, &key).await {
             return html;
         }
     }
+    lookup_fetch(pool, uid, kind, arg, deep, no_loss, &key, budget).await
+}
+
+/// Run the lookup and store it under `key`; the caller has already checked the cache.
+#[allow(clippy::too_many_arguments)]
+async fn lookup_fetch(
+    pool: &sqlx::PgPool,
+    uid: i32,
+    kind: &str,
+    arg: &str,
+    deep: bool,
+    no_loss: bool,
+    key: &str,
+    budget: Option<f64>,
+) -> String {
+    let nl = no_loss && matches!(kind, "trim" | "rebalance");
     let html = if is_portfolio_lookup(kind) {
         let holdings = read_portfolio(pool, uid).await;
         if holdings.is_empty() {
@@ -13356,7 +13394,7 @@ async fn lookup_cached(
         nepse_plugin::lookup_fragment(kind, arg, None, deep, budget, false).await
     };
     if !html.contains(r#"class="error""#) {
-        cache_put(pool, &key, &html).await;
+        cache_put(pool, key, &html).await;
     }
     html
 }
@@ -13380,8 +13418,8 @@ pub async fn nepse_lookup_handler(
         .get("refresh")
         .map(|v| v == "1" || v == "true")
         .unwrap_or(false);
+    let (key, budget) = lookup_key(&state.database_pool, uid, kind, &arg, deep, no_loss).await;
     if !refresh {
-        let (key, _) = lookup_key(&state.database_pool, uid, kind, &arg, deep, no_loss).await;
         if let Some(html) = cache_get(&state.database_pool, &key).await {
             return Html(html).into_response();
         }
@@ -13390,7 +13428,7 @@ pub async fn nepse_lookup_handler(
         Ok(permit) => permit,
         Err(response) => return response,
     };
-    Html(lookup_cached(&state.database_pool, uid, kind, &arg, deep, no_loss, refresh).await).into_response()
+    Html(lookup_fetch(&state.database_pool, uid, kind, &arg, deep, no_loss, &key, budget).await).into_response()
 }
 
 // ── background lookup jobs (non-blocking UI with progress) ─────────────────────

@@ -106,13 +106,10 @@ pub struct EventSubscription {
 }
 
 impl EventSubscription {
+    /// Only the events that failed to enqueue were lost; the ones already queued are still
+    /// delivered after the marker.
     pub async fn recv(&mut self) -> Option<EventDelivery> {
         if self.overflowed.swap(false, Ordering::AcqRel) {
-            for _ in 0..SUBSCRIBER_QUEUE {
-                if self.receiver.try_recv().is_err() {
-                    break;
-                }
-            }
             return Some(EventDelivery::Lost);
         }
         self.receiver.recv().await.map(EventDelivery::Event)
@@ -137,13 +134,14 @@ impl EventBus {
         let mut subscribers = self.subscribers.write().await;
 
         for event_type in event_types {
-            subscribers
-                .entry(event_type)
-                .or_insert_with(Vec::new)
-                .push(Subscriber {
-                    sender: tx.clone(),
-                    overflowed: overflowed.clone(),
-                });
+            let senders = subscribers.entry(event_type).or_insert_with(Vec::new);
+            // Closed senders are pruned here and after a publish that met one, never on the
+            // publish path itself.
+            senders.retain(|subscriber| !subscriber.sender.is_closed());
+            senders.push(Subscriber {
+                sender: tx.clone(),
+                overflowed: overflowed.clone(),
+            });
         }
 
         Ok(EventSubscription {
@@ -155,36 +153,39 @@ impl EventBus {
     /// Publish an event to all subscribers
     pub async fn publish(&self, event: DashboardEvent) -> Result<(), PluginError> {
         let event_type = self.get_event_type(&event);
-        let mut subscribers = self.subscribers.write().await;
-
-        for key in [&event_type[..], "*"] {
-            if let Some(senders) = subscribers.get_mut(key) {
-                senders.retain(
-                    |subscriber| match subscriber.sender.try_send(event.clone()) {
-                        Ok(()) => true,
+        let mut saw_closed = false;
+        {
+            let subscribers = self.subscribers.read().await;
+            for key in [&event_type[..], "*"] {
+                for subscriber in subscribers.get(key).into_iter().flatten() {
+                    match subscriber.sender.try_send(event.clone()) {
+                        Ok(()) => {}
                         Err(mpsc::error::TrySendError::Full(_)) => {
                             subscriber.overflowed.store(true, Ordering::Release);
-                            true
                         }
-                        Err(mpsc::error::TrySendError::Closed(_)) => false,
-                    },
-                );
+                        Err(mpsc::error::TrySendError::Closed(_)) => saw_closed = true,
+                    }
+                }
             }
         }
-        subscribers.retain(|_, senders| !senders.is_empty());
+        if saw_closed {
+            self.prune_closed().await;
+        }
 
         Ok(())
     }
 
-    /// Unsubscribe a plugin from all events
-    pub async fn unsubscribe(&self, _plugin_name: &str) -> Result<(), PluginError> {
+    async fn prune_closed(&self) {
         let mut subscribers = self.subscribers.write().await;
-
         subscribers.retain(|_, senders| {
             senders.retain(|subscriber| !subscriber.sender.is_closed());
             !senders.is_empty()
         });
+    }
 
+    /// Unsubscribe a plugin from all events
+    pub async fn unsubscribe(&self, _plugin_name: &str) -> Result<(), PluginError> {
+        self.prune_closed().await;
         Ok(())
     }
 
@@ -250,17 +251,25 @@ mod tests {
         for _ in 0..(SUBSCRIBER_QUEUE + 3) {
             bus.publish(alert()).await.unwrap();
         }
+        // The marker comes first, then every event that did fit in the queue; only the
+        // three that overflowed are gone.
         assert!(matches!(subscriber.recv().await, Some(EventDelivery::Lost)));
-        bus.publish(alert()).await.unwrap();
-        assert!(matches!(
-            subscriber.recv().await,
-            Some(EventDelivery::Event(_))
-        ));
+        for _ in 0..SUBSCRIBER_QUEUE {
+            assert!(matches!(
+                subscriber.recv().await,
+                Some(EventDelivery::Event(_))
+            ));
+        }
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(10), subscriber.recv())
                 .await
                 .is_err()
         );
+        bus.publish(alert()).await.unwrap();
+        assert!(matches!(
+            subscriber.recv().await,
+            Some(EventDelivery::Event(_))
+        ));
         drop(subscriber);
         bus.publish(alert()).await.unwrap();
         assert_eq!(bus.get_subscriber_count().await.get("*"), None);

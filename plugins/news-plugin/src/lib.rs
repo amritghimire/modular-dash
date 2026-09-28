@@ -31,17 +31,24 @@ mod fetch_limit_tests {
     use super::*;
 
     #[tokio::test]
-    async fn occupied_feed_slot_defers_a_fetch_without_starting_it() {
+    async fn occupied_feed_slot_makes_a_fetch_wait_without_starting_it() {
         let limits = WorkLimits::new(LimitConfig {
             costly: 1,
             mih: 1,
             model: 1,
             feed_fetch: 1,
         }).unwrap();
-        let _held = limits.try_acquire(WorkKind::FeedFetch).unwrap();
-        let (_, result) = NewsPlugin::fetch_limited(reqwest::Client::new(), limits.clone(), &FEEDS[0]).await;
-        assert!(result.is_none());
-        assert_eq!(limits.counts().rejected, 1);
+        let held = limits.try_acquire(WorkKind::FeedFetch).unwrap();
+        let waiting = tokio::spawn({
+            let limits = limits.clone();
+            async move { NewsPlugin::fetch_limited(reqwest::Client::new(), limits, &FEEDS[0]).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!waiting.is_finished(), "the fetch must wait for the slot, not skip the feed");
+        assert_eq!(limits.counts().rejected, 0);
+        waiting.abort();
+        drop(held);
+        assert_eq!(limits.counts().active, 0);
     }
 }
 
@@ -677,15 +684,11 @@ impl NewsPlugin {
         parse_nepal_gov_updates(&raw, feed)
     }
 
-    async fn fetch_limited(client: reqwest::Client, limits: WorkLimits, feed: &'static Feed) -> (&'static Feed, Option<Result<Vec<Item>>>) {
-        let result = match limits.try_acquire(WorkKind::FeedFetch) {
-            Ok(_permit) => Some(Self::fetch_feed(&client, feed).await),
-            Err(reason) => {
-                warn!(?reason, feed = feed.key, "news: feed deferred at capacity");
-                None
-            }
-        };
-        (feed, result)
+    /// The scrape loop already caps how many of these run at once, so a feed that finds the
+    /// download slots taken (by an admin refresh, say) waits for one instead of being skipped.
+    async fn fetch_limited(client: reqwest::Client, limits: WorkLimits, feed: &'static Feed) -> (&'static Feed, Result<Vec<Item>>) {
+        let _permit = limits.acquire_feed().await;
+        (feed, Self::fetch_feed(&client, feed).await)
     }
 
     async fn scrape_all(&self, pool: &PgPool, limits: &modular_dash_plugins::WorkLimits) {
@@ -702,7 +705,7 @@ impl NewsPlugin {
         }
         while let Some((feed, res)) = results.next().await {
             match res {
-                Some(Ok(items)) => {
+                Ok(items) => {
                     let n = items.len();
                     total += n;
                     for it in items {
@@ -716,13 +719,12 @@ impl NewsPlugin {
                         .bind(feed.key).bind(latest).execute(pool).await;
                     debug!("news: {} -> {} items", feed.key, n);
                 }
-                Some(Err(e)) => {
+                Err(e) => {
                     let category = if e.to_string().contains("exceeded") { "response_too_large" } else if e.to_string().contains("timed out") { "timeout" } else { "fetch_failed" };
                     let _ = sqlx::query("INSERT INTO news_source_status(source_key, last_attempt_at, consecutive_failures, error_category, updated_at) VALUES($1,NOW(),1,$2,NOW()) ON CONFLICT(source_key) DO UPDATE SET last_attempt_at=NOW(), consecutive_failures=news_source_status.consecutive_failures+1, error_category=$2, updated_at=NOW()")
                         .bind(feed.key).bind(category).execute(pool).await;
                     warn!("news: feed '{}' failed: {}", feed.key, e)
                 },
-                None => {},
             }
             if let Some(feed) = remaining.next() {
                 results.push(Self::fetch_limited(self.client.clone(), limits.clone(), feed));
