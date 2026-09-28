@@ -18,6 +18,15 @@ const KINDS: [&str; 5] = [
     "government_roundup",
     "source_health",
 ];
+
+#[derive(Debug, thiserror::Error)]
+enum StartError {
+    #[error("routine capacity is full")]
+    Busy,
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+}
+
 #[derive(Deserialize)]
 pub struct RoutineBody {
     kind: String,
@@ -281,7 +290,7 @@ async fn finish(
 }
 
 /// Start a routine run. `owner` restricts it to that user's routine; the scheduler passes `None`.
-async fn execute(pool: &PgPool, id: i64, owner: Option<i32>, scheduled: bool) -> Result<i64, sqlx::Error> {
+async fn execute(pool: &PgPool, work_limits: &modular_dash_plugins::WorkLimits, id: i64, owner: Option<i32>, scheduled: bool) -> Result<i64, StartError> {
     let mut tx = pool.begin().await?;
     let routine=sqlx::query("SELECT user_id,kind,cadence,local_time,weekday,enabled,next_run_at FROM routines WHERE id=$1 AND ($2::int IS NULL OR user_id=$2) FOR UPDATE").bind(id).bind(owner).fetch_one(&mut *tx).await?;
     let uid: i32 = routine.get("user_id");
@@ -295,7 +304,7 @@ async fn execute(pool: &PgPool, id: i64, owner: Option<i32>, scheduled: bool) ->
                 .map(|v| v > Utc::now())
                 .unwrap_or(true))
     {
-        return Err(sqlx::Error::RowNotFound);
+        return Err(sqlx::Error::RowNotFound.into());
     }
     let kind: String = routine.get("kind");
     let next = next_run(
@@ -303,6 +312,9 @@ async fn execute(pool: &PgPool, id: i64, owner: Option<i32>, scheduled: bool) ->
         routine.get("local_time"),
         routine.get("weekday"),
     );
+    let permit = work_limits
+        .try_acquire(modular_dash_plugins::WorkKind::Routine)
+        .map_err(|_| StartError::Busy)?;
     let run_id = sqlx::query_scalar::<_, i64>(
         "INSERT INTO routine_runs(routine_id,status) VALUES($1,'running') RETURNING id",
     )
@@ -313,6 +325,7 @@ async fn execute(pool: &PgPool, id: i64, owner: Option<i32>, scheduled: bool) ->
     tx.commit().await?;
     let pool = pool.clone();
     tokio::spawn(async move {
+        let _permit = permit;
         let worker_pool = pool.clone();
         let worker_kind = kind.clone();
         let worker = tokio::spawn(async move {
@@ -359,13 +372,14 @@ pub async fn recover(pool: &PgPool) -> Result<(), sqlx::Error> {
     Ok(())
 }
 pub async fn run_now(State(state): State<AppState>, Uid(uid): Uid, Path(id): Path<i64>) -> Response {
-    match execute(&state.database_pool, id, Some(uid), false).await {
+    match execute(&state.database_pool, &state.work_limits, id, Some(uid), false).await {
         Ok(run_id) => (
             StatusCode::ACCEPTED,
             Json(json!({"success":true,"status":"running","run_id":run_id})),
         )
             .into_response(),
-        Err(sqlx::Error::RowNotFound) => error(StatusCode::NOT_FOUND, "Routine not found."),
+        Err(StartError::Database(sqlx::Error::RowNotFound)) => error(StatusCode::NOT_FOUND, "Routine not found."),
+        Err(StartError::Busy) => crate::work_admission::busy_response(),
         Err(detail) => {
             tracing::error!(%detail,id,"Could not start routine");
             error(
@@ -375,13 +389,16 @@ pub async fn run_now(State(state): State<AppState>, Uid(uid): Uid, Path(id): Pat
         }
     }
 }
-pub async fn scheduler(pool: PgPool) {
+pub async fn scheduler(pool: PgPool, work_limits: modular_dash_plugins::WorkLimits) {
     loop {
         // Routines call the model, so only admins' routines run on a schedule.
         let ids=sqlx::query_scalar::<_,i64>("SELECT r.id FROM routines r JOIN users u ON u.id=r.user_id WHERE r.enabled AND r.next_run_at<=NOW() AND u.role='admin' AND u.status='active' ORDER BY r.next_run_at LIMIT 10").fetch_all(&pool).await.unwrap_or_default();
         for id in ids {
-            if let Err(error) = execute(&pool, id, None, true).await {
-                tracing::warn!(id,%error,"Could not schedule routine");
+            if let Err(error) = execute(&pool, &work_limits, id, None, true).await {
+                match error {
+                    StartError::Busy => tracing::warn!(id, "Routine due time retained after capacity skip"),
+                    _ => tracing::warn!(id,%error,"Could not schedule routine"),
+                }
             }
         }
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
@@ -400,7 +417,8 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let first = execute(&pool, id, Some(1), false).await.unwrap();
+        let work_limits = modular_dash_plugins::WorkLimits::new(Default::default()).unwrap();
+        let first = execute(&pool, &work_limits, id, Some(1), false).await.unwrap();
         for _ in 0..100 {
             let status =
                 sqlx::query_scalar::<_, String>("SELECT status FROM routine_runs WHERE id=$1")
@@ -424,6 +442,24 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("example: 2 consecutive failures"));
+        sqlx::query("UPDATE routines SET next_run_at=NOW() - INTERVAL '1 minute' WHERE id=$1")
+            .bind(id).execute(&pool).await.unwrap();
+        let due_before = sqlx::query_scalar::<_, chrono::DateTime<Utc>>(
+            "SELECT next_run_at FROM routines WHERE id=$1",
+        ).bind(id).fetch_one(&pool).await.unwrap();
+        let runs_before = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM routine_runs WHERE routine_id=$1",
+        ).bind(id).fetch_one(&pool).await.unwrap();
+        let full_limits = modular_dash_plugins::WorkLimits::new(modular_dash_plugins::LimitConfig {
+            costly: 1, mih: 1, model: 1, feed_fetch: 1,
+        }).unwrap();
+        let held = full_limits.try_acquire(modular_dash_plugins::WorkKind::Routine).unwrap();
+        assert!(matches!(execute(&pool, &full_limits, id, None, true).await, Err(StartError::Busy)));
+        assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM routine_runs WHERE routine_id=$1")
+            .bind(id).fetch_one(&pool).await.unwrap(), runs_before);
+        assert_eq!(sqlx::query_scalar::<_, chrono::DateTime<Utc>>("SELECT next_run_at FROM routines WHERE id=$1")
+            .bind(id).fetch_one(&pool).await.unwrap(), due_before);
+        drop(held);
         let pending = sqlx::query_scalar::<_, i64>(
             "INSERT INTO routine_runs(routine_id,status) VALUES($1,'running') RETURNING id",
         )
@@ -431,7 +467,7 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(execute(&pool, id, Some(1), false).await.unwrap(), pending);
+        assert_eq!(execute(&pool, &work_limits, id, Some(1), false).await.unwrap(), pending);
         recover(&pool).await.unwrap();
         assert_eq!(
             sqlx::query_scalar::<_, String>("SELECT status FROM routine_runs WHERE id=$1")

@@ -11,7 +11,7 @@ use tracing::{error, info};
 
 use crate::{
     DashboardEvent, DashboardPlugin, EventBus, PluginConfig, PluginContext, PluginError,
-    PluginMetrics, PluginStatus, SharedDataStore,
+    PluginMetrics, PluginStatus, SharedDataStore, WorkLimits,
 };
 
 /// Plugin manager responsible for loading, coordinating, and managing plugins
@@ -21,17 +21,19 @@ pub struct PluginManager {
     event_bus: EventBus,
     data_store: SharedDataStore,
     database_pool: sqlx::PgPool,
+    work_limits: WorkLimits,
     task_handles: Arc<RwLock<HashMap<String, tokio::task::JoinHandle<()>>>>,
 }
 
 impl PluginManager {
-    pub fn new(database_pool: sqlx::PgPool) -> Self {
+    pub fn new(database_pool: sqlx::PgPool, work_limits: WorkLimits) -> Self {
         Self {
             plugins: Arc::new(RwLock::new(HashMap::new())),
             configs: Arc::new(RwLock::new(HashMap::new())),
             event_bus: EventBus::new(),
             data_store: SharedDataStore::new_with_db(database_pool.clone()),
             database_pool,
+            work_limits,
             task_handles: Arc::new(RwLock::new(HashMap::new())),
         }
     }
@@ -54,6 +56,7 @@ impl PluginManager {
             event_bus: self.event_bus.clone(),
             data_store: self.data_store.clone(),
             database_pool: self.database_pool.clone(),
+            work_limits: self.work_limits.clone(),
         };
 
         // Initialize the plugin

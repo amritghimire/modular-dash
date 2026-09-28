@@ -18,6 +18,35 @@ pub struct Start {
     context_type: Option<String>,
     context_id: Option<String>,
 }
+
+#[derive(Debug, thiserror::Error)]
+enum QueueError {
+    #[error("research capacity is full")]
+    Busy,
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+}
+
+async fn queue(
+    pool: &PgPool,
+    limits: &modular_dash_plugins::WorkLimits,
+    uid: i32,
+    body: &Start,
+) -> Result<(Uuid, modular_dash_plugins::WorkPermit), QueueError> {
+    let permit = limits
+        .try_acquire(modular_dash_plugins::WorkKind::Research)
+        .map_err(|_| QueueError::Busy)?;
+    let id = Uuid::new_v4();
+    sqlx::query("INSERT INTO research_jobs(id,user_id,question,context_type,context_id) VALUES($1,$5,$2,$3,$4)")
+        .bind(id)
+        .bind(body.question.trim())
+        .bind(&body.context_type)
+        .bind(&body.context_id)
+        .bind(uid)
+        .execute(pool)
+        .await?;
+    Ok((id, permit))
+}
 fn error(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({"success":false,"error":message}))).into_response()
 }
@@ -346,11 +375,16 @@ pub async fn start(State(state): State<AppState>, Uid(uid): Uid, Json(body): Jso
     if body.question.trim().is_empty() {
         return error(StatusCode::BAD_REQUEST, "Enter a research question.");
     }
-    let id = Uuid::new_v4();
-    if let Err(detail)=sqlx::query("INSERT INTO research_jobs(id,user_id,question,context_type,context_id) VALUES($1,$5,$2,$3,$4)").bind(id).bind(body.question.trim()).bind(&body.context_type).bind(&body.context_id).bind(uid).execute(&state.database_pool).await {
-        tracing::error!(%detail,"Could not start research");return error(StatusCode::INTERNAL_SERVER_ERROR,"Could not start research.");
-    }
+    let (id, permit) = match queue(&state.database_pool, &state.work_limits, uid, &body).await {
+        Ok(queued) => queued,
+        Err(QueueError::Busy) => return crate::work_admission::busy_response(),
+        Err(QueueError::Database(detail)) => {
+            tracing::error!(%detail,"Could not start research");
+            return error(StatusCode::INTERNAL_SERVER_ERROR,"Could not start research.");
+        }
+    };
     tokio::spawn(async move {
+        let _permit = permit;
         let pool = state.database_pool;
         let worker = tokio::spawn(run(pool.clone(), id, uid, body));
         let failure = match worker.await {
@@ -435,6 +469,31 @@ mod tests {
 #[cfg(test)]
 pub(crate) mod db_tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires REPORT_TEST_DATABASE_URL"]
+    async fn research_queue_rejects_without_a_job_row() {
+        let (pool, schema) = fixture().await;
+        let limits = modular_dash_plugins::WorkLimits::new(modular_dash_plugins::LimitConfig {
+            costly: 1, mih: 1, model: 1, feed_fetch: 1,
+        }).unwrap();
+        let held = limits.try_acquire(modular_dash_plugins::WorkKind::Research).unwrap();
+        let body = Start {
+            question: "Test research".into(),
+            context_type: None,
+            context_id: None,
+        };
+        assert!(matches!(queue(&pool, &limits, 1, &body).await, Err(QueueError::Busy)));
+        assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM research_jobs")
+            .fetch_one(&pool).await.unwrap(), 0);
+        drop(held);
+        let (id, permit) = queue(&pool, &limits, 1, &body).await.unwrap();
+        assert_eq!(sqlx::query_scalar::<_, String>("SELECT status FROM research_jobs WHERE id=$1")
+            .bind(id).fetch_one(&pool).await.unwrap(), "queued");
+        drop(permit);
+        cleanup(pool, schema).await;
+    }
+
     pub(crate) async fn fixture() -> (PgPool, String) {
         let url = std::env::var("REPORT_TEST_DATABASE_URL")
             .expect("Set REPORT_TEST_DATABASE_URL for isolated schema tests");

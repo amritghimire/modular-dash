@@ -2,12 +2,30 @@ use axum::{body::Bytes,extract::State,http::{header,StatusCode},response::{IntoR
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use sqlx::{Executor,Postgres,Transaction};
-use std::io::{Cursor,Read,Write};
+use std::io::{Cursor,Read,Seek,SeekFrom,Write};
 
 use crate::auth::Uid;
 use crate::AppState;
 
-const VERSION:u32=1;const MAX_BACKUP:usize=25*1024*1024;
+const VERSION:u32=1;
+pub const MAX_ARCHIVE:usize=25*1024*1024;
+const MAX_MEMBER:usize=32*1024*1024;
+const MAX_EXPANDED:usize=64*1024*1024;
+const MAX_FILES:usize=30;
+
+#[derive(Debug)]
+enum BackupError { TooLarge, Failed }
+
+struct LimitedWriter { inner:Cursor<Vec<u8>> }
+impl LimitedWriter { fn new()->Self{Self{inner:Cursor::new(Vec::new())}} fn into_inner(self)->Vec<u8>{self.inner.into_inner()} }
+impl Write for LimitedWriter {
+    fn write(&mut self, bytes:&[u8])->std::io::Result<usize>{
+        if self.inner.position().checked_add(bytes.len() as u64).is_none_or(|end|end>MAX_ARCHIVE as u64){return Err(std::io::Error::other("backup archive limit exceeded"))}
+        self.inner.write(bytes)
+    }
+    fn flush(&mut self)->std::io::Result<()>{self.inner.flush()}
+}
+impl Seek for LimitedWriter { fn seek(&mut self,pos:SeekFrom)->std::io::Result<u64>{self.inner.seek(pos)} }
 const PREF_KEYS:&[&str]=&["nepse_transactions","nepse_cash","nepse_watchlist","nepse_alerts","nepse_ollama_model","news_translation_model","ollama_fallback_model","weather_location","assistant_permissions","notification_preferences","gold_purchase_price","silver_purchase_price"];
 fn error(status:StatusCode,message:&str)->Response{(status,Json(json!({"success":false,"error":message}))).into_response()}
 fn digest(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
@@ -16,8 +34,11 @@ fn records(name:&str,bytes:&[u8])->usize{if name.ends_with(".csv"){bytes.iter().
 fn csv_escape(value:&str)->String{if value.contains([',','"','\n','\r']){format!("\"{}\"",value.replace('"',"\"\""))}else{value.to_string()}}
 fn csv_from_array(value:&Value,fields:&[&str])->Vec<u8>{let mut out=fields.join(",");out.push('\n');for row in value.as_array().into_iter().flatten(){out.push_str(&fields.iter().map(|field|csv_escape(row.get(*field).map(|v|v.as_str().map(str::to_string).unwrap_or_else(||v.to_string())).unwrap_or_default().as_str())).collect::<Vec<_>>().join(","));out.push('\n');}out.into_bytes()}
 
-async fn dataset(pool:&sqlx::PgPool,sql:&str)->Result<Value,sqlx::Error>{sqlx::query_scalar::<_,Value>(sql).fetch_one(pool).await}
-async fn collect(pool:&sqlx::PgPool,uid:i32)->Result<Vec<(String,Value)>,sqlx::Error>{
+async fn dataset(pool:&sqlx::PgPool,sql:&str)->Result<Value,BackupError>{
+    let bounded=format!("SELECT CASE WHEN octet_length(payload::text)<=$1 THEN payload ELSE NULL END FROM ({sql}) AS backup(payload)");
+    sqlx::query_scalar::<_,Option<Value>>(&bounded).bind(MAX_MEMBER as i32).fetch_one(pool).await.map_err(|_|BackupError::Failed)?.ok_or(BackupError::TooLarge)
+}
+async fn collect(pool:&sqlx::PgPool,uid:i32)->Result<Vec<(String,Value)>,BackupError>{
     let keys=PREF_KEYS.iter().map(|k|format!("'{}'",k)).collect::<Vec<_>>().join(",");
     let queries=vec![
         ("preferences.json".into(),format!("SELECT COALESCE(jsonb_agg(to_jsonb(x)),'[]'::jsonb) FROM (SELECT key,value FROM user_preferences WHERE user_id={uid} AND key IN ({keys}) ORDER BY key)x")),
@@ -31,28 +52,75 @@ async fn collect(pool:&sqlx::PgPool,uid:i32)->Result<Vec<(String,Value)>,sqlx::E
         ("financial_entries.json".into(),format!("SELECT COALESCE(jsonb_agg(to_jsonb(x)),'[]'::jsonb) FROM (SELECT date,amount,currency,forex_rate,npr_amount,notes,created_at,updated_at FROM financial_entries WHERE user_id={uid} ORDER BY id)x")),
         ("currency_entries.json".into(),format!("SELECT COALESCE(jsonb_agg(to_jsonb(x)),'[]'::jsonb) FROM (SELECT date,amount_usd,forex_rate_at_entry,npr_at_entry,entry_type,notes,created_at,updated_at FROM currency_entries WHERE user_id={uid} ORDER BY id)x")),
         ("currency_flow_entries.json".into(),format!("SELECT COALESCE(jsonb_agg(to_jsonb(x)),'[]'::jsonb) FROM (SELECT entry_type,amount_usd,amount_npr,conversion_rate,available_rate,description,entry_date,created_at,updated_at FROM currency_flow_entries WHERE user_id={uid} ORDER BY id)x"))];
-    let mut out=Vec::new();for(name,sql)in queries{out.push((name,dataset(pool,&sql).await?));}Ok(out)
+    let mut out=Vec::new();let mut expanded=0usize;
+    for(name,sql)in queries{
+        let value=dataset(pool,&sql).await?;
+        let bytes=serde_json::to_vec_pretty(&value).map_err(|_|BackupError::Failed)?;
+        expanded=expanded.checked_add(bytes.len()).ok_or(BackupError::TooLarge)?;
+        if bytes.len()>MAX_MEMBER||expanded>MAX_EXPANDED{return Err(BackupError::TooLarge)}
+        out.push((name,value));
+    }
+    Ok(out)
 }
-pub async fn export(State(state):State<AppState>, Uid(uid): Uid,)->Response{
-    let data=match collect(&state.database_pool,uid).await{Ok(v)=>v,Err(_)=>return error(StatusCode::INTERNAL_SERVER_ERROR,"Could not collect backup data.")};
+fn pack(data:Vec<(String,Value)>)->Result<Vec<u8>,BackupError>{
     let mut files=data.iter().map(|(name,value)|{let bytes=serde_json::to_vec_pretty(value).unwrap_or_default();(name.clone(),bytes)}).collect::<Vec<_>>();
     if let Some((_,prefs))=data.iter().find(|(name,_)|name=="preferences.json"){if let Some(txns)=prefs.as_array().into_iter().flatten().find(|row|row.get("key").and_then(Value::as_str)==Some("nepse_transactions")).and_then(|row|row.get("value")){files.push(("portfolio_transactions.csv".into(),csv_from_array(txns,&["symbol","kind","date","quantity","price"])));}}
     if let Some((_,saved))=data.iter().find(|(name,_)|name=="saved_news.json"){files.push(("saved_news.csv".into(),csv_from_array(saved,&["url","folder","saved_at"])));}
+    let mut expanded=0usize;
+    for(_,bytes)in &files{
+        expanded=expanded.checked_add(bytes.len()).ok_or(BackupError::TooLarge)?;
+        if bytes.len()>MAX_MEMBER||expanded>MAX_EXPANDED{return Err(BackupError::TooLarge)}
+    }
     let manifest=json!({"format":"modulardash-backup","version":VERSION,"created_at":chrono::Utc::now(),"timezone":"Asia/Kathmandu","files":files.iter().map(|(name,bytes)|json!({"name":name,"sha256":digest(bytes),"records":records(name,bytes)})).collect::<Vec<_>>()});
-    let mut writer=zip::ZipWriter::new(Cursor::new(Vec::new()));let options=zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-    if writer.start_file("manifest.json",options).and_then(|_|writer.write_all(&serde_json::to_vec_pretty(&manifest).unwrap_or_default()).map_err(Into::into)).is_err(){return error(StatusCode::INTERNAL_SERVER_ERROR,"Could not create backup.")}
-    for(name,bytes)in files{if writer.start_file(name,options).and_then(|_|writer.write_all(&bytes).map_err(Into::into)).is_err(){return error(StatusCode::INTERNAL_SERVER_ERROR,"Could not create backup.")}}
-    match writer.finish(){Ok(cursor)=>{let _=sqlx::query(&format!("INSERT INTO activity_events(user_id,action_type,status,summary) VALUES({uid},'backup_export','complete','Exported a Nepal Glance backup')")).execute(&state.database_pool).await;([(header::CONTENT_TYPE,"application/zip"),(header::CONTENT_DISPOSITION,"attachment; filename=nepalglance-backup.zip")],cursor.into_inner()).into_response()},Err(_)=>error(StatusCode::INTERNAL_SERVER_ERROR,"Could not finish backup.")}
+    let manifest_bytes=serde_json::to_vec_pretty(&manifest).map_err(|_|BackupError::Failed)?;
+    expanded=expanded.checked_add(manifest_bytes.len()).ok_or(BackupError::TooLarge)?;
+    if manifest_bytes.len()>MAX_MEMBER||expanded>MAX_EXPANDED||files.len()+1>MAX_FILES{return Err(BackupError::TooLarge)}
+    let mut writer=zip::ZipWriter::new(LimitedWriter::new());let options=zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    writer.start_file("manifest.json",options).map_err(|_|BackupError::Failed)?;
+    writer.write_all(&manifest_bytes).map_err(|_|BackupError::TooLarge)?;
+    for(name,bytes)in files{
+        writer.start_file(name,options).map_err(|_|BackupError::TooLarge)?;
+        writer.write_all(&bytes).map_err(|_|BackupError::TooLarge)?;
+    }
+    writer.finish().map(LimitedWriter::into_inner).map_err(|_|BackupError::TooLarge)
+}
+pub async fn export(State(state):State<AppState>, Uid(uid): Uid,)->Response{
+    let data=match collect(&state.database_pool,uid).await{Ok(v)=>v,Err(BackupError::TooLarge)=>return error(StatusCode::PAYLOAD_TOO_LARGE,"Backup data exceeds the export limit."),Err(BackupError::Failed)=>return error(StatusCode::INTERNAL_SERVER_ERROR,"Could not collect backup data.")};
+    let archive=match tokio::task::spawn_blocking(move||pack(data)).await{Ok(Ok(v))=>v,Ok(Err(BackupError::TooLarge))=>return error(StatusCode::PAYLOAD_TOO_LARGE,"Backup data exceeds the export limit."),_=>return error(StatusCode::INTERNAL_SERVER_ERROR,"Could not create backup.")};
+    let _=sqlx::query(&format!("INSERT INTO activity_events(user_id,action_type,status,summary) VALUES({uid},'backup_export','complete','Exported a Nepal Glance backup')")).execute(&state.database_pool).await;
+    ([(header::CONTENT_TYPE,"application/zip"),(header::CONTENT_DISPOSITION,"attachment; filename=nepalglance-backup.zip")],archive).into_response()
 }
 
 fn parse(bytes:&[u8])->Result<(Value,std::collections::HashMap<String,Value>),String>{
-    if bytes.len()>MAX_BACKUP{return Err("Backup is larger than 25 MB.".into())}let mut archive=zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_|"This is not a valid ZIP backup.".to_string())?;if archive.len()>30{return Err("Backup contains too many files.".into())}
-    let mut raw=std::collections::HashMap::new();for i in 0..archive.len(){let mut file=archive.by_index(i).map_err(|_|"Could not read the backup archive.".to_string())?;let name=file.name().to_string();if name.contains("..")||name.contains('/')||!(name.ends_with(".json")||name.ends_with(".csv")){return Err("Backup contains an unexpected file name.".into())}if file.size()>MAX_BACKUP as u64{return Err("A backup file is too large.".into())}let mut body=Vec::new();file.read_to_end(&mut body).map_err(|_|"Could not read a backup file.".to_string())?;raw.insert(name,body);}
+    if bytes.len()>MAX_ARCHIVE{return Err("Backup is larger than 25 MB.".into())}
+    let mut archive=zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_|"This is not a valid ZIP backup.".to_string())?;
+    if archive.len()>MAX_FILES{return Err("Backup contains too many files.".into())}
+    let mut raw=std::collections::HashMap::new();let mut expanded=0usize;
+    for i in 0..archive.len(){
+        let file=archive.by_index(i).map_err(|_|"Could not read the backup archive.".to_string())?;
+        let name=file.name().to_string();
+        if name.contains("..")||name.contains('/')||!(name.ends_with(".json")||name.ends_with(".csv")){return Err("Backup contains an unexpected file name.".into())}
+        if file.size()>MAX_MEMBER as u64{return Err("A backup file is too large.".into())}
+        if expanded.checked_add(file.size() as usize).is_none_or(|size|size>MAX_EXPANDED){return Err("Backup expands beyond the allowed size.".into())}
+        let mut body=Vec::new();
+        file.take((MAX_MEMBER+1) as u64).read_to_end(&mut body).map_err(|_|"Could not read a backup file.".to_string())?;
+        if body.len()>MAX_MEMBER{return Err("A backup file is too large.".into())}
+        expanded=expanded.checked_add(body.len()).ok_or("Backup expands beyond the allowed size.")?;
+        if expanded>MAX_EXPANDED{return Err("Backup expands beyond the allowed size.".into())}
+        if raw.insert(name,body).is_some(){return Err("Backup contains duplicate file names.".into())}
+    }
     let manifest:Value=serde_json::from_slice(raw.get("manifest.json").ok_or("Backup manifest is missing.")?).map_err(|_|"Backup manifest is malformed.".to_string())?;if manifest.get("format").and_then(Value::as_str)!=Some("modulardash-backup")||manifest.get("version").and_then(Value::as_u64)!=Some(VERSION as u64){return Err("This backup version is not compatible.".into())}
-    let mut data=std::collections::HashMap::new();for entry in manifest.get("files").and_then(Value::as_array).ok_or("Backup file list is missing.")?{let name=entry.get("name").and_then(Value::as_str).ok_or("Backup file name is missing.")?;let body=raw.get(name).ok_or_else(||format!("Backup file {name} is missing."))?;if entry.get("sha256").and_then(Value::as_str)!=Some(digest(body).as_str()){return Err(format!("Checksum failed for {name}."))}if name.ends_with(".json"){let value:Value=serde_json::from_slice(body).map_err(|_|format!("{name} is malformed."))?;if !value.is_array(){return Err(format!("{name} must contain a JSON array."))}data.insert(name.to_string(),value);}}
+    let mut data=std::collections::HashMap::new();for entry in manifest.get("files").and_then(Value::as_array).ok_or("Backup file list is missing.")?{let name=entry.get("name").and_then(Value::as_str).ok_or("Backup file name is missing.")?;let body=raw.get(name).ok_or_else(||format!("Backup file {name} is missing."))?;if entry.get("sha256").and_then(Value::as_str)!=Some(digest(body).as_str()){return Err(format!("Checksum failed for {name}."))}
+        if name.ends_with(".json"){let value:Value=serde_json::from_slice(body).map_err(|_|format!("{name} is malformed."))?;if !value.is_array(){return Err(format!("{name} must contain a JSON array."))}data.insert(name.to_string(),value);}}
     Ok((manifest,data))
 }
-pub async fn inspect(bytes:Bytes)->Response{match parse(&bytes){Ok((manifest,_))=>Json(json!({"success":true,"compatible":true,"manifest":manifest})).into_response(),Err(message)=>error(StatusCode::BAD_REQUEST,&message)}}
+pub async fn inspect(bytes:Bytes)->Response{
+    match tokio::task::spawn_blocking(move||parse(&bytes)).await{
+        Ok(Ok((manifest,_)))=>Json(json!({"success":true,"compatible":true,"manifest":manifest})).into_response(),
+        Ok(Err(message))=>error(StatusCode::BAD_REQUEST,&message),
+        Err(_)=>error(StatusCode::INTERNAL_SERVER_ERROR,"Could not inspect backup."),
+    }
+}
 
 async fn apply(tx:&mut Transaction<'_,Postgres>,uid:i32,data:&std::collections::HashMap<String,Value>)->Result<(),sqlx::Error>{
     macro_rules! value{($name:literal)=>{data.get($name).cloned().unwrap_or_else(||json!([]))}}
@@ -68,4 +136,127 @@ async fn apply(tx:&mut Transaction<'_,Postgres>,uid:i32,data:&std::collections::
     tx.execute(sqlx::query(&format!("DELETE FROM currency_entries WHERE user_id={uid}"))).await?;tx.execute(sqlx::query(&format!("INSERT INTO currency_entries(user_id,date,amount_usd,forex_rate_at_entry,npr_at_entry,entry_type,notes,created_at,updated_at) SELECT {uid},date,amount_usd,forex_rate_at_entry,npr_at_entry,entry_type,notes,created_at,updated_at FROM jsonb_populate_recordset(NULL::currency_entries,$1)")).bind(value!("currency_entries.json"))).await?;
     tx.execute(sqlx::query(&format!("DELETE FROM currency_flow_entries WHERE user_id={uid}"))).await?;tx.execute(sqlx::query(&format!("INSERT INTO currency_flow_entries(user_id,entry_type,amount_usd,amount_npr,conversion_rate,available_rate,description,entry_date,created_at,updated_at) SELECT {uid},entry_type,amount_usd,amount_npr,conversion_rate,available_rate,description,entry_date,created_at,updated_at FROM jsonb_populate_recordset(NULL::currency_flow_entries,$1)")).bind(value!("currency_flow_entries.json"))).await?;Ok(())
 }
-pub async fn restore(State(state):State<AppState>, Uid(uid): Uid,bytes:Bytes)->Response{let(_,data)=match parse(&bytes){Ok(v)=>v,Err(message)=>return error(StatusCode::BAD_REQUEST,&message)};let mut tx=match state.database_pool.begin().await{Ok(v)=>v,Err(_)=>return error(StatusCode::INTERNAL_SERVER_ERROR,"Could not start restore.")};if apply(&mut tx,uid,&data).await.is_err(){let _=tx.rollback().await;return error(StatusCode::UNPROCESSABLE_ENTITY,"Restore validation failed; existing data was left unchanged.")}if tx.commit().await.is_err(){return error(StatusCode::INTERNAL_SERVER_ERROR,"Could not commit restore; existing data was left unchanged.")}let _=sqlx::query(&format!("INSERT INTO activity_events(user_id,action_type,status,summary) VALUES({uid},'backup_restore','complete','Restored a validated Nepal Glance backup')")).execute(&state.database_pool).await;Json(json!({"success":true})).into_response()}
+pub async fn restore(State(state):State<AppState>, Uid(uid): Uid,bytes:Bytes)->Response{
+    let(_,data)=match tokio::task::spawn_blocking(move||parse(&bytes)).await{
+        Ok(Ok(v))=>v,
+        Ok(Err(message))=>return error(StatusCode::BAD_REQUEST,&message),
+        Err(_)=>return error(StatusCode::INTERNAL_SERVER_ERROR,"Could not read backup."),
+    };
+    let mut tx=match state.database_pool.begin().await{Ok(v)=>v,Err(_)=>return error(StatusCode::INTERNAL_SERVER_ERROR,"Could not start restore.")};
+    if apply(&mut tx,uid,&data).await.is_err(){let _=tx.rollback().await;return error(StatusCode::UNPROCESSABLE_ENTITY,"Restore validation failed; existing data was left unchanged.")}
+    if tx.commit().await.is_err(){return error(StatusCode::INTERNAL_SERVER_ERROR,"Could not commit restore; existing data was left unchanged.")}
+    let _=sqlx::query(&format!("INSERT INTO activity_events(user_id,action_type,status,summary) VALUES({uid},'backup_restore','complete','Restored a validated Nepal Glance backup')")).execute(&state.database_pool).await;
+    Json(json!({"success":true})).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(len:usize)->String{
+        let mut seed=0x9e37_79b9_7f4a_7c15u64;let mut out=String::with_capacity(len);
+        while out.len()<len{seed^=seed<<13;seed^=seed>>7;seed^=seed<<17;out.push(char::from(b'a'+(seed%26) as u8));}
+        out
+    }
+    fn random_bytes(len:usize)->Vec<u8>{
+        let mut seed=0x2545_f491_4f6c_dd1du64;let mut out=Vec::with_capacity(len);
+        while out.len()<len{seed^=seed<<13;seed^=seed>>7;seed^=seed<<17;out.extend_from_slice(&seed.to_le_bytes());}
+        out.truncate(len);out
+    }
+    fn member(name:&str,value:Value)->Vec<(String,Value)>{
+        let mut data=vec![("preferences.json".to_string(),json!([]))];
+        if name!="preferences.json"{data.push((name.to_string(),value))}else{data[0].1=value}
+        data
+    }
+    fn pretty_len(value:&Value)->usize{serde_json::to_vec_pretty(value).unwrap().len()}
+    fn note_member(size:usize)->Value{
+        let overhead=pretty_len(&json!([{"notes":""}]));
+        json!([{"notes":text(size-overhead)}])
+    }
+    fn zip_with(files:&[(&str,&[u8])])->Vec<u8>{
+        let mut writer=zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options=zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        for(name,bytes)in files{writer.start_file(*name,options).unwrap();writer.write_all(bytes).unwrap();}
+        writer.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn round_trips_a_member_at_the_export_limit(){
+        let value=note_member(MAX_MEMBER);
+        assert_eq!(pretty_len(&value),MAX_MEMBER);
+        let archive=pack(member("financial_entries.json",value.clone())).unwrap();
+        assert!(archive.len()<=MAX_ARCHIVE);
+        let(manifest,data)=parse(&archive).unwrap();
+        assert_eq!(manifest["version"],VERSION);
+        assert_eq!(data["financial_entries.json"],value);
+        assert_eq!(data["preferences.json"],json!([]));
+    }
+
+    #[test]
+    fn rejects_a_member_above_the_limit_before_compressing(){
+        let value=note_member(MAX_MEMBER+1);
+        assert!(matches!(pack(member("financial_entries.json",value)),Err(BackupError::TooLarge)));
+    }
+
+    #[test]
+    fn rejects_an_export_whose_members_expand_beyond_the_total(){
+        let value=note_member(MAX_MEMBER);
+        let data=vec![
+            ("preferences.json".to_string(),json!([])),
+            ("financial_entries.json".to_string(),value.clone()),
+            ("currency_entries.json".to_string(),value.clone()),
+            ("currency_flow_entries.json".to_string(),value)];
+        assert!(matches!(pack(data),Err(BackupError::TooLarge)));
+    }
+
+    #[test]
+    fn rejects_an_export_larger_than_the_restore_body_limit(){
+        let alphabet=(0x20u8..0x7f).filter(|b|!matches!(b,b'"'|b'\\')).collect::<Vec<_>>();
+        let noise=random_bytes(MAX_MEMBER-64).iter().map(|b|char::from(alphabet[usize::from(*b)%alphabet.len()])).collect::<String>();
+        let value=json!([{"notes":noise}]);
+        assert!(pretty_len(&value)<=MAX_MEMBER);
+        assert!(matches!(pack(member("financial_entries.json",value)),Err(BackupError::TooLarge)));
+    }
+
+    #[test]
+    fn rejects_an_oversized_body_before_opening_it(){
+        let body=vec![0u8;MAX_ARCHIVE+1];
+        assert_eq!(parse(&body).unwrap_err(),"Backup is larger than 25 MB.");
+    }
+
+    #[test]
+    fn rejects_malformed_archives(){
+        assert_eq!(parse(b"not a zip").unwrap_err(),"This is not a valid ZIP backup.");
+        let mut truncated=pack(member("preferences.json",json!([]))).unwrap();
+        truncated.truncate(truncated.len()/2);
+        assert!(parse(&truncated).is_err());
+    }
+
+    #[test]
+    fn rejects_members_that_expand_beyond_the_limits(){
+        let big=vec![b'x';MAX_MEMBER+1];
+        assert_eq!(parse(&zip_with(&[("manifest.json",&big)])).unwrap_err(),"A backup file is too large.");
+        let half=vec![b'x';MAX_EXPANDED/2];
+        let archive=zip_with(&[("manifest.json",&half),("preferences.json",&half),("routines.json",b"[]")]);
+        assert_eq!(parse(&archive).unwrap_err(),"Backup expands beyond the allowed size.");
+    }
+
+    #[test]
+    fn rejects_too_many_files_and_bad_names(){
+        let names=(0..=MAX_FILES).map(|i|format!("file{i}.json")).collect::<Vec<_>>();
+        let files=names.iter().map(|name|(name.as_str(),&b"[]"[..])).collect::<Vec<_>>();
+        assert_eq!(parse(&zip_with(&files)).unwrap_err(),"Backup contains too many files.");
+        assert_eq!(parse(&zip_with(&[("../manifest.json",b"{}")])).unwrap_err(),"Backup contains an unexpected file name.");
+        assert_eq!(parse(&zip_with(&[("manifest.txt",b"{}")])).unwrap_err(),"Backup contains an unexpected file name.");
+    }
+
+    #[test]
+    fn rejects_checksum_and_version_mismatches(){
+        let manifest=json!({"format":"modulardash-backup","version":VERSION,"files":[{"name":"preferences.json","sha256":"00"}]});
+        let archive=zip_with(&[("manifest.json",&serde_json::to_vec(&manifest).unwrap()),("preferences.json",b"[]")]);
+        assert_eq!(parse(&archive).unwrap_err(),"Checksum failed for preferences.json.");
+        let manifest=json!({"format":"modulardash-backup","version":VERSION+1,"files":[]});
+        let archive=zip_with(&[("manifest.json",&serde_json::to_vec(&manifest).unwrap())]);
+        assert_eq!(parse(&archive).unwrap_err(),"This backup version is not compatible.");
+    }
+}

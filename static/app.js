@@ -145,14 +145,14 @@ function initializeSharedShell() {
     const loadNotifications = async () => {
         const list = document.querySelector('[data-md-notifications-list]');
         const badge = document.querySelector('[data-md-notification-count]');
-        if (!list) return;
         try {
-            const response = await fetch('/api/notifications');
+            const response = await fetch('/api/notifications', { cache: 'no-store' });
             const data = await response.json();
             if (!response.ok) throw new Error(data.error || 'Could not load notifications.');
             if (badge) { badge.textContent = data.unread > 99 ? '99+' : String(data.unread || ''); badge.hidden = !data.unread; }
+            if (!list) return true;
             list.replaceChildren();
-            if (!data.items?.length) { list.className = 'md-state md-state-empty'; list.textContent = 'No notifications yet.'; return; }
+            if (!data.items?.length) { list.className = 'md-state md-state-empty'; list.textContent = 'No notifications yet.'; return true; }
             list.className = 'md-notification-list';
             data.items.forEach(item => {
                 const card = document.createElement('article');
@@ -172,8 +172,10 @@ function initializeSharedShell() {
                 const toMinutes=value=>{const parts=String(value||'').split(':').map(Number);return parts.length===2?parts[0]*60+parts[1]:0;};const start=toMinutes(prefs.quiet_start||'22:00'),end=toMinutes(prefs.quiet_end||'07:00');const quiet=start===end?false:start<end?(now>=start&&now<end):(now>=start||now<end);
                 const seenKey='mdBrowserNotification:'+newest.id;if(prefs.browser_enabled&&!quiet&&!localStorage.getItem(seenKey)){new Notification(newest.title,{body:newest.body});localStorage.setItem(seenKey,'1');}
             }
-        } catch (error) { list.className='md-state md-state-error'; list.textContent=error.message; }
+            return true;
+        } catch (error) { if (list) { list.className='md-state md-state-error'; list.textContent=error.message; } return false; }
     };
+    window.refreshDashboardNotifications = loadNotifications;
     document.querySelectorAll('[data-md-notifications]').forEach((button) => button.addEventListener('click', () => { open(notifications, button); loadNotifications(); }));
     document.querySelectorAll('[data-md-overlay-close]').forEach((button) => button.addEventListener('click', () => close(button.closest('.md-overlay'))));
     document.querySelectorAll('.md-overlay').forEach((overlay) => overlay.addEventListener('mousedown', (event) => { if (event.target === overlay) close(overlay); }));
@@ -494,19 +496,31 @@ function initializeLiveEvents() {
     let cursor = null;
     let failures = 0;
     let running = false;
+    // Set when a resync could not reload notifications; retried before the next poll so a
+    // shed or failed fetch never leaves stale notifications behind.
+    let notificationsStale = false;
 
     async function poll() {
         if (running) return;
         running = true;
         while (document.visibilityState === 'visible') {
             try {
+                if (notificationsStale) notificationsStale = !await window.refreshDashboardNotifications();
                 const query = cursor === null ? '' : '?after=' + cursor;
                 const response = await fetch('/api/events' + query, { cache: 'no-store' });
                 if (response.status === 401 || response.status === 403) break;
                 if (!response.ok) throw new Error('HTTP ' + response.status);
                 const data = await response.json();
+                const firstPoll = cursor === null;
                 cursor = data.cursor;
                 failures = 0;
+                if (data.resync) {
+                    // The server lost events (queue overflow, expired cursor, restart): reload the
+                    // durable notifications and tell the page to refetch what it shows, then keep
+                    // polling from the new cursor. A full page reload is never needed.
+                    notificationsStale = !await window.refreshDashboardNotifications();
+                    if (!firstPoll) document.dispatchEvent(new Event('live-events-resync'));
+                }
                 data.events.forEach(handlePluginEvent);
             } catch (e) {
                 const delay = Math.min(60000, 2000 * Math.pow(2, failures++));
@@ -553,6 +567,7 @@ function handlePluginEvent(message) {
 
         case 'TargetReached':
             showAlertToast('🔔 ' + event.asset + ' ' + event.condition + ' ' + event.target_price + ' reached (now ' + event.current_price + ')');
+            window.refreshDashboardNotifications?.();
             break;
 
         case 'DataFetchError':

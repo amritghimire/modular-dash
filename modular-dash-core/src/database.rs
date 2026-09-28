@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 use sqlx::{postgres::PgPoolOptions, PgPool};
-use tracing::{error, info};
+use tracing::info;
 
 /// Establish database connection pool
 pub async fn connect(database_url: &str) -> Result<PgPool> {
@@ -952,29 +952,18 @@ async fn create_indexes(pool: &PgPool) -> Result<()> {
 pub async fn health_check(pool: &PgPool) -> Result<DatabaseHealth> {
     let start = std::time::Instant::now();
 
-    let result = sqlx::query("SELECT 1 as health_check")
-        .fetch_one(pool)
-        .await;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        sqlx::query("SELECT 1 as health_check").fetch_one(pool),
+    )
+    .await??;
 
-    let response_time = start.elapsed();
-
-    match result {
-        Ok(_) => Ok(DatabaseHealth {
-            status: "healthy".to_string(),
-            response_time_ms: response_time.as_millis() as u64,
-            active_connections: pool.size(),
-            idle_connections: pool.num_idle(),
-        }),
-        Err(e) => {
-            error!("Database health check failed: {}", e);
-            Ok(DatabaseHealth {
-                status: format!("unhealthy: {}", e),
-                response_time_ms: response_time.as_millis() as u64,
-                active_connections: pool.size(),
-                idle_connections: pool.num_idle(),
-            })
-        }
-    }
+    Ok(DatabaseHealth {
+        status: "healthy".to_string(),
+        response_time_ms: start.elapsed().as_millis() as u64,
+        active_connections: pool.size(),
+        idle_connections: pool.num_idle(),
+    })
 }
 
 /// Database health information

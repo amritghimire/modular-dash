@@ -55,6 +55,17 @@ jobs:
           fi
           echo "OK: app healthy."
 
+      - name: Smoke test (database failure makes /health unavailable)
+        run: |
+          docker compose stop postgres
+          status=$(curl -sS --max-time 15 -o health-unavailable.json -w '%{http_code}' http://localhost:8087/health)
+          if [ "$status" != "503" ] || ! jq -e '.status == "unhealthy"' health-unavailable.json >/dev/null; then
+            echo "::error::expected /health to return 503 with unhealthy status after PostgreSQL stopped; got HTTP $status"
+            cat health-unavailable.json
+            exit 1
+          fi
+          echo "OK: database failure returns HTTP 503."
+
       - name: Dump logs on failure
         if: failure()
         run: docker compose logs | tail -200 || true

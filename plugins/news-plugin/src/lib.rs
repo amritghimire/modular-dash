@@ -12,7 +12,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use chrono::{DateTime, FixedOffset, TimeZone, Utc};
 use feed_rs::parser;
-use futures::future::join_all;
+use futures::stream::{FuturesUnordered, StreamExt};
 use sqlx::{PgPool, Postgres, QueryBuilder};
 use tracing::{debug, info, warn};
 
@@ -26,6 +26,32 @@ mod sources;
 
 pub use sources::{feed_by_key, source_switches, Feed, Homepage, EXTRA_FEED_URLS, FEEDS, HIDDEN_SOURCES, HOMEPAGES};
 
+#[cfg(test)]
+mod fetch_limit_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn occupied_feed_slot_makes_a_fetch_wait_without_starting_it() {
+        let limits = WorkLimits::new(LimitConfig {
+            costly: 1,
+            mih: 1,
+            model: 1,
+            feed_fetch: 1,
+        }).unwrap();
+        let held = limits.try_acquire(WorkKind::FeedFetch).unwrap();
+        let waiting = tokio::spawn({
+            let limits = limits.clone();
+            async move { NewsPlugin::fetch_limited(reqwest::Client::new(), limits, &FEEDS[0]).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!waiting.is_finished(), "the fetch must wait for the slot, not skip the feed");
+        assert_eq!(limits.counts().rejected, 0);
+        waiting.abort();
+        drop(held);
+        assert_eq!(limits.counts().active, 0);
+    }
+}
+
 const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
     AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
 /// How often the homepage reloads collected news, without fetching upstream feeds.
@@ -36,6 +62,7 @@ const WINDOW: &str = "3 days";
 /// Max bytes we read from any single feed/page — a hostile or misbehaving upstream
 /// (or a redirect to a huge body) can't OOM the process. Feeds are tens of KB.
 const MAX_FEED_BYTES: usize = 8 * 1024 * 1024;
+const MAX_CONCURRENT_FEEDS: usize = 4;
 
 /// Read a response body but abort once it exceeds `max` bytes. Request timeouts
 /// bound time, not size, so we stream and cap the accumulation ourselves.
@@ -237,7 +264,7 @@ impl NewsPlugin {
         }
     }
 
-    pub async fn refresh_source(pool: &PgPool, key: &str) -> Result<usize> {
+    pub async fn refresh_source(pool: &PgPool, key: &str, _feed_permit: WorkPermit) -> Result<usize> {
         let feed = feed_by_key(key).ok_or_else(|| anyhow::anyhow!("unknown news source"))?;
         let plugin = Self::new();
         let result = Self::fetch_feed(&plugin.client, feed).await;
@@ -657,15 +684,26 @@ impl NewsPlugin {
         parse_nepal_gov_updates(&raw, feed)
     }
 
-    async fn scrape_all(&self, pool: &PgPool) {
+    /// The scrape loop already caps how many of these run at once, so a feed that finds the
+    /// download slots taken (by an admin refresh, say) waits for one instead of being skipped.
+    async fn fetch_limited(client: reqwest::Client, limits: WorkLimits, feed: &'static Feed) -> (&'static Feed, Result<Vec<Item>>) {
+        let _permit = limits.acquire_feed().await;
+        (feed, Self::fetch_feed(&client, feed).await)
+    }
+
+    async fn scrape_all(&self, pool: &PgPool, limits: &modular_dash_plugins::WorkLimits) {
         // The admin's switch decides which feeds are scraped; follow/mute stay per user.
         let switches = source_switches(pool).await;
-        let feeds = FEEDS.iter().filter(|feed| switches.get(feed.key).copied().unwrap_or(false)).collect::<Vec<_>>();
+        let feeds: Vec<&'static Feed> = FEEDS.iter().filter(|feed| switches.get(feed.key).copied().unwrap_or(false)).collect();
         info!("news: fetching {} enabled feeds", feeds.len());
-        let results = join_all(feeds.iter().map(|f| Self::fetch_feed(&self.client, f))).await;
-
         let mut total = 0;
-        for (feed, res) in feeds.into_iter().zip(results) {
+        let mut remaining = feeds.into_iter();
+        let mut results = FuturesUnordered::new();
+        let concurrency = MAX_CONCURRENT_FEEDS.min(limits.available_feed_slots().max(1));
+        for feed in remaining.by_ref().take(concurrency) {
+            results.push(Self::fetch_limited(self.client.clone(), limits.clone(), feed));
+        }
+        while let Some((feed, res)) = results.next().await {
             match res {
                 Ok(items) => {
                     let n = items.len();
@@ -688,15 +726,23 @@ impl NewsPlugin {
                     warn!("news: feed '{}' failed: {}", feed.key, e)
                 },
             }
+            if let Some(feed) = remaining.next() {
+                results.push(Self::fetch_limited(self.client.clone(), limits.clone(), feed));
+            }
         }
         info!("news: fetched {} items; embedding + clustering", total);
         if let Err(e) = Self::recluster(pool, self.sim_threshold).await {
             warn!("news: reclustering failed: {}", e);
         }
-        if self.embed_missing(pool).await > 0 {
-            if let Err(e) = Self::recluster(pool, self.sim_threshold).await {
-                warn!("news: reclustering embedded titles failed: {}", e);
+        match limits.try_acquire(modular_dash_plugins::WorkKind::NewsEmbedding) {
+            Ok(_permit) => {
+                if self.embed_missing(pool).await > 0 {
+                    if let Err(e) = Self::recluster(pool, self.sim_threshold).await {
+                        warn!("news: reclustering embedded titles failed: {}", e);
+                    }
+                }
             }
+            Err(reason) => warn!(?reason, "news: embedding deferred at capacity"),
         }
     }
 
@@ -1258,6 +1304,7 @@ impl DashboardPlugin for NewsPlugin {
         let client = self.client.clone();
         let threshold = self.sim_threshold;
         let pool = context.database_pool.clone();
+        let scrape_limits = context.work_limits.clone();
         tokio::spawn(async move {
             let plugin = NewsPlugin {
                 client,
@@ -1265,25 +1312,40 @@ impl DashboardPlugin for NewsPlugin {
                 sim_threshold: threshold,
                 context: None,
             };
-            plugin.scrape_all(&pool).await;
+            if let Ok(_permit) = scrape_limits.try_acquire(modular_dash_plugins::WorkKind::NewsScrape) {
+                plugin.scrape_all(&pool, &scrape_limits).await;
+            } else {
+                warn!("news: startup scrape skipped at capacity");
+            }
             let mut ticker = tokio::time::interval(scrape_interval());
             ticker.tick().await;
             loop {
                 ticker.tick().await;
-                plugin.scrape_all(&pool).await;
+                if let Ok(_permit) = scrape_limits.try_acquire(modular_dash_plugins::WorkKind::NewsScrape) {
+                    plugin.scrape_all(&pool, &scrape_limits).await;
+                } else {
+                    warn!("news: scheduled scrape skipped at capacity");
+                }
             }
         });
 
         // Translation runs on its own clock so a slow model never holds up the
         // scrape, and so the backlog keeps draining between scrapes.
         let translate_pool = context.database_pool.clone();
+        let translate_limits = context.work_limits.clone();
         tokio::spawn(async move {
             let ollama = ollama::Ollama::new(ollama_base(), embed_model());
             loop {
-                let wait = match NewsPlugin::translate_missing(&translate_pool, &ollama).await {
-                    Translated::Some => TRANSLATE_NEXT,
-                    Translated::NothingPending => TRANSLATE_IDLE,
-                    Translated::OllamaUnavailable => TRANSLATE_BACKOFF,
+                let wait = match translate_limits.try_acquire(modular_dash_plugins::WorkKind::NewsTranslation) {
+                    Ok(_permit) => match NewsPlugin::translate_missing(&translate_pool, &ollama).await {
+                        Translated::Some => TRANSLATE_NEXT,
+                        Translated::NothingPending => TRANSLATE_IDLE,
+                        Translated::OllamaUnavailable => TRANSLATE_BACKOFF,
+                    },
+                    Err(reason) => {
+                        warn!(?reason, "news: translation deferred at capacity");
+                        TRANSLATE_BACKOFF
+                    }
                 };
                 tokio::time::sleep(wait).await;
             }
@@ -1320,7 +1382,7 @@ impl DashboardPlugin for NewsPlugin {
     async fn refresh(&mut self) -> Result<(), PluginError> {
         info!("news: manual refresh requested");
         if let Some(ctx) = &self.context {
-            self.scrape_all(&ctx.database_pool).await;
+            self.scrape_all(&ctx.database_pool, &ctx.work_limits).await;
         }
         Ok(())
     }

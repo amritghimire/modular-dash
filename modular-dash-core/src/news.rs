@@ -374,7 +374,15 @@ pub async fn news_source_refresh_handler(State(state): State<AppState>, Uid(uid)
     if news_plugin::feed_by_key(&key).is_none() {
         return (StatusCode::NOT_FOUND, Json(json!({"success": false, "error": "Unknown news source"}))).into_response();
     }
-    match news_plugin::NewsPlugin::refresh_source(&state.database_pool, &key).await {
+    let _permit = match crate::work_admission::admit(&state.work_limits, modular_dash_plugins::WorkKind::NewsSourceRefresh) {
+        Ok(permit) => permit,
+        Err(response) => return response,
+    };
+    let feed_permit = match crate::work_admission::admit(&state.work_limits, modular_dash_plugins::WorkKind::FeedFetch) {
+        Ok(permit) => permit,
+        Err(response) => return response,
+    };
+    match news_plugin::NewsPlugin::refresh_source(&state.database_pool, &key, feed_permit).await {
         Ok(count) => {let _=sqlx::query("INSERT INTO activity_events(user_id,action_type,status,summary,target_url,source_refs) VALUES($3,'source_refresh','complete',$1,'/settings#news-sources',$2)").bind(format!("Refreshed {key}: {count} items")).bind(json!([{"source_key":&key}])).bind(uid).execute(&state.database_pool).await;Json(json!({"success": true, "source_key": key, "items": count})).into_response()},
         Err(error) => {
             tracing::warn!("news source refresh failed for {key}: {error:#}");

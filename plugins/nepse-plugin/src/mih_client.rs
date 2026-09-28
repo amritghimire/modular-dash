@@ -4,11 +4,14 @@
 
 use std::time::Duration;
 
+use modular_dash_plugins::child_process::run_bounded;
 use tokio::process::Command;
 
 use crate::models::{IntelligenceReport, MarketPulse};
 
 const MIH_TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_STDOUT_BYTES: usize = 8 * 1024 * 1024;
+const MAX_STDERR_BYTES: usize = 256 * 1024;
 
 /// Invoke `mih <args> --json` and parse the resulting IntelligenceReport.
 /// `provider_mode` is forwarded as `MIH_PROVIDER_MODE` ("live" or "demo").
@@ -63,26 +66,28 @@ async fn run_mih_json<T: serde::de::DeserializeOwned>(
     } else {
         MIH_TIMEOUT
     };
-    let output = tokio::time::timeout(timeout, cmd.output())
-        .await
-        .map_err(|_| anyhow::anyhow!("mih {:?} timed out after {:?}", args, MIH_TIMEOUT))?
-        .map_err(|e| anyhow::anyhow!("failed to spawn mih (is the binary on PATH?): {e}"))?;
+    let (stdout, stderr, status) =
+        run_bounded(&mut cmd, "mih", timeout, MAX_STDOUT_BYTES, MAX_STDERR_BYTES).await?;
 
-    if !output.status.success() {
+    if !status.success() {
         anyhow::bail!(
             "mih {:?} exited with {}: {}",
             args,
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
+            status,
+            String::from_utf8_lossy(&stderr).trim()
         );
     }
 
-    serde_json::from_slice::<T>(&output.stdout).map_err(|e| {
+    serde_json::from_slice::<T>(&stdout).map_err(|e| {
         // MIH exits 0 and prints a plain-English line for some refusals ("Unknown signal
         // 'x'. Available: ..."), which is genuinely the most useful thing to show. Reporting
         // only the parse failure hid that guidance behind a message about JSON.
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let first = stdout.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+        let stdout = String::from_utf8_lossy(&stdout);
+        let first = stdout
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("")
+            .trim();
         if !first.is_empty() && !first.starts_with(['{', '[']) {
             anyhow::anyhow!("{first}")
         } else {

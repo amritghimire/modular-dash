@@ -1961,12 +1961,34 @@ pub async fn run_analysis(
     window_start: Option<NaiveDate>,
     window_end: Option<NaiveDate>,
 ) {
+    let _permit = crate::work_admission::scheduled_retry(
+        &state.work_limits,
+        modular_dash_plugins::WorkKind::Situation,
+        "situation analysis",
+    )
+    .await;
     let Some((run_id, start, end)) =
         open_run(&state.database_pool, trigger, window_start, window_end).await
     else {
         return;
     };
-    run_analysis_for(state, run_id, start, end).await;
+    run_analysis_guarded(state.clone(), run_id, start, end).await;
+}
+
+async fn run_analysis_guarded(state: AppState, run_id: i64, start: NaiveDate, end: NaiveDate) {
+    let pool = state.database_pool.clone();
+    let worker = tokio::spawn(async move {
+        run_analysis_for(&state, run_id, start, end).await;
+    });
+    if let Err(error) = worker.await {
+        warn!(run_id, %error, "situation worker stopped");
+        let _ = sqlx::query(
+            "UPDATE country_analysis_runs SET status='failed', error='Analysis worker stopped.', completed_at=NOW() WHERE id=$1 AND status='running'",
+        )
+        .bind(run_id)
+        .execute(&pool)
+        .await;
+    }
 }
 
 /// Record the run as in flight and return its id and resolved window.
@@ -2650,6 +2672,10 @@ pub async fn situation_run_handler(
     }
 
     // Open the run before returning so the very next poll already sees it in flight.
+    let permit = match crate::work_admission::admit(&state.work_limits, modular_dash_plugins::WorkKind::Situation) {
+        Ok(permit) => permit,
+        Err(response) => return response,
+    };
     let Some((run_id, start, end)) = open_run(&state.database_pool, "manual", start, end).await
     else {
         return Json(json!({
@@ -2660,7 +2686,8 @@ pub async fn situation_run_handler(
     };
     let state_for_task = state.clone();
     tokio::spawn(async move {
-        run_analysis_for(&state_for_task, run_id, start, end).await;
+        let _permit = permit;
+        run_analysis_guarded(state_for_task, run_id, start, end).await;
     });
     Json(json!({ "started": true, "generating": true, "run_id": run_id })).into_response()
 }

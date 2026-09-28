@@ -7,14 +7,18 @@ use anyhow::Result;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
+pub mod child_process;
 pub mod events;
 pub mod manager;
 pub mod data_store;
 pub mod llm_budget;
+pub mod versioned_cache;
+pub mod work_limits;
 
 pub use events::*;
 pub use manager::*;
 pub use data_store::*;
+pub use work_limits::*;
 
 /// Core trait that all dashboard plugins must implement
 #[async_trait]
@@ -55,6 +59,7 @@ pub struct PluginContext {
     pub event_bus: EventBus,
     pub data_store: SharedDataStore,
     pub database_pool: sqlx::PgPool,
+    pub work_limits: WorkLimits,
 }
 
 /// Plugin-specific errors

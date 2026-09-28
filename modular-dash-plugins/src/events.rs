@@ -1,7 +1,10 @@
 //! Event bus system for inter-plugin communication
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, RwLock};
@@ -82,7 +85,35 @@ pub enum PluginStatus {
 /// Event bus for managing plugin communication
 #[derive(Clone)]
 pub struct EventBus {
-    subscribers: Arc<RwLock<HashMap<String, Vec<mpsc::UnboundedSender<DashboardEvent>>>>>,
+    subscribers: Arc<RwLock<HashMap<String, Vec<Subscriber>>>>,
+}
+
+const SUBSCRIBER_QUEUE: usize = 64;
+
+struct Subscriber {
+    sender: mpsc::Sender<DashboardEvent>,
+    overflowed: Arc<AtomicBool>,
+}
+
+pub enum EventDelivery {
+    Event(DashboardEvent),
+    Lost,
+}
+
+pub struct EventSubscription {
+    receiver: mpsc::Receiver<DashboardEvent>,
+    overflowed: Arc<AtomicBool>,
+}
+
+impl EventSubscription {
+    /// Only the events that failed to enqueue were lost; the ones already queued are still
+    /// delivered after the marker.
+    pub async fn recv(&mut self) -> Option<EventDelivery> {
+        if self.overflowed.swap(false, Ordering::AcqRel) {
+            return Some(EventDelivery::Lost);
+        }
+        self.receiver.recv().await.map(EventDelivery::Event)
+    }
 }
 
 impl EventBus {
@@ -97,58 +128,64 @@ impl EventBus {
         &self,
         _plugin_name: String,
         event_types: Vec<String>,
-    ) -> Result<mpsc::UnboundedReceiver<DashboardEvent>, PluginError> {
-        let (tx, rx) = mpsc::unbounded_channel();
+    ) -> Result<EventSubscription, PluginError> {
+        let (tx, rx) = mpsc::channel(SUBSCRIBER_QUEUE);
+        let overflowed = Arc::new(AtomicBool::new(false));
         let mut subscribers = self.subscribers.write().await;
 
         for event_type in event_types {
-            subscribers
-                .entry(event_type)
-                .or_insert_with(Vec::new)
-                .push(tx.clone());
+            let senders = subscribers.entry(event_type).or_insert_with(Vec::new);
+            // Closed senders are pruned here and after a publish that met one, never on the
+            // publish path itself.
+            senders.retain(|subscriber| !subscriber.sender.is_closed());
+            senders.push(Subscriber {
+                sender: tx.clone(),
+                overflowed: overflowed.clone(),
+            });
         }
 
-        Ok(rx)
+        Ok(EventSubscription {
+            receiver: rx,
+            overflowed,
+        })
     }
 
     /// Publish an event to all subscribers
     pub async fn publish(&self, event: DashboardEvent) -> Result<(), PluginError> {
         let event_type = self.get_event_type(&event);
-        let subscribers = self.subscribers.read().await;
-
-        if let Some(senders) = subscribers.get(&event_type) {
-            for sender in senders {
-                if let Err(_) = sender.send(event.clone()) {
-                    // Subscriber channel closed, we could clean it up here
-                    tracing::warn!("Failed to send event to subscriber, channel closed");
+        let mut saw_closed = false;
+        {
+            let subscribers = self.subscribers.read().await;
+            for key in [&event_type[..], "*"] {
+                for subscriber in subscribers.get(key).into_iter().flatten() {
+                    match subscriber.sender.try_send(event.clone()) {
+                        Ok(()) => {}
+                        Err(mpsc::error::TrySendError::Full(_)) => {
+                            subscriber.overflowed.store(true, Ordering::Release);
+                        }
+                        Err(mpsc::error::TrySendError::Closed(_)) => saw_closed = true,
+                    }
                 }
             }
         }
-
-        // Also send to wildcard subscribers (subscribe to all events)
-        if let Some(senders) = subscribers.get("*") {
-            for sender in senders {
-                if let Err(_) = sender.send(event.clone()) {
-                    tracing::warn!("Failed to send event to wildcard subscriber");
-                }
-            }
+        if saw_closed {
+            self.prune_closed().await;
         }
 
         Ok(())
     }
 
+    async fn prune_closed(&self) {
+        let mut subscribers = self.subscribers.write().await;
+        subscribers.retain(|_, senders| {
+            senders.retain(|subscriber| !subscriber.sender.is_closed());
+            !senders.is_empty()
+        });
+    }
+
     /// Unsubscribe a plugin from all events
     pub async fn unsubscribe(&self, _plugin_name: &str) -> Result<(), PluginError> {
-        let mut subscribers = self.subscribers.write().await;
-
-        for (_, senders) in subscribers.iter_mut() {
-            senders.retain(|_| {
-                // In a real implementation, we'd need to track which sender belongs to which plugin
-                // For now, we'll rely on the sender being dropped when the plugin is unloaded
-                true
-            });
-        }
-
+        self.prune_closed().await;
         Ok(())
     }
 
@@ -170,7 +207,15 @@ impl EventBus {
         let subscribers = self.subscribers.read().await;
         subscribers
             .iter()
-            .map(|(event_type, senders)| (event_type.clone(), senders.len()))
+            .map(|(event_type, senders)| {
+                (
+                    event_type.clone(),
+                    senders
+                        .iter()
+                        .filter(|subscriber| !subscriber.sender.is_closed())
+                        .count(),
+                )
+            })
             .collect()
     }
 }
@@ -178,5 +223,55 @@ impl EventBus {
 impl Default for EventBus {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn alert() -> DashboardEvent {
+        DashboardEvent::TargetReached {
+            user_id: 1,
+            target_id: 1,
+            asset: "NABIL".into(),
+            target_price: 100.0,
+            current_price: 101.0,
+            condition: "above".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn slow_subscriber_gets_loss_marker_and_queue_stays_bounded() {
+        let bus = EventBus::new();
+        let mut subscriber = bus
+            .subscribe("slow".into(), vec!["*".into()])
+            .await
+            .unwrap();
+        for _ in 0..(SUBSCRIBER_QUEUE + 3) {
+            bus.publish(alert()).await.unwrap();
+        }
+        // The marker comes first, then every event that did fit in the queue; only the
+        // three that overflowed are gone.
+        assert!(matches!(subscriber.recv().await, Some(EventDelivery::Lost)));
+        for _ in 0..SUBSCRIBER_QUEUE {
+            assert!(matches!(
+                subscriber.recv().await,
+                Some(EventDelivery::Event(_))
+            ));
+        }
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(10), subscriber.recv())
+                .await
+                .is_err()
+        );
+        bus.publish(alert()).await.unwrap();
+        assert!(matches!(
+            subscriber.recv().await,
+            Some(EventDelivery::Event(_))
+        ));
+        drop(subscriber);
+        bus.publish(alert()).await.unwrap();
+        assert_eq!(bus.get_subscriber_count().await.get("*"), None);
     }
 }

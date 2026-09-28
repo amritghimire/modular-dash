@@ -14,7 +14,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use modular_dash_plugins::{DashboardEvent, EventBus};
+use modular_dash_plugins::{DashboardEvent, EventBus, EventDelivery};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::Notify;
@@ -30,6 +30,7 @@ const KEEP: usize = 256;
 #[derive(Default)]
 struct Buffer {
     next_seq: u64,
+    gap_seq: Option<u64>,
     recent: VecDeque<(u64, DashboardEvent)>,
 }
 
@@ -43,12 +44,18 @@ impl EventFeed {
     /// Start collecting events from the plugin bus.
     pub async fn start(bus: &EventBus) -> Arc<Self> {
         let feed = Arc::new(Self::default());
-        match bus.subscribe("event-feed".to_string(), vec!["*".to_string()]).await {
+        match bus
+            .subscribe("event-feed".to_string(), vec!["*".to_string()])
+            .await
+        {
             Ok(mut rx) => {
                 let collector = feed.clone();
                 tokio::spawn(async move {
-                    while let Some(event) = rx.recv().await {
-                        collector.push(event);
+                    while let Some(delivery) = rx.recv().await {
+                        match delivery {
+                            EventDelivery::Event(event) => collector.push(event),
+                            EventDelivery::Lost => collector.mark_gap(),
+                        }
                     }
                 });
             }
@@ -70,20 +77,40 @@ impl EventFeed {
         self.notify.notify_waiters();
     }
 
+    fn mark_gap(&self) {
+        {
+            let mut buffer = self.buffer.lock().unwrap_or_else(|e| e.into_inner());
+            buffer.next_seq += 1;
+            buffer.gap_seq = Some(buffer.next_seq);
+        }
+        self.notify.notify_waiters();
+    }
+
     fn cursor(&self) -> u64 {
-        self.buffer.lock().unwrap_or_else(|e| e.into_inner()).next_seq
+        self.buffer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .next_seq
     }
 
     /// Events after `after` that `user` may see, and the cursor to ask from next.
-    fn since(&self, after: u64, user: &Identity) -> (u64, Vec<DashboardEvent>) {
+    fn since(&self, after: u64, user: &Identity) -> (u64, Vec<DashboardEvent>, bool) {
         let buffer = self.buffer.lock().unwrap_or_else(|e| e.into_inner());
+        let expired = buffer
+            .recent
+            .front()
+            .is_some_and(|(first, _)| after < first.saturating_sub(1));
+        let lost = buffer.gap_seq.is_some_and(|gap| after < gap);
+        if expired || lost {
+            return (buffer.next_seq, Vec::new(), true);
+        }
         let events = buffer
             .recent
             .iter()
             .filter(|(seq, event)| *seq > after && visible_to(event, user))
             .map(|(_, event)| event.clone())
             .collect();
-        (buffer.next_seq, events)
+        (buffer.next_seq, events, false)
     }
 }
 
@@ -93,7 +120,9 @@ fn visible_to(event: &DashboardEvent, user: &Identity) -> bool {
     match event {
         DashboardEvent::TargetReached { user_id, .. }
         | DashboardEvent::UserInteraction { user_id, .. } => *user_id as i32 == user.id,
-        DashboardEvent::DataFetchError { .. } | DashboardEvent::HealthCheck { .. } => user.is_admin(),
+        DashboardEvent::DataFetchError { .. } | DashboardEvent::HealthCheck { .. } => {
+            user.is_admin()
+        }
         DashboardEvent::PriceUpdated { .. }
         | DashboardEvent::ForexRateUpdated { .. }
         | DashboardEvent::PluginStatusChanged { .. } => true,
@@ -111,13 +140,15 @@ pub async fn events_handler(
     Query(q): Query<EventsQuery>,
 ) -> Response {
     let feed = &state.events;
-    let reply = |cursor: u64, events: Vec<DashboardEvent>| Json(json!({ "cursor": cursor, "events": events })).into_response();
+    let reply = |cursor: u64, events: Vec<DashboardEvent>, resync: bool| {
+        Json(json!({ "cursor": cursor, "events": events, "resync": resync })).into_response()
+    };
 
     // First call, or a cursor from before a server restart: start from now.
     let current = feed.cursor();
     let after = match q.after {
         Some(after) if after <= current => after,
-        _ => return reply(current, Vec::new()),
+        _ => return reply(current, Vec::new(), true),
     };
 
     let deadline = tokio::time::Instant::now() + WAIT;
@@ -128,12 +159,12 @@ pub async fn events_handler(
         tokio::pin!(notified);
         notified.as_mut().enable();
 
-        let (cursor, events) = feed.since(after, &user);
-        if !events.is_empty() {
-            return reply(cursor, events);
+        let (cursor, events, resync) = feed.since(after, &user);
+        if resync || !events.is_empty() {
+            return reply(cursor, events, resync);
         }
         if tokio::time::timeout_at(deadline, notified).await.is_err() {
-            return reply(cursor, Vec::new());
+            return reply(cursor, Vec::new(), false);
         }
     }
 }
@@ -147,7 +178,11 @@ mod tests {
             id,
             email: String::new(),
             display_name: None,
-            role: if admin { crate::auth::Role::Admin } else { crate::auth::Role::User },
+            role: if admin {
+                crate::auth::Role::Admin
+            } else {
+                crate::auth::Role::User
+            },
             status: crate::auth::Status::Active,
             must_change_password: false,
             session_hash: String::new(),
@@ -176,12 +211,13 @@ mod tests {
             error: "timeout".into(),
             timestamp: chrono::Utc::now(),
         });
-        let (cursor, mine) = feed.since(0, &user(2, false));
+        let (cursor, mine, resync) = feed.since(0, &user(2, false));
         assert_eq!(cursor, 3);
+        assert!(!resync);
         assert_eq!(mine.len(), 1, "only user 2's alert");
-        let (_, admin) = feed.since(0, &user(1, true));
+        let (_, admin, _) = feed.since(0, &user(1, true));
         assert_eq!(admin.len(), 2, "admin's own alert and the fetch error");
-        let (_, later) = feed.since(3, &user(2, false));
+        let (_, later, _) = feed.since(3, &user(2, false));
         assert!(later.is_empty());
     }
 
@@ -191,8 +227,26 @@ mod tests {
         for _ in 0..(KEEP + 10) {
             feed.push(alert(1));
         }
-        let (cursor, events) = feed.since(0, &user(1, false));
+        let (cursor, events, resync) = feed.since(0, &user(1, false));
         assert_eq!(cursor as usize, KEEP + 10);
+        assert!(events.is_empty());
+        assert!(resync);
+        let (_, events, resync) = feed.since(10, &user(1, false));
         assert_eq!(events.len(), KEEP);
+        assert!(!resync);
+    }
+
+    #[test]
+    fn lost_alert_before_collector_requests_resync() {
+        let feed = EventFeed::default();
+        feed.mark_gap();
+        feed.push(alert(1));
+        let (cursor, events, resync) = feed.since(0, &user(1, false));
+        assert_eq!(cursor, 2);
+        assert!(events.is_empty());
+        assert!(resync);
+        let (_, events, resync) = feed.since(cursor, &user(1, false));
+        assert!(events.is_empty());
+        assert!(!resync);
     }
 }

@@ -11,6 +11,18 @@ use crate::AppState;
 
 fn error(message:&str)->Response {(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"success":false,"error":message}))).into_response()}
 
+pub async fn record_price_alert(pool: &sqlx::PgPool, uid: i32, alert: &crate::handlers::Alert, price: f64) -> Result<(), sqlx::Error> {
+    let relation = if alert.condition == "below" { "at or below" } else { "at or above" };
+    sqlx::query("INSERT INTO notifications(user_id,stable_key,kind,severity,title,body,target_url) VALUES($1,$2,'price_alert','important',$3,$4,'/nepse') ON CONFLICT(user_id,stable_key) DO UPDATE SET title=$3,body=$4,read_at=NULL,dismissed_at=NULL,updated_at=NOW()")
+        .bind(uid)
+        .bind(format!("price_alert:{}", alert.id))
+        .bind(format!("{} price alert reached", alert.symbol))
+        .bind(format!("{} is at {price:.2}, {relation} your {:.2} target.", alert.symbol, alert.target))
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 async fn run_checks(state:&AppState,uid:i32) {
     // Clear an active source-failure notification as soon as that source has
     // recovered. The source status table is the authority; this keeps the

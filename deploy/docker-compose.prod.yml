@@ -49,6 +49,10 @@ services:
     environment:
       DATABASE_URL: postgresql://modular_dash:${POSTGRES_PASSWORD}@postgres:5432/modular_dash
       DATABASE_POOL_SIZE: "8"
+      # glibc grows one malloc arena per busy thread and keeps the space after a burst. With
+      # two arenas the app held about half the resident memory under the same overload
+      # (see deploy/README.md, "Measured capacity").
+      MALLOC_ARENA_MAX: "2"
       HOST: 0.0.0.0
       PORT: 8080
       RUST_LOG: info
@@ -71,6 +75,19 @@ services:
       NEWS_TRANSLATION_CAP: ${NEWS_TRANSLATION_CAP:-150}
       NEWS_EMBED_CAP: "100"
       NEWS_SCRAPE_INTERVAL: "900"
+
+      # Expensive-work admission. One app replica on 4 cores: at most four costly jobs at
+      # once, of which one MIH child and two model calls; four feed downloads per scrape.
+      # Callers past the limit get HTTP 503 with Retry-After. Measured in deploy/README.md,
+      # "Measured capacity"; raise only after rerunning the load test.
+      COSTLY_WORK_LIMIT: ${COSTLY_WORK_LIMIT:-4}
+      MIH_WORK_LIMIT: ${MIH_WORK_LIMIT:-1}
+      MODEL_WORK_LIMIT: ${MODEL_WORK_LIMIT:-2}
+      FEED_FETCH_LIMIT: ${FEED_FETCH_LIMIT:-4}
+      # Ordinary page and API requests in flight at once; more are answered 503 with
+      # Retry-After: 2 instead of queueing. Health and event long polls are exempt. The
+      # passing load-test steps kept under 45 in flight; 64 leaves headroom on 4 cores.
+      REQUEST_CONCURRENCY_LIMIT: ${REQUEST_CONCURRENCY_LIMIT:-64}
 
       NEPSE_ENABLED: "true"
       NEPSE_UPDATE_INTERVAL: "3600"
