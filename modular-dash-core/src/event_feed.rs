@@ -124,6 +124,7 @@ fn visible_to(event: &DashboardEvent, user: &Identity) -> bool {
             user.is_admin()
         }
         DashboardEvent::PriceUpdated { .. }
+        | DashboardEvent::NepseDataUpdated { .. }
         | DashboardEvent::ForexRateUpdated { .. }
         | DashboardEvent::PluginStatusChanged { .. } => true,
     }

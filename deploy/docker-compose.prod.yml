@@ -31,6 +31,7 @@ services:
   # `*:cloud` models go through this daemon after a one-time `ollama signin`.
   ollama:
     image: ollama/ollama:0.34.4
+    cpus: 2
     environment:
       # Keep the local models (gemma3:4b and bge-m3, ~4 GB) loaded. The VM has RAM to
       # spare, batches skip the reload, and steady memory use keeps Oracle from treating
@@ -91,6 +92,7 @@ services:
 
       NEPSE_ENABLED: "true"
       NEPSE_UPDATE_INTERVAL: "3600"
+      NEPSE_QUOTE_INTERVAL: "300"
       MIH_PROVIDER_MODE: live
       MIH_STATE_DIR: /var/lib/mih
       GOLD_SILVER_ENABLED: "true"

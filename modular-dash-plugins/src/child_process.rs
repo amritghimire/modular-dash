@@ -6,6 +6,45 @@ use std::{process::Stdio, time::Duration};
 
 use tokio::{io::AsyncReadExt, process::Command};
 
+#[cfg(unix)]
+struct GroupKill(Option<u32>);
+
+#[cfg(unix)]
+impl GroupKill {
+    fn kill(&mut self) {
+        if let Some(pid) = self.0.take() {
+            // The child is the leader of a new process group. A negative PID reaches its workers.
+            unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for GroupKill {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn set_child_oom_score() -> std::io::Result<()> {
+    const PATH: &[u8] = b"/proc/self/oom_score_adj\0";
+    const SCORE: &[u8] = b"500";
+    // pre_exec runs after fork: only async-signal-safe libc calls are allowed here.
+    let fd = unsafe { libc::open(PATH.as_ptr().cast(), libc::O_WRONLY | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let written = unsafe { libc::write(fd, SCORE.as_ptr().cast(), SCORE.len()) };
+    let error = if written == SCORE.len() as isize {
+        None
+    } else {
+        Some(std::io::Error::last_os_error())
+    };
+    unsafe { libc::close(fd) };
+    error.map_or(Ok(()), Err)
+}
+
 pub async fn run_bounded(
     cmd: &mut Command,
     name: &str,
@@ -17,9 +56,19 @@ pub async fn run_bounded(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    #[cfg(unix)]
+    {
+        cmd.process_group(0);
+        #[cfg(target_os = "linux")]
+        unsafe {
+            cmd.pre_exec(set_child_oom_score);
+        }
+    }
     let mut child = cmd
         .spawn()
         .map_err(|e| anyhow::anyhow!("failed to spawn {name} (is the binary on PATH?): {e}"))?;
+    #[cfg(unix)]
+    let mut group = GroupKill(child.id());
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
 
@@ -33,13 +82,21 @@ pub async fn run_bounded(
     .await;
 
     match result {
-        Ok(Ok(output)) => Ok(output),
+        Ok(Ok(output)) => {
+            #[cfg(unix)]
+            group.kill();
+            Ok(output)
+        }
         Ok(Err(error)) => {
+            #[cfg(unix)]
+            group.kill();
             let _ = child.start_kill();
             let _ = child.wait().await;
             Err(error)
         }
         Err(_) => {
+            #[cfg(unix)]
+            group.kill();
             let _ = child.start_kill();
             let _ = child.wait().await;
             anyhow::bail!("{name} timed out after {timeout:?}")
@@ -168,6 +225,75 @@ mod tests {
             .unwrap_err();
         assert!(error.to_string().contains("printer stdout exceeded 8 bytes"));
         assert_child_stopped(child_pid(&path).await).await;
+        tokio::fs::remove_file(path).await.unwrap();
+    }
+
+    fn grandchild(path: &std::path::Path) -> Command {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 30 & echo $! > \"$1\"; wait", "sh"])
+            .arg(path);
+        cmd
+    }
+
+    #[tokio::test]
+    async fn timeout_kills_grandchild() {
+        let path = pid_file();
+        let result = run_bounded(
+            &mut grandchild(&path),
+            "grandchild",
+            Duration::from_millis(200),
+            1024,
+            1024,
+        )
+        .await;
+        assert!(result.unwrap_err().to_string().contains("timed out"));
+        assert_child_stopped(child_pid(&path).await).await;
+        tokio::fs::remove_file(path).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancelled_request_kills_grandchild() {
+        let path = pid_file();
+        let child_path = path.clone();
+        let task = tokio::spawn(async move {
+            run_bounded(
+                &mut grandchild(&child_path),
+                "grandchild",
+                Duration::from_secs(30),
+                1024,
+                1024,
+            )
+            .await
+        });
+        let pid = child_pid(&path).await;
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert_child_stopped(pid).await;
+        tokio::fs::remove_file(path).await.unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn child_has_higher_oom_score() {
+        let path = pid_file();
+        let child_path = path.clone();
+        let task = tokio::spawn(async move {
+            run_bounded(
+                &mut sleeping_child(&child_path),
+                "sleeper",
+                Duration::from_secs(30),
+                1024,
+                1024,
+            )
+            .await
+        });
+        let pid = child_pid(&path).await;
+        let score = tokio::fs::read_to_string(format!("/proc/{pid}/oom_score_adj"))
+            .await
+            .unwrap();
+        assert_eq!(score.trim(), "500");
+        task.abort();
+        let _ = task.await;
         tokio::fs::remove_file(path).await.unwrap();
     }
 }

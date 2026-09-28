@@ -35,24 +35,24 @@ echo "==> Building mih binary for $MIH_PLATFORM"
 rm -rf build "dist/$bin" "dist/mih" "dist/mih.exe"
 pyinstaller --noconfirm --clean mih.spec
 
-test -f "dist/$bin" || { echo "build failed: dist/$bin not produced" >&2; exit 1; }
-chmod +x "dist/$bin"
+test -f "dist/mih/$bin" || { echo "build failed: dist/mih/$bin not produced" >&2; exit 1; }
+chmod +x "dist/mih/$bin"
 
 # Smoke test: the binary must load its bundled harness data (no Python on PATH assumed
 # for the run itself, but demo mode avoids any network).
 echo "==> Smoke test (demo mode)"
-MIH_PROVIDER_MODE=demo "dist/$bin" prepare eod >/dev/null
-"dist/$bin" --version
+MIH_PROVIDER_MODE=demo "dist/mih/$bin" prepare eod >/dev/null
+"dist/mih/$bin" --version
 
 echo "==> Packaging archive"
 case "$MIH_PLATFORM" in
   windows-*)
     archive="mih-$MIH_PLATFORM.zip"
-    ( cd dist && zip -qj "$archive" "$bin" )
+    ( cd dist && zip -qr "$archive" mih )
     ;;
   *)
     archive="mih-$MIH_PLATFORM.tar.gz"
-    tar -czf "dist/$archive" -C dist "$bin"
+    tar -czf "dist/$archive" -C dist mih
     ;;
 esac
 

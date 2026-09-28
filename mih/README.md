@@ -41,8 +41,8 @@ the agent `SKILL.md`, and the live `nepse` provider.
 
 ```bash
 pip install -e '.[live,build]'   # adds the PyInstaller toolchain
-bash scripts/build-binary.sh     # -> dist/mih  +  dist/mih-<platform>.tar.gz + SHA256SUMS.txt
-MIH_PROVIDER_MODE=demo ./dist/mih prepare eod
+bash scripts/build-binary.sh     # -> dist/mih/ + dist/mih-<platform>.tar.gz + SHA256SUMS.txt
+MIH_PROVIDER_MODE=demo ./dist/mih/mih prepare eod
 ```
 
 PyInstaller cannot cross-compile, so run the script on each target OS (or in a
@@ -63,7 +63,8 @@ runtime with no Python. To embed in an existing image (e.g. a Rust app on
 `debian:bookworm-slim`), add the `mih-builder` stage and one line to the runtime stage:
 
 ```dockerfile
-COPY --from=mih-builder /mih/dist/mih /usr/local/bin/mih
+COPY --from=mih-builder /mih/dist/mih/ /opt/mih/
+RUN ln -s /opt/mih/mih /usr/local/bin/mih
 ```
 
 Packaged data is baked into the binary; user data (`portfolio.csv`, cache) stays
@@ -175,4 +176,3 @@ template (L17), CAN SLIM (L18), **money flow / broker accumulation (L15–L16, v
 floorsheet)**, plus the earlier fundamentals and sector-rotation lessons. Topics still
 awaiting a source/engine (mutual-fund NAV, backtesting, sentiment) are deliberately left
 unanswered — see `docs/USAGE.md`.
-

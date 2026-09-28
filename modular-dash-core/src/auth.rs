@@ -20,10 +20,26 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 use tracing::warn;
+use std::sync::{LazyLock, Mutex};
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use crate::AppState;
 
 pub const SESSION_DAYS: i64 = 30;
+const IDENTITY_TTL: Duration = Duration::from_secs(30);
+const IDENTITY_CAP: usize = 4096;
+static IDENTITIES: LazyLock<Mutex<HashMap<String, (Identity, Instant)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub fn invalidate_session(hash: &str) {
+    IDENTITIES.lock().unwrap_or_else(|e| e.into_inner()).remove(hash);
+}
+
+pub fn invalidate_user(user_id: i32) {
+    IDENTITIES.lock().unwrap_or_else(|e| e.into_inner())
+        .retain(|_, (identity, _)| identity.id != user_id);
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
@@ -135,7 +151,12 @@ pub fn token_hash(token: &str) -> String {
     hex(&Sha256::digest(token.as_bytes()))
 }
 
+/// Each Argon2 run allocates about 19 MB, so a burst of sign-ins otherwise costs hundreds of
+/// MB at once. Extra runs wait their turn; each takes well under a second.
+static PASSWORD_WORK: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
 pub async fn hash_password(password: String) -> anyhow::Result<String> {
+    let _turn = PASSWORD_WORK.acquire().await?;
     tokio::task::spawn_blocking(move || {
         let salt = SaltString::generate(&mut OsRng);
         Argon2::default()
@@ -147,6 +168,7 @@ pub async fn hash_password(password: String) -> anyhow::Result<String> {
 }
 
 pub async fn verify_password(password: String, hash: String) -> bool {
+    let Ok(_turn) = PASSWORD_WORK.acquire().await else { return false };
     tokio::task::spawn_blocking(move || {
         PasswordHash::new(&hash)
             .map(|parsed| {
@@ -180,8 +202,16 @@ pub async fn create_session(pool: &PgPool, user_id: i32, user_agent: Option<&str
     Ok(token)
 }
 
-async fn load_identity(pool: &PgPool, token: &str) -> Option<Identity> {
+/// A database error is returned, not read as "signed out", so a full pool answers busy
+/// instead of logging the user out.
+async fn load_identity(pool: &PgPool, token: &str) -> Result<Option<Identity>, sqlx::Error> {
     let hash = token_hash(token);
+    {
+        let cache = IDENTITIES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((identity, at)) = cache.get(&hash) {
+            if at.elapsed() < IDENTITY_TTL { return Ok(Some(identity.clone())); }
+        }
+    }
     let row = sqlx::query(
         "SELECT u.id, u.email, u.display_name, u.role, u.status, u.must_change_password,
                 s.last_seen_at < NOW() - INTERVAL '1 hour' AS stale
@@ -190,9 +220,12 @@ async fn load_identity(pool: &PgPool, token: &str) -> Option<Identity> {
     )
     .bind(&hash)
     .fetch_optional(pool)
-    .await
-    .ok()??;
+    .await?;
+    let Some(row) = row else { return Ok(None) };
+    Ok(identity_from_row(pool, hash, row).await)
+}
 
+async fn identity_from_row(pool: &PgPool, hash: String, row: sqlx::postgres::PgRow) -> Option<Identity> {
     let status = parse_status(row.try_get::<String, _>("status").ok()?.as_str());
     if status == Status::Suspended {
         return None;
@@ -207,15 +240,24 @@ async fn load_identity(pool: &PgPool, token: &str) -> Option<Identity> {
         .execute(pool)
         .await;
     }
-    Some(Identity {
+    let identity = Identity {
         id: row.try_get("id").ok()?,
         email: row.try_get::<Option<String>, _>("email").ok()?.unwrap_or_default(),
         display_name: row.try_get("display_name").ok()?,
         role: parse_role(row.try_get::<String, _>("role").ok()?.as_str()),
         status,
         must_change_password: row.try_get("must_change_password").unwrap_or(false),
-        session_hash: hash,
-    })
+        session_hash: hash.clone(),
+    };
+    let mut cache = IDENTITIES.lock().unwrap_or_else(|e| e.into_inner());
+    cache.retain(|_, (_, at)| at.elapsed() < IDENTITY_TTL);
+    if cache.len() >= IDENTITY_CAP {
+        if let Some(oldest) = cache.iter().min_by_key(|(_, (_, at))| *at).map(|(key, _)| key.clone()) {
+            cache.remove(&oldest);
+        }
+    }
+    cache.insert(hash, (identity.clone(), Instant::now()));
+    Some(identity)
 }
 
 // ── Access policy ──────────────────────────────────────────────────────────
@@ -370,7 +412,16 @@ pub async fn layer(State(state): State<AppState>, mut req: Request, next: Next) 
 
     let token = session_token(req.headers());
     let identity = match &token {
-        Some(t) => load_identity(&state.database_pool, t).await,
+        Some(t) => match load_identity(&state.database_pool, t).await {
+            Ok(identity) => identity,
+            Err(error) => {
+                if let Some(busy) = crate::work_admission::pool_busy(&error) {
+                    return busy;
+                }
+                warn!(%error, "session lookup failed");
+                return deny(StatusCode::SERVICE_UNAVAILABLE, "Could not check your session. Please retry.");
+            }
+        },
         None => None,
     };
 

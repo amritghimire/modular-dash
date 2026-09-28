@@ -75,7 +75,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends git binutils \
 WORKDIR /mih
 COPY mih/ ./
 RUN pip install --no-cache-dir -e '.[live,build]' && bash scripts/build-binary.sh
-# -> /mih/dist/mih (self-contained; no Python runtime needed)
+# -> /mih/dist/mih/ (self-contained; no Python runtime needed)
 
 # Runtime stage
 FROM debian:bookworm-slim as runtime
@@ -114,11 +114,18 @@ RUN useradd --create-home --shell /bin/bash app
 # Set working directory
 WORKDIR /app
 
+# glibc keeps what large allocations free: its mmap threshold grows after the first 19 MB
+# Argon2 buffer is freed, so later sign-ins allocate from the heap and it is never returned
+# (60 sign-ins took the server from 46 to 764 MB). A fixed threshold returns them at once,
+# and two arenas stop each busy thread from holding its own.
+ENV MALLOC_MMAP_THRESHOLD_=131072 MALLOC_ARENA_MAX=2
+
 # Copy binary from builder stage
 COPY --from=builder /app/target/release/modular-dash /usr/local/bin/modular-dash
 
-# Copy the standalone MIH binary; the nepse plugin invokes it as `mih`.
-COPY --from=mih-builder /mih/dist/mih /usr/local/bin/mih
+# Copy the standalone MIH directory; the nepse plugin invokes its executable as `mih`.
+COPY --from=mih-builder /mih/dist/mih/ /opt/mih/
+RUN ln -s /opt/mih/mih /usr/local/bin/mih
 
 # Copy static files and templates
 COPY static/ ./static/

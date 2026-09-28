@@ -21,7 +21,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends git binutils \
 WORKDIR /mih
 COPY . .
 RUN pip install --no-cache-dir -e '.[live,build]' && bash scripts/build-binary.sh
-# -> /mih/dist/mih  (self-contained; no Python needed at runtime)
+# -> /mih/dist/mih/ (self-contained; no Python needed at runtime)
 
 # ── runtime stage: debian:bookworm-slim, matching ModularDash ─────────────────
 FROM debian:bookworm-slim AS runtime
@@ -33,7 +33,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 RUN useradd --create-home --shell /bin/bash app
 
 # >>> The one line to add to ModularDash's runtime stage: <<<
-COPY --from=mih-builder /mih/dist/mih /usr/local/bin/mih
+COPY --from=mih-builder /mih/dist/mih/ /opt/mih/
+RUN ln -s /opt/mih/mih /usr/local/bin/mih
 
 USER app
 WORKDIR /home/app

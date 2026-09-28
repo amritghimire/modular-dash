@@ -557,6 +557,9 @@ function showAlertToast(text) {
 function handlePluginEvent(message) {
     const [type, event] = Object.entries(message)[0] || [];
     switch (type) {
+        case 'NepseDataUpdated':
+            document.dispatchEvent(new CustomEvent('nepse-data-updated', { detail: event }));
+            break;
         case 'PriceUpdated':
             updatePriceDisplay(event.asset, event.price, event.currency);
             break;

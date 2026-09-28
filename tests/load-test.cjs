@@ -95,7 +95,7 @@ async function login() {
 class Stats {
     constructor() { this.groups = {}; this.shed = 0; }
     group(name) {
-        return this.groups[name] ||= { count: 0, errors: 0, busy: 0, timeouts: 0, latencies: [], statuses: {}, paths: {} };
+        return this.groups[name] ||= { count: 0, errors: 0, busy: 0, timeouts: 0, latencies: [], statuses: {}, paths: {}, failures: {} };
     }
     record(name, res, { path } = {}) {
         const g = this.group(name);
@@ -103,6 +103,7 @@ class Stats {
         g.latencies.push(res.ms);
         if (path) (g.paths[path] ||= []).push(res.ms);
         g.statuses[res.status] = (g.statuses[res.status] || 0) + 1;
+        if (path && (res.status === 0 || res.status >= 400)) g.failures[`${res.status} ${path}`] = (g.failures[`${res.status} ${path}`] || 0) + 1;
         // 503 is the server refusing work on purpose (expensive-work admission or load
         // shedding); it is counted as busy and judged by its own threshold.
         if (res.status === 0) { g.timeouts++; g.errors++; }
@@ -127,7 +128,7 @@ class Stats {
                 error_rate: g.count ? +(g.errors / g.count).toFixed(4) : 0,
                 busy_rate: g.count ? +(g.busy / g.count).toFixed(4) : 0,
                 p50_ms: pct(0.5), p95_ms: pct(0.95), p99_ms: pct(0.99),
-                max_ms: sorted.length ? Math.round(sorted[sorted.length - 1]) : null, statuses: g.statuses,
+                max_ms: sorted.length ? Math.round(sorted[sorted.length - 1]) : null, statuses: g.statuses, failures: g.failures,
             };
         }
         return summary;
@@ -216,7 +217,9 @@ async function diagnostics(cookie) {
     if (res.status !== 200) return { error: `HTTP ${res.status}`, at: new Date().toISOString() };
     const d = JSON.parse(res.body);
     return {
-        at: new Date().toISOString(), rss_bytes: d.memory.rss_bytes, children_rss_bytes: d.memory.children_rss_bytes,
+        at: new Date().toISOString(), started_at: d.started_at,
+        rss_bytes: d.memory.rss_bytes, children_rss_bytes: d.memory.children_rss_bytes,
+        cgroup_current_bytes: d.memory.cgroup_current_bytes, cgroup_peak_bytes: d.memory.cgroup_peak_bytes,
         pool: d.pool, work: d.work, jobs: d.jobs,
         in_flight: Object.fromEntries(Object.entries(d.requests).map(([k, v]) => [k, v.in_flight])),
         server_p95_ms: Object.fromEntries(Object.entries(d.requests).map(([k, v]) => [k, v.p95_ms])),
@@ -247,6 +250,10 @@ function judge(summary, samples) {
     if (events && events.error_rate > THRESHOLDS.error_rate) failures.push(`events error rate ${events.error_rate}`);
     const peak = Math.max(0, ...samples.map(s => (s.rss_bytes || 0) + (s.children_rss_bytes || 0)));
     if (peak > THRESHOLDS.rss_bytes) failures.push(`peak memory ${(peak / 1024 ** 3).toFixed(2)} GB > 1.6 GB`);
+    const cgroupPeak = Math.max(0, ...samples.map(s => s.cgroup_peak_bytes || 0));
+    if (cgroupPeak > 1.8 * 1024 ** 3) failures.push(`cgroup peak ${(cgroupPeak / 1024 ** 3).toFixed(2)} GB > 1.8 GB`);
+    if (new Set(samples.filter(s => s.started_at).map(s => s.started_at)).size > 1) failures.push('app restarted during the step');
+    if (samples.some(s => s.error)) failures.push('diagnostics became unavailable during the step');
     return { pass: failures.length === 0 && ordinary.length > 0, failures, peak_rss_bytes: peak };
 }
 
@@ -270,6 +277,7 @@ async function runStep(label, rate, seconds, cookies, admin) {
     await jobTimer;
     stop.done = true;
     await Promise.all([...polls, sampler]);
+    samples.push(await diagnostics(admin));
     const summary = stats.summary(elapsed);
     const verdict = judge(summary, samples);
     const step = { label, rps: rate, seconds: Math.round(elapsed), sessions: cookies.length, summary, samples, jobs: jobResults, verdict };

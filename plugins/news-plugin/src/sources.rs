@@ -166,6 +166,9 @@ pub const HIDDEN_SOURCES: &str = "(SELECT source_key FROM news_source_admin WHER
 /// Whether each feed is on for everyone: the admin's switch if set, otherwise the
 /// feed's built-in default.
 pub async fn source_switches(pool: &sqlx::PgPool) -> std::collections::HashMap<&'static str, bool> {
+    static CACHE: modular_dash_plugins::versioned_cache::VersionedCache<std::collections::HashMap<&'static str, bool>> =
+        modular_dash_plugins::versioned_cache::VersionedCache::new();
+    (*CACHE.get_or_rebuild(modular_dash_plugins::versioned_cache::clock_version(60), || async {
     let overrides: std::collections::HashMap<String, bool> =
         sqlx::query_as::<_, (String, bool)>("SELECT source_key, enabled FROM news_source_admin")
             .fetch_all(pool)
@@ -177,6 +180,7 @@ pub async fn source_switches(pool: &sqlx::PgPool) -> std::collections::HashMap<&
         .iter()
         .map(|f| (f.key, overrides.get(f.key).copied().unwrap_or(f.default_enabled)))
         .collect()
+    }).await).clone()
 }
 
 /// Homepages scraped in addition to a source's RSS feed. Several outlets put

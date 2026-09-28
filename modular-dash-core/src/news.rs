@@ -105,19 +105,19 @@ impl Filter {
         })
     }
 
-    /// Whether the caller has read a story: everything up to their "mark all read"
-    /// cutoff, plus the stories they opened since. `uid` comes from the session,
-    /// never the request, so inlining the integer is safe.
-    fn read_expr(&self) -> String {
-        format!(
-            "(news_items.first_seen_at <= COALESCE((SELECT (value #>> '{{}}')::timestamptz FROM user_preferences WHERE user_id = {uid} AND key = 'news_read_before'), 'epoch'::timestamptz) \
-             OR EXISTS (SELECT 1 FROM news_item_reads r WHERE r.user_id = {uid} AND r.news_item_id = news_items.id))",
-            uid = self.uid
-        )
+    /// Whether the caller has read a story: the cutoff plus later opens.
+    fn push_read_expr<'a>(&self, sql: &mut QueryBuilder<'a, Postgres>) {
+        sql.push("(news_items.first_seen_at <= COALESCE((SELECT (value #>> '{}')::timestamptz FROM user_preferences WHERE user_id = ")
+            .push_bind(self.uid)
+            .push(" AND key = 'news_read_before'), 'epoch'::timestamptz) OR EXISTS (SELECT 1 FROM news_item_reads r WHERE r.user_id = ")
+            .push_bind(self.uid)
+            .push(" AND r.news_item_id = news_items.id))");
     }
 
-    fn fields(&self) -> String {
-        format!("{FIELDS}, {} AS is_read", self.read_expr())
+    fn push_fields<'a>(&self, sql: &mut QueryBuilder<'a, Postgres>) {
+        sql.push(FIELDS).push(", ");
+        self.push_read_expr(sql);
+        sql.push(" AS is_read");
     }
 
     fn push_window<'a>(&self, sql: &mut QueryBuilder<'a, Postgres>) {
@@ -155,7 +155,8 @@ impl Filter {
         if with_status {
             match self.status.as_str() {
                 "unread" => {
-                    sql.push(format!(" AND NOT {}", self.read_expr()));
+                    sql.push(" AND NOT ");
+                    self.push_read_expr(sql);
                 }
                 "new" => {
                     sql.push(" AND first_seen_at > ").push_bind(self.since);
@@ -210,7 +211,9 @@ async fn list_rows(
         .push_bind(limit + 1)
         .push(" OFFSET ")
         .push_bind(offset);
-    sql.push(format!(") SELECT {} FROM news_items JOIN selected USING (id){selected_order}", filter.fields()));
+    sql.push(") SELECT ");
+    filter.push_fields(&mut sql);
+    sql.push(format!(" FROM news_items JOIN selected USING (id){selected_order}"));
     let mut rows = sql.build().fetch_all(pool).await?;
     let has_more = rows.len() as i64 > limit;
     rows.truncate(limit as usize);
@@ -218,7 +221,9 @@ async fn list_rows(
 }
 
 async fn counts(pool: &PgPool, filter: &Filter) -> Result<Value, sqlx::Error> {
-    let mut sql = QueryBuilder::new(format!("SELECT COUNT(*) AS all_count, COUNT(*) FILTER (WHERE NOT {}) AS unread_count, COUNT(*) FILTER (WHERE first_seen_at > ", filter.read_expr()));
+    let mut sql = QueryBuilder::new("SELECT COUNT(*) AS all_count, COUNT(*) FILTER (WHERE NOT ");
+    filter.push_read_expr(&mut sql);
+    sql.push(") AS unread_count, COUNT(*) FILTER (WHERE first_seen_at > ");
     sql.push_bind(filter.since)
         .push(") AS new_count FROM news_items");
     filter.push_where(&mut sql, false);
@@ -246,7 +251,10 @@ async fn sources(pool: &PgPool, filter: &Filter) -> Result<Vec<Value>, sqlx::Err
 }
 
 async fn analyzed_bills(pool: &PgPool) -> Result<std::collections::HashSet<String>, sqlx::Error> {
-    Ok(sqlx::query(
+    static CACHE: modular_dash_plugins::versioned_cache::VersionedCache<std::collections::HashSet<String>> =
+        modular_dash_plugins::versioned_cache::VersionedCache::new();
+    let value = CACHE.get_or_try_rebuild(modular_dash_plugins::versioned_cache::clock_version(60), || async {
+    Ok::<std::collections::HashSet<String>, sqlx::Error>(sqlx::query(
         "SELECT key FROM app_cache WHERE key LIKE 'bill_analysis_%'",
     )
     .fetch_all(pool)
@@ -258,6 +266,8 @@ async fn analyzed_bills(pool: &PgPool) -> Result<std::collections::HashSet<Strin
             .to_string()
     })
     .collect())
+    }).await?;
+    Ok((*value).clone())
 }
 
 fn item_json(
@@ -407,7 +417,9 @@ async fn section_rows(
     // Limit each section before fetching wide text/JSON fields. Latest can use the
     // section/date index and stop after three matching rows.
     let keys: Vec<String> = groups.iter().map(|r| r.get("section")).collect();
-    let mut previews = QueryBuilder::new(format!("SELECT {} FROM unnest(", filter.fields()));
+    let mut previews = QueryBuilder::new("SELECT ");
+    filter.push_fields(&mut previews);
+    previews.push(" FROM unnest(");
     previews.push_bind(keys).push("::text[]) AS sections(key) CROSS JOIN LATERAL (SELECT id FROM news_items");
     filter.push_where(&mut previews, true);
     previews.push(" AND section = sections.key").push(order(sort)).push(" LIMIT 3) selected JOIN news_items USING (id)").push(order(sort));
@@ -416,6 +428,9 @@ async fn section_rows(
 }
 
 fn failure(error: sqlx::Error) -> Response {
+    if let Some(busy) = crate::work_admission::pool_busy(&error) {
+        return busy;
+    }
     tracing::error!("Failed to fetch news sections: {error}");
     (
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -452,12 +467,14 @@ pub async fn news_list_handler(
             Err(error) => failure(error),
         };
     }
-    match tokio::try_join!(
-        list_rows(pool, &filter, limit, offset, q.sort.as_deref()),
-        counts(pool, &filter),
-        sources(pool, &filter),
-        analyzed_bills(pool)
-    ) {
+    let result = async {
+        let rows = list_rows(pool, &filter, limit, offset, q.sort.as_deref()).await?;
+        let counts = counts(pool, &filter).await?;
+        let sources = sources(pool, &filter).await?;
+        let analyzed = analyzed_bills(pool).await?;
+        Ok::<_, sqlx::Error>((rows, counts, sources, analyzed))
+    }.await;
+    match result {
         Ok(((rows, has_more), counts, sources, analyzed)) => {
             let items: Vec<_> = rows
                 .iter()
@@ -485,7 +502,9 @@ pub async fn news_briefing_handler(State(state): State<AppState>, Uid(uid): Uid)
 
 async fn briefing_rows(pool: &PgPool, uid: i32, now: DateTime<Utc>) -> Result<Vec<PgRow>, sqlx::Error> {
     let filter = Filter::new(&NewsQuery::default(), now, uid).unwrap();
-    let mut sql = QueryBuilder::new(format!("SELECT {} FROM news_items", filter.fields()));
+    let mut sql = QueryBuilder::new("SELECT ");
+    filter.push_fields(&mut sql);
+    sql.push(" FROM news_items");
     filter.push_where(&mut sql, false);
     sql.push(" AND COALESCE(published_at, first_seen_at) > ")
         .push_bind(now - chrono::Duration::hours(24))

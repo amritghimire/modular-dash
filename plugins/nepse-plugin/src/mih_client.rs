@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use modular_dash_plugins::child_process::run_bounded;
+use modular_dash_plugins::work_limits::MihPermit;
 use tokio::process::Command;
 
 use crate::models::{IntelligenceReport, MarketPulse};
@@ -15,18 +16,19 @@ const MAX_STDERR_BYTES: usize = 256 * 1024;
 
 /// Invoke `mih <args> --json` and parse the resulting IntelligenceReport.
 /// `provider_mode` is forwarded as `MIH_PROVIDER_MODE` ("live" or "demo").
-pub async fn run_mih(args: &[&str], provider_mode: &str) -> anyhow::Result<IntelligenceReport> {
-    run_mih_json(args, provider_mode, &[]).await
+pub async fn run_mih(permit: &MihPermit, args: &[&str], provider_mode: &str) -> anyhow::Result<IntelligenceReport> {
+    run_mih_json(permit, args, provider_mode, &[]).await
 }
 
 /// As `run_mih`, with extra environment for the subprocess. Used to hand `mih`
 /// the index history it cannot fetch for itself.
 pub async fn run_mih_with_env(
+    permit: &MihPermit,
     args: &[&str],
     provider_mode: &str,
     env: &[(&str, String)],
 ) -> anyhow::Result<IntelligenceReport> {
-    run_mih_json(args, provider_mode, env).await
+    run_mih_json(permit, args, provider_mode, env).await
 }
 
 /// Run any `mih` subcommand and hand back the raw JSON.
@@ -34,18 +36,20 @@ pub async fn run_mih_with_env(
 /// `backtest` and `store status` do not produce an `IntelligenceReport`, so they cannot go
 /// through `run_mih`.
 pub async fn run_mih_value(
+    permit: &MihPermit,
     args: &[&str],
     provider_mode: &str,
 ) -> anyhow::Result<serde_json::Value> {
-    run_mih_json(args, provider_mode, &[]).await
+    run_mih_json(permit, args, provider_mode, &[]).await
 }
 
 /// Invoke `mih prepare pulse --json` and parse the MarketPulse payload.
-pub async fn run_mih_pulse(provider_mode: &str) -> anyhow::Result<MarketPulse> {
-    run_mih_json(&["prepare", "pulse", "--json"], provider_mode, &[]).await
+pub async fn run_mih_pulse(permit: &MihPermit, provider_mode: &str) -> anyhow::Result<MarketPulse> {
+    run_mih_json(permit, &["prepare", "pulse", "--json"], provider_mode, &[]).await
 }
 
 async fn run_mih_json<T: serde::de::DeserializeOwned>(
+    _permit: &MihPermit,
     args: &[&str],
     provider_mode: &str,
     env: &[(&str, String)],

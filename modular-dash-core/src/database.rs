@@ -18,6 +18,7 @@ pub async fn connect(database_url: &str) -> Result<PgPool> {
         .unwrap_or(5);
     let pool = PgPoolOptions::new()
         .max_connections(max_connections)
+        .acquire_timeout(std::time::Duration::from_millis(500))
         .connect(database_url)
         .await?;
 

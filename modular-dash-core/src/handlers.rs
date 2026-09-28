@@ -20,7 +20,7 @@ use crate::{database, AppState};
 
 /// Dashboard home page handler
 pub async fn dashboard_handler(State(state): State<AppState>, crate::auth::CurrentUser(user): crate::auth::CurrentUser) -> impl IntoResponse {
-    let dashboard_html = r#"
+    const DASHBOARD_HTML: &str = r#"
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -553,16 +553,19 @@ pub async fn dashboard_handler(State(state): State<AppState>, crate::auth::Curre
         });
 
         // Refresh function for manual price updates
-        async function nepseNewsSummary(refresh) {
+        async function nepseNewsSummary(refresh, tries = 0) {
             const out = document.getElementById('nw-ai');
             if (!out) return;
             out.style.display = 'block';
-            out.textContent = refresh ? 'Regenerating summary…' : 'Summarizing today’s news…';
+            if (!tries) out.textContent = refresh ? 'Regenerating summary…' : 'Summarizing today’s news…';
             try {
                 const r = await fetch('/api/nepse/news-summary?mode=news&refresh=' + (refresh ? 1 : 0));
                 const d = await r.json();
-                if (d.summary) {
-                    out.innerHTML = mdToHtml(d.summary) + '<div style="opacity:.6;font-size:11px;margin-top:6px">' + (d.cached ? '(cached ' + (d.date || '') + ')' : (d.model ? '(' + d.model + ')' : '')) + '</div>';
+                if (d.generating && tries < 24) setTimeout(() => nepseNewsSummary(false, tries + 1), 5000);
+                if (d.generating && !d.summary) {
+                    out.textContent = '✨ Generating today’s summary…';
+                } else if (d.summary) {
+                    out.innerHTML = (d.generating ? '<div style="opacity:.7;font-size:12px;margin-bottom:6px">✨ Generating today’s summary…</div>' : '') + mdToHtml(d.summary) + '<div style="opacity:.6;font-size:11px;margin-top:6px">' + (d.cached ? '(cached ' + (d.date || '') + ')' : (d.model ? '(' + d.model + ')' : '')) + '</div>';
                 } else {
                     out.innerHTML = '<span style="color:#991b1b;">' + (d.error || 'No summary') + '</span>';
                 }
@@ -1227,8 +1230,15 @@ pub async fn dashboard_handler(State(state): State<AppState>, crate::auth::Curre
 </html>
     "#;
 
+    static PAGE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let html = DASHBOARD_HTML
+            .replace("/*MD_JS*/", MD_JS)
+            .replace("NEWS_REFRESH_SECONDS", &news_plugin::WIDGET_REFRESH_SECONDS.to_string())
+            .replace("<!--NAV-->", &nav_bar("home"));
+        crate::pwa::add_head_tags(&html).unwrap_or(html)
+    });
     let (hidden, has_chosen) = crate::dashboard_layout::hidden_widgets(&state, &user).await;
-    let mut page = dashboard_html.to_string();
+    let mut page = PAGE.clone();
     for id in &hidden {
         page = crate::dashboard_layout::strip_element(&page, id);
     }
@@ -1236,15 +1246,7 @@ pub async fn dashboard_handler(State(state): State<AppState>, crate::auth::Curre
         let card = crate::dashboard_layout::chooser_card(&hidden);
         page = page.replacen(r#"<div id="dashboard" class="dashboard">"#, &format!(r#"<div id="dashboard" class="dashboard">{card}"#), 1);
     }
-    Html(
-        page
-            .replace("/*MD_JS*/", MD_JS)
-            .replace(
-                "NEWS_REFRESH_SECONDS",
-                &news_plugin::WIDGET_REFRESH_SECONDS.to_string(),
-            )
-            .replace("<!--NAV-->", &nav_bar("home")),
-    )
+    Html(page)
 }
 
 /// Settings page handler
@@ -2199,7 +2201,8 @@ pub async fn news_seen_handler(State(state): State<AppState>, Uid(uid): Uid) -> 
 
 /// Full "news at a glance" page: sidebar filter by source + deduped story list.
 pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoResponse {
-    Html(r##"
+    static PAGE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let html = r##"
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -2409,18 +2412,20 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
             searchTimer = setTimeout(runSearch, 300);
         });
 
-        async function loadNewsSummary(refresh){
+        async function loadNewsSummary(refresh, tries = 0){
             const out = document.getElementById('news-sum-result');
             const btn = document.getElementById('news-sum-btn');
             out.style.display = 'block';
-            out.textContent = "Summarizing today's news & sentiment…";
+            if (!tries) out.textContent = "Summarizing today's news & sentiment…";
             btn.disabled = true;
             const ctrl = new AbortController();
             const to = setTimeout(() => ctrl.abort(), 90000);
             try {
                 const r = await fetch('/api/nepse/news-summary?mode=news&refresh=' + (refresh ? 1 : 0), { signal: ctrl.signal });
                 const d = await r.json();
-                if (d.summary) out.innerHTML = mdToHtml(d.summary) + '<div style="opacity:.6;font-size:11px;margin-top:6px">' + (d.cached ? '(cached ' + (d.date || '') + ')' : (d.model ? '(' + d.model + ')' : '')) + '</div>';
+                if (d.generating && tries < 24) setTimeout(() => loadNewsSummary(false, tries + 1), 5000);
+                if (d.generating && !d.summary) out.textContent = '✨ Generating today’s summary…';
+                else if (d.summary) out.innerHTML = (d.generating ? '<div style="opacity:.7;font-size:12px;margin-bottom:6px">✨ Generating today’s summary…</div>' : '') + mdToHtml(d.summary) + '<div style="opacity:.6;font-size:11px;margin-top:6px">' + (d.cached ? '(cached ' + (d.date || '') + ')' : (d.model ? '(' + d.model + ')' : '')) + '</div>';
                 else out.innerHTML = '<span style="color:#991b1b;">' + (d.error || 'No summary') + '</span>';
             } catch (e) { out.innerHTML = '<span style="color:#991b1b;">' + (e.name === 'AbortError' ? 'Timed out — is Ollama running? Try again.' : 'Summary failed.') + '</span>'; }
             finally { clearTimeout(to); btn.disabled = false; }
@@ -2933,7 +2938,10 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
     </script>
 </body>
 </html>
-"##.replace("/*MD_JS*/", MD_JS).replace("<!--NAV-->", &nav_bar("news")))
+"##.replace("/*MD_JS*/", MD_JS).replace("<!--NAV-->", &nav_bar("news"));
+        crate::pwa::add_head_tags(&html).unwrap_or(html)
+    });
+    Html(PAGE.as_str())
 }
 
 /// Fetch historical rate from NRB API and cache in database
@@ -3641,6 +3649,7 @@ pub(crate) async fn save_transactions(pool: &sqlx::PgPool, uid: i32, txns: &[Tra
     .bind(value)
     .execute(pool)
     .await?;
+    compute_portfolio_summary(pool, uid).await;
     Ok(())
 }
 
@@ -3836,8 +3845,7 @@ fn parse_portfolio_csv(text: &str) -> Vec<PortfolioHolding> {
         _ => return vec![],
     };
     let mut out = Vec::new();
-    let mut undated: Vec<String> = Vec::new();
-    for (line_no, line) in lines.enumerate() {
+    for line in lines {
         let f: Vec<&str> = line.split(',').collect();
         if f.len() <= si.max(qi).max(ci) {
             continue;
@@ -5391,30 +5399,63 @@ pub async fn news_summary_handler(
             return Json(json!({ "summary": text, "cached": true, "date": date, "model": model })).into_response();
         }
     }
-    // One model call at a time per the model budget; while one runs, other admin page loads get
-    // the last summary instead of starting their own generation.
-    let stale = |reason: String| {
-        last.clone().map(|(date, text, model)| {
-            Json(json!({ "summary": text, "cached": true, "stale": true, "date": date, "model": model, "error": reason })).into_response()
-        })
-    };
-    let _permit = match crate::work_admission::admit(&state.work_limits, modular_dash_plugins::WorkKind::DailyBrief) {
-        Ok(permit) => permit,
-        Err(busy) => return stale("Another summary is being generated.".into()).unwrap_or(busy),
-    };
-    match news_summary(&state.database_pool, mode, refresh, last.clone()).await {
-        Ok((text, cached, model)) => {
-            Json(json!({ "summary": text, "cached": cached, "date": today, "model": model })).into_response()
+    // The model call runs in the background, one per mode; the request answers at once with the
+    // last summary and `generating`, and the page polls until today's one is stored.
+    let answer = |generating: bool, error: Option<String>| {
+        let mut body = match last.clone() {
+            Some((date, text, model)) => json!({ "summary": text, "cached": true, "stale": true, "date": date, "model": model }),
+            None => json!({}),
+        };
+        body["generating"] = json!(generating);
+        if let Some(error) = error {
+            body["error"] = json!(error);
         }
-        // The last summary beats an error page; the reason rides along for the admin.
-        Err(e) => {
-            let reason = format!("LLM unavailable ({e}). Is ollama running with model '{}'?", summary_model());
-            stale(reason.clone()).unwrap_or_else(|| {
-                (axum::http::StatusCode::BAD_GATEWAY, Json(json!({ "error": reason }))).into_response()
-            })
+        Json(body).into_response()
+    };
+    let runs = SUMMARY_RUNS.get_or_init(Default::default);
+    {
+        let runs = runs.lock().unwrap_or_else(|e| e.into_inner());
+        match runs.get(mode) {
+            Some(SummaryRun::Running) => return answer(true, None),
+            Some(SummaryRun::Failed(at, error)) if !refresh && at.elapsed() < std::time::Duration::from_secs(60) => {
+                return answer(false, Some(error.clone()));
+            }
+            _ => {}
         }
     }
+    let permit = match crate::work_admission::admit(&state.work_limits, modular_dash_plugins::WorkKind::DailyBrief) {
+        Ok(permit) => permit,
+        Err(busy) if last.is_none() => return busy,
+        Err(_) => return answer(false, Some("Another summary is being generated.".into())),
+    };
+    runs.lock().unwrap_or_else(|e| e.into_inner()).insert(mode, SummaryRun::Running);
+    let pool = state.database_pool.clone();
+    let previous = last.clone();
+    tokio::spawn(async move {
+        let _permit = permit;
+        let outcome = match news_summary(&pool, mode, refresh, previous).await {
+            Ok(_) => None,
+            Err(e) => Some(SummaryRun::Failed(
+                std::time::Instant::now(),
+                format!("LLM unavailable ({e}). Is ollama running with model '{}'?", summary_model()),
+            )),
+        };
+        let mut runs = SUMMARY_RUNS.get().expect("summary runs").lock().unwrap_or_else(|e| e.into_inner());
+        match outcome {
+            Some(failed) => { runs.insert(mode, failed); }
+            None => { runs.remove(mode); }
+        }
+    });
+    answer(true, None)
 }
+
+enum SummaryRun {
+    Running,
+    Failed(std::time::Instant, String),
+}
+
+static SUMMARY_RUNS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<&'static str, SummaryRun>>> =
+    std::sync::OnceLock::new();
 
 // ── recommended actions (trim / rebalance), cached ────────────────────────────
 
@@ -5464,11 +5505,21 @@ pub async fn nepse_actions_handler(
         .get("refresh")
         .map(|v| v == "1" || v == "true")
         .unwrap_or(false);
-    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
-    if !refresh {
-        if let Some((date, actions)) = read_cached_actions(&state.database_pool, uid, kind).await {
-            return Json(json!({ "actions": actions, "cached": true, "date": date }));
+    let cached = read_cached_actions(&state.database_pool, uid, kind).await;
+    if !refresh && cached.is_some() {
+        let (date, actions) = cached.unwrap();
+        return Json(json!({ "actions": actions, "cached": true, "date": date }));
+    }
+    static ACTION_RUNS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Option<std::time::Instant>>>> = std::sync::OnceLock::new();
+    let key = format!("{uid}:{kind}");
+    let running = ACTION_RUNS.get_or_init(Default::default);
+    {
+        let mut runs = running.lock().unwrap_or_else(|e| e.into_inner());
+        runs.retain(|_, at| at.is_none_or(|at| at.elapsed() < std::time::Duration::from_secs(60)));
+        if runs.contains_key(&key) {
+            return Json(json!({ "actions": cached.map(|(_, a)| a).unwrap_or_default(), "loading": true }));
         }
+        runs.insert(key.clone(), None);
     }
     // Opportunities is a market-wide scan (no portfolio needed); trim/rebalance work on holdings.
     let path = if kind == "opportunities" {
@@ -5476,15 +5527,38 @@ pub async fn nepse_actions_handler(
     } else {
         let holdings = read_portfolio(&state.database_pool, uid).await;
         if holdings.is_empty() {
+            running.lock().unwrap_or_else(|e| e.into_inner()).remove(&format!("{uid}:{kind}"));
             return Json(
                 json!({ "actions": ["No portfolio configured — record transactions in Settings → NEPSE Portfolio."], "cached": false }),
             );
         }
         write_temp_portfolio_csv(&holdings, uid)
     };
-    let actions = nepse_plugin::recommended_actions(kind, path.as_deref()).await;
-    save_cached_actions(&state.database_pool, uid, kind, &today, &actions).await;
-    Json(json!({ "actions": actions, "cached": false, "date": today }))
+    let pool = state.database_pool.clone();
+    let limits = state.work_limits.clone();
+    let bus = state.plugin_manager.get_event_bus().clone();
+    let kind = kind.to_string();
+    tokio::spawn(async move {
+        for _ in 0..12 {
+            if let Ok(permit) = limits.try_acquire(modular_dash_plugins::WorkKind::MihLookup) {
+                match nepse_plugin::recommended_actions(permit.mih().expect("MIH permit"), &kind, path.as_deref()).await {
+                    Ok(actions) => {
+                        let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+                        save_cached_actions(&pool, uid, &kind, &today, &actions).await;
+                        let _ = bus.publish(modular_dash_plugins::DashboardEvent::NepseDataUpdated {
+                            key: format!("actions:{uid}:{kind}"),
+                        }).await;
+                    }
+                    Err(error) => tracing::warn!(%error, "NEPSE actions refresh failed"),
+                }
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        }
+        ACTION_RUNS.get().expect("refresh map").lock().unwrap_or_else(|e| e.into_inner())
+            .insert(key, Some(std::time::Instant::now()));
+    });
+    Json(json!({ "actions": cached.map(|(_, a)| a).unwrap_or_default(), "loading": true }))
 }
 
 fn render_actions_list(cached: &Option<(String, Vec<String>)>, kind: &str) -> String {
@@ -5525,27 +5599,52 @@ async fn render_actions_section(pool: &sqlx::PgPool, uid: i32) -> String {
     )
 }
 
-/// Per-stock signals for the portfolio (evidence / stance / opportunity / action),
-/// one `mih prepare stock` per holding — slow, so cached per symbol for the day.
+static STOCK_REFRESHES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Option<std::time::Instant>>>> = std::sync::OnceLock::new();
+
+fn request_stock_refresh(state: &AppState, symbol: &str) {
+    let key = symbol.to_ascii_uppercase();
+    let runs = STOCK_REFRESHES.get_or_init(Default::default);
+    {
+        let mut runs = runs.lock().unwrap_or_else(|e| e.into_inner());
+        runs.retain(|_, at| at.is_none_or(|at| at.elapsed() < std::time::Duration::from_secs(60)));
+        if runs.contains_key(&key) { return; }
+        runs.insert(key.clone(), None);
+    }
+    let pool = state.database_pool.clone();
+    let limits = state.work_limits.clone();
+    let bus = state.plugin_manager.get_event_bus().clone();
+    tokio::spawn(async move {
+        for _ in 0..12 {
+            if let Ok(permit) = limits.try_acquire(modular_dash_plugins::WorkKind::MihLookup) {
+                if let Err(error) = nepse_plugin::refresh_stock(permit.mih().expect("MIH permit"), &pool, &bus, &key).await {
+                    tracing::warn!(symbol = %key, %error, "stock refresh failed");
+                }
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        }
+        STOCK_REFRESHES.get().expect("refresh map").lock().unwrap_or_else(|e| e.into_inner())
+            .insert(key, Some(std::time::Instant::now()));
+    });
+}
+
+/// Per-stock signals for the portfolio from stored reports.
 pub async fn nepse_portfolio_signals_handler(State(state): State<AppState>, Uid(uid): Uid,) -> impl IntoResponse {
     let holdings = read_portfolio(&state.database_pool, uid).await;
     if holdings.is_empty() {
         return Html(r#"<div class="error">No portfolio configured.</div>"#.to_string());
     }
-    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
     let mut rows = String::new();
     for h in &holdings {
-        let key = format!("stocksig:{}", h.symbol);
-        // per-symbol day cache
-        let cached = read_cached_actions(&state.database_pool, uid, &key).await;
-        let sig = if cached.as_ref().map(|(d, _)| d == &today).unwrap_or(false) {
-            cached.unwrap().1
-        } else if let Some((ev, st, op, ac)) = nepse_plugin::stock_signal(&h.symbol).await {
-            let v = vec![ev, st, op, ac];
-            save_cached_actions(&state.database_pool, uid, &key, &today, &v).await;
-            v
+        let sig = if let Some((ev, st, op, ac, as_of)) = nepse_plugin::stock_signal(&state.database_pool, &h.symbol).await {
+            let npt = chrono::FixedOffset::east_opt(5 * 3600 + 45 * 60).unwrap();
+            let stale = as_of.with_timezone(&npt).date_naive() != chrono::Utc::now().with_timezone(&npt).date_naive();
+            if stale { request_stock_refresh(&state, &h.symbol); }
+            let age = if stale { format!(" (loading latest; as of {})", as_of.format("%Y-%m-%d %H:%M UTC")) } else { String::new() };
+            vec![format!("{ev}{age}"), st, op, ac]
         } else {
-            vec!["—".into(), "—".into(), "—".into(), "n/a".into()]
+            request_stock_refresh(&state, &h.symbol);
+            vec!["loading".into(), "loading".into(), "loading".into(), "loading".into()]
         };
         rows.push_str(&format!(
             r#"<tr><td class="np-sym">{sym}</td><td>{ev}</td><td>{st}</td><td>{op}</td><td>{ac}</td></tr>"#,
@@ -5613,70 +5712,23 @@ async fn save_alerts(pool: &sqlx::PgPool, uid: i32, alerts: &[Alert]) {
     .await;
 }
 
-/// Current LTP + today's % change per holding, cached ~5 min in historical_data
-/// (source MIH_PRICES) as `{sym: {"ltp":x,"pct":y}}`. One `mih prepare portfolio`
-/// run feeds prices, daily P/L and alerts.
+/// Current LTP and daily change come from the last stored market pulse.
 async fn current_quotes(pool: &sqlx::PgPool, uid: i32) -> std::collections::HashMap<String, (f64, f64)> {
-    use sqlx::Row;
-    let cutoff = chrono::Utc::now() - chrono::Duration::seconds(300);
-    if let Ok(Some(row)) = sqlx::query(
-        "SELECT value FROM historical_data WHERE source = 'MIH_PRICES' AND data_type = $2 AND timestamp > $1
-         ORDER BY timestamp DESC LIMIT 1",
-    )
-    .bind(cutoff)
-    .bind(quotes_key(uid))
-    .fetch_optional(pool)
-    .await
-    {
-        let v: serde_json::Value = row.get("value");
-        if let Some(obj) = v.as_object() {
-            return obj
-                .iter()
-                .filter_map(|(k, val)| {
-                    // New shape {ltp,pct}; fall back to legacy flat f64 (pct 0).
-                    if let Some(o) = val.as_object() {
-                        Some((
-                            k.clone(),
-                            (
-                                o.get("ltp")?.as_f64()?,
-                                o.get("pct").and_then(|x| x.as_f64()).unwrap_or(0.0),
-                            ),
-                        ))
-                    } else {
-                        val.as_f64().map(|f| (k.clone(), (f, 0.0)))
-                    }
-                })
-                .collect();
-        }
-    }
     let holdings = read_portfolio(pool, uid).await;
-    if holdings.is_empty() {
+    let Some(snapshot) = nepse_plugin::quote_snapshot() else {
         return std::collections::HashMap::new();
-    }
-    let csv = write_temp_portfolio_csv(&holdings, uid);
-    let quotes = nepse_plugin::holding_quotes(csv.as_deref()).await;
-    let snapshot: serde_json::Value = json!(quotes
-        .iter()
-        .map(|(s, ltp, pct)| (s.clone(), json!({ "ltp": ltp, "pct": pct })))
-        .collect::<serde_json::Map<String, serde_json::Value>>());
-    let _ = sqlx::query("DELETE FROM historical_data WHERE source = 'MIH_PRICES' AND data_type = $1 AND timestamp < NOW() - INTERVAL '1 day'")
-        .bind(quotes_key(uid))
-        .execute(pool)
-        .await;
-    let _ = sqlx::query("INSERT INTO historical_data (source, data_type, timestamp, value) VALUES ('MIH_PRICES', $2, NOW(), $1)")
-        .bind(snapshot)
-        .bind(quotes_key(uid))
-        .execute(pool)
-        .await;
-    quotes
+    };
+    holdings
         .into_iter()
-        .map(|(s, ltp, pct)| (s, (ltp, pct)))
+        .filter_map(|h| snapshot.quotes.get(&h.symbol.to_ascii_uppercase())
+            .filter(|q| q.last_traded_price > 0.0)
+            .map(|q| {
+                let npt = chrono::FixedOffset::east_opt(5 * 3600 + 45 * 60).unwrap();
+                let same_session = snapshot.times.get(&h.symbol.to_ascii_uppercase())
+                    .is_some_and(|ts| ts.with_timezone(&npt).date_naive() == snapshot.as_of.with_timezone(&npt).date_naive());
+                (h.symbol, (q.last_traded_price, if same_session { q.percentage_change.unwrap_or(0.0) } else { 0.0 }))
+            }))
         .collect()
-}
-
-/// Each user's holdings are quoted separately, so their snapshots are stored apart.
-pub(crate) fn quotes_key(uid: i32) -> String {
-    format!("prices:u{uid}")
 }
 
 /// Current LTP per holding (see `current_quotes`).
@@ -5688,13 +5740,16 @@ async fn current_prices(pool: &sqlx::PgPool, uid: i32) -> std::collections::Hash
         .collect()
 }
 
-/// Current/last cached LTP per holding for small portfolio tools. The first
-/// request may refresh MIH prices; later requests use the five-minute cache.
+/// Current/last cached LTP per holding for small portfolio tools.
 pub async fn nepse_quotes_handler(State(state): State<AppState>, Uid(uid): Uid,) -> impl IntoResponse {
     let quotes = current_quotes(&state.database_pool, uid).await;
+    let snapshot = nepse_plugin::quote_snapshot();
+    let as_of = snapshot.as_ref().map(|s| s.as_of);
+    let loading = nepse_plugin::quotes_stale(snapshot.as_deref());
     Json(
-        json!({ "quotes": quotes.into_iter().map(|(symbol, (ltp, pct))| {
-        (symbol, json!({ "ltp": ltp, "pct": pct }))
+        json!({ "as_of": as_of, "loading": loading, "quotes": quotes.into_iter().map(|(symbol, (ltp, pct))| {
+        let quote_time = snapshot.as_ref().and_then(|s| s.times.get(&symbol.to_ascii_uppercase())).copied();
+        (symbol, json!({ "ltp": ltp, "pct": pct, "as_of": quote_time }))
     }).collect::<serde_json::Map<String, serde_json::Value>>() }),
     )
 }
@@ -6889,11 +6944,14 @@ body.md-overlay-open{{overflow:hidden}}.md-overlay{{position:fixed;inset:0;z-ind
     )
 }
 
-/// Current time in Nepal (UTC+5:45) as "HH:MM" — for "prices as of" labels.
+/// Stored pulse time in Nepal (UTC+5:45) for price labels.
 fn npt_hhmm() -> String {
-    use chrono::{FixedOffset, Utc};
+    use chrono::FixedOffset;
     let npt = FixedOffset::east_opt(5 * 3600 + 45 * 60).unwrap();
-    Utc::now().with_timezone(&npt).format("%H:%M").to_string()
+    nepse_plugin::quote_snapshot()
+        .map(|snapshot| snapshot.times.values().min().copied().unwrap_or(snapshot.as_of)
+            .with_timezone(&npt).format("%b %d, %H:%M").to_string())
+        .unwrap_or_else(|| "unavailable".to_string())
 }
 
 /// Current Nepal date-time as e.g. "Aug 01, 2026 20:00 NPT" — for "generated at" labels.
@@ -6928,6 +6986,13 @@ async fn render_portfolio_metrics(pool: &sqlx::PgPool, uid: i32) -> String {
     let realized = f("realized").unwrap_or(0.0);
     let xirr = f("xirr");
     let cash = read_cash(pool, uid).await;
+    let quote_asof = v.get("quote_as_of").and_then(|v| v.as_str())
+        .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
+        .map(|ts| ts.with_timezone(&chrono::FixedOffset::east_opt(5 * 3600 + 45 * 60).unwrap())
+            .format("%b %d, %H:%M").to_string())
+        .unwrap_or_else(|| "unavailable".to_string());
+    let loading = nepse_plugin::quotes_stale(nepse_plugin::quote_snapshot().as_deref());
+    let freshness = if loading { "Loading latest prices · " } else { "" };
 
     // signed amount with color
     let money = |n: f64| -> String {
@@ -6979,8 +7044,9 @@ async fn render_portfolio_metrics(pool: &sqlx::PgPool, uid: i32) -> String {
             <div class="npm-sub">{daily_amt}</div>
           </div>
         </div>
-        <div class="npm-asof">Prices as of {asof} NPT · unofficial NEPSE data — not investment advice.</div>"#,
-        asof = npt_hhmm(),
+        <div class="npm-asof">{freshness}Prices as of {asof} NPT · unofficial NEPSE data — not investment advice.</div>"#,
+        freshness = freshness,
+        asof = quote_asof,
         value = group_thousands(value),
         cost = group_thousands(cost),
         cash = group_thousands(cash),
@@ -6996,10 +7062,8 @@ async fn render_portfolio_metrics(pool: &sqlx::PgPool, uid: i32) -> String {
     )
 }
 
-/// Portfolio performance metrics fragment (for the dashboard widget). Recomputes the
-/// summary first so numbers are fresh (quotes are 5-min cached underneath).
+/// Portfolio performance metrics fragment (for the dashboard widget).
 pub async fn nepse_metrics_handler(State(state): State<AppState>, Uid(uid): Uid,) -> impl IntoResponse {
-    compute_portfolio_summary(&state.database_pool, uid).await;
     let html = render_portfolio_metrics(&state.database_pool, uid).await;
     if html.is_empty() {
         Html(r#"<div class="loading">No portfolio yet — record transactions in Settings → NEPSE Portfolio.</div>"#.to_string())
@@ -7107,58 +7171,24 @@ async fn render_allocation(pool: &sqlx::PgPool, uid: i32) -> String {
 }
 
 // ── Sector allocation donut (holdings grouped by MIH sector) ────────────────
-/// Read a cached HTML fragment + its age from a preference key.
-async fn read_html_cache(
-    pool: &sqlx::PgPool, uid: i32,
-    key: &str,
-) -> Option<(String, chrono::DateTime<chrono::Utc>)> {
-    use sqlx::Row;
-    let row = sqlx::query(
-        "SELECT value, updated_at FROM user_preferences WHERE user_id = $1 AND key = $2",
-    )
-    .bind(uid)
-    .bind(key)
-    .fetch_optional(pool)
-    .await
-    .ok()??;
-    let v: serde_json::Value = row.get("value");
-    let html = v.get("html")?.as_str()?.to_string();
-    let updated: chrono::DateTime<chrono::Utc> = row.try_get("updated_at").ok()?;
-    Some((html, updated))
-}
-
-async fn save_html_cache(pool: &sqlx::PgPool, uid: i32, key: &str, html: &str) {
-    let value = json!({ "html": html });
-    let _ = sqlx::query(
-        "INSERT INTO user_preferences (user_id, key, value) VALUES ($3, $1, $2)
-         ON CONFLICT (user_id, key) DO UPDATE SET value = $2, updated_at = NOW()",
-    )
-    .bind(key)
-    .bind(value)
-    .bind(uid)
-    .execute(pool)
-    .await;
-}
-
 pub async fn nepse_sectors_handler(State(state): State<AppState>, Uid(uid): Uid,) -> impl IntoResponse {
     Html(render_sectors(&state.database_pool, uid).await)
 }
 
 async fn render_sectors(pool: &sqlx::PgPool, uid: i32) -> String {
-    // MIH portfolio is a heavy call; the sector mix is stable intraday → cache ~30 min.
-    if let Some((html, updated)) = read_html_cache(pool, uid, "nepse_sector_cache").await {
-        if (chrono::Utc::now() - updated).num_seconds() < 1800 {
-            return html;
-        }
-    }
     let holdings = read_portfolio(pool, uid).await;
     if holdings.is_empty() {
         return r#"<div class="np-note">No holdings yet — record transactions in Settings → NEPSE Portfolio.</div>"#.to_string();
     }
-    let csv = write_temp_portfolio_csv(&holdings, uid);
-    let breakdown = nepse_plugin::portfolio_breakdown(csv.as_deref()).await;
+    let snapshot = nepse_plugin::quote_snapshot();
+    let breakdown: Vec<_> = holdings.iter().filter_map(|h| {
+        let q = snapshot.as_ref()?.quotes.get(&h.symbol.to_ascii_uppercase())?;
+        let sector = if q.sector.is_empty() { "Other" } else { &q.sector };
+        let price = if q.last_traded_price > 0.0 { q.last_traded_price } else { h.purchase_price };
+        Some((h.symbol.clone(), sector.to_string(), price * h.quantity))
+    }).collect();
     if breakdown.is_empty() {
-        return r#"<div class="np-note">Sector data unavailable (MIH didn't return holdings) — try again shortly.</div>"#.to_string();
+        return r#"<div class="np-note">Sector data is loading from the market pulse.</div>"#.to_string();
     }
     use std::collections::BTreeMap;
     let mut by_sector: BTreeMap<String, f64> = BTreeMap::new();
@@ -7214,7 +7244,6 @@ async fn render_sectors(pool: &sqlx::PgPool, uid: i32) -> String {
         n = sectors.len(),
         top = top,
     );
-    save_html_cache(pool, uid, "nepse_sector_cache", &html).await;
     html
 }
 
@@ -7274,7 +7303,7 @@ pub async fn warm_fundamentals(state: &AppState) {
         if read_fund_cache(pool, &sym).await.is_some() {
             continue; // still fresh
         }
-        if let Some((eps, pe, pbv, div)) = nepse_plugin::stock_fundamentals(&sym).await {
+        if let Some((eps, pe, pbv, div)) = nepse_plugin::stock_fundamentals(pool, &sym).await {
             save_fund_cache(pool, &sym, eps, pe, pbv, div).await;
             fetched += 1;
         }
@@ -7964,11 +7993,7 @@ pub async fn refresh_one_handler(
     if plugin != "parliament" && plugin != "ird" && !state.plugin_manager.is_plugin_loaded(&plugin).await {
         return (StatusCode::NOT_FOUND, Json(json!({ "error": "Plugin not found" }))).into_response();
     }
-    let kind = if plugin == "nepse" {
-        modular_dash_plugins::WorkKind::MihRefresh
-    } else {
-        modular_dash_plugins::WorkKind::ManualRefresh
-    };
+    let kind = modular_dash_plugins::WorkKind::ManualRefresh;
     let permit = match crate::work_admission::admit(&state.work_limits, kind) {
         Ok(permit) => permit,
         Err(response) => return response,
@@ -8021,7 +8046,10 @@ fn human_ago(dt: Option<chrono::DateTime<chrono::Utc>>) -> Option<String> {
 
 /// When each data source was last updated, for the "Updated …" labels + refresh controls.
 pub async fn data_freshness_handler(State(state): State<AppState>) -> impl IntoResponse {
+    static CACHE: modular_dash_plugins::versioned_cache::VersionedCache<serde_json::Value> =
+        modular_dash_plugins::versioned_cache::VersionedCache::new();
     let pool = &state.database_pool;
+    let value = CACHE.get_or_rebuild(modular_dash_plugins::versioned_cache::clock_version(10), || async {
     let scalar = |sql: &'static str| async move {
         sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(sql)
             .fetch_one(pool)
@@ -8047,9 +8075,9 @@ pub async fn data_freshness_handler(State(state): State<AppState>) -> impl IntoR
     .await;
     let ird = scalar("SELECT MAX(updated_at) FROM ird_prize_draws").await;
     let mk = |dt: Option<chrono::DateTime<chrono::Utc>>| json!({ "iso": dt.map(|d| d.to_rfc3339()), "ago": human_ago(dt) });
-    Json(
-        json!({ "nepse": mk(nepse), "news": mk(news), "gov-notices": mk(gov), "parliament": mk(parl), "ird": mk(ird) }),
-    )
+    json!({ "nepse": mk(nepse), "news": mk(news), "gov-notices": mk(gov), "parliament": mk(parl), "ird": mk(ird) })
+    }).await;
+    Json((*value).clone())
 }
 
 /// Compact dashboard "at a glance": NEPSE index, portfolio value + P/L, and counts of new
@@ -8375,7 +8403,6 @@ pub async fn refresh_all_handler(State(state): State<AppState>) -> Response {
     // pick up the fast, page-critical data first (EOD, portfolio, parliament).
     let pool = state.database_pool.clone();
     let pm = state.plugin_manager.clone();
-    let limits = state.work_limits.clone();
     tokio::spawn(async move {
         let _permit = permit;
         // Release the slot however this task exits (including a panic unwind).
@@ -8397,16 +8424,7 @@ pub async fn refresh_all_handler(State(state): State<AppState>) -> Response {
             if !pm.is_plugin_loaded(p).await {
                 continue;
             }
-            if p == "nepse" {
-                match limits.try_acquire(modular_dash_plugins::WorkKind::MihRefresh) {
-                    Ok(_mih) => {
-                        let _ = pm.refresh_plugin(p).await;
-                    }
-                    Err(reason) => warn!(?reason, "refresh-all: NEPSE refresh skipped at capacity"),
-                }
-            } else {
-                let _ = pm.refresh_plugin(p).await;
-            }
+            let _ = pm.refresh_plugin(p).await;
         }
         refresh_all_portfolio_summaries(&pool).await;
         refresh_parliament_live(&pool).await;
@@ -8465,10 +8483,14 @@ pub async fn compute_portfolio_summary(pool: &sqlx::PgPool, uid: i32) {
     let realized = realized_gain(&txns);
     let today = chrono::Utc::now().date_naive();
     let xirr_val = xirr(&txns, value, today);
+    let quote_as_of = nepse_plugin::quote_snapshot().and_then(|snapshot| {
+        holdings.iter().filter_map(|h| snapshot.times.get(&h.symbol.to_ascii_uppercase())).min().copied()
+    });
     let val = json!({
         "value": value, "cost": cost, "pl": pl, "pl_pct": pl_pct,
         "daily_gain": daily_gain, "daily_pct": daily_pct,
         "realized": realized, "xirr": xirr_val,
+        "quote_as_of": quote_as_of.map(|at| at.to_rfc3339()),
         "count": holdings.len(),
     });
     let _ = sqlx::query(
@@ -8491,6 +8513,8 @@ fn alert_triggered(a: &Alert, price: f64) -> bool {
 
 pub async fn get_alerts_handler(State(state): State<AppState>, Uid(uid): Uid,) -> impl IntoResponse {
     let alerts = read_alerts(&state.database_pool, uid).await;
+    let snapshot = nepse_plugin::quote_snapshot();
+    let loading = nepse_plugin::quotes_stale(snapshot.as_deref());
     let prices = if alerts.is_empty() {
         std::collections::HashMap::new()
     } else {
@@ -8506,10 +8530,10 @@ pub async fn get_alerts_handler(State(state): State<AppState>, Uid(uid): Uid,) -
                 triggered += 1;
             }
             json!({ "id": a.id, "symbol": a.symbol, "condition": a.condition, "target": a.target,
-                    "label": a.label, "price": price, "triggered": hit })
+                    "label": a.label, "price": price, "price_as_of": snapshot.as_ref().and_then(|s| s.times.get(&a.symbol)), "triggered": hit })
         })
         .collect();
-    Json(json!({ "alerts": out, "triggered": triggered }))
+    Json(json!({ "alerts": out, "triggered": triggered, "loading": loading }))
 }
 
 pub async fn add_alert_handler(
@@ -8559,10 +8583,14 @@ pub async fn triggered_alerts(pool: &sqlx::PgPool, uid: i32) -> Vec<(Alert, f64)
     if alerts.is_empty() {
         return Vec::new();
     }
+    let snapshot = nepse_plugin::quote_snapshot();
     let prices = current_prices(pool, uid).await;
     alerts
         .into_iter()
         .filter_map(|a| {
+            let recent = snapshot.as_ref()?.times.get(&a.symbol.to_ascii_uppercase())
+                .is_some_and(|at| chrono::Utc::now() - *at < chrono::Duration::hours(36));
+            if !recent { return None; }
             let p = prices.get(&a.symbol).copied()?;
             if alert_triggered(&a, p) {
                 Some((a, p))
@@ -8606,22 +8634,26 @@ pub(crate) fn extract_index_value(v: &serde_json::Value) -> Option<f64> {
     None
 }
 
-static INDEX_HISTORY: modular_dash_plugins::versioned_cache::VersionedCache<serde_json::Value> =
+static INDEX_HISTORY: modular_dash_plugins::versioned_cache::VersionedCache<axum::body::Bytes> =
     modular_dash_plugins::versioned_cache::VersionedCache::new();
 
 /// Time series of the NEPSE index from our stored EOD snapshots — one point per day
-/// (the latest snapshot that day), for the history chart on /nepse. Building it reads every
-/// stored EOD report (about 15 MB), so the result is shared until the next MIH refresh.
-pub async fn nepse_index_history_handler(State(state): State<AppState>) -> impl IntoResponse {
-    let version = nepse_plugin::mih_version(&state.database_pool).await;
+/// (the latest snapshot that day), for the history chart on /nepse. It reads only the two
+/// fields the index is parsed from, and the result is shared until a new EOD report lands.
+pub async fn nepse_index_history_handler(State(state): State<AppState>) -> Response {
+    let version = nepse_plugin::eod_version(&state.database_pool).await;
     match INDEX_HISTORY
-        .get_or_try_rebuild(version, || index_history_points(&state.database_pool))
+        .get_or_try_rebuild(version, || async {
+            let points = index_history_points(&state.database_pool).await?;
+            let payload = serde_json::to_vec(&json!({ "points": points })).expect("JSON value serializes");
+            Ok::<_, sqlx::Error>(axum::body::Bytes::from(payload))
+        })
         .await
     {
-        Ok(points) => Json(json!({ "points": points.as_ref() })),
+        Ok(points) => ([(axum::http::header::CONTENT_TYPE, "application/json")], points.as_ref().clone()).into_response(),
         Err(error) => {
             warn!("index history unavailable: {error}");
-            Json(json!({ "points": [] }))
+            Json(json!({ "points": [] })).into_response()
         }
     }
 }
@@ -8650,16 +8682,18 @@ async fn index_history_points(pool: &sqlx::PgPool) -> Result<serde_json::Value, 
     Ok(serde_json::Value::Array(points))
 }
 
-async fn latest_eod_value(pool: &sqlx::PgPool) -> Option<serde_json::Value> {
+async fn latest_eod_value(pool: &sqlx::PgPool) -> Option<std::sync::Arc<serde_json::Value>> {
     use sqlx::Row;
-    let row = sqlx::query(
-        "SELECT value FROM historical_data WHERE source = 'MIH' AND data_type = 'eod'
-         ORDER BY timestamp DESC LIMIT 1",
-    )
-    .fetch_optional(pool)
-    .await
-    .ok()??;
-    Some(row.get::<serde_json::Value, _>("value"))
+    static CACHE: modular_dash_plugins::versioned_cache::VersionedCache<Option<std::sync::Arc<serde_json::Value>>> =
+        modular_dash_plugins::versioned_cache::VersionedCache::new();
+    let version = nepse_plugin::eod_version(pool).await;
+    let value = CACHE.get_or_try_rebuild(version, || async {
+        let row = sqlx::query(
+            "SELECT value FROM historical_data WHERE source = 'MIH' AND data_type = 'eod' ORDER BY timestamp DESC LIMIT 1",
+        ).fetch_optional(pool).await?;
+        Ok::<_, sqlx::Error>(row.map(|row| std::sync::Arc::new(row.get::<serde_json::Value, _>("value"))))
+    }).await.ok()?;
+    (*value).clone()
 }
 
 /// The market-health verdict from a stored EOD report: (label, evidence 0..3).
@@ -10909,6 +10943,13 @@ pub async fn parliament_members_handler(
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
     use sqlx::Row;
+    static CACHE: std::sync::OnceLock<tokio::sync::Mutex<std::collections::HashMap<(i64, String), serde_json::Value>>> = std::sync::OnceLock::new();
+    let version = modular_dash_plugins::versioned_cache::clock_version(60);
+    let mut params: Vec<_> = q.iter().collect();
+    params.sort_by_key(|(key, _)| *key);
+    let key = (version, serde_json::to_string(&params).unwrap_or_default());
+    let cache = CACHE.get_or_init(|| tokio::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Some(value) = cache.lock().await.get(&key).cloned() { return Json(value); }
     // Per-member activity: how many analyzed sessions they were attributed in.
     let counts: std::collections::HashMap<i32, i64> = sqlx::query(
         "SELECT member_id, COUNT(DISTINCT video_id) AS c FROM parliament_contributions WHERE member_id IS NOT NULL GROUP BY member_id",
@@ -11008,9 +11049,11 @@ pub async fn parliament_members_handler(
         members.push(json!({ "id": mid, "english": en, "nepali": np, "district": dist, "party": pty, "image": image, "sessions": counts.get(&mid).copied().unwrap_or(0), "gov_role": gov_role, "portfolio": portfolio, "score": scores.get(&mid) }));
     }
     let total = members.len();
-    Json(
-        json!({ "members": members, "parties": parties.into_iter().collect::<Vec<_>>(), "districts": districts.into_iter().collect::<Vec<_>>(), "total": total, "scoring": score_meta }),
-    )
+    let value = json!({ "members": members, "parties": parties.into_iter().collect::<Vec<_>>(), "districts": districts.into_iter().collect::<Vec<_>>(), "total": total, "scoring": score_meta });
+    let mut cache = cache.lock().await;
+    cache.retain(|(at, _), _| *at == version);
+    if cache.len() < 64 { cache.insert(key, value.clone()); }
+    Json(value)
 }
 
 #[derive(serde::Deserialize)]
@@ -11063,6 +11106,11 @@ pub async fn parliament_sessions_handler(
     Query(filter): Query<ParliamentSessionFilter>,
 ) -> impl IntoResponse {
     use sqlx::Row;
+    static CACHE: std::sync::OnceLock<tokio::sync::Mutex<std::collections::HashMap<(i64, u32), serde_json::Value>>> = std::sync::OnceLock::new();
+    let version = modular_dash_plugins::versioned_cache::clock_version(60);
+    let cache_key = (version, filter.days.unwrap_or(0));
+    let cache = CACHE.get_or_init(|| tokio::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Some(value) = cache.lock().await.get(&cache_key).cloned() { return Json(value); }
     let rows = sqlx::query(
         "SELECT n.title, n.url, n.published_at, s.status, s.chunks_done, s.chunks_total, s.error
          FROM news_items n LEFT JOIN parliament_sessions s ON s.url = n.url
@@ -11135,7 +11183,11 @@ pub async fn parliament_sessions_handler(
             .with_timezone(&chrono::FixedOffset::east_opt(20700).unwrap())
             .date_naive(),
     );
-    Json(json!({ "sessions": items }))
+    let value = json!({ "sessions": items });
+    let mut cache = cache.lock().await;
+    cache.retain(|(at, _), _| *at == version);
+    if cache.len() < 64 { cache.insert(cache_key, value.clone()); }
+    Json(value)
 }
 
 /// Registered bills (scraped as `source_key='bills'` news_items) for the Parliament page's
@@ -11161,9 +11213,14 @@ async fn parliament_bills_last_seen(pool: &sqlx::PgPool, uid: i32) -> chrono::Da
 
 pub async fn parliament_bills_handler(State(state): State<AppState>, Uid(uid): Uid,) -> impl IntoResponse {
     use sqlx::Row;
+    static ANALYZED: modular_dash_plugins::versioned_cache::VersionedCache<std::collections::HashSet<String>> =
+        modular_dash_plugins::versioned_cache::VersionedCache::new();
+    static BILLS: modular_dash_plugins::versioned_cache::VersionedCache<Vec<sqlx::postgres::PgRow>> =
+        modular_dash_plugins::versioned_cache::VersionedCache::new();
+    let version = modular_dash_plugins::versioned_cache::clock_version(60);
     let since = parliament_bills_last_seen(&state.database_pool, uid).await;
     // Bill codes that already have a cached AI analysis (`bill_analysis_<code>` keys).
-    let analyzed_codes: std::collections::HashSet<String> = sqlx::query(
+    let analyzed_codes = ANALYZED.get_or_rebuild(version, || async { sqlx::query(
         "SELECT key FROM app_cache WHERE key LIKE 'bill_analysis_%'",
     )
     .fetch_all(&state.database_pool)
@@ -11175,24 +11232,23 @@ pub async fn parliament_bills_handler(State(state): State<AppState>, Uid(uid): U
             .trim_start_matches("bill_analysis_")
             .to_string()
     })
-    .collect();
+    .collect() }).await;
     // Bills from BOTH houses (source_key 'bills' = HoR, 'bills_na' = National Assembly).
-    let rows = sqlx::query(
-        "SELECT source_key, title, url, published_at, first_seen_at, (first_seen_at > $1) AS is_new FROM news_items
+    let rows = BILLS.get_or_rebuild(version, || async { sqlx::query(
+        "SELECT source_key, title, url, published_at, first_seen_at FROM news_items
          WHERE source_key IN ('bills', 'bills_na') AND is_primary = TRUE
          ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT 300",
     )
-    .bind(since)
     .fetch_all(&state.database_pool)
     .await
-    .unwrap_or_default();
+    .unwrap_or_default() }).await;
     // The same bill can appear in both houses (different codes/urls); merge by normalized
     // title into one row carrying a `houses` list, so it isn't shown twice.
     let norm = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut order: Vec<String> = Vec::new();
     let mut map: std::collections::HashMap<String, serde_json::Value> =
         std::collections::HashMap::new();
-    for r in &rows {
+    for r in rows.iter() {
         let source_key: String = r.get("source_key");
         let house = if source_key == "bills_na" { "na" } else { "hr" };
         let house_np = if house == "na" {
@@ -11216,7 +11272,8 @@ pub async fn parliament_bills_handler(State(state): State<AppState>, Uid(uid): U
             Some((t, m)) => (t.trim().to_string(), m.trim().to_string()),
             None => (full.clone(), String::new()),
         };
-        let is_new: bool = r.try_get("is_new").unwrap_or(false);
+        let is_new = r.try_get::<chrono::DateTime<chrono::Utc>, _>("first_seen_at")
+            .is_ok_and(|first_seen| first_seen > since);
         let pub_at: Option<chrono::DateTime<chrono::Utc>> = r.try_get("published_at").ok();
         // Skip bills we couldn't date (registered before BS 2080, which the BS↔AD tables
         // don't cover — they're old/archived). Keeps the list to convertible, sortable bills.
@@ -11754,7 +11811,8 @@ pub async fn parliament_mp_handler(
 /// The Parliament analytics page — Sessions & Members tabs, with MP and session detail
 /// views (plain-fetch SPA over the /api/parliament endpoints).
 pub async fn parliament_page_handler(State(_state): State<AppState>) -> impl IntoResponse {
-    Html(r##"<!DOCTYPE html>
+    static PAGE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let html = r##"<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Parliament — Nepal Glance</title>
 <style>
@@ -12265,7 +12323,10 @@ if(tab!=='bills'){ (async()=>{ try{ const d=await (await fetch('/api/parliament/
 route();
 </script>
 </body></html>
-"##.replace("<!--NAV-->", &nav_bar("parliament")).replace("/*MD_JS*/", MD_JS))
+"##.replace("<!--NAV-->", &nav_bar("parliament")).replace("/*MD_JS*/", MD_JS);
+        crate::pwa::add_head_tags(&html).unwrap_or(html)
+    });
+    Html(PAGE.as_str())
 }
 
 /// Assemble a compact live-context bundle (market, portfolio, watchlist, news) —
@@ -12321,13 +12382,21 @@ pub(crate) async fn report_financial_context(
             read_nepse_watchlist(pool, uid).await.join(", ")
         ));
     }
-    match sqlx::query("SELECT DISTINCT ON (source) source,value,timestamp FROM historical_data WHERE source IN ('MIH','MIH_PRICES') AND ((source='MIH_PRICES' AND data_type=$1) OR data_type='eod') ORDER BY source,timestamp DESC")
-        .bind(quotes_key(uid))
+    match sqlx::query("SELECT source,value,timestamp FROM historical_data WHERE source='MIH' AND data_type='eod' ORDER BY timestamp DESC LIMIT 1")
         .fetch_all(pool).await {
         Ok(rows) => for row in rows {
             context.push_str(&format!("{} stored at {}: {}\n", row.get::<String,_>("source"), row.get::<chrono::DateTime<chrono::Utc>,_>("timestamp"), row.get::<serde_json::Value,_>("value")));
         },
         Err(error) => { tracing::warn!(%error, "Could not load report market evidence"); context.push_str("Market evidence could not be loaded.\n"); }
+    }
+    if let Some(snapshot) = nepse_plugin::quote_snapshot() {
+        context.push_str(&format!("Market pulse stored at {}.\n", snapshot.as_of));
+        for holding in read_portfolio(pool, uid).await {
+            if let Some(quote) = snapshot.quotes.get(&holding.symbol.to_ascii_uppercase()) {
+                let at = snapshot.times.get(&holding.symbol.to_ascii_uppercase()).copied().unwrap_or(snapshot.as_of);
+                context.push_str(&format!("{}: LTP {:.2} as of {}.\n", holding.symbol, quote.last_traded_price, at));
+            }
+        }
     }
     context
 }
@@ -12515,7 +12584,7 @@ pub(crate) async fn assemble_ask_context(pool: &sqlx::PgPool, uid: i32, question
         if !ordered.is_empty() {
             ctx.push_str("\n## Stock deep-dives (from `mih prepare stock`)\n");
             for sym in ordered {
-                ctx.push_str(&nepse_plugin::stock_context(&sym).await);
+                ctx.push_str(&nepse_plugin::stock_context(pool, &sym).await);
             }
         }
     }
@@ -12618,7 +12687,6 @@ pub async fn news_ask_handler(
 
 /// Full NEPSE analysis page (`/nepse`): full EOD + watchlist reports + on-demand lookup.
 pub async fn nepse_page_handler(State(state): State<AppState>, Uid(uid): Uid,) -> impl IntoResponse {
-    compute_portfolio_summary(&state.database_pool, uid).await;
     let watchlist = read_nepse_watchlist(&state.database_pool, uid).await;
     let (body, watchlist_body, news) = tokio::join!(
         nepse_plugin::details_body(&state.database_pool, &watchlist),
@@ -13094,16 +13162,19 @@ pub async fn nepse_page_handler(State(state): State<AppState>, Uid(uid): Uid,) -
       }});
     }});
 
-    async function loadNewsSummary(refresh) {{
+    async function loadNewsSummary(refresh, tries = 0) {{
       const out = document.getElementById('ns-result');
       if (!out) return;
       out.style.display = 'block';
-      out.textContent = refresh ? 'Regenerating summary…' : 'Loading summary…';
+      if (!tries) out.textContent = refresh ? 'Regenerating summary…' : 'Loading summary…';
       try {{
         const r = await fetch('/api/nepse/news-summary?mode=market&refresh=' + (refresh ? 1 : 0));
         const d = await r.json();
-        if (d.summary) {{
-          out.innerHTML = mdToHtml(d.summary) + '<div style="opacity:.6;font-size:11px;margin-top:6px">' + (d.cached ? '(cached ' + (d.date || '') + ')' : (d.model ? '(' + d.model + ')' : '')) + '</div>';
+        if (d.generating && tries < 24) setTimeout(() => loadNewsSummary(false, tries + 1), 5000);
+        if (d.generating && !d.summary) {{
+          out.textContent = '✨ Generating today’s summary…';
+        }} else if (d.summary) {{
+          out.innerHTML = (d.generating ? '<div style="opacity:.7;font-size:12px;margin-bottom:6px">✨ Generating today’s summary…</div>' : '') + mdToHtml(d.summary) + '<div style="opacity:.6;font-size:11px;margin-top:6px">' + (d.cached ? '(cached ' + (d.date || '') + ')' : (d.model ? '(' + d.model + ')' : '')) + '</div>';
         }} else {{
           out.innerHTML = '<span style="color:#991b1b;">' + (d.error || 'No summary') + '</span>';
         }}
@@ -13115,15 +13186,16 @@ pub async fn nepse_page_handler(State(state): State<AppState>, Uid(uid): Uid,) -
       if (rf) rf.addEventListener('click', () => loadNewsSummary(true));
     }})();
 
-    // Recommended actions: refresh a trim/rebalance list (runs mih, per-holding — slow).
+    // Recommended actions refresh in the background.
     document.querySelectorAll('.np-act-refresh').forEach(btn => {{
       btn.addEventListener('click', async () => {{
         const kind = btn.dataset.kind;
         const ul = document.getElementById('act-' + kind);
-        if (ul) ul.innerHTML = '<li class="loading">Running mih ' + kind + '… (per-holding, ~1 min)</li>';
+        if (ul) ul.innerHTML = '<li class="loading">Loading latest ' + kind + '…</li>';
         try {{
           const r = await fetch('/api/nepse/actions?kind=' + kind + '&refresh=1');
           const d = await r.json();
+          if (d.loading) return;
           const items = (d.actions || []);
           if (ul) ul.innerHTML = items.length ? items.map(a => '<li>' + a.replace(/</g,'&lt;') + '</li>').join('') : '<li>No actions.</li>';
           decorateActions();
@@ -13137,9 +13209,10 @@ pub async fn nepse_page_handler(State(state): State<AppState>, Uid(uid): Uid,) -
       if (!b) return;
       const run = async (kind) => {{
         const ul = document.getElementById('act-' + kind);
-        if (ul) ul.innerHTML = '<li class="loading">Running mih ' + kind + '… (~1 min)</li>';
+        if (ul) ul.innerHTML = '<li class="loading">Loading latest ' + kind + '…</li>';
         try {{
           const d = await (await fetch('/api/nepse/actions?kind=' + kind + '&refresh=1')).json();
+          if (d.loading) return;
           const items = (d.actions || []);
           if (ul) ul.innerHTML = items.length ? items.map(a => '<li>' + a.replace(/</g,'&lt;') + '</li>').join('') : '<li>No actions.</li>';
           decorateActions();
@@ -13152,13 +13225,39 @@ pub async fn nepse_page_handler(State(state): State<AppState>, Uid(uid): Uid,) -
       }});
     }})();
 
-    // Per-stock signals (one mih prepare stock per holding — slow).
+    document.addEventListener('nepse-data-updated', async event => {{
+      const key = event.detail?.key || '';
+      if (key.startsWith('actions:')) {{
+        const kind = key.split(':').at(-1);
+        const ul = document.getElementById('act-' + kind);
+        if (!ul) return;
+        const d = await (await fetch('/api/nepse/actions?kind=' + kind)).json();
+        if (!d.loading) {{
+          const items = d.actions || [];
+          ul.innerHTML = items.length ? items.map(a => '<li>' + a.replace(/</g,'&lt;') + '</li>').join('') : '<li>No actions.</li>';
+          decorateActions();
+        }}
+      }}
+      if (key.startsWith('stock:')) {{
+        const out = document.getElementById('ps-result');
+        if (out && out.children.length) out.innerHTML = await (await fetch('/api/nepse/portfolio-signals')).text();
+      }}
+      if (key === 'pulse') {{
+        const metrics = document.getElementById('metrics-wrap');
+        if (metrics) metrics.innerHTML = await (await fetch('/api/nepse/metrics')).text();
+        const sectors = document.getElementById('sector-body');
+        if (sectors) sectors.innerHTML = await (await fetch('/api/nepse/sectors')).text();
+        loadAlerts();
+      }}
+    }});
+
+    // Per-stock signals from stored reports.
     (function () {{
       const b = document.getElementById('ps-btn');
       if (!b) return;
       b.addEventListener('click', async () => {{
         const out = document.getElementById('ps-result');
-        out.innerHTML = '<p class="loading">Analyzing each holding (mih prepare stock, per-holding — this can take ~1 min)…</p>';
+        out.innerHTML = '<p class="loading">Loading stock signals…</p>';
         try {{
           const r = await fetch('/api/nepse/portfolio-signals');
           out.innerHTML = await r.text();
@@ -13177,14 +13276,16 @@ pub async fn nepse_page_handler(State(state): State<AppState>, Uid(uid): Uid,) -
         const alerts = d.alerts || [];
         if (!alerts.length) {{ block.style.display = 'none'; return; }}
         block.style.display = 'block';
-        const banner = d.triggered > 0 ? '<div class="np-alert-banner">🔔 ' + d.triggered + ' alert(s) reached!</div>' : '';
+        const banner = (d.loading ? '<div class="np-note">Loading latest prices; showing last known values.</div>' : '')
+          + (d.triggered > 0 ? '<div class="np-alert-banner">🔔 ' + d.triggered + ' alert(s) reached!</div>' : '');
         list.innerHTML = banner + alerts.map(a => {{
           const price = (a.price != null) ? Number(a.price).toFixed(2) : '—';
+          const asof = a.price_as_of ? ' (as of ' + new Date(a.price_as_of).toLocaleString('en-NP', {{timeZone:'Asia/Kathmandu'}}) + ' NPT)' : '';
           const status = a.triggered ? '<span class="np-hit">🔔 REACHED</span>' : '<span class="np-watch">watching</span>';
           return '<div class="np-alert-row ' + (a.triggered ? 'np-alert-on' : '') + '">'
             + '<span class="np-sym">' + a.symbol + '</span>'
             + '<span>' + a.condition + ' ' + a.target + '</span>'
-            + '<span>now ' + price + '</span>' + status
+            + '<span>' + price + asof + '</span>' + status
             + '<span class="np-alert-label">' + (a.label || '').replace(/</g, '&lt;') + '</span>'
             + '<button class="np-alert-del" data-id="' + a.id + '">✕</button></div>';
         }}).join('');
@@ -13357,6 +13458,7 @@ async fn lookup_key(pool: &sqlx::PgPool, uid: i32, kind: &str, arg: &str, deep: 
 
 /// Produce a lookup fragment, using the cache unless `refresh`. Errors aren't cached.
 async fn lookup_cached(
+    permit: &modular_dash_plugins::work_limits::MihPermit,
     pool: &sqlx::PgPool,
     uid: i32,
     kind: &str,
@@ -13371,12 +13473,13 @@ async fn lookup_cached(
             return html;
         }
     }
-    lookup_fetch(pool, uid, kind, arg, deep, no_loss, &key, budget).await
+    lookup_fetch(permit, pool, uid, kind, arg, deep, no_loss, &key, budget).await
 }
 
 /// Run the lookup and store it under `key`; the caller has already checked the cache.
 #[allow(clippy::too_many_arguments)]
 async fn lookup_fetch(
+    permit: &modular_dash_plugins::work_limits::MihPermit,
     pool: &sqlx::PgPool,
     uid: i32,
     kind: &str,
@@ -13393,9 +13496,9 @@ async fn lookup_fetch(
             return r#"<div class="error">No portfolio configured. Record transactions in Settings → NEPSE Portfolio.</div>"#.to_string();
         }
         let path = write_temp_portfolio_csv(&holdings, uid);
-        nepse_plugin::lookup_fragment(kind, "", path.as_deref(), deep, None, nl).await
+        nepse_plugin::lookup_fragment(permit, kind, "", path.as_deref(), deep, None, nl).await
     } else {
-        nepse_plugin::lookup_fragment(kind, arg, None, deep, budget, false).await
+        nepse_plugin::lookup_fragment(permit, kind, arg, None, deep, budget, false).await
     };
     if !html.contains(r#"class="error""#) {
         cache_put(pool, key, &html).await;
@@ -13432,7 +13535,7 @@ pub async fn nepse_lookup_handler(
         Ok(permit) => permit,
         Err(response) => return response,
     };
-    Html(lookup_fetch(&state.database_pool, uid, kind, &arg, deep, no_loss, &key, budget).await).into_response()
+    Html(lookup_fetch(_permit.mih().expect("MIH permit"), &state.database_pool, uid, kind, &arg, deep, no_loss, &key, budget).await).into_response()
 }
 
 // ── background lookup jobs (non-blocking UI with progress) ─────────────────────
@@ -13548,7 +13651,7 @@ pub async fn nepse_lookup_start_handler(
         let _permit = permit;
         let worker_pool = pool.clone();
         let html = match tokio::spawn(async move {
-            lookup_cached(&worker_pool, uid, &kind, &arg, deep, no_loss, true).await
+            lookup_cached(_permit.mih().expect("MIH permit"), &worker_pool, uid, &kind, &arg, deep, no_loss, true).await
         }).await {
             Ok(html) => html,
             Err(error) => {
@@ -13699,11 +13802,7 @@ pub async fn plugin_refresh_handler(
             .into_response();
     }
 
-    let kind = if plugin_name == "nepse" {
-        modular_dash_plugins::WorkKind::MihRefresh
-    } else {
-        modular_dash_plugins::WorkKind::ManualRefresh
-    };
+    let kind = modular_dash_plugins::WorkKind::ManualRefresh;
     let _permit = match crate::work_admission::admit(&state.work_limits, kind) {
         Ok(permit) => permit,
         Err(response) => return response,

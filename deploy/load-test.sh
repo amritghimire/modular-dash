@@ -4,7 +4,7 @@
 #   LOAD_HOST=https://glance.example.com LOAD_EMAIL=admin@example.com LOAD_PASSWORD='…' deploy/load-test.sh
 #
 # Optional:
-#   LOAD_RUNS="cold floor ramp"   which runs to do (default: floor ramp; add cold to time a restart)
+#   LOAD_RUNS="cold floor ramp high"   which runs to do (default: floor ramp)
 #   LOAD_SESSIONS=20              signed-in sessions, each with an event long poll open
 #   LOAD_RPS=10 LOAD_DURATION=1800   the launch floor (default 10 req/s for 30 minutes)
 #   LOAD_RAMP=20,40,80,160 LOAD_STEP=300   the stepped ramp
@@ -92,7 +92,18 @@ for run in $LOAD_RUNS; do
             run_node $common --ramp "$LOAD_RAMP" --step-seconds "$LOAD_STEP" --burst 50 --out "$out/ramp.json" 2>&1 | tee "$out/ramp.log"
             snapshot after-ramp
             ;;
-        *) echo "unknown run '$run' (use cold, floor, ramp)" >&2; exit 2 ;;
+        high)
+            command -v docker >/dev/null 2>&1 || { echo "Docker is required for the k6 high run" >&2; exit 2; }
+            snapshot before-high
+            echo "== high-rate k6 mix: 500, 1000, 2000, 4000 req/s"
+            docker run --rm --network host --cpuset-cpus=0 \
+                -e LOAD_HOST -e LOAD_EMAIL -e LOAD_PASSWORD -e LOAD_SESSIONS="$LOAD_SESSIONS" \
+                -v "$root:/repo:ro" -v "$out:/out" \
+                grafana/k6:0.56.0 run /repo/tests/load-mix.k6.js \
+                --summary-export /out/high-summary.json 2>&1 | tee "$out/high.log"
+            snapshot after-high
+            ;;
+        *) echo "unknown run '$run' (use cold, floor, ramp, high)" >&2; exit 2 ;;
     esac
 done
 

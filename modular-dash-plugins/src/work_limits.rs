@@ -175,6 +175,16 @@ pub struct WorkPermit {
     limits: WorkLimits,
     _costly: Option<OwnedSemaphorePermit>,
     _dedicated: Option<OwnedSemaphorePermit>,
+    mih: Option<MihPermit>,
+}
+
+/// Proof that this task holds a slot in the shared MIH semaphore.
+pub struct MihPermit(());
+
+impl WorkPermit {
+    pub fn mih(&self) -> Option<&MihPermit> {
+        self.mih.as_ref()
+    }
 }
 
 impl Drop for WorkPermit {
@@ -224,6 +234,7 @@ impl WorkLimits {
             limits: self.clone(),
             _costly: costly,
             _dedicated: dedicated,
+            mih: matches!(kind, WorkKind::MihLookup | WorkKind::MihRefresh).then_some(MihPermit(())),
         })
     }
 
@@ -253,6 +264,7 @@ impl WorkLimits {
             limits: self.clone(),
             _costly: None,
             _dedicated: Some(permit),
+            mih: None,
         }
     }
 }

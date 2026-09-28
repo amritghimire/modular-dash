@@ -56,7 +56,9 @@ pub fn add_head_tags(html: &str) -> Option<String> {
 
 /// Response layer: add the shared head tags to HTML pages. Everything else passes through.
 pub async fn inject_head(req: Request, next: Next) -> Response {
+    let prepared = matches!(req.uri().path(), "/" | "/news" | "/parliament");
     let response = next.run(req).await;
+    if prepared { return response; }
     let is_html = response
         .headers()
         .get(header::CONTENT_TYPE)
