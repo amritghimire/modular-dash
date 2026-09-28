@@ -84,6 +84,10 @@ services:
       MIH_WORK_LIMIT: ${MIH_WORK_LIMIT:-1}
       MODEL_WORK_LIMIT: ${MODEL_WORK_LIMIT:-2}
       FEED_FETCH_LIMIT: ${FEED_FETCH_LIMIT:-4}
+      # Ordinary page and API requests in flight at once; more are answered 503 with
+      # Retry-After: 2 instead of queueing. Health and event long polls are exempt. The
+      # passing load-test steps kept under 45 in flight; 64 leaves headroom on 4 cores.
+      REQUEST_CONCURRENCY_LIMIT: ${REQUEST_CONCURRENCY_LIMIT:-64}
 
       NEPSE_ENABLED: "true"
       NEPSE_UPDATE_INTERVAL: "3600"

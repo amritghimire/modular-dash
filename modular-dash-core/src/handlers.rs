@@ -5361,15 +5361,35 @@ pub async fn news_summary_handler(
             None => Json(json!({ "error": "No AI summary yet today. It appears after the admin or the daily job generates one." })).into_response(),
         };
     }
+    let cache_key = format!("nepse_news_summary_{mode}");
+    let last = read_cached_summary(&state.database_pool, &cache_key).await;
+    if !refresh {
+        if let Some((date, text, model)) = last.as_ref().filter(|(date, _, _)| *date == today) {
+            return Json(json!({ "summary": text, "cached": true, "date": date, "model": model })).into_response();
+        }
+    }
+    // One model call at a time per the model budget; while one runs, other admin page loads get
+    // the last summary instead of starting their own generation.
+    let stale = |reason: String| {
+        last.map(|(date, text, model)| {
+            Json(json!({ "summary": text, "cached": true, "stale": true, "date": date, "model": model, "error": reason })).into_response()
+        })
+    };
+    let _permit = match crate::work_admission::admit(&state.work_limits, modular_dash_plugins::WorkKind::DailyBrief) {
+        Ok(permit) => permit,
+        Err(busy) => return stale("Another summary is being generated.".into()).unwrap_or(busy),
+    };
     match news_summary(&state.database_pool, mode, refresh).await {
         Ok((text, cached, model)) => {
             Json(json!({ "summary": text, "cached": cached, "date": today, "model": model })).into_response()
         }
-        Err(e) => (
-            axum::http::StatusCode::BAD_GATEWAY,
-            Json(json!({ "error": format!("LLM unavailable ({e}). Is ollama running with model '{}'?", summary_model()) })),
-        )
-            .into_response(),
+        // The last summary beats an error page; the reason rides along for the admin.
+        Err(e) => {
+            let reason = format!("LLM unavailable ({e}). Is ollama running with model '{}'?", summary_model());
+            stale(reason.clone()).unwrap_or_else(|| {
+                (axum::http::StatusCode::BAD_GATEWAY, Json(json!({ "error": reason }))).into_response()
+            })
+        }
     }
 }
 
@@ -12459,6 +12479,10 @@ pub async fn nepse_ask_handler(
         return Json(json!({ "answer": "Ask a question about the market or your portfolio." }))
             .into_response();
     }
+    let _permit = match crate::work_admission::admit(&state.work_limits, modular_dash_plugins::WorkKind::Assistant) {
+        Ok(permit) => permit,
+        Err(busy) => return busy,
+    };
     let ctx = assemble_ask_context(&state.database_pool, uid, q).await;
     let prompt = format!(
         "You are MIH, a NEPSE (Nepal stock market) intelligence assistant. Answer the user's question \
@@ -12495,6 +12519,10 @@ pub async fn news_ask_handler(
     if q.is_empty() {
         return Json(json!({ "answer": "Ask a question about the news." })).into_response();
     }
+    let _permit = match crate::work_admission::admit(&state.work_limits, modular_dash_plugins::WorkKind::Assistant) {
+        Ok(permit) => permit,
+        Err(busy) => return busy,
+    };
     let rows = sqlx::query(
         "SELECT source_name, title, COALESCE(excerpt, '') AS excerpt FROM news_items
          WHERE is_primary = TRUE ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT 40",

@@ -110,9 +110,39 @@ mod tests {
         .await;
         assert_eq!(assistant.status(), StatusCode::SERVICE_UNAVAILABLE);
         let first = crate::handlers::refresh_all_handler(axum::extract::State(state.clone())).await;
-        let second = crate::handlers::refresh_all_handler(axum::extract::State(state)).await;
+        let second = crate::handlers::refresh_all_handler(axum::extract::State(state.clone())).await;
         assert_eq!(first.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(second.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        // Model calls made directly from request handlers use the same budget: an admin page
+        // load cannot start a summary generation, and neither ask endpoint can start a chat.
+        let admin = crate::auth::Identity {
+            id: 1,
+            email: "admin@example.com".into(),
+            display_name: None,
+            role: crate::auth::Role::Admin,
+            status: crate::auth::Status::Active,
+            must_change_password: false,
+            session_hash: String::new(),
+        };
+        let summary = crate::handlers::news_summary_handler(
+            axum::extract::State(state.clone()),
+            crate::auth::CurrentUser(admin),
+            axum::extract::Query(Default::default()),
+        )
+        .await
+        .into_response();
+        assert_eq!(summary.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let ask = serde_json::from_value(serde_json::json!({ "question": "Why is NABIL down?" })).unwrap();
+        let nepse_ask = crate::handlers::nepse_ask_handler(axum::extract::State(state.clone()), crate::auth::Uid(1), Json(ask))
+            .await
+            .into_response();
+        assert_eq!(nepse_ask.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let ask = serde_json::from_value(serde_json::json!({ "question": "What happened today?" })).unwrap();
+        let news_ask = crate::handlers::news_ask_handler(axum::extract::State(state), Json(ask))
+            .await
+            .into_response();
+        assert_eq!(news_ask.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(limits.counts().active, 1);
     }
 }

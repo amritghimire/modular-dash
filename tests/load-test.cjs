@@ -28,7 +28,7 @@ const out = args.out || 'load-results.json';
 const maxInFlight = int(args['max-inflight'], sessions * 8);
 
 // Release floor from the plan; ordinary traffic must stay inside these.
-const THRESHOLDS = { p95_ms: 2000, p99_ms: 5000, error_rate: 0.001, rss_bytes: 1.6 * 1024 ** 3 };
+const THRESHOLDS = { p95_ms: 2000, p99_ms: 5000, error_rate: 0.001, busy_rate: 0.01, rss_bytes: 1.6 * 1024 ** 3 };
 // Weighted like real visits: each page HTML entry is followed by the API calls that page
 // makes on load, so 10 req/s means 10 HTTP requests, not 10 page views.
 const MIX = [
@@ -97,14 +97,16 @@ class Stats {
     group(name) {
         return this.groups[name] ||= { count: 0, errors: 0, busy: 0, timeouts: 0, latencies: [], statuses: {}, paths: {} };
     }
-    record(name, res, { busyIsExpected = false, path } = {}) {
+    record(name, res, { path } = {}) {
         const g = this.group(name);
         g.count++;
         g.latencies.push(res.ms);
         if (path) (g.paths[path] ||= []).push(res.ms);
         g.statuses[res.status] = (g.statuses[res.status] || 0) + 1;
+        // 503 is the server refusing work on purpose (expensive-work admission or load
+        // shedding); it is counted as busy and judged by its own threshold.
         if (res.status === 0) { g.timeouts++; g.errors++; }
-        else if (res.status === 503 && busyIsExpected) g.busy++;
+        else if (res.status === 503) g.busy++;
         else if (res.status >= 500) g.errors++;
     }
     summary(seconds) {
@@ -123,6 +125,7 @@ class Stats {
                 count: g.count, per_second: seconds ? +(g.count / seconds).toFixed(2) : null,
                 errors: g.errors, timeouts: g.timeouts, busy_503: g.busy,
                 error_rate: g.count ? +(g.errors / g.count).toFixed(4) : 0,
+                busy_rate: g.count ? +(g.busy / g.count).toFixed(4) : 0,
                 p50_ms: pct(0.5), p95_ms: pct(0.95), p99_ms: pct(0.99),
                 max_ms: sorted.length ? Math.round(sorted[sorted.length - 1]) : null, statuses: g.statuses,
             };
@@ -168,7 +171,7 @@ async function ordinaryTraffic(cookies, stats, rate, seconds, stop) {
         const lookup = lookups.length && Math.random() < 0.05;
         const task = lookup
             ? request(`/api/nepse/lookup/start?kind=lookup&arg=${encodeURIComponent(lookups[lookupIndex++ % lookups.length])}`, { cookie })
-                .then(res => stats.record('lookups', res, { busyIsExpected: true }))
+                .then(res => stats.record('lookups', res))
             : (() => { const [group, path] = pick(MIX); return request(path, { cookie }).then(res => stats.record(group, res, { path })); })();
         pending.add(task);
         task.finally(() => pending.delete(task));
@@ -184,7 +187,7 @@ async function fireBurst(cookies, stats) {
         requests.push(request(path, { cookie }).then(res => stats.record(`burst_${group}`, res, { path })));
         if (lookups.length) {
             requests.push(request(`/api/nepse/lookup/start?kind=lookup&arg=${encodeURIComponent(lookups[i % lookups.length])}`, { cookie })
-                .then(res => stats.record('burst_lookups', res, { busyIsExpected: true })));
+                .then(res => stats.record('burst_lookups', res)));
         }
     }
     await Promise.all(requests);
@@ -202,7 +205,7 @@ async function triggerJobs(cookie, stats) {
         }[kind];
         if (!path) { results.push({ job: spec, error: 'unknown job kind' }); continue; }
         const res = await request(path, { method: 'POST', cookie, headers: { 'content-type': 'application/json', 'content-length': 2 }, body: '{}' });
-        stats.record('jobs', res, { busyIsExpected: true });
+        stats.record('jobs', res);
         results.push({ job: spec, path, status: res.status, accepted: res.status < 300, busy: res.status === 503, ms: Math.round(res.ms), at: new Date().toISOString() });
     }
     return results;
@@ -238,6 +241,7 @@ function judge(summary, samples) {
         if (g.p95_ms > THRESHOLDS.p95_ms) failures.push(`${name} p95 ${g.p95_ms}ms > ${THRESHOLDS.p95_ms}ms`);
         if (g.p99_ms > THRESHOLDS.p99_ms) failures.push(`${name} p99 ${g.p99_ms}ms > ${THRESHOLDS.p99_ms}ms`);
         if (g.error_rate > THRESHOLDS.error_rate) failures.push(`${name} error rate ${g.error_rate} > ${THRESHOLDS.error_rate}`);
+        if (g.busy_rate > THRESHOLDS.busy_rate) failures.push(`${name} shed ${g.busy_503} of ${g.count} requests (busy rate ${g.busy_rate} > ${THRESHOLDS.busy_rate})`);
     }
     const events = summary.events;
     if (events && events.error_rate > THRESHOLDS.error_rate) failures.push(`events error rate ${events.error_rate}`);

@@ -51,6 +51,7 @@ mod research;
 mod backup;
 mod diagnostics;
 mod extract;
+mod load_shed;
 mod situation;
 mod work_admission;
 
@@ -84,6 +85,7 @@ async fn main() -> Result<()> {
     info!("Configuration loaded");
     let limit_config = LimitConfig::from_env().map_err(anyhow::Error::msg)?;
     let work_limits = WorkLimits::new(limit_config).map_err(anyhow::Error::msg)?;
+    let request_limit = load_shed::RequestLimit::from_env().map_err(anyhow::Error::msg)?;
     info!(?limit_config, "Work limits loaded");
 
     // Connect to database
@@ -776,6 +778,7 @@ async fn main() -> Result<()> {
         .route("/static/*file", get(static_file_handler))
         .layer(axum::middleware::from_fn_with_state(state.clone(), auth::layer))
         .layer(axum::middleware::from_fn(pwa::inject_head))
+        .layer(axum::middleware::from_fn_with_state(request_limit, load_shed::layer))
         .layer(axum::middleware::from_fn(diagnostics::layer))
         .with_state(state);
 
