@@ -193,6 +193,17 @@ Migrations run on startup.
 
 The admin-only endpoint `/api/admin/diagnostics` reports what the server is doing right now: request counts and p50/p95/p99 latency per request group (pages, API calls, event long polls, expensive jobs, static files), in-flight requests, active and rejected expensive work, database pool size and idle connections, process and child-process memory, and running job rows. Histogram buckets are fixed, so the endpoint costs the same however much traffic arrives. Poll it while a job runs to see which limit is being hit.
 
+The one-command way is `deploy/load-test.sh`. Give it the host and the admin login in shell variables; it snapshots diagnostics, runs the launch floor and the stepped ramp, snapshots again, and leaves everything in a timestamped folder under `deploy/load-results/`:
+
+```sh
+LOAD_HOST=https://your.host LOAD_EMAIL=admin@example.com LOAD_PASSWORD='…' deploy/load-test.sh
+# Add the cold-start case, restarting the app on this machine first:
+LOAD_RUNS="cold floor ramp" LOAD_RESTART="docker compose -f deploy/docker-compose.prod.yml restart app" \
+  LOAD_HOST=http://127.0.0.1:8080 LOAD_EMAIL=… LOAD_PASSWORD=… deploy/load-test.sh
+```
+
+`LOAD_SESSIONS`, `LOAD_RPS`, `LOAD_DURATION`, `LOAD_RAMP`, `LOAD_STEP`, `LOAD_LOOKUPS`, and `LOAD_JOBS` override the defaults listed at the top of the script. It needs `node` on the machine that runs it, or Docker, which it uses to run the script from the `node:22-alpine` image.
+
 `tests/load-test.cjs` drives a repeatable mixed workload against a running instance using only Node built-ins. Every signed-in session keeps one event long poll open, ordinary page and API requests arrive at a steady rate, and optional cold lookups, a burst, and background jobs are triggered under test control so the run does not depend on daily timers. Use the admin account, since the script reads the diagnostics endpoint.
 
 ```sh
@@ -212,6 +223,30 @@ docker compose -f deploy/docker-compose.prod.yml restart app && node tests/load-
 Job specs are `news:<source key>`, `refresh:<plugin>`, `routine:<id>`, `parliament`, and `situation`. A job that answers HTTP 503 was correctly refused at capacity and is recorded as busy, not as an error.
 
 The result file records the configuration, the cold-start timing, and one entry per step with throughput, p50/p95/p99 and max latency per group, error and timeout counts, the HTTP status mix, diagnostics samples every 10 seconds (memory, pool, active and rejected work, running jobs, in-flight requests), which jobs were accepted, and a verdict. A step passes when ordinary page and API traffic stays under 2 s at p95 and 5 s at p99 with fewer than 0.1% errors or timeouts, and peak app plus child memory stays under 1.6 GB. Event long polls and expensive jobs are reported separately so a 25-second wait does not distort page latency. The process exits 0 when every step passed, 1 when a step failed, and 2 on a setup error.
+
+### Measured capacity
+
+These numbers come from a production-shaped stack, not yet from the Oracle VM: this image with the production compose limits (2 GB memory, 4 CPUs, 256 pids, pool 8, work limits 4/1/2/4), PostgreSQL 15 with a 581 MB copy of a real database (60,774 news items), the host Ollama with `gemma3:4b`, on an Apple M4 Max under Docker. Each of those cores is well faster than an Ampere A1 core, so treat everything below as an upper bound. Before release, run `deploy/load-test.sh` on the VM and replace this table with its output; keep the same commands so the runs stay comparable.
+
+| Run | Load | Result |
+| --- | --- | --- |
+| Cold start | restart, then first requests | healthy after 2.0 s; first `/` 6 ms, `/news` 9 ms, `/api/glance` 34 ms |
+| Launch floor | 20 sessions with long polls, 10 req/s for 31 min, burst of 50, one news scrape, NEPSE refresh, and routine triggered | pass: API p50 5 / p95 70 / p99 205 ms, pages p50 5 / p95 506 / p99 600 ms, 0 errors in 17,108 ordinary requests; 7 of 893 cold lookups answered busy |
+| Ramp 20, 40, 80, 160 req/s | 2 min each, burst of 50 at each step | pass at every step: API p95 96 to 111 ms, pages p95 531 to 587 ms, 0 errors |
+| Ramp 320 req/s | 2 min, client capped at 160 outstanding requests | fail: served about 275 req/s with queueing, API p50 4.6 s and p95 10.4 s, pages p95 11.1 s; a later 1-minute repeat on a warm server shed 13,397 requests at the client cap, API p95 2.5 s with 5% timeouts, pages p95 7.5 s |
+| Hold 160 req/s | 5 min with burst and cold lookups | pass: API p95 139 / p99 230 ms, pages p95 608 / p99 722 ms, 45,697 requests, 0 errors |
+
+**Saturation and operating limit.** Ordinary traffic saturates between 160 and 320 req/s on this hardware; the server keeps answering at about 275 req/s but every request waits several seconds. The operating limit is 160 req/s of ordinary requests with 20 open event long polls, which leaves more than 30% below the measured ceiling. That is 16 times the launch floor, so the floor holds with room to spare here; the VM run decides the real number.
+
+**Memory.** Resident memory was 450 MB after start, 690 MB steady at 10 req/s, 925 MB after the first news scrape and translation pass, flat at about 930 MB through three more scrape cycles and the 20 to 160 req/s steps, 1,063 MB after the 320 req/s overload, and flat at 1,072 MB through the 5-minute hold. Child processes peaked at 79 MB during the NEPSE refresh. The baseline steps up after a scrape or an overload and does not come back down, but each level stays flat, so this is retained heap rather than unbounded growth. The peak of 1.11 GB is under the 1.6 GB gate with the 2 GB container limit. The growth is glibc malloc keeping one arena per busy thread: in two runs of the same overload sequence from a cold start, the app ended at 1,038 MB with the default allocator settings and at 492 MB with `MALLOC_ARENA_MAX=2`, so the production compose file now sets it. Confirm the same effect on the VM.
+
+**Overload behaviour.** Expensive work is admitted or refused up front, but ordinary page and API requests have no admission limit, so past saturation they queue inside the server and latency grows with the backlog instead of failing fast. The load script therefore caps its own outstanding requests (`--max-inflight`, default eight per session) and counts what it drops as shed; without that cap a 320 req/s step against a cold server queued tens of thousands of requests and reported 28-minute latencies. Adding a concurrency limit with load shedding for ordinary requests is the follow-up if the VM saturates near the launch floor. The 5% of failed API calls in that overload step were HTTP 502 from `/api/nepse/news-summary`: when its cached summary cannot be read it falls through to a model call, which cannot complete under overload; it should serve the last summary instead.
+
+**Database pool.** The 8-connection pool was fully used during every burst and never timed out after warm-up. A pool of 16 made no measurable difference at these loads, so 8 stays. In one run, a 50-request burst in the first minute after a restart, while the first NEPSE refresh was downloading its price history, saw two 60-second timeouts and 39-second waits; two later cold-restart bursts stayed under 0.9 s. Do not count the first minute after a deploy.
+
+**Slowest ordinary endpoints** (hold at 160 req/s): the `/nepse` page at 716 ms p95, which renders portfolio metrics and lookups on the server, and `/api/nepse/index-history` at 293 ms p95, which reads every stored EOD report, about 15 MB, on each call. Everything else is under 150 ms p95. Those two set the ceiling; caching both is the next capacity win.
+
+**Busy behaviour.** Fifty concurrent lookups at the start of each step got 50 HTTP 503 responses with `Retry-After` and no job rows; the triggered scrape, refresh, and routine were accepted and finished during the floor.
 
 ## Limits to know
 

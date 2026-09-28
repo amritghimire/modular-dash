@@ -4,7 +4,7 @@
 //   node tests/load-test.cjs --base http://127.0.0.1:8080 --email admin@example.com --password '…' \
 //     [--sessions 20] [--rps 10] [--duration 1800] [--ramp 10,20,40 --step-seconds 300] \
 //     [--burst 50] [--lookups NABIL,NICA] [--jobs news:setopati,routine:3,refresh:nepse,parliament] \
-//     [--cold] [--out load-results.json]
+//     [--max-inflight 160] [--cold] [--out load-results.json]
 const fs = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
@@ -23,14 +23,24 @@ const burst = int(args.burst, 0);
 const lookups = args.lookups ? String(args.lookups).split(',') : [];
 const jobs = args.jobs ? String(args.jobs).split(',') : [];
 const out = args.out || 'load-results.json';
+// Real browsers do not pile up requests behind a slow server, so ordinary traffic is capped at
+// this many outstanding requests; anything scheduled past the cap is dropped and counted as shed.
+const maxInFlight = int(args['max-inflight'], sessions * 8);
 
 // Release floor from the plan; ordinary traffic must stay inside these.
 const THRESHOLDS = { p95_ms: 2000, p99_ms: 5000, error_rate: 0.001, rss_bytes: 1.6 * 1024 ** 3 };
+// Weighted like real visits: each page HTML entry is followed by the API calls that page
+// makes on load, so 10 req/s means 10 HTTP requests, not 10 page views.
 const MIX = [
-    ['page', '/', 3], ['page', '/news', 3], ['page', '/nepse', 1], ['page', '/parliament', 1],
-    ['api', '/api/notifications', 3], ['api', '/api/news?offset=0&limit=20', 3], ['api', '/api/news/for-you', 1],
-    ['api', '/api/glance', 2], ['api', '/api/freshness', 1], ['api', '/api/plugins', 1],
-    ['api', '/api/home/today-digest', 1], ['api', '/api/nepse/portfolio', 1], ['api', '/api/economy', 1],
+    ['page', '/', 3], ['api', '/api/glance', 3], ['api', '/api/nepse/brief', 3], ['api', '/api/nepse/news-summary', 3],
+    ['api', '/api/price-data', 3], ['api', '/api/user-preferences', 3], ['api', '/api/freshness', 3], ['api', '/api/notifications', 4],
+    ['page', '/news', 3], ['api', '/api/news?offset=0&limit=20', 3], ['api', '/api/news/briefing', 3], ['api', '/api/news/for-you', 3],
+    ['api', '/api/news/developing', 3], ['api', '/api/news/interests', 3], ['api', '/api/news/saved', 3],
+    ['page', '/nepse', 2], ['api', '/api/nepse/metrics', 2], ['api', '/api/nepse/actions', 2], ['api', '/api/nepse/alerts', 2],
+    ['api', '/api/nepse/cash', 2], ['api', '/api/nepse/index-history', 2], ['api', '/api/nepse/transactions', 2],
+    ['api', '/api/nepse/portfolio-signals', 2],
+    ['page', '/parliament', 1], ['api', '/api/parliament/sessions', 1], ['api', '/api/parliament/bills', 1],
+    ['api', '/api/parliament/members', 1], ['api', '/api/parliament/official/meetings', 1], ['api', '/api/parliament/mp', 1],
 ];
 const agent = new (base.protocol === 'https:' ? https.Agent : http.Agent)({ keepAlive: true, maxSockets: 256 });
 
@@ -83,25 +93,33 @@ async function login() {
 }
 
 class Stats {
-    constructor() { this.groups = {}; }
+    constructor() { this.groups = {}; this.shed = 0; }
     group(name) {
-        return this.groups[name] ||= { count: 0, errors: 0, busy: 0, timeouts: 0, latencies: [], statuses: {} };
+        return this.groups[name] ||= { count: 0, errors: 0, busy: 0, timeouts: 0, latencies: [], statuses: {}, paths: {} };
     }
-    record(name, res, { busyIsExpected = false } = {}) {
+    record(name, res, { busyIsExpected = false, path } = {}) {
         const g = this.group(name);
         g.count++;
         g.latencies.push(res.ms);
+        if (path) (g.paths[path] ||= []).push(res.ms);
         g.statuses[res.status] = (g.statuses[res.status] || 0) + 1;
         if (res.status === 0) { g.timeouts++; g.errors++; }
         else if (res.status === 503 && busyIsExpected) g.busy++;
         else if (res.status >= 500) g.errors++;
     }
     summary(seconds) {
-        const summary = {};
+        const summary = { shed: this.shed };
         for (const [name, g] of Object.entries(this.groups)) {
+            if (name === 'shed') continue;
             const sorted = [...g.latencies].sort((a, b) => a - b);
             const pct = p => sorted.length ? Math.round(sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * p) - 1)]) : null;
+            const paths = Object.fromEntries(Object.entries(g.paths).map(([path, list]) => {
+                const s = [...list].sort((a, b) => a - b);
+                const at = p => Math.round(s[Math.min(s.length - 1, Math.ceil(s.length * p) - 1)]);
+                return [path, { count: s.length, p50_ms: at(0.5), p95_ms: at(0.95), max_ms: Math.round(s[s.length - 1]) }];
+            }));
             summary[name] = {
+                paths,
                 count: g.count, per_second: seconds ? +(g.count / seconds).toFixed(2) : null,
                 errors: g.errors, timeouts: g.timeouts, busy_503: g.busy,
                 error_rate: g.count ? +(g.errors / g.count).toFixed(4) : 0,
@@ -144,13 +162,14 @@ async function ordinaryTraffic(cookies, stats, rate, seconds, stop) {
         const wait = next - Date.now();
         if (wait > 0) await sleep(wait);
         next += interval;
+        if (pending.size >= maxInFlight) { stats.shed++; continue; }
         const cookie = cookies[Math.floor(Math.random() * cookies.length)];
         // Roughly one cold lookup per 20 ordinary requests, when symbols were given.
         const lookup = lookups.length && Math.random() < 0.05;
         const task = lookup
             ? request(`/api/nepse/lookup/start?kind=lookup&arg=${encodeURIComponent(lookups[lookupIndex++ % lookups.length])}`, { cookie })
                 .then(res => stats.record('lookups', res, { busyIsExpected: true }))
-            : (() => { const [group, path] = pick(MIX); return request(path, { cookie }).then(res => stats.record(group, res)); })();
+            : (() => { const [group, path] = pick(MIX); return request(path, { cookie }).then(res => stats.record(group, res, { path })); })();
         pending.add(task);
         task.finally(() => pending.delete(task));
     }
@@ -162,7 +181,7 @@ async function fireBurst(cookies, stats) {
     for (let i = 0; i < burst; i++) {
         const cookie = cookies[i % cookies.length];
         const [group, path] = pick(MIX);
-        requests.push(request(path, { cookie }).then(res => stats.record(`burst_${group}`, res)));
+        requests.push(request(path, { cookie }).then(res => stats.record(`burst_${group}`, res, { path })));
         if (lookups.length) {
             requests.push(request(`/api/nepse/lookup/start?kind=lookup&arg=${encodeURIComponent(lookups[i % lookups.length])}`, { cookie })
                 .then(res => stats.record('burst_lookups', res, { busyIsExpected: true })));
@@ -213,6 +232,7 @@ function sampleDiagnostics(cookie, samples, stop) {
 function judge(summary, samples) {
     const ordinary = ['page', 'api'].map(name => summary[name]).filter(Boolean);
     const failures = [];
+    if (summary.shed > 0) failures.push(`${summary.shed} requests shed because ${maxInFlight} were already outstanding`);
     for (const [name, g] of Object.entries(summary)) {
         if (!['page', 'api'].includes(name)) continue;
         if (g.p95_ms > THRESHOLDS.p95_ms) failures.push(`${name} p95 ${g.p95_ms}ms > ${THRESHOLDS.p95_ms}ms`);
@@ -255,11 +275,14 @@ async function runStep(label, rate, seconds, cookies, admin) {
 
 function printStep(step) {
     console.log(`\n== ${step.label}: ${step.rps} req/s, ${step.sessions} sessions, ${step.seconds}s — ${step.verdict.pass ? 'PASS' : 'FAIL'}`);
-    console.table(Object.fromEntries(Object.entries(step.summary).map(([name, g]) => [name, {
+    console.table(Object.fromEntries(Object.entries(step.summary).filter(([name]) => name !== 'shed').map(([name, g]) => [name, {
         count: g.count, 'req/s': g.per_second, errors: g.errors, busy: g.busy_503, p50: g.p50_ms, p95: g.p95_ms, p99: g.p99_ms, max: g.max_ms,
     }])));
     const last = step.samples.filter(s => !s.error).at(-1);
     if (last) console.log(`memory ${(step.verdict.peak_rss_bytes / 1024 ** 2).toFixed(0)} MB peak, pool ${last.pool?.size}/${last.pool?.max} (${last.pool?.idle} idle), work active ${last.work?.active}, rejected ${last.work?.rejected}, jobs ${JSON.stringify(last.jobs)}`);
+    const slowest = Object.entries(step.summary).filter(([name]) => name !== 'shed').flatMap(([group, g]) => Object.entries(g.paths || {}).map(([path, p]) => ({ group, path, ...p })))
+        .sort((a, b) => b.p95_ms - a.p95_ms).slice(0, 8);
+    if (slowest.length) console.table(Object.fromEntries(slowest.map(p => [`${p.group} ${p.path}`, { count: p.count, p50: p.p50_ms, p95: p.p95_ms, max: p.max_ms }])));
     for (const job of step.jobs) console.log(`job ${job.job}: HTTP ${job.status} ${job.busy ? '(busy)' : job.accepted ? '(accepted)' : ''}`);
     for (const failure of step.verdict.failures) console.log(`  ✗ ${failure}`);
 }
@@ -283,7 +306,7 @@ async function coldStart() {
 (async () => {
     const results = {
         started_at: new Date().toISOString(), base: base.origin,
-        config: { sessions, rps, duration, ramp, step_seconds: stepSeconds, burst, lookups, jobs, thresholds: THRESHOLDS },
+        config: { sessions, rps, duration, ramp, step_seconds: stepSeconds, burst, lookups, jobs, max_inflight: maxInFlight, thresholds: THRESHOLDS },
         node: process.version, cold: null, steps: [],
     };
     if (args.cold) results.cold = await coldStart();
