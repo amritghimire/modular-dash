@@ -40,7 +40,7 @@ trap 'rm -f "$cookie_jar"' EXIT
 if command -v node >/dev/null 2>&1; then
     run_node() { node "$root/tests/load-test.cjs" "$@"; }
 elif command -v docker >/dev/null 2>&1; then
-    run_node() { docker run --rm --network host -v "$root:/repo:ro" -v "$out:/out" -w /repo node:22-alpine node tests/load-test.cjs "$@"; }
+    run_node() { docker run --rm --init --network host -v "$root:/repo:ro" -v "$out:$out" -w /repo node:22-alpine node tests/load-test.cjs "$@"; }
 else
     echo "node or docker is required" >&2; exit 2
 fi
