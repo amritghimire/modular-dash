@@ -10,6 +10,10 @@
 # --- Personal / local-only working notes ---
 /REVIEWS/
 .claude/
+/.worktree/
+
+# --- Load test output (deploy/load-test.sh) ---
+/deploy/load-results/
 
 # --- MIH (Python) build artifacts ---
 mih/dist/

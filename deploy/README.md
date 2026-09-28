@@ -222,11 +222,61 @@ docker compose -f deploy/docker-compose.prod.yml restart app && node tests/load-
 
 Job specs are `news:<source key>`, `refresh:<plugin>`, `routine:<id>`, `parliament`, and `situation`. A job that answers HTTP 503 was correctly refused at capacity and is recorded as busy, not as an error.
 
-The result file records the configuration, the cold-start timing, and one entry per step with throughput, p50/p95/p99 and max latency per group, error and timeout counts, the HTTP status mix, diagnostics samples every 10 seconds (memory, pool, active and rejected work, running jobs, in-flight requests), which jobs were accepted, and a verdict. A step passes when ordinary page and API traffic stays under 2 s at p95 and 5 s at p99 with fewer than 0.1% errors or timeouts and fewer than 1% busy responses, and peak app plus child memory stays under 1.6 GB. An HTTP 503 is counted as busy in every group: it is the server refusing work on purpose, either at the expensive-work limit or at the request concurrency limit. Event long polls and expensive jobs are reported separately so a 25-second wait does not distort page latency. The process exits 0 when every step passed, 1 when a step failed, and 2 on a setup error.
+The result file records the configuration, the cold-start timing, and one entry per step with throughput, p50/p95/p99 and max latency per group, error and timeout counts, the HTTP status mix, diagnostics samples every 10 seconds (memory, pool, active and rejected work, running jobs, in-flight requests), which jobs were accepted, and a verdict. A step passes when ordinary page and API traffic stays under 2 s at p95 and 5 s at p99 with fewer than 0.1% errors or timeouts and fewer than 1% busy responses, and peak app plus child memory stays under 1.6 GB. The child figure counts all of the app's descendants, so a `mih` pile-up shows up in it, and the step also fails if the cgroup's `memory.peak` crosses 1.8 GB or the app restarted during the step. An HTTP 503 is counted as busy in every group: it is the server refusing work on purpose, either at the expensive-work limit or at the request concurrency limit. Event long polls and expensive jobs are reported separately so a 25-second wait does not distort page latency. The process exits 0 when every step passed, 1 when a step failed, and 2 on a setup error.
 
 ### Measured capacity
 
-These numbers come from a production-shaped stack, not yet from the Oracle VM: this image with the production compose limits (2 GB memory, 4 CPUs, 256 pids, pool 8, work limits 4/1/2/4), PostgreSQL 15 with a 581 MB copy of a real database (60,774 news items), the host Ollama with `gemma3:4b`, on an Apple M4 Max under Docker. Each of those cores is well faster than an Ampere A1 core, so treat everything below as an upper bound. Before release, run `deploy/load-test.sh` on the VM and replace this table with its output; keep the same commands so the runs stay comparable.
+#### Oracle VM
+
+Measured on the Oracle VM described above (4 Ampere A1 OCPU, 24 GB), with the production compose file, running `deploy/load-test.sh` on the VM against `http://127.0.0.1:8080`. Ollama with `gemma3:4b` runs on the same VM and shares its 4 cores.
+
+##### After the request-path fix (2026-09-28, release in PR #12)
+
+`LOAD_RUNS="cold floor ramp high" LOAD_RAMP=20,40,80,160`, results in `deploy/load-results/20260928-141110/` (cold, floor, ramp) and `20260928-154521/` (k6).
+
+| Run | Load | Result |
+| --- | --- | --- |
+| Cold start | restart, then first requests | healthy after 6.1 s; first `/` 15 ms, `/news` 5 ms, `/api/glance` 24 ms, `/api/news` 157 ms |
+| Cold steady | 5 req/s for 30 s after the restart | pass: API p50 6 / p95 74 / p99 262 ms, pages p95 383 ms, 142 requests, all 200. NEPSE p95: `portfolio-signals` 28 ms, `alerts` 30 ms, `metrics` 13 ms, `/nepse` 383 ms; `index-history` max 805 ms (the first request builds the series) |
+| Launch floor | 20 sessions with long polls, 10 req/s for 30 min, burst of 50, news scrape and NEPSE refresh triggered | pass: API p50 3 / p95 63 / p99 73 ms, pages p50 2 / p95 12 / p99 14 ms, 0 errors in 17,127 ordinary requests; 8 of 874 cold lookups answered busy; app 246 to 269 MB, `mih` children up to 130 MB, cgroup peak 419 MB |
+| Ramp 20 req/s | 5 min, burst of 50 | pass: API p95 63 / p99 82 ms, pages p95 10 ms, 5,654 requests, 0 errors |
+| Ramp 40 req/s | 5 min, burst of 50 | pass: API p95 63 / p99 65 ms, pages p95 10 ms, 11,413 requests, 0 errors |
+| Ramp 80 req/s | 5 min, burst of 50 | pass: API p95 62 / p99 83 ms, pages p95 14 ms, 22,697 requests, 0 errors |
+| Ramp 160 req/s | 5 min, burst of 50 | pass: API p95 62 / p99 70 ms, pages p95 13 / p99 24 ms, 45,551 requests, 0 errors; app flat at 284 MB |
+| k6, 500 req/s offered | 30 s, 20 sessions, k6 on one core of the same VM | about 350 req/s served, 29% answered 503 busy, p95 547 ms |
+| k6, 1000 to 4000 req/s offered | 30 s each | the k6 client ran out of virtual users (600) and dropped most of the offered load; of what it sent, about 71% was answered 503 busy |
+
+Over the whole k6 run the server served 30,854 requests and refused 54,855 with an immediate 503 at `REQUEST_CONCURRENCY_LIMIT` (64). It answered no 500s, did not restart, and ended at 306 MB.
+
+**Operating limit: 160 req/s.** The ramp passes 160 req/s with no errors or busy responses, eight times the old limit, and latency does not move between 20 and 160 req/s. The server saturates at about 350 served req/s: past that it sheds with 503 and stays up, and the 64-request concurrency limit and the four shared cores are what stop it. 4000 req/s is not reachable on this VM as configured. Getting more needs more cores or a load client on another machine to find the real ceiling, since the k6 client shared the VM here. Ollama sat at about 205% CPU after the floor's news scrape, inside its new 2-CPU cap, where before it took nearly all 4 cores.
+
+**Sign-in memory.** Every sign-in used to keep its 19 MB Argon2 buffer, because glibc's mmap threshold grows after the first large free. The image now sets `MALLOC_MMAP_THRESHOLD_=131072` next to `MALLOC_ARENA_MAX=2`, and at most two hashes run at a time. On the VM, 60 sign-ins in a row moved the app from 243.1 to 249.2 MiB.
+
+**`mih`.** Built as `onedir`, it uses 25 MB instead of 51 MB just to start and 194 MB instead of 221 MB for a full run. `prepare pulse` takes about 5 s and `prepare stock` 51 to 54 s, close to the app's 60 s `mih` timeout, so a background stock refresh can time out while the VM is busy. Requests no longer wait on either.
+
+##### Before the fix (2026-09-28)
+
+| Run | Load | Result |
+| --- | --- | --- |
+| Cold start | restart, then first requests | healthy after 5.1 s; first `/` 13 ms, `/news` 3 ms, `/api/glance` 20 ms, `/api/news` 156 ms |
+| Cold steady | 5 req/s for 30 s after the restart | pass: API p95 230 ms, pages p95 1.9 s; first `/nepse` loads 1.9 to 2.2 s while the report cache rebuilt |
+| Launch floor | 20 sessions with long polls, 10 req/s for 30 min, burst of 50, news scrape and NEPSE refresh triggered | pass: API p50 4 / p95 155 / p99 183 ms, pages p50 3 / p95 22 / p99 147 ms, 0 errors in 17,087 ordinary requests; 44 of 914 cold lookups answered busy; peak 427 MB |
+| Ramp 20 req/s | 5 min, burst of 50 | pass: API p95 154 / p99 163 ms, pages p95 19 ms, 0 errors |
+| Ramp 40 req/s | 5 min, burst of 50 | fail: the app was OOM-killed at the end of the step; 16 API and 9 page timeouts, 7% of long polls cut |
+
+**Operating limit then.** The VM passed the launch floor but not 40 req/s, so its operating limit was 20 req/s until the crash below was fixed.
+
+**The 40 req/s crash.** The container hit its 2 GB memory limit with the app at about 415 MB and 25 `mih prepare portfolio` runs holding about 1.65 GB, and the kernel killed the app. Portfolio quotes are cached for five minutes, and when the cache expires every page or API request that needs them (`/nepse`, metrics, alerts, allocation, cash) starts its own `mih` without taking the MIH permit. On the VM each run takes several seconds while it shares the cores with Ollama, so at 40 req/s about 25 start before the first one finishes. The diagnostics endpoint reported 33 to 41 MB of child memory at the time because it only counts direct children. Fixed in PR #12: requests read stored quotes and reports, every `mih` run needs the MIH permit, and diagnostics count all descendants.
+
+**Memory.** The app stayed between 393 and 465 MB through the cold start, the floor (including a news scrape and NEPSE refresh), and the ramp, which confirms the `MALLOC_ARENA_MAX=2` effect measured locally.
+
+**CPU.** Ollama used 350 to 375% CPU for over 20 minutes after the floor's news scrape, translating the new stories. That is nearly all 4 cores, shared with the app, PostgreSQL, and `mih`.
+
+**Busy behaviour.** With one MIH permit on slower cores, 4.8% of cold lookups during the floor were answered busy, against under 1% locally. That is the admission limit working, not an error.
+
+#### Local production-shaped stack (upper bound)
+
+These numbers come from a production-shaped stack, not from the Oracle VM: this image with the production compose limits (2 GB memory, 4 CPUs, 256 pids, pool 8, work limits 4/1/2/4), PostgreSQL 15 with a 581 MB copy of a real database (60,774 news items), the host Ollama with `gemma3:4b`, on an Apple M4 Max under Docker. Each of those cores is well faster than an Ampere A1 core, so treat everything below as an upper bound. The VM results above replace them for capacity planning; they stay here for comparison.
 
 | Run | Load | Result |
 | --- | --- | --- |
@@ -238,9 +288,9 @@ These numbers come from a production-shaped stack, not yet from the Oracle VM: t
 | Hold 160 req/s, after caching | 2 min with burst and cold lookups | pass: API p95 38 / p99 55 ms, pages p95 6 / p99 13 ms, 18,212 requests, 0 errors |
 | 320 req/s, after caching | 1 min | pass: API p95 20 / p99 40 ms, pages p95 4 ms, nothing shed, 0 errors |
 
-**Saturation and operating limit.** Before caching, ordinary traffic saturated between 160 and 320 req/s on this hardware; the server kept answering at about 275 req/s but every request waited several seconds, and 160 req/s was the operating limit. After caching the NEPSE sections, 320 req/s passed with 20 ms API p95 and no shedding, so the ceiling is now above what one load-test client generates. Keep 160 req/s as the stated operating limit until the VM run measures its own ceiling; that is 16 times the launch floor.
+**Saturation and operating limit.** Before caching, ordinary traffic saturated between 160 and 320 req/s on this hardware; the server kept answering at about 275 req/s but every request waited several seconds, and 160 req/s was the operating limit. After caching the NEPSE sections, 320 req/s passed with 20 ms API p95 and no shedding, so the ceiling is now above what one load-test client generates. The VM run above measured a much lower ceiling; see its operating limit.
 
-**Memory.** Resident memory was 450 MB after start, 690 MB steady at 10 req/s, 925 MB after the first news scrape and translation pass, flat at about 930 MB through three more scrape cycles and the 20 to 160 req/s steps, 1,063 MB after the 320 req/s overload, and flat at 1,072 MB through the 5-minute hold. Child processes peaked at 79 MB during the NEPSE refresh. The baseline steps up after a scrape or an overload and does not come back down, but each level stays flat, so this is retained heap rather than unbounded growth. The peak of 1.11 GB is under the 1.6 GB gate with the 2 GB container limit. The growth is glibc malloc keeping one arena per busy thread: in two runs of the same overload sequence from a cold start, the app ended at 1,038 MB with the default allocator settings and at 492 MB with `MALLOC_ARENA_MAX=2`, so the production compose file now sets it. Confirm the same effect on the VM.
+**Memory.** Resident memory was 450 MB after start, 690 MB steady at 10 req/s, 925 MB after the first news scrape and translation pass, flat at about 930 MB through three more scrape cycles and the 20 to 160 req/s steps, 1,063 MB after the 320 req/s overload, and flat at 1,072 MB through the 5-minute hold. Child processes peaked at 79 MB during the NEPSE refresh. The baseline steps up after a scrape or an overload and does not come back down, but each level stays flat, so this is retained heap rather than unbounded growth. The peak of 1.11 GB is under the 1.6 GB gate with the 2 GB container limit. The growth is glibc malloc keeping one arena per busy thread: in two runs of the same overload sequence from a cold start, the app ended at 1,038 MB with the default allocator settings and at 492 MB with `MALLOC_ARENA_MAX=2`, so the production compose file now sets it. The VM run confirmed it.
 
 **Overload behaviour.** Expensive work is admitted or refused up front, and ordinary page, API, and static requests have their own limit: `REQUEST_CONCURRENCY_LIMIT` (default 64) requests in flight at once, beyond which the server answers HTTP 503 with `Retry-After: 2` immediately instead of queueing. Health checks and event long polls are exempt. Before this limit existed, a 320 req/s step queued inside the server and latency grew with the backlog; the load script also caps its own outstanding requests (`--max-inflight`, default eight per session) and counts what it drops as shed, because without that cap it queued tens of thousands of requests against a cold server and reported 28-minute latencies. With the limit in place, the same 320 req/s step answered 43% of ordinary requests with an immediate 503, served the rest at API p95 628 ms and pages p95 2.5 s, and had no timeouts or errors; at 160 req/s nothing was shed and latency was unchanged. The rerun also exposed one endpoint that had been hiding inside the queue: the admin's news-summary call generated a model summary on the request path whenever today's summary was missing, so sixty page loads could start sixty model calls and hold their slots for a minute. It now takes a model permit like every other model call and serves the last summary while one generation runs; the two ask endpoints take the same permit. The 5% of failed API calls in the uncapped overload step were HTTP 502 from the same endpoint when that model call failed; it now serves the last summary with the failure reason attached and only answers 502 when there is no summary at all.
 
