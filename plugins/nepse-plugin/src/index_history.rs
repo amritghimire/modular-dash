@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result};
+use modular_dash_plugins::versioned_cache::VersionedCache;
 use sqlx::{PgPool, Row};
 
 /// Environment variable `mih` reads the supplied series from.
@@ -18,12 +19,27 @@ pub const ENV_VAR: &str = "MIH_INDEX_HISTORY_FILE";
 /// nothing and covers gaps where a session was missed.
 const MAX_SESSIONS: usize = 40;
 
-/// Pull one index close per session, newest last.
-///
+static SERIES: VersionedCache<Result<Vec<(String, f64)>, String>> = VersionedCache::new();
+
+/// Pull one index close per session, newest last. Reading the stored reports costs about
+/// 25 MB, so the series is cached until the next MIH refresh changes the data version.
+pub async fn series(pool: &PgPool) -> Result<Vec<(String, f64)>> {
+    let version = crate::mih_version(pool).await;
+    let cached = SERIES
+        .get_or_rebuild(version, || async {
+            load_series(pool).await.map_err(|error| format!("{error:#}"))
+        })
+        .await;
+    match cached.as_ref() {
+        Ok(series) => Ok(series.clone()),
+        Err(message) => Err(anyhow::anyhow!("{message}")),
+    }
+}
+
 /// Two sources, because they cover different stretches. Pulse rows carry the
 /// index as a number but only go back as far as pulse storage does. EOD reports
 /// go back further and carry it inside a key finding, so it is parsed out.
-pub async fn series(pool: &PgPool) -> Result<Vec<(String, f64)>> {
+async fn load_series(pool: &PgPool) -> Result<Vec<(String, f64)>> {
     let mut closes: BTreeMap<String, f64> = BTreeMap::new();
 
     // Oldest first in each pass, so a later row overwrites an earlier one and the

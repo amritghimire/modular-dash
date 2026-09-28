@@ -10,6 +10,7 @@
 //! reads the latest stored report so the widget stays responsive and degrades
 //! gracefully when the upstream is unavailable.
 
+use modular_dash_plugins::versioned_cache::VersionedCache;
 use std::cmp::Ordering;
 use std::time::Duration;
 
@@ -1875,7 +1876,30 @@ fn render_holdings_table(holdings: &[HoldingRow]) -> String {
 
 /// Details-page body: the full EOD report + each watchlist stock's full report,
 /// from stored data. Public so the core `/nepse` handler can embed it.
+/// Highest stored MIH row id: every refresh inserts rows, so it stands in for a data version.
+pub async fn mih_version(pool: &PgPool) -> i64 {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT COALESCE(MAX(id), 0)::bigint FROM historical_data WHERE source = 'MIH'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap_or(0)
+}
+
+static DETAILS_BODY: VersionedCache<String> = VersionedCache::new();
+
+/// The market and EOD sections are the same for every user and read about 25 MB of stored
+/// reports to render, so one rendering is shared until the next MIH refresh.
 pub async fn details_body(pool: &PgPool, _watchlist: &[String]) -> String {
+    let version = mih_version(pool).await;
+    DETAILS_BODY
+        .get_or_rebuild(version, || render_details_body(pool))
+        .await
+        .as_ref()
+        .clone()
+}
+
+async fn render_details_body(pool: &PgPool) -> String {
     let mut out = String::new();
 
     // Exact market dashboard first — indices, session totals and ranked tables

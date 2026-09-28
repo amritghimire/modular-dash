@@ -12,6 +12,7 @@ pub mod events;
 pub mod manager;
 pub mod data_store;
 pub mod llm_budget;
+pub mod versioned_cache;
 pub mod work_limits;
 
 pub use events::*;

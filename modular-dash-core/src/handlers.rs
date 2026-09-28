@@ -4512,7 +4512,21 @@ pub async fn parliament_live_handler(
     Html(parliament_live_html(&state.database_pool, q.live_only.is_some()).await)
 }
 
+static NEWS_SECTION: modular_dash_plugins::versioned_cache::VersionedCache<String> =
+    modular_dash_plugins::versioned_cache::VersionedCache::new();
+
+/// The news and parliament-live section is the same for every user; it is rebuilt at most
+/// every 30 seconds instead of on every page load.
 async fn read_news_section(pool: &sqlx::PgPool) -> String {
+    let version = modular_dash_plugins::versioned_cache::clock_version(30);
+    NEWS_SECTION
+        .get_or_rebuild(version, || render_news_section(pool))
+        .await
+        .as_ref()
+        .clone()
+}
+
+async fn render_news_section(pool: &sqlx::PgPool) -> String {
     use sqlx::Row;
     let rows = sqlx::query(
         "SELECT source_name, title, url FROM news_items WHERE is_primary = TRUE AND source_key NOT IN (SELECT source_key FROM news_source_admin WHERE NOT enabled)
@@ -8570,15 +8584,27 @@ fn extract_index_value(v: &serde_json::Value) -> Option<f64> {
     None
 }
 
+static INDEX_HISTORY: modular_dash_plugins::versioned_cache::VersionedCache<serde_json::Value> =
+    modular_dash_plugins::versioned_cache::VersionedCache::new();
+
 /// Time series of the NEPSE index from our stored EOD snapshots — one point per day
-/// (the latest snapshot that day), for the history chart on /nepse.
+/// (the latest snapshot that day), for the history chart on /nepse. Building it reads every
+/// stored EOD report (about 15 MB), so the result is shared until the next MIH refresh.
 pub async fn nepse_index_history_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let version = nepse_plugin::mih_version(&state.database_pool).await;
+    let points = INDEX_HISTORY
+        .get_or_rebuild(version, || index_history_points(&state.database_pool))
+        .await;
+    Json(json!({ "points": points.as_ref() }))
+}
+
+async fn index_history_points(pool: &sqlx::PgPool) -> serde_json::Value {
     use sqlx::Row;
     let rows = sqlx::query(
         "SELECT timestamp, value FROM historical_data WHERE source = 'MIH' AND data_type = 'eod'
          ORDER BY timestamp ASC",
     )
-    .fetch_all(&state.database_pool)
+    .fetch_all(pool)
     .await
     .unwrap_or_default();
     // day -> index (later rows overwrite → latest snapshot of the day wins).
@@ -8594,7 +8620,7 @@ pub async fn nepse_index_history_handler(State(state): State<AppState>) -> impl 
         .into_iter()
         .map(|(date, index)| json!({ "date": date, "index": index }))
         .collect();
-    Json(json!({ "points": points }))
+    serde_json::Value::Array(points)
 }
 
 async fn latest_eod_value(pool: &sqlx::PgPool) -> Option<serde_json::Value> {
