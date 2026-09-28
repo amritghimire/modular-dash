@@ -248,6 +248,16 @@ These numbers come from a production-shaped stack, not yet from the Oracle VM: t
 
 **Busy behaviour.** Fifty concurrent lookups at the start of each step got 50 HTTP 503 responses with `Retry-After` and no job rows; the triggered scrape, refresh, and routine were accepted and finished during the floor.
 
+### Release checks
+
+Run these on the same production-shaped stack after the load test. Each was verified on the local stack described above; repeat them on the VM.
+
+- **Backup round trip.** Export from the account page, then inspect and restore the same archive. After changing the watchlist and deleting a routine in between, the restore returned every row to its exported state (preferences, routines, price targets, notifications compared row by row). A non-ZIP upload answers HTTP 400 with "This is not a valid ZIP backup." and a 27 MB upload answers HTTP 413 in under 0.2 s before the body is buffered; data is unchanged after both.
+- **Database outage.** With PostgreSQL stopped, `/health` answers HTTP 503 in about 0.2 s, signed-in API calls answer 401 and pages redirect to the login page within milliseconds because the session cannot be loaded, event long polls end at once, and the process keeps running. When PostgreSQL returns, the next health check and the next page load succeed with no app restart.
+- **Ollama outage.** With the model endpoint unreachable, a routine run fails within 4 s with the connection error in its result, the news summary answers HTTP 502 with the reason, the assistant stream sends an error event, and a research job is marked failed within 2 s. `/health` stays 200, no job row is left running, and permits are released. The same paths fail the same way when the daily AI call budget is used up, with the budget message instead.
+- **Job recovery.** A routine run and a research job that were `running` when the app restarted are marked failed on startup with "The server restarted before this report finished", the results pages show that message, and running the routine again completes normally.
+- **First minute after a deploy.** Startup refreshes (parliament, news scrape, translation, embeddings, rates) hold the expensive-work permits for up to about a minute, so a routine or research request in that window is answered busy with `Retry-After`. Wait for `work.active` in the diagnostics endpoint to drop before judging job behaviour.
+
 ## Limits to know
 
 - One VM means no redundancy. If it goes down, the site is down until it comes back. Backups are what protect the data.
