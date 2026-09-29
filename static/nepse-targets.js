@@ -447,6 +447,7 @@
                     '<div data-cell="breakeven">Bank break-even<strong data-out="breakeven">—</strong><small data-out="held"></small></div>' +
                     '<div class="profit-vs-bank">Profit vs bank<strong data-out="vsbank">—</strong><small data-out="vsbank-note"></small></div>' +
                     '<div>Purchase price<strong data-out="buyprice">—</strong><small data-out="buyprice-note"></small></div></div>' +
+                    '<div class="profit-market" data-market>Market facts loading…</div>' +
                     '<p class="profit-error" role="status"></p>' +
                     '<details><summary>Fees and assumptions · <span data-out="scenario"></span></summary>' +
                     '<div class="profit-row-settings">' +
@@ -479,6 +480,7 @@
                 });
                 updateRow(row);
             }
+            renderMarket();
         }
 
         for (const input of [target, basis, tax, mode, autoCgt]) input.addEventListener('input', () => {
@@ -494,6 +496,70 @@
             const query = event.target.value.trim().toUpperCase();
             rows.forEach(({ h, el }) => { el.hidden = !h.symbol.toUpperCase().includes(query); });
         });
+        const marketStatus = block.querySelector('#profit-market-status');
+        const marketRetry = block.querySelector('#profit-market-retry');
+        let marketFacts = null;
+        let marketMessage = 'Market facts loading…';
+        function depthTable(title, levels) {
+            if (!Array.isArray(levels) || !levels.length) return '<div><b>' + title + '</b><p>No price levels published.</p></div>';
+            const sorted = levels.slice().sort((a, b) => Number(b.price) - Number(a.price));
+            return '<div><b>' + title + '</b><table><thead><tr><th>Price</th><th>Qty</th><th>Orders</th></tr></thead><tbody>' +
+                sorted.map(level => '<tr><td>' + esc(fmt(level.price)) + '</td><td>' + esc(level.quantity) +
+                    '</td><td>' + esc(level.orders == null ? '—' : level.orders) + '</td></tr>').join('') + '</tbody></table></div>';
+        }
+        function renderMarket() {
+            if (!marketFacts?.holdings) {
+                rows.forEach(({el}) => { el.querySelector('[data-market]').textContent = marketMessage; });
+                return;
+            }
+            const asOf = String(marketFacts.status_as_of || '').slice(0, 10);
+            for (const {h, el} of rows) {
+                const cell = el.querySelector('[data-market]');
+                const fact = marketFacts.holdings[h.symbol];
+                if (!fact) { cell.textContent = 'Market facts unavailable for this holding.'; continue; }
+                const rangeDate = fact.trade_date || 'date unavailable';
+                const dateLabel = asOf && fact.trade_date && asOf !== fact.trade_date
+                    ? 'last available session ' + rangeDate : 'session ' + rangeDate;
+                let html = '<div class="profit-market-range">Day high ' + esc(fact.high == null ? '—' : fmt(fact.high)) +
+                    ' · day low ' + esc(fact.low == null ? '—' : fmt(fact.low)) + '</div><small>' + esc(dateLabel) + '</small>';
+                if (marketFacts.market_open === true) {
+                    if (fact.depth_state === 'available') html += '<p>Exchange buy and sell orders, not executed sale prices.</p><div class="profit-depth-grid">' +
+                        depthTable('Buy depth', fact.buy) + depthTable('Sell depth', fact.sell) + '</div>';
+                    else if (fact.depth_state === 'empty') html += '<p>Market depth empty.</p>';
+                    else html += '<p>Market depth unavailable for this holding.</p>';
+                } else html += '<p>' + (marketFacts.market_open === false ? 'Market closed.' : 'Market status unavailable.') + '</p>';
+                if (fact.errors?.length) html += '<p>' + fact.errors.map(esc).join(' · ') + '</p>';
+                cell.innerHTML = html;
+            }
+        }
+        async function loadMarket() {
+            marketRetry.hidden = true;
+            marketFacts = null;
+            marketMessage = 'Market facts loading…';
+            marketStatus.firstChild.textContent = 'Loading market facts… ';
+            renderMarket();
+            try {
+                const startResponse = await fetch('/api/nepse/holding-snapshot/start');
+                if (!startResponse.ok) throw new Error('start failed');
+                let result = await startResponse.json();
+                for (let n = 0; !result.done && n < 210; n++) {
+                    await new Promise(resolve => setTimeout(resolve, 1500));
+                    const response = await fetch('/api/nepse/holding-snapshot/status?job=' + encodeURIComponent(result.job_id));
+                    if (!response.ok) throw new Error('status failed');
+                    result = await response.json();
+                }
+                if (!result.done || !result.data?.holdings) throw new Error('snapshot failed');
+                marketFacts = result.data;
+                marketStatus.firstChild.textContent = 'Market facts fetched ' + (marketFacts.fetched_at || 'at unknown time') + '. ';
+                renderMarket();
+            } catch (_) {
+                marketMessage = 'Market facts unavailable. Retry above.';
+                marketStatus.firstChild.textContent = 'Market facts unavailable. ';
+                marketRetry.hidden = false;
+                renderMarket();
+            }
+        }
+        marketRetry.addEventListener('click', loadMarket);
         async function load() {
             status.textContent = 'Loading your holdings…';
             results.innerHTML = '';
@@ -533,6 +599,7 @@
             if (block.open && !requested) {
                 requested = true;
                 load();
+                loadMarket();
             }
         }
         block.addEventListener('toggle', loadOnOpen);

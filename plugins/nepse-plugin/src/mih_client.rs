@@ -64,7 +64,7 @@ async fn run_mih_json<T: serde::de::DeserializeOwned>(
     // 0.5 req/s), so a book of ~20+ names needs far longer than the default.
     let slow = args
         .iter()
-        .any(|a| *a == "--deep" || *a == "trim" || *a == "rebalance" || *a == "backtest");
+        .any(|a| *a == "--deep" || *a == "trim" || *a == "rebalance" || *a == "backtest" || *a == "holding-snapshot");
     let timeout = if slow {
         Duration::from_secs(300)
     } else {

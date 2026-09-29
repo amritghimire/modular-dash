@@ -18,6 +18,7 @@ const transactions = holdings.map(h => ({ symbol: h.symbol, quantity: h.quantity
         const errors = [];
         const writes = [];
         let calculatorReads = 0;
+        let snapshotReads = 0;
         page.on('pageerror', error => errors.push(error.message));
         let empty = false;
         let fail = false;
@@ -26,6 +27,17 @@ const transactions = holdings.map(h => ({ symbol: h.symbol, quantity: h.quantity
             if (request.method() !== 'GET') writes.push(request.method() + ' ' + request.url());
             const pathname = new URL(request.url()).pathname;
             if (pathname === '/static/nepse-targets.js') return route.fulfill({ contentType: 'application/javascript', body: script });
+            if (pathname.startsWith('/api/nepse/holding-snapshot/')) {
+                snapshotReads += 1;
+                return route.fulfill({ json: { done: true, data: { market_open: true,
+                    status_as_of: '2026-09-29T14:32:00', fetched_at: '2026-09-29T08:47:00Z', holdings: {
+                    NABIL: {high: 568, low: 563, trade_date: '2026-09-29', depth_state: 'available',
+                        buy: [{price: 565, quantity: 1531, orders: 17}],
+                        sell: [{price: 566.1, quantity: 19, orders: 1}, {price: 565.1, quantity: 300, orders: 1}], errors: []},
+                    IPO: {high: null, low: null, trade_date: null, depth_state: 'empty', buy: [], sell: [], errors: []},
+                    WACC: {high: 700, low: 650, trade_date: '2026-09-28', depth_state: 'unavailable', buy: [], sell: [], errors: ['Market depth source failed']}
+                } } } });
+            }
             if (pathname.startsWith('/api/')) {
                 calculatorReads += 1;
                 if (fail) return route.fulfill({ status: 500, json: { error: 'Unavailable' } });
@@ -43,11 +55,15 @@ const transactions = holdings.map(h => ({ symbol: h.symbol, quantity: h.quantity
         assert.equal(await calculator.getAttribute('open'), null);
         assert.equal(await page.locator('#profit-target').isVisible(), false);
         assert.equal(calculatorReads, 0);
+        assert.equal(snapshotReads, 0);
         await toggle.focus();
         await page.keyboard.press('Enter');
         const nabil = page.locator('.profit-stock[data-symbol="NABIL"]');
         await nabil.waitFor();
         assert.equal(await page.locator('.profit-stock').count(), 3);
+        await nabil.locator('[data-market]').getByText('Day high 568.00', {exact: false}).waitFor();
+        assert.match(await nabil.locator('[data-market]').textContent(), /Buy depth.*Sell depth/);
+        assert.match(await page.locator('.profit-stock[data-symbol="WACC"] [data-market]').textContent(), /last available session 2026-09-28/);
         assert.equal(await nabil.locator('[data-out="ltp"]').textContent(), '700.00');
         assert.ok(await nabil.evaluate(el => el.classList.contains('profit-above-target')));
         const ipo = page.locator('.profit-stock[data-symbol="IPO"]');
@@ -59,7 +75,8 @@ const transactions = holdings.map(h => ({ symbol: h.symbol, quantity: h.quantity
         assert.equal(await page.locator('#profit-target').isVisible(), false);
         await toggle.click();
         assert.equal(await page.locator('#profit-target').inputValue(), '20');
-        assert.equal(calculatorReads, 3);
+        assert.equal(calculatorReads, 4); // portfolio, transactions, quotes, bank rates
+        assert.equal(snapshotReads, 1);
 
         await nabil.locator('[data-field="price"]').fill('600');
         assert.equal(await nabil.locator('[data-out="profit"]').textContent(), '8,599.95');

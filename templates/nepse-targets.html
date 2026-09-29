@@ -22,6 +22,7 @@
   </details>
   <p class="np-note" id="profit-rate-note"></p>
   <label class="profit-search">Find a scrip<input id="profit-filter" type="search" placeholder="e.g. NABIL"></label>
+  <p id="profit-market-status" class="np-note" role="status">Market facts load when this section opens. <button id="profit-market-retry" type="button" hidden>Retry market facts</button></p>
   <p id="profit-status" class="np-note" role="status">Loading your holdings…</p>
   <div id="profit-results"></div>
   <noscript>Enable JavaScript to calculate target prices and sale profit.</noscript>
@@ -54,6 +55,12 @@
   .profit-stock-head { display:flex; align-items:baseline; flex-wrap:wrap; gap:10px; margin-bottom:12px; }
   .profit-stock-head h3 { margin:0; font-size:15px; }
   .profit-stock-head span, .profit-stock-grid small { color:#6b7280; font-size:11px; }
+  .profit-market { margin-top:12px; padding:10px; border-radius:7px; background:#f8fafc; font-size:12px; }
+  .profit-market-range { font-weight:600; }
+  .profit-depth-grid { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:8px; }
+  .profit-depth-grid table { width:100%; border-collapse:collapse; }
+  .profit-depth-grid th, .profit-depth-grid td { padding:3px; text-align:right; border-bottom:1px solid #e5e7eb; }
+  .profit-depth-grid th:first-child, .profit-depth-grid td:first-child { text-align:left; }
   .profit-stock-grid { display:grid; grid-template-columns:1fr 1.2fr 1fr 1.2fr; gap:16px; align-items:start; font-size:12px; color:#4b5563; }
   .profit-stock-grid strong { display:block; margin:10px 0 4px; color:#111827; font-size:19px; font-variant-numeric:tabular-nums; }
   .profit-stock-grid [data-cell="breakeven"] { cursor:help; }
@@ -74,6 +81,7 @@
     .profit-controls, .profit-row-settings { grid-template-columns:1fr; }
     .profit-stock-grid { grid-template-columns:1fr 1fr; gap:16px 12px; }
     .profit-stock { padding:12px; }
+    .profit-depth-grid { grid-template-columns:1fr; }
     .profit-stock-grid strong { font-size:17px; overflow-wrap:anywhere; }
   }
 </style>

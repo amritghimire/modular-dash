@@ -6859,6 +6859,26 @@ pub const NEPSE_CSS: &str = r#"
   .np-txn-form select, .np-txn-form input { padding:8px 10px; border:1px solid #d1d5db; border-radius:8px; font-size:14px; }
   .np-txn-form input { width:120px; }
   .np-txn-form button { padding:8px 16px; background:#7c3aed; color:#fff; border:none; border-radius:8px; cursor:pointer; font-weight:600; }
+  /* NEPSE market explorer */
+#market-explorer .np-sector-tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(165px,1fr)); gap:8px; margin:14px 0; }
+#market-explorer .np-sector-tiles button { text-align:left; border:1px solid #d1d5db; border-radius:8px; background:#f9fafb; padding:10px; cursor:pointer; }
+#market-explorer .np-sector-tiles button[data-tone="up"] { background:#f0fdf4; }
+#market-explorer .np-sector-tiles button[data-tone="down"] { background:#fef2f2; }
+#market-explorer .np-sector-tiles button[aria-pressed="true"] { outline:2px solid #7c3aed; }
+#market-explorer .np-sector-tiles span { display:block; font-size:12px; margin-top:4px; }
+#market-explorer .np-histogram { display:grid; grid-template-columns:repeat(9,minmax(65px,1fr)); gap:4px; overflow-x:auto; }
+#market-explorer .np-histogram div { text-align:center; padding:8px 4px; background:#f3f4f6; border-radius:5px; font-size:11px; }
+#market-explorer .np-histogram strong { display:block; font-size:16px; }
+#market-explorer .np-breadth-list { max-height:250px; overflow:auto; }
+#market-explorer .np-breadth-list div { display:flex; justify-content:space-between; gap:12px; border-bottom:1px solid #eee; padding:5px; font-size:12px; }
+#market-explorer label { display:inline-flex; flex-direction:column; margin:8px 12px 8px 0; gap:4px; font-size:12px; }
+#market-explorer input, #market-explorer select { padding:7px; border:1px solid #d1d5db; border-radius:5px; }
+#market-explorer .np-market-scroll { overflow-x:auto; }
+#market-table { width:100%; border-collapse:collapse; min-width:680px; }
+#market-table th, #market-table td { border-bottom:1px solid #e5e7eb; padding:7px; text-align:left; }
+#market-table th button { background:none; border:0; cursor:pointer; font-weight:700; }
+#market-table td:nth-child(n+4) { text-align:right; font-variant-numeric:tabular-nums; }
+#market-table tr[hidden] { display:none; }
 "#;
 
 pub(crate) fn nav_bar(active: &str) -> String {
@@ -13320,6 +13340,7 @@ pub async fn nepse_page_handler(State(state): State<AppState>, Uid(uid): Uid,) -
     }});
     /*HTBL*/
   </script>
+  <script src="/static/nepse-market.js" defer></script>
   <footer style="max-width:900px;margin:0 auto;padding:16px;color:#6b7280;font-size:12px;text-align:center;">
     Educational analysis of <b>unofficial</b> NEPSE data — <b>not investment advice</b>. Verify prices and do your own research before trading.
   </footer>
@@ -13655,6 +13676,87 @@ pub async fn nepse_lookup_status_handler(
     }
 }
 
+struct HoldingSnapshotJob {
+    owner: i32,
+    symbols: Vec<String>,
+    created: std::time::Instant,
+    result: Option<serde_json::Value>,
+}
+
+fn holding_snapshot_jobs() -> &'static std::sync::Mutex<HashMap<String, HoldingSnapshotJob>> {
+    static JOBS: std::sync::OnceLock<std::sync::Mutex<HashMap<String, HoldingSnapshotJob>>> = std::sync::OnceLock::new();
+    JOBS.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+pub async fn nepse_holding_snapshot_start_handler(State(state): State<AppState>, Uid(uid): Uid) -> Response {
+    let symbols: Vec<String> = read_portfolio(&state.database_pool, uid).await.into_iter()
+        .map(|h| h.symbol.trim().to_ascii_uppercase())
+        .filter(|s| !s.is_empty() && s.len() <= 20 && s.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()))
+        .collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    if symbols.len() > 100 { return (StatusCode::PAYLOAD_TOO_LARGE, Json(json!({"error":"Too many holdings for one market snapshot"}))).into_response(); }
+    if symbols.is_empty() { return Json(json!({"done":true,"data":{"holdings":{},"market_open":null}})).into_response(); }
+    let (id, permit) = {
+        let mut jobs = holding_snapshot_jobs().lock().unwrap_or_else(|e| e.into_inner());
+        jobs.retain(|_, job| job.created.elapsed() < std::time::Duration::from_secs(600));
+        if let Some((id, job)) = jobs.iter().find(|(_, job)| job.owner == uid && job.symbols == symbols) {
+            if let Some(data) = &job.result {
+                if job.created.elapsed() < std::time::Duration::from_secs(120) && data.get("error").is_none() {
+                    return Json(json!({"done":true,"data":data})).into_response();
+                }
+            } else {
+                return Json(json!({"done":false,"job_id":id})).into_response();
+            }
+        }
+        let permit = match crate::work_admission::admit(&state.work_limits, modular_dash_plugins::WorkKind::MihLookup) {
+            Ok(permit) => permit,
+            Err(response) => return response,
+        };
+        let id = uuid::Uuid::new_v4().to_string();
+        jobs.insert(id.clone(), HoldingSnapshotJob {owner:uid, symbols: symbols.clone(), created: std::time::Instant::now(), result:None});
+        (id, permit)
+    };
+    let job_id = id.clone();
+    tokio::spawn(async move {
+        let result = nepse_plugin::holding_snapshot(permit.mih().expect("MIH permit"), &symbols).await
+            .unwrap_or_else(|_| json!({"error":"Market facts source unavailable"}));
+        let mut jobs = holding_snapshot_jobs().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(job) = jobs.get_mut(&job_id) { job.result = Some(result); }
+    });
+    Json(json!({"done":false,"job_id":id})).into_response()
+}
+
+fn owned_holding_job<'a>(jobs: &'a HashMap<String, HoldingSnapshotJob>, id: &str, uid: i32) -> Option<&'a HoldingSnapshotJob> {
+    jobs.get(id).filter(|job| job.owner == uid)
+}
+
+#[cfg(test)]
+mod holding_snapshot_access_tests {
+    use super::*;
+    #[test]
+    fn another_user_cannot_poll_a_holding_job() {
+        let mut jobs = HashMap::new();
+        jobs.insert("private".to_string(), HoldingSnapshotJob {
+            owner: 7, symbols: vec!["NABIL".into()], created: std::time::Instant::now(),
+            result: Some(json!({"holdings":{"NABIL":{}}})),
+        });
+        assert!(owned_holding_job(&jobs, "private", 7).is_some());
+        assert!(owned_holding_job(&jobs, "private", 8).is_none());
+    }
+}
+
+pub async fn nepse_holding_snapshot_status_handler(Uid(uid): Uid,
+    Query(params): Query<HashMap<String,String>>) -> Response {
+    let id = params.get("job").map(String::as_str).unwrap_or("");
+    let jobs = holding_snapshot_jobs().lock().unwrap_or_else(|e| e.into_inner());
+    match owned_holding_job(&jobs, id, uid) {
+        Some(job) => match &job.result {
+            Some(data) => Json(json!({"done":true,"data":data})).into_response(),
+            None => Json(json!({"done":false})).into_response(),
+        },
+        None => (StatusCode::NOT_FOUND, Json(json!({"error":"Job unavailable"}))).into_response(),
+    }
+}
+
 /// Get data from a specific plugin
 pub async fn plugin_data_handler(
     State(_state): State<AppState>,
@@ -13889,6 +13991,10 @@ pub async fn static_file_handler(
         }
         "app.js" => {
             let js = include_str!("../../static/app.js");
+            ([("content-type", "application/javascript")], js).into_response()
+        }
+        "nepse-market.js" => {
+            let js = include_str!("../../static/nepse-market.js");
             ([("content-type", "application/javascript")], js).into_response()
         }
         "nepse-targets.js" => {

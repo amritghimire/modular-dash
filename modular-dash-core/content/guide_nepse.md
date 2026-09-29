@@ -495,3 +495,9 @@ Stated plainly, because a tool that hides its limits is worse than one that has 
 
 **Use it to size, cost and control risk. Don't use it to pick winners — it measured itself and
 said it can't.**
+
+### Explore the traded market
+
+The NEPSE page lists companies that traded in the stored source session. Search by symbol or name, select a sector tile, or sort the company table. Tiles show traded-equity counts and the median company move; they are not the official sector index return. The move distribution omits raw changes outside ±10%, which can reflect corporate actions. The breadth history shows up to 20 distinct source sessions and covers a wider set of securities than the company table. Each block gives the source session and fetch time. An unavailable date is labelled as such.
+
+Opening **Target price & sale profit** also loads each holding's daily high and low. It shows exchange buy and sell order depth only while the exchange reports open. Both lists run from highest to lowest price. These are orders, not completed sales. A range from an earlier session is labelled with its own date. Use **Retry market facts** if the source fails; calculator inputs stay in place.
