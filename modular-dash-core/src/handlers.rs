@@ -4373,59 +4373,12 @@ pub(crate) fn esc_html(s: &str) -> String {
 /// Sentiment section for `/nepse`: recent news themes from the news plugin's table,
 /// framed as ideas-to-investigate, not evidence to buy (course checklist 44–49).
 // ── Parliament (House of Representatives Nepal) live-stream banner ─────────────
-const PARLIAMENT_HANDLE: &str = "houseofrepresentativesnepa7440";
-
-/// Slice `hay` between the first `start` marker and the next `end` after it.
-fn str_between(hay: &str, start: &str, end: &str) -> Option<String> {
-    let i = hay.find(start)? + start.len();
-    let rest = &hay[i..];
-    let j = rest.find(end)?;
-    Some(rest[..j].to_string())
-}
-
-/// Scrape the channel's `/live` page. Returns `(live_now, video_id, title)` for the channel's
-/// current live target — which, when nothing is on air, is the most-recently-concluded
-/// broadcast (so a just-ended sitting is still reachable). `live_now` is true only with an
-/// active-stream marker (hlsManifestUrl / isLiveNow). None only if no canonical id is found.
-async fn check_parliament_live() -> Option<(bool, String, String)> {
-    let url = format!("https://www.youtube.com/@{PARLIAMENT_HANDLE}/live");
-    let client = reqwest::Client::builder()
-        .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36")
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .ok()?;
-    let html = client.get(&url).send().await.ok()?.text().await.ok()?;
-    let live_now = html.contains("hlsManifestUrl") || html.contains("\"isLiveNow\":true");
-    // Canonical watch URL carries the (live or most-recent) broadcast video id.
-    let vid = str_between(&html, "https://www.youtube.com/watch?v=", "\"")
-        .or_else(|| str_between(&html, "\"videoId\":\"", "\""))
-        .map(|s| {
-            s.chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-                .collect::<String>()
-        })
-        .filter(|s| s.len() == 11)?;
-    // The /live page's og:title is the channel name once a stream ends, so fetch the video's
-    // own watch page for a reliable per-sitting title (e.g. "… साउन १९ गते …").
-    let watch_title = match client
-        .get(format!("https://www.youtube.com/watch?v={vid}"))
-        .send()
-        .await
-    {
-        Ok(r) => r.text().await.ok(),
-        Err(_) => None,
-    }
-    .and_then(|h| str_between(&h, "<meta property=\"og:title\" content=\"", "\""))
-    .map(|t| {
-        t.replace("&amp;", "&")
-            .replace("&quot;", "\"")
-            .replace("&#39;", "'")
-    });
-    let title = watch_title
-        .or_else(|| str_between(&html, "<meta property=\"og:title\" content=\"", "\""))
-        .filter(|t| !t.trim().is_empty())
-        .unwrap_or_else(|| "House of Representatives Nepal".to_string());
-    Some((live_now, vid, title))
+/// The channel's live target from its `/streams` listing: `(live_now, video_id, title)` for the
+/// sitting on air, else the most recent streamed sitting. yt-dlp is used because YouTube answers
+/// plain page fetches from the server with a bot check.
+async fn check_parliament_live() -> anyhow::Result<Option<(bool, String, String)>> {
+    let entries = news_plugin::parliament_channel_listing("streams", 5).await?;
+    Ok(news_plugin::live_target(&entries).map(|(live, e)| (live, e.id.clone(), e.title.clone())))
 }
 
 /// Read the stored live target → `(live_now, video_id, title)`. Present whenever we have a
@@ -4447,11 +4400,21 @@ async fn read_parliament_live(pool: &sqlx::PgPool) -> Option<(bool, String, Stri
 
 /// Poll YouTube and store the current live status (called from the background task).
 pub async fn refresh_parliament_live(pool: &sqlx::PgPool) {
-    let (live, vid, title) = match check_parliament_live().await {
-        Some((l, v, t)) => (l, v, t),
-        None => (false, String::new(), String::new()),
+    let val = match check_parliament_live().await {
+        Ok(Some((live, vid, title))) => json!({ "live": live, "video_id": vid, "title": title }),
+        result => {
+            match result {
+                Err(error) => warn!("parliament live check failed: {error:#}"),
+                _ => warn!("parliament live check found no streamed sitting"),
+            }
+            // Keep the last known sitting so the card stays useful; only the live flag drops.
+            let mut last = read_cache_value(pool, "parliament_live")
+                .await
+                .unwrap_or_else(|| json!({ "video_id": "", "title": "" }));
+            last["live"] = json!(false);
+            last
+        }
     };
-    let val = json!({ "live": live, "video_id": vid, "title": title });
     save_cache_value(pool, "parliament_live", val).await;
     // Note: we intentionally do NOT accumulate a blocklist of every live id here.
     // Concluded sittings archive under the id they streamed live on, so blocklisting
