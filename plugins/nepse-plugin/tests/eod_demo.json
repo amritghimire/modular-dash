@@ -227,5 +227,7 @@
       ]
     }
   ],
-  "holdings": []
+  "holdings": [],
+  "session_date": "2026-07-26",
+  "market_open": false
 }

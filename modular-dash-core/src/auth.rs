@@ -214,7 +214,8 @@ async fn load_identity(pool: &PgPool, token: &str) -> Result<Option<Identity>, s
     }
     let row = sqlx::query(
         "SELECT u.id, u.email, u.display_name, u.role, u.status, u.must_change_password,
-                s.last_seen_at < NOW() - INTERVAL '1 hour' AS stale
+                s.last_seen_at < NOW() - INTERVAL '1 hour' AS stale,
+                (u.last_login_at IS NULL OR u.last_login_at < NOW() - INTERVAL '1 hour') AS login_stale
          FROM sessions s JOIN users u ON u.id = s.user_id
          WHERE s.id_hash = $1 AND s.expires_at > NOW()",
     )
@@ -237,6 +238,16 @@ async fn identity_from_row(pool: &PgPool, hash: String, row: sqlx::postgres::PgR
         )
         .bind(&hash)
         .bind(SESSION_DAYS as i32)
+        .execute(pool)
+        .await;
+    }
+    // "Last login" means last use: a signed-in request moves it forward once an hour.
+    if row.try_get::<bool, _>("login_stale").unwrap_or(false) {
+        let _ = sqlx::query(
+            "UPDATE users SET last_login_at = NOW()
+             WHERE id = $1 AND (last_login_at IS NULL OR last_login_at < NOW() - INTERVAL '1 hour')",
+        )
+        .bind(row.try_get::<i32, _>("id").ok()?)
         .execute(pool)
         .await;
     }

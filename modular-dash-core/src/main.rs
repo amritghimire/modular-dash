@@ -9,7 +9,7 @@ use axum::{
     routing::{delete, get, post, put},
     Router,
 };
-use modular_dash_plugins::{LimitConfig, PluginManager, WorkKind, WorkLimits};
+use modular_dash_plugins::{DashboardEvent, EventDelivery, LimitConfig, PluginManager, WorkKind, WorkLimits};
 
 // Import our plugins
 extern crate bank_rates_plugin;
@@ -124,6 +124,30 @@ async fn main() -> Result<()> {
     info!("Built-in plugins loaded");
 
     let events = event_feed::EventFeed::start(plugin_manager.get_event_bus()).await;
+
+    // A stored pulse moves every holding's price: rebuild the portfolio summaries, then tell
+    // open pages to reload them, so "Prices as of" follows the pulse footer.
+    {
+        let pool = pool.clone();
+        let bus = plugin_manager.get_event_bus().clone();
+        match bus.subscribe("portfolio-summaries".to_string(), vec!["nepse_data_updated".to_string()]).await {
+            Ok(mut rx) => {
+                tokio::spawn(async move {
+                    while let Some(delivery) = rx.recv().await {
+                        let pulse = match delivery {
+                            EventDelivery::Event(DashboardEvent::NepseDataUpdated { key }) => key == "pulse",
+                            EventDelivery::Event(_) => false,
+                            EventDelivery::Lost => true,
+                        };
+                        if !pulse { continue; }
+                        handlers::refresh_all_portfolio_summaries(&pool).await;
+                        let _ = bus.publish(DashboardEvent::NepseDataUpdated { key: "portfolio".to_string() }).await;
+                    }
+                });
+            }
+            Err(error) => tracing::error!("portfolio summaries could not subscribe: {error}"),
+        }
+    }
 
     // Background alert watcher: evaluate price alerts and publish a
     // TargetReached event when one newly crosses (so the dashboard can toast).
@@ -670,6 +694,7 @@ async fn main() -> Result<()> {
         .route("/api/freshness", get(data_freshness_handler))
         .route("/api/glance", get(glance_handler))
         .route("/api/nepse/metrics", get(nepse_metrics_handler))
+        .route("/api/nepse/market", get(nepse_market_handler))
         .route("/api/nepse/allocation", get(nepse_allocation_handler))
         .route("/api/nepse/sectors", get(nepse_sectors_handler))
         .route("/api/nepse/fundamentals", get(nepse_fundamentals_handler))

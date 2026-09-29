@@ -40,11 +40,18 @@ const EOW_DATA_TYPE: &str = "eow";
 const PULSE_DATA_TYPE: &str = "pulse";
 const DEFAULT_INTERVAL_SECS: u64 = 3600; // NEPSE is EOD-oriented; hourly is plenty.
 
+/// Quotes older than this read as "Loading latest prices" while the market is open.
+const STALE_QUOTE_SECS: i64 = 120;
+/// Quotes older than this ask for a pulse while the market is open.
+const PULSE_AFTER_SECS: i64 = 60;
+const HOLIDAY_RECHECK_MINS: i64 = 15;
+
 #[derive(Clone)]
 pub struct QuoteSnapshot {
     pub quotes: HashMap<String, PulseQuote>,
     pub times: HashMap<String, DateTime<Utc>>,
     pub as_of: DateTime<Utc>,
+    pub market_open: Option<bool>,
 }
 
 static QUOTES: OnceLock<RwLock<Option<Arc<QuoteSnapshot>>>> = OnceLock::new();
@@ -69,20 +76,36 @@ fn merge_quotes(previous: Option<&QuoteSnapshot>, pulse: &MarketPulse, as_of: Da
         quotes.insert(symbol.clone(), quote.clone());
         times.insert(symbol, as_of);
     }
-    QuoteSnapshot { quotes, times, as_of }
+    QuoteSnapshot { quotes, times, as_of, market_open: pulse.market_open }
+}
+
+fn current_quotes() -> Option<Arc<QuoteSnapshot>> {
+    quote_slot().read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn quotes_older_than(snapshot: Option<&QuoteSnapshot>, now: DateTime<Utc>, secs: i64) -> bool {
+    snapshot.is_none_or(|s| {
+        market_is_open(now, Some(s)) && now.signed_duration_since(s.as_of).num_seconds() > secs
+    })
 }
 
 pub fn quote_snapshot() -> Option<Arc<QuoteSnapshot>> {
-    let snapshot = quote_slot().read().unwrap_or_else(|e| e.into_inner()).clone();
-    let stale = quotes_stale(snapshot.as_deref());
-    if stale { request_pulse_refresh(); }
+    let snapshot = current_quotes();
+    if quotes_older_than(snapshot.as_deref(), Utc::now(), PULSE_AFTER_SECS) { request_pulse_refresh(); }
     snapshot
 }
 
 pub fn quotes_stale(snapshot: Option<&QuoteSnapshot>) -> bool {
-    snapshot.is_none_or(|s| {
-        market_is_open(Utc::now()) && Utc::now().signed_duration_since(s.as_of).num_seconds() > (quote_interval() * 2) as i64
-    })
+    quotes_older_than(snapshot, Utc::now(), STALE_QUOTE_SECS)
+}
+
+/// Run `mih pulse`, store it, update the live quotes and tell the page and the core.
+async fn store_pulse(permit: &work_limits::MihPermit, pool: &PgPool, mode: &str, bus: &EventBus) -> Result<MarketPulse> {
+    let pulse = mih_client::run_mih_pulse(permit, mode).await?;
+    store_value(pool, PULSE_DATA_TYPE, &pulse).await?;
+    set_quotes(&pulse, Utc::now());
+    let _ = bus.publish(DashboardEvent::NepseDataUpdated { key: "pulse".into() }).await;
+    Ok(pulse)
 }
 
 fn request_pulse_refresh() {
@@ -95,14 +118,11 @@ fn request_pulse_refresh() {
     tokio::spawn(async move {
         for _ in 0..12 {
             if let Ok(permit) = ctx.work_limits.try_acquire(WorkKind::MihLookup) {
-                match mih_client::run_mih_pulse(permit.mih().expect("MIH permit"), &provider_mode()).await {
-                    Ok(pulse) => {
-                        if store_value(&ctx.database_pool, PULSE_DATA_TYPE, &pulse).await.is_ok() {
-                            set_quotes(&pulse, Utc::now());
-                            let _ = ctx.event_bus.publish(DashboardEvent::NepseDataUpdated { key: "pulse".into() }).await;
-                        }
-                    }
-                    Err(error) => warn!(%error, "nepse: on-demand pulse failed"),
+                // The quote loop may have stored a pulse while this one waited for the permit.
+                if !quotes_older_than(current_quotes().as_deref(), Utc::now(), PULSE_AFTER_SECS) { break; }
+                let permit = permit.mih().expect("MIH permit");
+                if let Err(error) = store_pulse(permit, &ctx.database_pool, &provider_mode(), &ctx.event_bus).await {
+                    warn!(%error, "nepse: on-demand pulse failed");
                 }
                 break;
             }
@@ -113,11 +133,20 @@ fn request_pulse_refresh() {
     });
 }
 
+fn npt() -> FixedOffset {
+    FixedOffset::east_opt(5 * 3600 + 45 * 60).unwrap()
+}
+
 fn local_timestamp(ts: DateTime<Utc>) -> String {
-    let npt = FixedOffset::east_opt(5 * 3600 + 45 * 60).unwrap();
-    ts.with_timezone(&npt)
+    ts.with_timezone(&npt())
         .format("%b %d %Y, %H:%M NPT")
         .to_string()
+}
+
+/// An instant the browser rewrites in the viewer's time zone (`static/app.js`), with NPT
+/// text for when scripts do not run.
+pub fn time_tag(ts: DateTime<Utc>) -> String {
+    format!(r#"<time datetime="{}" data-local>{}</time>"#, ts.to_rfc3339(), local_timestamp(ts))
 }
 
 pub struct NepsePlugin {
@@ -144,10 +173,29 @@ fn quote_interval() -> u64 {
         .filter(|&n| n > 0).unwrap_or(300)
 }
 
-fn market_is_open(now: DateTime<Utc>) -> bool {
-    let npt = now.with_timezone(&FixedOffset::east_opt(5 * 3600 + 45 * 60).unwrap());
-    matches!(npt.weekday(), chrono::Weekday::Sun | chrono::Weekday::Mon | chrono::Weekday::Tue | chrono::Weekday::Wed | chrono::Weekday::Thu)
-        && (11..15).contains(&npt.hour())
+fn in_trading_window(now: DateTime<Utc>) -> bool {
+    let local = now.with_timezone(&npt());
+    matches!(local.weekday(), chrono::Weekday::Sun | chrono::Weekday::Mon | chrono::Weekday::Tue | chrono::Weekday::Wed | chrono::Weekday::Thu)
+        && (11..15).contains(&local.hour())
+}
+
+/// The fixed Sun–Thu 11:00–15:00 NPT window, closed early when a pulse taken inside today's
+/// window in the last 15 minutes said the exchange is closed (a holiday). A pulse can only
+/// close the window, so a pre-open "closed" never stalls the quote loop.
+pub fn market_is_open(now: DateTime<Utc>, snapshot: Option<&QuoteSnapshot>) -> bool {
+    in_trading_window(now)
+        && !snapshot.is_some_and(|s| {
+            s.market_open == Some(false)
+                && in_trading_window(s.as_of)
+                && now.signed_duration_since(s.as_of).num_minutes() < HOLIDAY_RECHECK_MINS
+        })
+}
+
+/// One more pulse after the window shuts when the last one still said open, so the page
+/// records the close instead of showing "Live" until the next hourly run.
+fn needs_closing_pulse(now: DateTime<Utc>, snapshot: Option<&QuoteSnapshot>) -> bool {
+    !in_trading_window(now)
+        && snapshot.is_some_and(|s| s.market_open == Some(true) && in_trading_window(s.as_of))
 }
 
 /// Comma-separated tickers from NEPSE_WATCHLIST (e.g. "NABIL,SHIVM,CHDC").
@@ -316,20 +364,14 @@ async fn fetch_and_store(permit: &work_limits::MihPermit, pool: &PgPool, mode: &
 
     // Exact market dashboard payload (indices, session totals, ranked-table
     // quotes) — no harness, so it's a cheap fetch alongside the EOD analysis.
-    match mih_client::run_mih_pulse(permit, mode).await {
-        Ok(pulse) => match store_value(pool, PULSE_DATA_TYPE, &pulse).await {
-            Ok(()) => {
-                set_quotes(&pulse, Utc::now());
-                info!(
-                "nepse: stored market pulse (session={}, quotes={})",
-                pulse.session_date.as_deref().unwrap_or("?"),
-                pulse.quotes.len()
-                );
-            }
-            Err(e) => warn!("nepse: failed to persist market pulse: {e}"),
-        },
+    match store_pulse(permit, pool, mode, bus).await {
+        Ok(pulse) => info!(
+            "nepse: stored market pulse (session={}, quotes={})",
+            pulse.session_date.as_deref().unwrap_or("?"),
+            pulse.quotes.len()
+        ),
         Err(e) => {
-            warn!("nepse: mih pulse fetch failed: {e}; keeping last stored pulse");
+            warn!("nepse: mih pulse failed: {e}; keeping last stored pulse");
             publish_fetch_error(bus, "pulse", &e).await;
         }
     }
@@ -348,10 +390,15 @@ async fn fetch_and_store(permit: &work_limits::MihPermit, pool: &PgPool, mode: &
     }
 
     for ticker in watchlist {
-        let npt = FixedOffset::east_opt(5 * 3600 + 45 * 60).unwrap();
         if let Ok(Some((_, ts))) = latest_report(pool, &stock_data_type(ticker)).await {
-            if ts.with_timezone(&npt).date_naive() == Utc::now().with_timezone(&npt).date_naive() {
+            if ts.with_timezone(&npt()).date_naive() == Utc::now().with_timezone(&npt()).date_naive() {
                 continue;
+            }
+        }
+        // This run holds the one MIH permit for minutes, so it keeps the live quotes fresh itself.
+        if quotes_older_than(current_quotes().as_deref(), Utc::now(), PULSE_AFTER_SECS) {
+            if let Err(e) = store_pulse(permit, pool, mode, bus).await {
+                warn!("nepse: mih pulse between stocks failed: {e}");
             }
         }
         match mih_client::run_mih(permit, &["prepare", "stock", ticker, "--json"], mode).await {
@@ -582,16 +629,13 @@ impl DashboardPlugin for NepsePlugin {
             let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
             loop {
                 ticker.tick().await;
-                if !market_is_open(Utc::now()) { continue; }
-                let Ok(_permit) = quote_limits.try_acquire(WorkKind::MihRefresh) else { continue };
-                match mih_client::run_mih_pulse(_permit.mih().expect("MIH permit"), &quote_mode).await {
-                    Ok(pulse) => {
-                        if store_value(&quote_pool, PULSE_DATA_TYPE, &pulse).await.is_ok() {
-                            set_quotes(&pulse, Utc::now());
-                            let _ = context.event_bus.publish(DashboardEvent::NepseDataUpdated { key: "pulse".into() }).await;
-                        }
-                    }
-                    Err(error) => warn!(%error, "nepse: quote pulse refresh failed"),
+                let now = Utc::now();
+                if !market_is_open(now, current_quotes().as_deref()) && !needs_closing_pulse(now, current_quotes().as_deref()) {
+                    continue;
+                }
+                let Ok(permit) = quote_limits.try_acquire(WorkKind::MihRefresh) else { continue };
+                if let Err(error) = store_pulse(permit.mih().expect("MIH permit"), &quote_pool, &quote_mode, &context.event_bus).await {
+                    warn!(%error, "nepse: quote pulse refresh failed");
                 }
             }
         });
@@ -620,13 +664,13 @@ impl DashboardPlugin for NepsePlugin {
                         // (one report per distinct session-day).
                         let sessions = distinct_session_reports(pool, DATA_TYPE, 12).await;
                         let cur = with_multi_session_health(cur0, &sessions, 5);
-                        let cur_day = session_day(&cur);
+                        let cur_day = session_day(&cur, *ts);
                         // Only a report from a *different* session counts as "previous".
                         let prev = reports
                             .iter()
                             .skip(1)
-                            .map(|(r, _)| r)
-                            .find(|r| session_day(r) != cur_day);
+                            .find(|(r, saved)| session_day(r, *saved) != cur_day)
+                            .map(|(r, _)| r);
                         render_pulse(&cur, *ts, prev, pf, cash)
                     }
                     Ok(_) => {
@@ -886,11 +930,11 @@ fn with_multi_session_health(
     n: usize,
 ) -> IntelligenceReport {
     let mut out = cur.clone();
-    // One report per distinct calendar day, oldest → latest.
+    // One report per distinct session, oldest → latest.
     let mut seen = std::collections::HashSet::new();
     let mut days: Vec<&IntelligenceReport> = Vec::new();
-    for (r, _) in reports {
-        if seen.insert(session_day(r).to_string()) {
+    for (r, saved) in reports {
+        if seen.insert(session_day(r, *saved)) {
             days.push(r);
         }
     }
@@ -944,8 +988,8 @@ fn with_multi_session_health(
     out
 }
 
-/// The latest stored report for each of the most recent `days` distinct session-days
-/// (newest first) — used to build the multi-session health read.
+/// The latest stored report for each of the most recent `days` distinct sessions (newest
+/// first) — used to build the multi-session health read. Keyed like `session_day`.
 async fn distinct_session_reports(
     pool: &PgPool,
     data_type: &str,
@@ -954,11 +998,14 @@ async fn distinct_session_reports(
     use sqlx::Row;
     let rows = sqlx::query(
         "SELECT value, timestamp FROM (
-             SELECT DISTINCT ON (DATE(timestamp)) value, timestamp
-             FROM historical_data
-             WHERE source = $1 AND data_type = $2
-             ORDER BY DATE(timestamp) DESC, timestamp DESC
-         ) d ORDER BY timestamp DESC LIMIT $3",
+             SELECT DISTINCT ON (k) value, timestamp, k FROM (
+                 SELECT value, timestamp, COALESCE(value->>'session_date',
+                     ((timestamp AT TIME ZONE 'Asia/Kathmandu') - INTERVAL '11 hours')::date::text) AS k
+                 FROM historical_data
+                 WHERE source = $1 AND data_type = $2
+             ) s
+             ORDER BY k DESC, timestamp DESC
+         ) d ORDER BY k DESC, timestamp DESC LIMIT $3",
     )
     .bind(SOURCE)
     .bind(data_type)
@@ -1148,7 +1195,7 @@ fn render_pulse(
         nq = r.question_results.len(),
         qa = qa,
         command = html_escape(&r.command),
-        ts = local_timestamp(ts),
+        ts = time_tag(ts),
     )
 }
 
@@ -1355,6 +1402,7 @@ fn warnings_html(warnings: &[String]) -> String {
     let is_benign = |w: &str| {
         let w = w.to_lowercase();
         w.contains("market closed") || w.contains("proxy") || w.contains("not yet available")
+            || w.contains("before today's open")
     };
     let (benign, real): (Vec<&String>, Vec<&String>) =
         warnings.iter().partition(|w| is_benign(w));
@@ -1513,10 +1561,26 @@ fn stock_followup_links(symbols: &[String]) -> String {
     format!("<ul>{links}</ul>")
 }
 
-/// Session day (YYYY-MM-DD) from a report's generated_at, for distinguishing a
-/// genuine prior *session* from a re-fetch of the same one.
-fn session_day(r: &IntelligenceReport) -> &str {
-    r.generated_at.get(..10).unwrap_or(&r.generated_at)
+/// Session (YYYY-MM-DD) a report covers, for telling a genuine prior session from a re-read
+/// of the same one. Rows stored before MIH sent `session_date` use the NPT save date less
+/// 11 hours, so a save before the 11:00 open counts as the previous day's session.
+fn session_day(r: &IntelligenceReport, saved: DateTime<Utc>) -> String {
+    r.session_date.clone().unwrap_or_else(|| {
+        (saved.with_timezone(&npt()) - chrono::Duration::hours(11)).date_naive().to_string()
+    })
+}
+
+/// The pulse was taken inside the trading window and the exchange said it was open.
+fn pulse_is_live(p: &MarketPulse, ts: DateTime<Utc>) -> bool {
+    p.market_open == Some(true) && in_trading_window(ts)
+}
+
+const PRE_OPEN_NOTE: &str = "Read before today's open. Live figures are in 📊 Market above.";
+
+/// "Intraday" while the read was taken with the market open, "EOD" once it covers a closed
+/// session. Old rows without `market_open` go by the trading window at save time.
+fn report_label(r: &IntelligenceReport, saved: DateTime<Utc>) -> &'static str {
+    if r.market_open.unwrap_or_else(|| in_trading_window(saved)) { "Intraday" } else { "EOD" }
 }
 
 fn fmt_opt(v: Option<f64>) -> String {
@@ -1814,11 +1878,11 @@ fn render_market_pulse(p: &MarketPulse, ts: DateTime<Utc>) -> String {
         )
     };
 
+    let session = html_escape(p.session_date.as_deref().unwrap_or("unknown"));
     let closed_note = if p.market_open == Some(false) {
-        format!(
-            r#"<span class="np-mkclosed">Market closed — last session {}</span>"#,
-            html_escape(p.session_date.as_deref().unwrap_or("unknown"))
-        )
+        format!(r#"<span class="np-mkclosed">Market closed — last session {session}</span>"#)
+    } else if pulse_is_live(p, ts) {
+        format!(r#"<span class="np-mklive">Live — session {session}</span>"#)
     } else {
         String::new()
     };
@@ -1837,6 +1901,7 @@ fn render_market_pulse(p: &MarketPulse, ts: DateTime<Utc>) -> String {
 <style>
 .np-pulsehead {{ display:flex; gap:14px; align-items:center; flex-wrap:wrap; margin-bottom:10px; }}
 .np-mkclosed {{ background:#eff6ff; color:#1e40af; border-radius:6px; padding:4px 10px; font-size:12px; font-weight:600; }}
+.np-mklive {{ background:#dcfce7; color:#166534; border-radius:6px; padding:4px 10px; font-size:12px; font-weight:600; }}
 .np-breadth {{ display:flex; gap:12px; align-items:center; flex-wrap:wrap; font-size:12px; font-weight:600; }}
 .np-bbar {{ display:flex; width:160px; height:8px; border-radius:5px; overflow:hidden; background:#eef0f3; }}
 .np-ixgrid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:10px; }}
@@ -1860,7 +1925,7 @@ fn render_market_pulse(p: &MarketPulse, ts: DateTime<Utc>) -> String {
         tables = tables,
         turnover_note = turnover_note,
         sectors_html = sectors_html,
-        ts = ts.format("%b %d %Y, %H:%M UTC"),
+        ts = time_tag(ts),
     )
 }
 
@@ -2069,9 +2134,29 @@ pub async fn eod_version(pool: &PgPool) -> i64 {
 }
 
 static DETAILS_BODY: VersionedCache<String> = VersionedCache::new();
+static MARKET_BODY: VersionedCache<String> = VersionedCache::new();
 
-/// The market and EOD sections are the same for every user and read about 25 MB of stored
-/// reports to render, so one rendering is shared until the next MIH refresh.
+/// The "📊 Market" section alone, so `/nepse` can reload it on each pulse.
+pub async fn market_body(pool: &PgPool) -> Arc<String> {
+    let version = data_version(pool, &[PULSE_DATA_TYPE.to_string()]).await;
+    MARKET_BODY.get_or_rebuild(version, || render_market_body(pool)).await
+}
+
+async fn render_market_body(pool: &PgPool) -> String {
+    let Some((pulse, ts)) = latest_pulse(pool).await else { return String::new() };
+    let session = pulse
+        .session_date
+        .as_deref()
+        .map(|d| format!(" <span class=\"np-ts\">(session {})</span>", html_escape(d)))
+        .unwrap_or_default();
+    format!(
+        r#"<section class="np-block"><h2>📊 Market{session}</h2>{}</section>"#,
+        render_market_pulse(&pulse, ts)
+    )
+}
+
+/// The EOD section is the same for every user and reads about 25 MB of stored reports to
+/// render, so one rendering is shared until the next MIH refresh.
 pub async fn details_body(pool: &PgPool, _watchlist: &[String]) -> Arc<String> {
     let version = data_version(pool, &[DATA_TYPE.to_string(), PULSE_DATA_TYPE.to_string()]).await;
     match DETAILS_BODY
@@ -2089,39 +2174,34 @@ pub async fn details_body(pool: &PgPool, _watchlist: &[String]) -> Arc<String> {
 async fn render_details_body(pool: &PgPool) -> Result<String> {
     let mut out = String::new();
 
-    // Exact market dashboard first — indices, session totals and ranked tables
-    // are the fast factual read; the AI analysis follows below it.
-    if let Some((pulse, ts)) = latest_pulse(pool).await {
-        let session = pulse
-            .session_date
-            .as_deref()
-            .map(|d| format!(" <span class=\"np-ts\">(session {})</span>", html_escape(d)))
-            .unwrap_or_default();
-        out.push_str(&format!(
-            r#"<section class="np-block"><h2>📊 Market{session}</h2>{}</section>"#,
-            render_market_pulse(&pulse, ts)
-        ));
-    }
-
     match latest_reports(pool, DATA_TYPE, 60).await {
         Ok(reports) if !reports.is_empty() => {
             let (cur0, ts) = &reports[0];
             let sessions = distinct_session_reports(pool, DATA_TYPE, 12).await;
-            let pulse = latest_pulse(pool).await.map(|(p, _)| p);
+            let latest = latest_pulse(pool).await;
+            let live = latest.as_ref().is_some_and(|(p, at)| pulse_is_live(p, *at));
+            let pulse = latest.map(|(p, _)| p);
             let series = index_history::series(pool).await.unwrap_or_default();
             let volume = match pulse.as_ref() { Some(p) => historical_volume_summary(pool, p).await, None => None };
             let current_change = pulse.as_ref().and_then(|p| p.indices.iter().find(|i| i.name.eq_ignore_ascii_case("NEPSE Index")).or_else(|| p.indices.first())).and_then(|i| i.per_change);
-            let cur = apply_market_facts(with_multi_session_health(cur0, &sessions, 5), &series, current_change, volume);
-            let cur_day = session_day(&cur);
+            let mut cur = apply_market_facts(with_multi_session_health(cur0, &sessions, 5), &series, current_change, volume);
+            if live {
+                for warning in cur.data_warnings.iter_mut().filter(|w| w.starts_with("market closed")) {
+                    *warning = PRE_OPEN_NOTE.to_string();
+                }
+            }
+            let cur_day = session_day(&cur, *ts);
             let prev = reports
                 .iter()
                 .skip(1)
-                .map(|(r, _)| r)
-                .find(|r| session_day(r) != cur_day);
+                .find(|(r, saved)| session_day(r, *saved) != cur_day)
+                .map(|(r, _)| r);
             out.push_str(&format!(
-                r#"<section class="np-block"><h2>Market — EOD <span class="np-ts">({})</span></h2>{}</section>"#,
-                ts.format("%b %d %Y, %H:%M UTC"),
-                render_full_report(&cur, prev)
+                r#"<section class="np-block"><h2>Market — {label} · session {day} <span class="np-ts">(read {read})</span></h2>{body}</section>"#,
+                label = report_label(&cur, *ts),
+                day = html_escape(&cur_day),
+                read = time_tag(*ts),
+                body = render_full_report(&cur, prev)
             ));
         }
         Ok(_) => out.push_str(
@@ -2147,8 +2227,9 @@ pub async fn details_watchlist_body(pool: &PgPool, watchlist: &[String]) -> Arc<
     let mut out = String::new();
     if let Ok(Some((eow, ts))) = latest_report(pool, EOW_DATA_TYPE).await {
         out.push_str(&format!(
-            r#"<section class="np-block"><h2>Market — EOW <span class="np-ts">({})</span></h2>{}</section>"#,
-            ts.format("%b %d %Y, %H:%M UTC"),
+            r#"<section class="np-block"><h2>Market — EOW · week to session {} <span class="np-ts">(read {})</span></h2>{}</section>"#,
+            html_escape(&session_day(&eow, ts)),
+            time_tag(ts),
             render_full_report(&eow, None)
         ));
     }
@@ -2954,6 +3035,107 @@ mod tests {
         assert_eq!(merged.quotes["NABIL"].last_traded_price, 500.0);
         assert_eq!(merged.times["NABIL"], first_at);
         assert_eq!(merged.times["NICA"], second_at);
+    }
+
+    fn npt_at(date: &str, time: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(&format!("{date}T{time}:00+05:45")).unwrap().with_timezone(&Utc)
+    }
+
+    fn old_row() -> IntelligenceReport {
+        let mut value: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
+        let object = value.as_object_mut().unwrap();
+        object.remove("session_date");
+        object.remove("market_open");
+        serde_json::from_value(value).expect("rows without session fields still parse")
+    }
+
+    #[test]
+    fn session_day_prefers_the_reported_session() {
+        let r = fixture();
+        assert_eq!(r.session_date.as_deref(), Some("2026-07-26"));
+        assert_eq!(session_day(&r, npt_at("2026-09-29", "10:56")), "2026-07-26");
+    }
+
+    #[test]
+    fn session_day_for_old_rows_counts_pre_open_saves_as_the_day_before() {
+        let r = old_row();
+        assert_eq!(r.session_date, None);
+        assert_eq!(session_day(&r, npt_at("2026-09-29", "10:56")), "2026-09-28");
+        assert_eq!(session_day(&r, npt_at("2026-09-29", "13:00")), "2026-09-29");
+        assert_eq!(session_day(&r, npt_at("2026-09-29", "16:00")), "2026-09-29");
+    }
+
+    #[test]
+    fn report_label_is_intraday_only_while_the_market_was_open() {
+        let mut r = fixture();
+        let midday = npt_at("2026-09-29", "13:00");
+        r.market_open = Some(true);
+        assert_eq!(report_label(&r, midday), "Intraday");
+        r.market_open = Some(false);
+        assert_eq!(report_label(&r, midday), "EOD");
+        let old = old_row();
+        assert_eq!(report_label(&old, midday), "Intraday");
+        assert_eq!(report_label(&old, npt_at("2026-09-29", "10:56")), "EOD");
+        assert_eq!(report_label(&old, npt_at("2026-09-29", "16:00")), "EOD");
+    }
+
+    fn snapshot(as_of: DateTime<Utc>, market_open: Option<bool>) -> QuoteSnapshot {
+        QuoteSnapshot { quotes: HashMap::new(), times: HashMap::new(), as_of, market_open }
+    }
+
+    #[test]
+    fn market_is_open_ignores_a_pre_open_closed_pulse() {
+        let pre_open = snapshot(npt_at("2026-09-29", "10:59"), Some(false));
+        assert!(market_is_open(npt_at("2026-09-29", "11:00"), Some(&pre_open)));
+    }
+
+    #[test]
+    fn market_is_open_trusts_a_recent_in_window_closed_pulse() {
+        let holiday = snapshot(npt_at("2026-09-29", "11:05"), Some(false));
+        assert!(!market_is_open(npt_at("2026-09-29", "11:10"), Some(&holiday)));
+        assert!(market_is_open(npt_at("2026-09-29", "11:20"), Some(&holiday)), "rechecked after 15 minutes");
+        assert!(market_is_open(npt_at("2026-09-29", "11:10"), None));
+        assert!(!market_is_open(npt_at("2026-09-29", "15:10"), None));
+        assert!(!market_is_open(npt_at("2026-10-02", "12:00"), None), "Friday");
+    }
+
+    #[test]
+    fn closing_pulse_runs_once_after_the_window() {
+        let last = snapshot(npt_at("2026-09-29", "14:58"), Some(true));
+        assert!(needs_closing_pulse(npt_at("2026-09-29", "15:03"), Some(&last)));
+        let closing = snapshot(npt_at("2026-09-29", "15:03"), Some(true));
+        assert!(!needs_closing_pulse(npt_at("2026-09-29", "15:08"), Some(&closing)));
+        assert!(!needs_closing_pulse(npt_at("2026-09-29", "13:00"), Some(&last)));
+    }
+
+    #[test]
+    fn time_tag_carries_the_instant_and_an_npt_fallback() {
+        let tag = time_tag(npt_at("2026-09-29", "10:56"));
+        assert_eq!(
+            tag,
+            r#"<time datetime="2026-09-29T05:11:00+00:00" data-local>Sep 29 2026, 10:56 NPT</time>"#
+        );
+    }
+
+    #[test]
+    fn merge_quotes_keeps_market_open() {
+        let mut pulse: MarketPulse = serde_json::from_str(PULSE_FIXTURE).unwrap();
+        pulse.market_open = Some(true);
+        let merged = merge_quotes(None, &pulse, npt_at("2026-09-29", "12:00"));
+        assert_eq!(merged.market_open, Some(true));
+        pulse.market_open = Some(false);
+        assert_eq!(merge_quotes(Some(&merged), &pulse, npt_at("2026-09-29", "12:05")).market_open, Some(false));
+    }
+
+    #[test]
+    fn live_pulse_shows_a_live_chip_and_no_utc() {
+        let mut p: MarketPulse = serde_json::from_str(PULSE_FIXTURE).unwrap();
+        p.market_open = Some(true);
+        let html = render_market_pulse(&p, npt_at("2026-09-29", "12:00"));
+        assert!(html.contains("Live — session"));
+        assert!(html.contains("<time datetime="));
+        assert!(!html.contains("UTC"));
+        assert!(!render_market_pulse(&p, npt_at("2026-09-29", "16:00")).contains("Live — session"));
     }
 
     #[test]

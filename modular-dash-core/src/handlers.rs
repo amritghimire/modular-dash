@@ -363,7 +363,7 @@ pub async fn dashboard_handler(State(state): State<AppState>, crate::auth::Curre
         <!-- 3. NEPSE Market Pulse → detail page -->
         <div class="widget full-width" id="nepse-widget">
             <h2><a class="title-content" href="/nepse" title="Open full NEPSE analysis">📈 NEPSE Market Pulse <span style="opacity:.4">›</span></a><span class="widget-updated" data-fresh="nepse" style="margin-left:auto;font-size:12px;color:#9ca3af;font-weight:400">Updated —</span><button class="widget-refresh" onclick="refreshWidget('nepse-widget','nepse')" title="Refresh NEPSE market data">↻</button></h2>
-            <div hx-get="/api/plugins/nepse/widget" hx-trigger="load, refresh, every 3600s">
+            <div hx-get="/api/plugins/nepse/widget" hx-trigger="load, refresh, every 3600s, nepse-data-updated[detail.key=='portfolio'] from:document">
                 <div class="loading">Loading NEPSE market intelligence...</div>
             </div>
         </div>
@@ -371,7 +371,7 @@ pub async fn dashboard_handler(State(state): State<AppState>, crate::auth::Curre
         <!-- 4. Portfolio Performance → detail page -->
         <div class="widget full-width" id="nepse-metrics-widget">
             <h2><a class="title-content" href="/nepse" title="Open full NEPSE analysis">📊 Portfolio Performance <span style="opacity:.4">›</span></a></h2>
-            <div hx-get="/api/nepse/metrics" hx-trigger="load, refresh, every 120s">
+            <div hx-get="/api/nepse/metrics" hx-trigger="load, refresh, every 120s, nepse-data-updated[detail.key=='portfolio'] from:document">
                 <div class="loading">Loading portfolio performance…</div>
             </div>
         </div>
@@ -6925,7 +6925,7 @@ pub(crate) fn nav_bar(active: &str) -> String {
     format!(
         r#"<nav class="mdnav" aria-label="Primary"><div class="mdnav-in"><button class="mdnav-menu" type="button" data-md-nav-toggle aria-label="Toggle navigation" aria-controls="mdnav-links" aria-expanded="false">☰</button><a class="mdnav-brand" href="/"><img src="/static/icons/icon-32.png" alt="" width="22" height="22"><span>Nepal Glance</span></a><div class="mdnav-links" id="mdnav-links">{links}</div><div class="mdnav-actions"><button type="button" class="mdnav-icon" data-md-notifications aria-label="Open notifications">🔔<span class="mdnav-badge" data-md-notification-count hidden></span></button><a class="mdnav-icon mdnav-account" href="/account" aria-label="Account" title="Account">👤</a><button type="button" class="mdnav-assistant" data-md-assistant-open aria-keyshortcuts="Control+K Meta+K">Ask <kbd>⌘K</kbd></button></div></div></nav>
 <div class="md-overlay" data-md-assistant-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-assistant-title"><header><strong id="md-assistant-title">Ask Nepal Glance</strong><button type="button" data-md-overlay-close aria-label="Close assistant">×</button></header><p>Ask about recent news, government records, macro data, or your portfolio. The assistant is read-only and does not retain a chat history.</p><textarea rows="4" data-md-assistant-input placeholder="What do you want to understand?"></textarea><div class="md-state" data-md-assistant-output hidden></div><div class="md-dialog-actions"><button type="button" data-md-overlay-close>Cancel</button><button type="button" data-md-research-submit disabled>Deep research</button><button type="button" data-md-assistant-submit disabled>Ask</button></div></section></div>
-<div class="md-overlay" data-md-notifications-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-notifications-title"><header><strong id="md-notifications-title">Notifications</strong><button type="button" data-md-overlay-close aria-label="Close notifications">×</button></header><div class="md-state md-state-empty" data-md-notifications-list>No notifications yet.</div></section></div><script src="/static/app.js?v=20260928-resync" defer></script><style>
+<div class="md-overlay" data-md-notifications-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-notifications-title"><header><strong id="md-notifications-title">Notifications</strong><button type="button" data-md-overlay-close aria-label="Close notifications">×</button></header><div class="md-state md-state-empty" data-md-notifications-list>No notifications yet.</div></section></div><script src="/static/app.js?v=20260929-localtime" defer></script><style>
 .mdnav{{background:rgba(15,23,42,.94);backdrop-filter:blur(16px);position:sticky;top:0;z-index:50;border-bottom:1px solid rgba(148,163,184,.16);box-shadow:0 8px 24px rgba(15,23,42,.08);}}
 .mdnav-in{{max-width:1280px;margin:0 auto;display:flex;align-items:center;gap:4px;padding:0 24px;overflow-x:auto;scrollbar-width:none;}}
 .mdnav-links{{display:flex;align-items:center;min-width:0;overflow-x:auto;scrollbar-width:none;}}
@@ -6988,8 +6988,7 @@ async fn render_portfolio_metrics(pool: &sqlx::PgPool, uid: i32) -> String {
     let cash = read_cash(pool, uid).await;
     let quote_asof = v.get("quote_as_of").and_then(|v| v.as_str())
         .and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok())
-        .map(|ts| ts.with_timezone(&chrono::FixedOffset::east_opt(5 * 3600 + 45 * 60).unwrap())
-            .format("%b %d, %H:%M").to_string())
+        .map(|ts| nepse_plugin::time_tag(ts.with_timezone(&chrono::Utc)))
         .unwrap_or_else(|| "unavailable".to_string());
     let loading = nepse_plugin::quotes_stale(nepse_plugin::quote_snapshot().as_deref());
     let freshness = if loading { "Loading latest prices · " } else { "" };
@@ -7044,7 +7043,7 @@ async fn render_portfolio_metrics(pool: &sqlx::PgPool, uid: i32) -> String {
             <div class="npm-sub">{daily_amt}</div>
           </div>
         </div>
-        <div class="npm-asof">{freshness}Prices as of {asof} NPT · unofficial NEPSE data — not investment advice.</div>"#,
+        <div class="npm-asof">{freshness}Prices as of {asof} · unofficial NEPSE data — not investment advice.</div>"#,
         freshness = freshness,
         asof = quote_asof,
         value = group_thousands(value),
@@ -7070,6 +7069,11 @@ pub async fn nepse_metrics_handler(State(state): State<AppState>, Uid(uid): Uid,
     } else {
         Html(html)
     }
+}
+
+/// The "📊 Market" section of `/nepse`, reloaded on each pulse.
+pub async fn nepse_market_handler(State(state): State<AppState>) -> impl IntoResponse {
+    Html(nepse_plugin::market_body(&state.database_pool).await.to_string())
 }
 
 // ── Portfolio allocation chart (holdings by market-value weight) ────────────
@@ -8483,9 +8487,7 @@ pub async fn compute_portfolio_summary(pool: &sqlx::PgPool, uid: i32) {
     let realized = realized_gain(&txns);
     let today = chrono::Utc::now().date_naive();
     let xirr_val = xirr(&txns, value, today);
-    let quote_as_of = nepse_plugin::quote_snapshot().and_then(|snapshot| {
-        holdings.iter().filter_map(|h| snapshot.times.get(&h.symbol.to_ascii_uppercase())).min().copied()
-    });
+    let quote_as_of = nepse_plugin::quote_snapshot().map(|snapshot| snapshot.as_of);
     let val = json!({
         "value": value, "cost": cost, "pl": pl, "pl_pct": pl_pct,
         "daily_gain": daily_gain, "daily_pct": daily_pct,
@@ -12688,7 +12690,8 @@ pub async fn news_ask_handler(
 /// Full NEPSE analysis page (`/nepse`): full EOD + watchlist reports + on-demand lookup.
 pub async fn nepse_page_handler(State(state): State<AppState>, Uid(uid): Uid,) -> impl IntoResponse {
     let watchlist = read_nepse_watchlist(&state.database_pool, uid).await;
-    let (body, watchlist_body, news) = tokio::join!(
+    let (market, body, watchlist_body, news) = tokio::join!(
+        nepse_plugin::market_body(&state.database_pool),
         nepse_plugin::details_body(&state.database_pool, &watchlist),
         nepse_plugin::details_watchlist_body(&state.database_pool, &watchlist),
         read_news_section(&state.database_pool),
@@ -12829,6 +12832,7 @@ pub async fn nepse_page_handler(State(state): State<AppState>, Uid(uid): Uid,) -
     </details>
     <!-- Lead with today's market read (index + badges + collapsed 9-question analysis). -->
     <div class="np-section-label">Today</div>
+    <div id="market-wrap">{market}</div>
     {body}
     <!-- Price alerts (hidden until one triggers) sit high so they're seen. -->
     <section class="np-block" id="alerts-block" style="display:none;"><h2>🔔 Alerts</h2><div id="alerts-list"></div></section>
@@ -12899,24 +12903,18 @@ pub async fn nepse_page_handler(State(state): State<AppState>, Uid(uid): Uid,) -
         .catch(() => {{ card.innerHTML = '<div class="error">Could not start portfolio analysis. Use Research tools to retry.</div>'; }});
     }})();
 
-    // Refresh only the cheap portfolio valuation during NEPSE trading hours.
-    // The endpoint uses the existing short-lived quote cache, so this does not
-    // start a heavy MIH analysis on every interval.
+    // Poll the cheap portfolio valuation while the tab is visible. The read asks the server
+    // for a pulse when quotes are over a minute old in trading hours; the server decides
+    // whether the market is open, so off-hours polls only read stored data.
     (function () {{
       const metrics = document.getElementById('metrics-wrap');
       if (!metrics) return;
-      function marketOpen() {{
-        const now = new Date();
-        const day = now.getDay();
-        const minutes = now.getHours() * 60 + now.getMinutes();
-        return day >= 0 && day <= 4 && minutes >= 11 * 60 && minutes < 15 * 60;
-      }}
       async function refreshValue() {{
-        if (!marketOpen()) return;
+        if (document.hidden) return;
         try {{ const r = await fetch('/api/nepse/metrics'); if (r.ok) metrics.innerHTML = await r.text(); }} catch (_) {{}}
       }}
-      refreshValue();
-      setInterval(refreshValue, 2 * 60 * 1000);
+      setInterval(refreshValue, 45 * 1000);
+      document.addEventListener('visibilitychange', refreshValue);
     }})();
 
     // NEPSE index history chart (inline SVG, from our stored EOD snapshots).
@@ -13243,6 +13241,10 @@ pub async fn nepse_page_handler(State(state): State<AppState>, Uid(uid): Uid,) -
         if (out && out.children.length) out.innerHTML = await (await fetch('/api/nepse/portfolio-signals')).text();
       }}
       if (key === 'pulse') {{
+        const market = document.getElementById('market-wrap');
+        if (market) market.innerHTML = await (await fetch('/api/nepse/market')).text();
+      }}
+      if (key === 'portfolio') {{
         const metrics = document.getElementById('metrics-wrap');
         if (metrics) metrics.innerHTML = await (await fetch('/api/nepse/metrics')).text();
         const sectors = document.getElementById('sector-body');
@@ -13280,7 +13282,7 @@ pub async fn nepse_page_handler(State(state): State<AppState>, Uid(uid): Uid,) -
           + (d.triggered > 0 ? '<div class="np-alert-banner">🔔 ' + d.triggered + ' alert(s) reached!</div>' : '');
         list.innerHTML = banner + alerts.map(a => {{
           const price = (a.price != null) ? Number(a.price).toFixed(2) : '—';
-          const asof = a.price_as_of ? ' (as of ' + new Date(a.price_as_of).toLocaleString('en-NP', {{timeZone:'Asia/Kathmandu'}}) + ' NPT)' : '';
+          const asof = a.price_as_of ? ' (as of ' + new Date(a.price_as_of).toLocaleString(undefined, {{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',timeZoneName:'short'}}) + ')' : '';
           const status = a.triggered ? '<span class="np-hit">🔔 REACHED</span>' : '<span class="np-watch">watching</span>';
           return '<div class="np-alert-row ' + (a.triggered ? 'np-alert-on' : '') + '">'
             + '<span class="np-sym">' + a.symbol + '</span>'

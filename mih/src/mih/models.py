@@ -272,6 +272,11 @@ class IntelligenceReport:
     #: Per-holding volatility, drawdown, Sharpe and beta. Structured rather than prose so the
     #: dashboard can chart it instead of regex-scraping an English sentence.
     risk_metrics: list[dict[str, Any]] = field(default_factory=list)
+    #: Trade date (YYYY-MM-DD) of the quotes the report read, and whether the exchange said
+    #: it was open at the time. Lets the dashboard label a pre-open re-read as the previous
+    #: session and a mid-session read as intraday.
+    session_date: str | None = None
+    market_open: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
