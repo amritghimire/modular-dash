@@ -22,6 +22,21 @@ window.renderSavedReport = function(container, markdown) {
 
 // ModularDash Client-side JavaScript
 
+// The server writes instants as <time datetime data-local> with NPT text; show them in the
+// viewer's own time zone, including in fragments that htmx or fetch swap in later.
+const localTime = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' });
+function formatLocalTimes(root) {
+    if (!root.querySelectorAll) return;
+    const tags = root.matches?.('time[data-local]') ? [root] : root.querySelectorAll('time[data-local]');
+    tags.forEach(el => {
+        const at = new Date(el.getAttribute('datetime'));
+        if (!isNaN(at)) { el.textContent = localTime.format(at); el.removeAttribute('data-local'); }
+    });
+}
+formatLocalTimes(document);
+new MutationObserver(ms => ms.forEach(m => m.addedNodes.forEach(formatLocalTimes)))
+    .observe(document.documentElement, { childList: true, subtree: true });
+
 document.addEventListener('DOMContentLoaded', function() {
     console.log('ModularDash dashboard initialized');
 

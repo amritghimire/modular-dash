@@ -41,6 +41,11 @@ pub struct IntelligenceReport {
     /// page can table it rather than scrape numbers back out of an English sentence.
     #[serde(default)]
     pub risk_metrics: Vec<RiskMetric>,
+    /// Trade date of the quotes the report read. Missing on rows stored before MIH sent it.
+    #[serde(default)]
+    pub session_date: Option<String>,
+    #[serde(default)]
+    pub market_open: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
