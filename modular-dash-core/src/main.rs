@@ -548,6 +548,8 @@ async fn main() -> Result<()> {
         .route("/api/nepse/lookup", get(nepse_lookup_handler))
         .route("/api/nepse/lookup/start", get(nepse_lookup_start_handler))
         .route("/api/nepse/lookup/status", get(nepse_lookup_status_handler))
+        .route("/api/nepse/holding-snapshot/start", get(nepse_holding_snapshot_start_handler))
+        .route("/api/nepse/holding-snapshot/status", get(nepse_holding_snapshot_status_handler))
         // NEPSE portfolio (managed from Settings)
         .route("/api/nepse/portfolio", get(get_portfolio_handler))
         .route("/api/nepse/portfolio/csv", post(set_portfolio_csv_handler))

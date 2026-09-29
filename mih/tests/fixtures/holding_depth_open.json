@@ -1,0 +1,100 @@
+{
+  "totalBuyQty": 26397,
+  "marketDepth": {
+    "buyMarketDepthList": [
+      {
+        "stockId": 131,
+        "orderBookOrderPrice": 564.5,
+        "quantity": 485,
+        "orderCount": 1,
+        "isBuy": 1,
+        "buy": true,
+        "sell": false
+      },
+      {
+        "stockId": 131,
+        "orderBookOrderPrice": 564.4,
+        "quantity": 60,
+        "orderCount": 2,
+        "isBuy": 1,
+        "buy": true,
+        "sell": false
+      },
+      {
+        "stockId": 131,
+        "orderBookOrderPrice": 564.3,
+        "quantity": 940,
+        "orderCount": 3,
+        "isBuy": 1,
+        "buy": true,
+        "sell": false
+      },
+      {
+        "stockId": 131,
+        "orderBookOrderPrice": 564.2,
+        "quantity": 500,
+        "orderCount": 2,
+        "isBuy": 1,
+        "buy": true,
+        "sell": false
+      },
+      {
+        "stockId": 131,
+        "orderBookOrderPrice": 564.1,
+        "quantity": 1220,
+        "orderCount": 4,
+        "isBuy": 1,
+        "buy": true,
+        "sell": false
+      }
+    ],
+    "sellMarketDepthList": [
+      {
+        "stockId": 131,
+        "orderBookOrderPrice": 564.8,
+        "quantity": 10,
+        "orderCount": 1,
+        "isBuy": 2,
+        "buy": false,
+        "sell": true
+      },
+      {
+        "stockId": 131,
+        "orderBookOrderPrice": 565.0,
+        "quantity": 774,
+        "orderCount": 5,
+        "isBuy": 2,
+        "buy": false,
+        "sell": true
+      },
+      {
+        "stockId": 131,
+        "orderBookOrderPrice": 565.1,
+        "quantity": 100,
+        "orderCount": 1,
+        "isBuy": 2,
+        "buy": false,
+        "sell": true
+      },
+      {
+        "stockId": 131,
+        "orderBookOrderPrice": 565.5,
+        "quantity": 652,
+        "orderCount": 1,
+        "isBuy": 2,
+        "buy": false,
+        "sell": true
+      },
+      {
+        "stockId": 131,
+        "orderBookOrderPrice": 565.8,
+        "quantity": 10,
+        "orderCount": 1,
+        "isBuy": 2,
+        "buy": false,
+        "sell": true
+      }
+    ]
+  },
+  "totalSellQty": 96979
+}

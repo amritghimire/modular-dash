@@ -27,6 +27,7 @@ use modular_dash_plugins::*;
 
 mod index_history;
 mod mih_client;
+mod market_explorer;
 mod models;
 
 use models::{
@@ -1667,15 +1668,16 @@ fn sign_color(v: f64) -> &'static str {
     }
 }
 
-/// Tradable-company filter for gainer/loser rankings: debentures and mutual
-/// funds distort them. Canonical sector names first; symbols carrying digits
-/// (bond maturities like NCCD86) as a fallback when the sector is unknown.
+/// Keep ordinary equities, including symbols such as NADEP that end in P.
+/// Promoter shares are identified from their security name rather than a suffix.
 fn is_equity(q: &PulseQuote) -> bool {
     let sector = q.sector.to_ascii_lowercase();
-    if sector.contains("debenture") || sector.contains("mutual fund") || sector.contains("bond") {
+    let name = q.security_name.to_ascii_lowercase();
+    if sector.contains("debenture") || sector.contains("mutual fund") || sector.contains("bond")
+        || name.contains("promoter") || name.contains("promotor") {
         return false;
     }
-    !q.symbol.chars().any(|c| c.is_ascii_digit())
+    !q.symbol.is_empty() && !q.symbol.chars().any(|c| c.is_ascii_digit())
 }
 
 /// One ranked mini-table (symbol + LTP + a ranked metric column).
@@ -2144,11 +2146,10 @@ pub async fn market_body(pool: &PgPool) -> Arc<String> {
 
 async fn render_market_body(pool: &PgPool) -> String {
     let Some((pulse, ts)) = latest_pulse(pool).await else { return String::new() };
-    let session = pulse
-        .session_date
-        .as_deref()
-        .map(|d| format!(" <span class=\"np-ts\">(session {})</span>", html_escape(d)))
-        .unwrap_or_default();
+    let session = pulse.session_date.as_deref()
+        .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+        .map(|d| format!(" <span class=\"np-ts\">(session {})</span>", d))
+        .unwrap_or_else(|| " <span class=\"np-ts\">(Session date unavailable)</span>".into());
     format!(
         r#"<section class="np-block"><h2>📊 Market{session}</h2>{}</section>"#,
         render_market_pulse(&pulse, ts)
@@ -2173,6 +2174,9 @@ pub async fn details_body(pool: &PgPool, _watchlist: &[String]) -> Arc<String> {
 
 async fn render_details_body(pool: &PgPool) -> Result<String> {
     let mut out = String::new();
+
+    let (latest, sessions) = market_explorer::stored_sessions(pool).await;
+    out.push_str(&market_explorer::render(latest.as_ref(), &sessions));
 
     match latest_reports(pool, DATA_TYPE, 60).await {
         Ok(reports) if !reports.is_empty() => {
@@ -2255,6 +2259,13 @@ pub async fn details_watchlist_body(pool: &PgPool, watchlist: &[String]) -> Arc<
 
 /// Recommended next actions from a trim/rebalance run (structured, for the
 /// /nepse "Recommended actions" section).
+pub async fn holding_snapshot(permit: &work_limits::MihPermit, symbols: &[String]) -> Result<serde_json::Value> {
+    let mut args = vec!["prepare", "holding-snapshot"];
+    args.extend(symbols.iter().map(String::as_str));
+    args.push("--json");
+    mih_client::run_mih_value(permit, &args, &provider_mode()).await
+}
+
 pub async fn recommended_actions(permit: &work_limits::MihPermit, kind: &str, portfolio_csv: Option<&str>) -> Result<Vec<String>> {
     let mode = provider_mode();
     let mut args = vec!["prepare".to_string(), kind.to_string()];

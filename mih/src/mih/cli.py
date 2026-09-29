@@ -14,6 +14,7 @@ from mih.intelligence.floorsheet import prepare_floorsheet
 from mih.intelligence.opportunities import prepare_opportunities
 from mih.intelligence.portfolio import prepare_portfolio
 from mih.intelligence.pulse import build_market_pulse
+from mih.holding_snapshot import read_snapshot
 from mih.intelligence.rebalance import prepare_rebalance
 from mih.intelligence.risk import prepare_risk
 from mih.intelligence.sector import prepare_sector
@@ -60,6 +61,10 @@ def _build_parser() -> argparse.ArgumentParser:
 
     pulse = prepare_sub.add_parser("pulse", help="exact market dashboard payload (always JSON)")
     pulse.add_argument("--json", action="store_true")
+
+    snapshot = prepare_sub.add_parser("holding-snapshot")
+    snapshot.add_argument("symbols", nargs="+")
+    snapshot.add_argument("--json", action="store_true")
 
     opportunities = prepare_sub.add_parser("opportunities")
     opportunities.add_argument("--json", action="store_true")
@@ -319,6 +324,11 @@ def main() -> None:
 
     if args.subcommand == "backtest":
         _run_backtest(args, settings)
+        return
+
+    if args.subcommand == "prepare" and args.prepare_command == "holding-snapshot":
+        import json
+        print(json.dumps(read_snapshot(args.symbols)))
         return
 
     router = ProviderRouter(settings)
