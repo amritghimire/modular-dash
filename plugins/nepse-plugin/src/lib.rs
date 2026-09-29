@@ -102,7 +102,8 @@ pub fn quotes_stale(snapshot: Option<&QuoteSnapshot>) -> bool {
 
 /// Run `mih pulse`, store it, update the live quotes and tell the page and the core.
 async fn store_pulse(permit: &work_limits::MihPermit, pool: &PgPool, mode: &str, bus: &EventBus) -> Result<MarketPulse> {
-    let pulse = mih_client::run_mih_pulse(permit, mode).await?;
+    let mut pulse = mih_client::run_mih_pulse(permit, mode).await?;
+    fill_session_date(pool, &mut pulse).await;
     store_value(pool, PULSE_DATA_TYPE, &pulse).await?;
     set_quotes(&pulse, Utc::now());
     let _ = bus.publish(DashboardEvent::NepseDataUpdated { key: "pulse".into() }).await;
@@ -471,9 +472,43 @@ async fn latest_pulse(pool: &PgPool) -> Option<(MarketPulse, DateTime<Utc>)> {
     .ok()??;
     let value: serde_json::Value = row.get("value");
     let ts: DateTime<Utc> = row.get("timestamp");
-    serde_json::from_value::<MarketPulse>(value)
-        .ok()
-        .map(|p| (p, ts))
+    let mut pulse = serde_json::from_value::<MarketPulse>(value).ok()?;
+    fill_session_date(pool, &mut pulse).await;
+    Some((pulse, ts))
+}
+
+/// After the close NEPSE's live feed empties and MIH falls back to price/volume rows,
+/// which carry no trade time, so the pulse has no session date. A dated pulse with the
+/// same index close and turnover is the same session, so its date is carried over.
+async fn fill_session_date(pool: &PgPool, pulse: &mut MarketPulse) {
+    use sqlx::Row;
+    if pulse.session_date.is_some() {
+        return;
+    }
+    let row = sqlx::query(
+        "SELECT value FROM historical_data
+         WHERE source = $1 AND data_type = $2 AND value->>'session_date' IS NOT NULL
+         ORDER BY timestamp DESC LIMIT 1",
+    )
+    .bind(SOURCE)
+    .bind(PULSE_DATA_TYPE)
+    .fetch_optional(pool)
+    .await;
+    if let Ok(Some(row)) = row {
+        if let Ok(dated) = serde_json::from_value::<MarketPulse>(row.get("value")) {
+            inherit_session_date(pulse, &dated);
+        }
+    }
+}
+
+fn inherit_session_date(pulse: &mut MarketPulse, dated: &MarketPulse) {
+    fn close(p: &MarketPulse) -> Option<(f64, f64)> {
+        let index = p.indices.iter().find(|i| i.name.eq_ignore_ascii_case("NEPSE Index"))?;
+        Some((index.current_value?, p.summary.total_turnover?))
+    }
+    if pulse.session_date.is_none() && close(pulse).is_some() && close(pulse) == close(dated) {
+        pulse.session_date = dated.session_date.clone();
+    }
 }
 
 async fn load_quote_history(pool: &PgPool) {
@@ -2167,7 +2202,7 @@ pub async fn details_body(pool: &PgPool, _watchlist: &[String]) -> Arc<String> {
         Ok(body) => body,
         Err(error) => {
             warn!("nepse: details unavailable: {error:#}");
-            Arc::new(r#"<section class="np-block"><p class="loading">Market data is temporarily unavailable. Reload in a moment.</p></section>"#.to_string())
+            Arc::new(r#"<section class="np-block" id="eod-block"><p class="loading">Market data is temporarily unavailable. Reload in a moment.</p></section>"#.to_string())
         }
     }
 }
@@ -2201,7 +2236,7 @@ async fn render_details_body(pool: &PgPool) -> Result<String> {
                 .find(|(r, saved)| session_day(r, *saved) != cur_day)
                 .map(|(r, _)| r);
             out.push_str(&format!(
-                r#"<section class="np-block"><h2>Market — {label} · session {day} <span class="np-ts">(read {read})</span></h2>{body}</section>"#,
+                r#"<section class="np-block" id="eod-block"><h2>Market — {label} · session {day} <span class="np-ts">(read {read})</span></h2>{body}</section>"#,
                 label = report_label(&cur, *ts),
                 day = html_escape(&cur_day),
                 read = time_tag(*ts),
@@ -2209,7 +2244,7 @@ async fn render_details_body(pool: &PgPool) -> Result<String> {
             ));
         }
         Ok(_) => out.push_str(
-            r#"<section class="np-block"><p class="loading">No EOD report stored yet.</p></section>"#,
+            r#"<section class="np-block" id="eod-block"><p class="loading">No EOD report stored yet.</p></section>"#,
         ),
         Err(error) => return Err(error),
     }
@@ -2231,7 +2266,7 @@ pub async fn details_watchlist_body(pool: &PgPool, watchlist: &[String]) -> Arc<
     let mut out = String::new();
     if let Ok(Some((eow, ts))) = latest_report(pool, EOW_DATA_TYPE).await {
         out.push_str(&format!(
-            r#"<section class="np-block"><h2>Market — EOW · week to session {} <span class="np-ts">(read {})</span></h2>{}</section>"#,
+            r#"<section class="np-block" id="eow-block"><h2>Market — EOW · week to session {} <span class="np-ts">(read {})</span></h2>{}</section>"#,
             html_escape(&session_day(&eow, ts)),
             time_tag(ts),
             render_full_report(&eow, None)
@@ -2243,7 +2278,7 @@ pub async fn details_watchlist_body(pool: &PgPool, watchlist: &[String]) -> Arc<
             _ => r#"<p class="loading">No report stored yet.</p>"#.to_string(),
         };
         out.push_str(&format!(
-            r#"<section class="np-block"><h2>Stock — {}</h2>{}</section>"#,
+            r#"<section class="np-block" id="stock-{0}"><h2>Stock — {0}</h2>{1}</section>"#,
             html_escape(ticker),
             body
         ));
@@ -3025,6 +3060,21 @@ mod tests {
         assert!(html.contains("Turnover") && html.contains("Market cap"));
         assert!(html.contains("advanced") && html.contains("declined"));
         assert!(html.contains("Sector indices"));
+    }
+
+    #[test]
+    fn closed_market_pulse_inherits_the_date_of_the_same_close() {
+        let dated: MarketPulse = serde_json::from_str(include_str!("../tests/pulse_demo.json")).unwrap();
+        let mut closed = dated.clone();
+        closed.session_date = None;
+        inherit_session_date(&mut closed, &dated);
+        assert_eq!(closed.session_date.as_deref(), Some("2026-09-12"));
+
+        let mut other_day = dated.clone();
+        other_day.session_date = None;
+        other_day.summary.total_turnover = Some(1.0);
+        inherit_session_date(&mut other_day, &dated);
+        assert_eq!(other_day.session_date, None);
     }
 
     #[test]

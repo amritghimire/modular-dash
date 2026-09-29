@@ -6874,6 +6874,17 @@ pub const NEPSE_CSS: &str = r#"
 #market-explorer label { display:inline-flex; flex-direction:column; margin:8px 12px 8px 0; gap:4px; font-size:12px; }
 #market-explorer input, #market-explorer select { padding:7px; border:1px solid #d1d5db; border-radius:5px; }
 #market-explorer .np-market-scroll { overflow-x:auto; }
+#market-explorer .np-explore-part { margin-top:14px; }
+#market-explorer .np-explore-part > summary { cursor:pointer; }
+#market-explorer .np-explore-part > summary h3 { display:inline; margin:0; }
+.np-container > [data-block] { position:relative; }
+.np-drag-handle { position:absolute; top:8px; right:8px; z-index:2; border:none; background:transparent; color:#9ca3af; font-size:18px; line-height:1; padding:4px 6px; border-radius:6px; cursor:grab; touch-action:none; }
+.np-drag-handle:hover, .np-drag-handle:focus-visible { background:#f3f4f6; color:#6d28d9; }
+.np-container > [data-block] > h2, .np-container > [data-block] > .np-card-head, .np-container > details[data-block] > summary { padding-right:30px; }
+.np-dragging { opacity:.55; outline:2px dashed #7c3aed; outline-offset:2px; }
+.np-dragging .np-drag-handle { cursor:grabbing; }
+.np-container.np-custom-order > .np-section-label { display:none; }
+.np-layout-reset { margin-left:8px; border:1px solid #d1d5db; background:#fff; color:#374151; border-radius:6px; padding:2px 8px; font-size:12px; cursor:pointer; }
 #market-table { width:100%; border-collapse:collapse; min-width:680px; }
 #market-table th, #market-table td { border-bottom:1px solid #e5e7eb; padding:7px; text-align:left; }
 #market-table th button { background:none; border:0; cursor:pointer; font-weight:700; }
@@ -12683,7 +12694,7 @@ pub async fn nepse_page_handler(State(state): State<AppState>, Uid(uid): Uid,) -
     let portfolio = {
         let holdings = read_portfolio(&state.database_pool, uid).await;
         if holdings.is_empty() {
-            r#"<section class="np-block np-primary"><h2>💼 Portfolio</h2>
+            r#"<section class="np-block np-primary" id="portfolio-block"><h2>💼 Portfolio</h2>
               <p class="np-note">No open holdings were found. Add a transaction or import your portfolio in <a href="/settings">Settings → NEPSE Portfolio</a>.</p>
               <a class="np-aibtn" style="display:inline-block;text-decoration:none;margin-top:4px" href="/settings">Open portfolio settings →</a>
             </section>"#.to_string()
@@ -12705,7 +12716,7 @@ pub async fn nepse_page_handler(State(state): State<AppState>, Uid(uid): Uid,) -
                 },
             };
             format!(
-                r#"<section class="np-block np-portfolio-card" data-portfolio-pending="{pending}"><div class="np-card-head"><div><h2>💼 Portfolio</h2><p class="np-note">Your holdings, cached signals, and next actions.</p></div><span class="np-live-pill">{status}</span></div>
+                r#"<section class="np-block np-portfolio-card" id="portfolio-block" data-portfolio-pending="{pending}"><div class="np-card-head"><div><h2>💼 Portfolio</h2><p class="np-note">Your holdings, cached signals, and next actions.</p></div><span class="np-live-pill">{status}</span></div>
                 <div class="np-summary-bar"><button type="button" id="ps-btn" class="np-aibtn">📊 Per-stock signals</button></div>
                 <div id="ps-result"></div><div id="portfolio-analysis">{frag}</div></section>"#,
                 pending = if pending { "true" } else { "false" },
@@ -12767,8 +12778,9 @@ pub async fn nepse_page_handler(State(state): State<AppState>, Uid(uid): Uid,) -
   {nav}
   <div class="np-top"><h1>📈 NEPSE — Full Analysis</h1><span data-fresh="nepse" style="margin-left:auto;font-size:12px;color:#9ca3af">Updated —</span><button onclick="refreshOne('nepse',this)" title="Refresh NEPSE data only" style="background:#e5e7eb;color:#374151;border:none;border-radius:8px;padding:8px 12px;cursor:pointer;font-weight:600;font-size:14px">↻</button><button id="refresh-all" class="np-refresh-all" style="margin-left:0" title="Refresh all data">🔄 Refresh all</button></div>
   <div class="np-container">
-    <p class="np-intro">A compact market read first. Portfolio health comes next. Deeper research and data-entry tools stay grouped below.
-      <a href="/nepse/guide" style="color:#6d28d9;font-weight:600;white-space:nowrap">📖 How to use all of this ›</a></p>
+    <p class="np-intro">A compact market read first. Portfolio health comes next. Deeper research and data-entry tools stay grouped below. Drag ⠿ to reorder sections.
+      <a href="/nepse/guide" style="color:#6d28d9;font-weight:600;white-space:nowrap">📖 How to use all of this ›</a>
+      <button type="button" id="np-layout-reset" class="np-layout-reset" hidden>Reset order</button></p>
     <!-- Primary interactive tools, pinned to the top and shown side by side. -->
     <details class="np-collapsible np-tools" id="research-tools">
       <summary>Research tools <span class="np-note">Look up a stock, run MIH analysis, or ask a question — <a href="/nepse/guide" onclick="event.stopPropagation()" style="color:#6d28d9;font-weight:600">full guide ›</a></span></summary>
@@ -12815,17 +12827,17 @@ pub async fn nepse_page_handler(State(state): State<AppState>, Uid(uid): Uid,) -
     </details>
     <!-- Lead with today's market read (index + badges + collapsed 9-question analysis). -->
     <div class="np-section-label">Today</div>
-    <div id="market-wrap">{market}</div>
+    <div id="market-block"><div id="market-wrap">{market}</div></div>
     {body}
     <!-- Price alerts (hidden until one triggers) sit high so they're seen. -->
     <section class="np-block" id="alerts-block" style="display:none;"><h2>🔔 Alerts</h2><div id="alerts-list"></div></section>
     <!-- Your portfolio cluster. -->
     <div class="np-section-label">Your portfolio</div>
-    <section class="np-block np-primary"><h2>📊 Portfolio performance</h2><div id="metrics-wrap">{metrics}</div></section>
+    <section class="np-block np-primary" id="metrics-block"><h2>📊 Portfolio performance</h2><div id="metrics-wrap">{metrics}</div></section>
     {portfolio}
     <div class="np-section-label">Weekly and watchlist research</div>
     {watchlist_body}
-    <details class="np-collapsible"><summary>Portfolio research <span class="np-note">Actions, allocation, sectors, and valuation</span></summary>
+    <details class="np-collapsible" id="portfolio-research"><summary>Portfolio research <span class="np-note">Actions, allocation, sectors, and valuation</span></summary>
       {profit_calculator}
       {actions}
     <section class="np-block" id="alloc-block"><h2>🥧 Portfolio allocation</h2>
@@ -12836,18 +12848,18 @@ pub async fn nepse_page_handler(State(state): State<AppState>, Uid(uid): Uid,) -
       <div id="fund-body"><p class="np-note">Loading fundamentals…</p></div></section>
     </details>
     <!-- Context. -->
-    <details class="np-collapsible"><summary>Market context <span class="np-note">Index history and news</span></summary>
+    <details class="np-collapsible" id="market-context"><summary>Market context <span class="np-note">Index history and news</span></summary>
       <section class="np-block" id="index-chart-block"><h2>📉 NEPSE Index — history</h2>
         <div id="index-chart"><p class="np-note">Loading chart…</p></div></section>
       {news}
     </details>
     <!-- Data entry sits near the bottom. -->
-    <details class="np-collapsible"><summary>Cash and transactions <span class="np-note">Update your ledger without crowding the market read</span></summary>
+    <details class="np-collapsible" id="ledger"><summary>Cash and transactions <span class="np-note">Update your ledger without crowding the market read</span></summary>
       {cash_card}
       {txn_form}
     </details>
     <!-- Daily Brief last — heavy AI synthesis, not needed at first glance. -->
-    <details class="np-collapsible"><summary>Daily Brief <span class="np-note">AI synthesis of the market and portfolio</span></summary>
+    <details class="np-collapsible" id="daily-brief"><summary>Daily Brief <span class="np-note">AI synthesis of the market and portfolio</span></summary>
     <section class="np-block" id="brief-block"><h2>📋 Daily Brief</h2>
       <p class="np-note">The detailed NEPSE companion to the homepage brief: market trend, sectors, portfolio context, and only the news or policy that can affect them.</p>
       <div class="np-summary-bar">
@@ -13341,6 +13353,7 @@ pub async fn nepse_page_handler(State(state): State<AppState>, Uid(uid): Uid,) -
     /*HTBL*/
   </script>
   <script src="/static/nepse-market.js" defer></script>
+  <script src="/static/nepse-layout.js" defer></script>
   <footer style="max-width:900px;margin:0 auto;padding:16px;color:#6b7280;font-size:12px;text-align:center;">
     Educational analysis of <b>unofficial</b> NEPSE data — <b>not investment advice</b>. Verify prices and do your own research before trading.
   </footer>
@@ -13995,6 +14008,10 @@ pub async fn static_file_handler(
         }
         "nepse-market.js" => {
             let js = include_str!("../../static/nepse-market.js");
+            ([("content-type", "application/javascript")], js).into_response()
+        }
+        "nepse-layout.js" => {
+            let js = include_str!("../../static/nepse-layout.js");
             ([("content-type", "application/javascript")], js).into_response()
         }
         "nepse-targets.js" => {

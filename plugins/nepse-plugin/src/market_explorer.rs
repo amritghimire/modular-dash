@@ -4,7 +4,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use sqlx::{PgPool, Row};
 
 use crate::{
-    group2, group_plain, html_escape, is_equity, MarketPulse, PulseQuote, PULSE_DATA_TYPE, SOURCE,
+    group2, group_plain, html_escape, inherit_session_date, is_equity, MarketPulse, PulseQuote, PULSE_DATA_TYPE, SOURCE,
 };
 
 pub(super) type StoredPulse = (MarketPulse, DateTime<Utc>);
@@ -38,6 +38,9 @@ fn select_sessions(
         if dated.len() == 20 {
             break;
         }
+    }
+    if let (Some(latest), Some(dated)) = (latest.as_mut(), dated.first()) {
+        inherit_session_date(&mut latest.0, &dated.0);
     }
     (latest, dated)
 }
@@ -208,8 +211,7 @@ pub(super) fn render(latest: Option<&StoredPulse>, sessions: &[StoredPulse]) -> 
             count
         ));
     }
-    out.push_str("</div><h3>Market breadth</h3>");
-    out.push_str(&format!("<p class=\"np-note\">{} available distinct sessions. Exchange breadth covers a wider security universe than the traded-equity table.</p><div class=\"np-breadth-list\">", sessions.len()));
+    out.push_str(&format!("</div><details class=\"np-explore-part\"><summary><h3>Market breadth</h3> <span class=\"np-note\">{} sessions</span></summary><p class=\"np-note\">{} available distinct sessions. Exchange breadth covers a wider security universe than the traded-equity table.</p><div class=\"np-breadth-list\">", sessions.len(), sessions.len()));
     if sessions.is_empty() {
         out.push_str("<p>No dated breadth sessions available.</p>");
     }
@@ -223,7 +225,7 @@ pub(super) fn render(latest: Option<&StoredPulse>, sessions: &[StoredPulse]) -> 
             ts.format("%Y-%m-%d %H:%M")
         ));
     }
-    out.push_str("</div><h3>Company table</h3><label>Search symbol or company <input id=\"market-search\" type=\"search\"></label><label>Sector <select id=\"market-sector\"><option value=\"\">All sectors</option>");
+    out.push_str("</div></details><details class=\"np-explore-part\" open><summary><h3>Company table</h3></summary><label>Search symbol or company <input id=\"market-search\" type=\"search\"></label><label>Sector <select id=\"market-sector\"><option value=\"\">All sectors</option>");
     for name in sectors.keys() {
         out.push_str(&format!(
             "<option value=\"{}\">{}</option>",
@@ -253,7 +255,7 @@ pub(super) fn render(latest: Option<&StoredPulse>, sessions: &[StoredPulse]) -> 
         out.push_str(&format!("<tr data-sector=\"{}\"><td>{}</td><td>{}</td><td>{}</td><td data-value=\"{}\">{}</td><td data-value=\"{}\">{}</td><td data-value=\"{}\">{}</td><td data-value=\"{}\">{}</td></tr>",
             html_escape(sector(q)), html_escape(&q.symbol), html_escape(&q.security_name), html_escape(sector(q)), sort_value(price), number(price,2), sort_value(change(q)), number(change(q),2), sort_value(q.total_trade_quantity), number(q.total_trade_quantity,0), sort_value(q.turnover), number(q.turnover,0)));
     }
-    out.push_str("</tbody></table></div><p id=\"market-empty\" hidden>No companies match these filters.</p></section>");
+    out.push_str("</tbody></table></div><p id=\"market-empty\" hidden>No companies match these filters.</p></details></section>");
     out
 }
 
@@ -278,7 +280,8 @@ mod tests {
             make(Some("2026-09-28"), true),
             make(Some("2026-09-27"), true),
         ]);
-        assert!(latest.unwrap().0.session_date.is_none());
+        // Same index close and turnover as the dated row, so it is that session.
+        assert_eq!(latest.unwrap().0.session_date.as_deref(), Some("2026-09-28"));
         assert_eq!(dated.len(), 2);
     }
     #[test]
