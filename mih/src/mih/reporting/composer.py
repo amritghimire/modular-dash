@@ -23,6 +23,8 @@ def compose_report(
     holdings: list[dict] | None = None,
     sector_momentum: list[dict] | None = None,
     risk_metrics: list[dict] | None = None,
+    session_date: str | None = None,
+    market_open: bool | None = None,
 ) -> IntelligenceReport:
     return IntelligenceReport(
         command=command,
@@ -42,4 +44,6 @@ def compose_report(
         holdings=holdings or [],
         sector_momentum=sector_momentum or [],
         risk_metrics=risk_metrics or [],
+        session_date=session_date,
+        market_open=market_open,
     )

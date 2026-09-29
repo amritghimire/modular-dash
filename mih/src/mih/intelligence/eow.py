@@ -31,6 +31,7 @@ from .common import (
 )
 from .core_questions import build_eod_core_questions
 from .eod import _format_index
+from .pulse import _session_date
 
 
 def _weekly_stats(history: list[dict]) -> dict | None:
@@ -198,4 +199,6 @@ def prepare_eow(router, registry: HarnessRegistry) -> IntelligenceReport:
         question_results=question_results,
         data_warnings=data_warnings,
         core_questions=core,
+        session_date=_session_date(market_result.data if isinstance(market_result.data, list) else []),
+        market_open=market_result.market_open,
     )

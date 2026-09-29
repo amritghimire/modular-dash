@@ -37,3 +37,11 @@ def test_eow_q1_is_weekly_and_q7_is_week_over_week():
     assert "over the week" in by["what_happened"].answer.lower()
     # Demo history has >=6 sessions, so week-over-week is genuinely computed.
     assert "week-over-week" in by["what_changed"].answer.lower()
+
+
+def test_eow_reports_its_session():
+    settings = load_settings()
+    router = ProviderRouter(settings)
+    r = prepare_eow(router, HarnessRegistry(settings))
+    assert r.session_date and len(r.session_date) == 10
+    assert r.market_open == router.fetch_market_quotes().market_open

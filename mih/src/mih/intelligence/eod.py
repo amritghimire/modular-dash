@@ -26,6 +26,7 @@ from .common import (
     validate_market,
 )
 from .core_questions import build_eod_core_questions
+from .pulse import _session_date
 
 
 def _format_index(snapshot) -> str | None:
@@ -157,6 +158,8 @@ def prepare_eod(
         data_warnings=data_warnings,
         core_questions=core_questions,
         sector_momentum=sector_rows,
+        session_date=_session_date(market_result.data if isinstance(market_result.data, list) else []),
+        market_open=market_result.market_open,
     )
 
 
