@@ -442,65 +442,30 @@ impl NewsPlugin {
     }
 
     async fn fetch_youtube_channel(feed: &'static Feed) -> Result<Vec<Item>> {
-        let channel_url = feed
-            .url
-            .split("/channel/")
-            .nth(1)
-            .and_then(|id| id.split('/').next())
-            .map(|id| format!("https://www.youtube.com/channel/{id}/videos"))
-            .ok_or_else(|| anyhow::anyhow!("invalid Parliament YouTube feed URL"))?;
-        let output = tokio::process::Command::new("yt-dlp")
-            .args([
-                "--flat-playlist",
-                "--dump-single-json",
-                "--playlist-end",
-                "30",
-                "--no-warnings",
-                &channel_url,
-            ])
-            .output()
-            .await
-            .map_err(|e| anyhow::anyhow!("YouTube channel reader unavailable: {e}"))?;
-        if !output.status.success() {
-            let detail = String::from_utf8_lossy(&output.stderr);
-            anyhow::bail!("YouTube channel fetch failed: {}", detail.trim());
+        // Sittings stream live and stay on the `/streams` tab; `/videos` only has uploads.
+        let mut entries = Vec::new();
+        for tab in ["streams", "videos"] {
+            match parliament_channel_listing(tab, 30).await {
+                Ok(mut listed) => entries.append(&mut listed),
+                Err(e) => warn!("news: Parliament YouTube {} tab failed: {}", tab, e),
+            }
         }
-        if output.stdout.len() > 2 * 1024 * 1024 {
-            anyhow::bail!("YouTube channel response exceeded 2097152 bytes");
-        }
-        let payload: serde_json::Value = serde_json::from_slice(&output.stdout)
-            .map_err(|e| anyhow::anyhow!("YouTube channel response was invalid JSON: {e}"))?;
-        let entries = payload
-            .get("entries")
-            .and_then(serde_json::Value::as_array)
-            .ok_or_else(|| anyhow::anyhow!("YouTube channel response had no videos"))?;
+        let mut seen = std::collections::HashSet::new();
         let mut items = Vec::new();
         for entry in entries {
-            let Some(id) = entry.get("id").and_then(serde_json::Value::as_str) else {
-                continue;
-            };
-            let title = entry
-                .get("title")
-                .and_then(serde_json::Value::as_str)
-                .map(clean)
-                .unwrap_or_default();
-            if id.len() != 11 || title.is_empty() {
+            if entry.live_status.as_deref() == Some("is_upcoming") || !seen.insert(entry.id.clone()) {
                 continue;
             }
             let published_at = entry
-                .get("upload_date")
-                .and_then(serde_json::Value::as_str)
-                .and_then(|date| {
-                    chrono::NaiveDate::parse_from_str(date, "%Y%m%d")
-                        .ok()
-                        .and_then(|d| date_at_collection_time(d, Utc::now()))
-                }).or_else(|| parliament_title_date(&title)
+                .upload_date
+                .and_then(|d| date_at_collection_time(d, Utc::now()))
+                .or_else(|| parliament_title_date(&entry.title)
                     .and_then(|date| date_at_collection_time(date, Utc::now())));
             items.push(Item {
                 source_key: feed.key,
                 source_name: feed.name,
-                title,
-                url: format!("https://www.youtube.com/watch?v={id}"),
+                title: entry.title,
+                url: format!("https://www.youtube.com/watch?v={}", entry.id),
                 excerpt: None,
                 published_at,
                 published_time_is_estimated: published_at.is_none(),
@@ -1703,6 +1668,95 @@ pub(crate) fn bs_to_ad(year: i32, month: u32, day: u32) -> Option<chrono::NaiveD
     Some(anchor + chrono::Duration::days(offset))
 }
 
+/// One video from a flat yt-dlp listing of the Parliament channel.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChannelEntry {
+    pub id: String,
+    pub title: String,
+    pub live_status: Option<String>,
+    pub upload_date: Option<chrono::NaiveDate>,
+}
+
+pub fn parse_channel_listing(payload: &serde_json::Value) -> Vec<ChannelEntry> {
+    let Some(entries) = payload.get("entries").and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let id = entry.get("id").and_then(serde_json::Value::as_str)?;
+            let title = entry
+                .get("title")
+                .and_then(serde_json::Value::as_str)
+                .map(clean)
+                .unwrap_or_default();
+            if id.len() != 11 || title.is_empty() {
+                return None;
+            }
+            Some(ChannelEntry {
+                id: id.to_string(),
+                title,
+                live_status: entry
+                    .get("live_status")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string),
+                upload_date: entry
+                    .get("upload_date")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(|date| chrono::NaiveDate::parse_from_str(date, "%Y%m%d").ok()),
+            })
+        })
+        .collect()
+}
+
+/// The sitting on air, else the most recent one that was streamed: `(live_now, entry)`.
+pub fn live_target(entries: &[ChannelEntry]) -> Option<(bool, &ChannelEntry)> {
+    let with_status = |status: &str| entries.iter().find(|e| e.live_status.as_deref() == Some(status));
+    with_status("is_live")
+        .map(|e| (true, e))
+        .or_else(|| with_status("was_live").map(|e| (false, e)))
+}
+
+/// List the newest `limit` entries of a Parliament channel tab (`streams` or `videos`) with yt-dlp.
+pub async fn parliament_channel_listing(tab: &str, limit: usize) -> Result<Vec<ChannelEntry>> {
+    let feed = feed_by_key("parliament").ok_or_else(|| anyhow::anyhow!("no Parliament feed"))?;
+    let channel_url = feed
+        .url
+        .split("/channel/")
+        .nth(1)
+        .and_then(|id| id.split('/').next())
+        .map(|id| format!("https://www.youtube.com/channel/{id}/{tab}"))
+        .ok_or_else(|| anyhow::anyhow!("invalid Parliament YouTube feed URL"))?;
+    let child = tokio::process::Command::new("yt-dlp")
+        .args([
+            "--flat-playlist",
+            "--dump-single-json",
+            "--playlist-end",
+            &limit.to_string(),
+            "--no-warnings",
+            &channel_url,
+        ])
+        .kill_on_drop(true)
+        .output();
+    let output = tokio::time::timeout(Duration::from_secs(60), child)
+        .await
+        .map_err(|_| anyhow::anyhow!("YouTube channel fetch timed out"))?
+        .map_err(|e| anyhow::anyhow!("YouTube channel reader unavailable: {e}"))?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        anyhow::bail!("YouTube channel fetch failed: {}", detail.trim());
+    }
+    if output.stdout.len() > 2 * 1024 * 1024 {
+        anyhow::bail!("YouTube channel response exceeded 2097152 bytes");
+    }
+    let payload: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|e| anyhow::anyhow!("YouTube channel response was invalid JSON: {e}"))?;
+    if payload.get("entries").and_then(serde_json::Value::as_array).is_none() {
+        anyhow::bail!("YouTube channel response had no videos");
+    }
+    Ok(parse_channel_listing(&payload))
+}
+
 /// Read the meeting date written in a Parliament recording title.
 pub fn parliament_title_date(title: &str) -> Option<chrono::NaiveDate> {
     let normalized: String = title.chars().map(|c| match c {
@@ -1845,5 +1899,38 @@ mod parliament_date_tests {
         assert_eq!(parliament_title_date("२०८३ आश्विन १ गते"), parliament_title_date("2083 असोज 1 गते"));
         assert_eq!(parliament_title_date("२०८२ चैत ९९ गते"), None);
         assert_eq!(parliament_title_date("Orientation - Day 2"), None);
+        assert_eq!(parliament_title_date("प्रतिनिधि सभा बैठक, २०८३ असोज  ०८ गते, बिहीबार (दोस्रो)"), bs_to_ad(2083, 6, 8));
+        assert_eq!(parliament_title_date("प्रतिनिधि सभा बैठक, २०८३ असोज १३ गते,  मंगलबार  बिहान १०:०० बजे"), bs_to_ad(2083, 6, 13));
+    }
+
+    fn listing() -> serde_json::Value {
+        serde_json::json!({"entries": [
+            {"id": "RsWRc05_H1c", "title": "प्रतिनिधि सभा बैठक, २०८३ असोज १३ गते, मंगलबार (दोस्रो)", "live_status": "is_upcoming"},
+            {"id": "NeSZGwxSxpk", "title": "प्रतिनिधि सभा बैठक, २०८३ असोज १३ गते", "live_status": "was_live"},
+            {"id": "short", "title": "Bad id"},
+            {"id": "moqrZ3ZXAZQ", "title": "  "},
+            {"id": "rnXWMR_Abkw", "title": "Upload", "upload_date": "20260706"}
+        ]})
+    }
+
+    #[test]
+    fn parses_channel_listing_entries() {
+        let entries = parse_channel_listing(&listing());
+        let ids: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["RsWRc05_H1c", "NeSZGwxSxpk", "rnXWMR_Abkw"]);
+        assert_eq!(entries[0].live_status.as_deref(), Some("is_upcoming"));
+        assert_eq!(entries[2].upload_date, chrono::NaiveDate::from_ymd_opt(2026, 7, 6));
+        assert!(parse_channel_listing(&serde_json::json!({})).is_empty());
+    }
+
+    #[test]
+    fn live_target_prefers_live_then_latest_streamed() {
+        let mut entries = parse_channel_listing(&listing());
+        let (live, entry) = live_target(&entries).unwrap();
+        assert_eq!((live, entry.id.as_str()), (false, "NeSZGwxSxpk"));
+        entries[0].live_status = Some("is_live".into());
+        let (live, entry) = live_target(&entries).unwrap();
+        assert_eq!((live, entry.id.as_str()), (true, "RsWRc05_H1c"));
+        assert!(live_target(&entries[2..]).is_none());
     }
 }
