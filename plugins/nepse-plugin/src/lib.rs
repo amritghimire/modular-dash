@@ -2202,7 +2202,7 @@ pub async fn details_body(pool: &PgPool, _watchlist: &[String]) -> Arc<String> {
         Ok(body) => body,
         Err(error) => {
             warn!("nepse: details unavailable: {error:#}");
-            Arc::new(r#"<section class="np-block" id="eod-block"><p class="loading">Market data is temporarily unavailable. Reload in a moment.</p></section>"#.to_string())
+            Arc::new(r#"<section class="np-block" id="eod-block" data-layout-title="Market — EOD"><p class="loading">Market data is temporarily unavailable. Reload in a moment.</p></section>"#.to_string())
         }
     }
 }
@@ -2244,7 +2244,7 @@ async fn render_details_body(pool: &PgPool) -> Result<String> {
             ));
         }
         Ok(_) => out.push_str(
-            r#"<section class="np-block" id="eod-block"><p class="loading">No EOD report stored yet.</p></section>"#,
+            r#"<section class="np-block" id="eod-block" data-layout-title="Market — EOD"><p class="loading">No EOD report stored yet.</p></section>"#,
         ),
         Err(error) => return Err(error),
     }

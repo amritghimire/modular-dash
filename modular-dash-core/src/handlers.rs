@@ -310,6 +310,7 @@ pub async fn dashboard_handler(State(state): State<AppState>, crate::auth::Curre
             </div>
         </div>
         <div class="header-actions">
+            <button type="button" data-layout-open="home" class="settings-button" title="Change the order of the widgets">⇅ Reorder</button>
             <button id="refresh-all" onclick="refreshAll()" class="settings-button" title="Refresh all data">🔄 Refresh all</button>
         </div>
     </div>
@@ -323,9 +324,9 @@ pub async fn dashboard_handler(State(state): State<AppState>, crate::auth::Curre
         (function(){ try{ if(!localStorage.getItem('md-firstrun')){ var el=document.getElementById('firstrun'); if(el) el.style.display='flex'; } }catch(e){} })();
     </script>
 
-    <div id="dashboard" class="dashboard">
+    <div id="dashboard" class="dashboard" data-layout="home" data-layout-state="__LAYOUT_STATE__">
         <!-- 0. At a glance: NEPSE value, P/L, new news + notices -->
-        <div class="widget full-width" id="glance-widget">
+        <div class="widget full-width" id="glance-widget" data-layout-title="⚡ At a glance">
             <div class="glance-head"><span id="glance-upd-ts" class="glance-ts"></span><label class="glance-auto" title="Lightweight auto-update of NEPSE index, news &amp; notices every 2 min"><input type="checkbox" id="glance-auto"> ⟳ Auto-refresh (2m)</label></div>
             <div id="glance" class="glance-row"><span style="color:#9ca3af">Loading…</span></div>
         </div>
@@ -450,7 +451,7 @@ pub async fn dashboard_handler(State(state): State<AppState>, crate::auth::Curre
         <!-- 10. Daily Brief (moved to the bottom; collapsible, state remembered) -->
         <div class="widget full-width" id="brief-widget">
             <h2>
-                <span class="title-content" id="brief-toggle" style="cursor:pointer" title="Collapse / expand">📋 Daily Brief <span id="brief-chevron" style="opacity:.5; font-size:.8em;">▾</span></span>
+                <span class="title-content">📋 Daily Brief</span>
                 <button id="brief-gen" onclick="generateBrief()" class="settings-button" style="color:#374151; border-color:#e5e7eb; background:#f3f4f6;">✨ Generate</button>
             </h2>
             <div id="brief-body">
@@ -459,6 +460,7 @@ pub async fn dashboard_handler(State(state): State<AppState>, crate::auth::Curre
             </div>
         </div>
     </div>
+    <script src="/static/page-layout.js"></script>
 
     <script>
         /*MD_JS*/
@@ -731,24 +733,6 @@ pub async fn dashboard_handler(State(state): State<AppState>, crate::auth::Curre
             startBriefPoll();
         }
         if (document.getElementById('brief-result')) peekBrief();
-
-        // Collapsible Daily Brief — remembers the last state in localStorage.
-        (function () {
-            const t = document.getElementById('brief-toggle');
-            const body = document.getElementById('brief-body');
-            const chev = document.getElementById('brief-chevron');
-            if (!t || !body) return;
-            function apply(collapsed) {
-                body.style.display = collapsed ? 'none' : '';
-                if (chev) chev.textContent = collapsed ? '▸' : '▾';
-            }
-            apply(localStorage.getItem('briefCollapsed') === '1');
-            t.addEventListener('click', () => {
-                const nowCollapsed = body.style.display !== 'none';
-                localStorage.setItem('briefCollapsed', nowCollapsed ? '1' : '0');
-                apply(nowCollapsed);
-            });
-        })();
 
         async function refreshPrices(pluginName) {
             const refreshButton = document.querySelector('.refresh-button');
@@ -1238,13 +1222,13 @@ pub async fn dashboard_handler(State(state): State<AppState>, crate::auth::Curre
         crate::pwa::add_head_tags(&html).unwrap_or(html)
     });
     let (hidden, has_chosen) = crate::dashboard_layout::hidden_widgets(&state, &user).await;
-    let mut page = PAGE.clone();
+    let mut page = PAGE.replacen("__LAYOUT_STATE__", &crate::page_layout::state_attr(&state.database_pool, user.id, "home").await, 1);
     for id in &hidden {
         page = crate::dashboard_layout::strip_element(&page, id);
     }
     if !has_chosen {
         let card = crate::dashboard_layout::chooser_card(&hidden);
-        page = page.replacen(r#"<div id="dashboard" class="dashboard">"#, &format!(r#"<div id="dashboard" class="dashboard">{card}"#), 1);
+        page = page.replacen("<!-- 0. At a glance", &format!("{card}\n        <!-- 0. At a glance"), 1);
     }
     Html(page)
 }
@@ -6877,14 +6861,6 @@ pub const NEPSE_CSS: &str = r#"
 #market-explorer .np-explore-part { margin-top:14px; }
 #market-explorer .np-explore-part > summary { cursor:pointer; }
 #market-explorer .np-explore-part > summary h3 { display:inline; margin:0; }
-.np-container > [data-block] { position:relative; }
-.np-drag-handle { position:absolute; top:8px; right:8px; z-index:2; border:none; background:transparent; color:#9ca3af; font-size:18px; line-height:1; padding:4px 6px; border-radius:6px; cursor:grab; touch-action:none; }
-.np-drag-handle:hover, .np-drag-handle:focus-visible { background:#f3f4f6; color:#6d28d9; }
-.np-container > [data-block] > h2, .np-container > [data-block] > .np-card-head, .np-container > details[data-block] > summary { padding-right:30px; }
-.np-dragging { opacity:.55; outline:2px dashed #7c3aed; outline-offset:2px; }
-.np-dragging .np-drag-handle { cursor:grabbing; }
-.np-container.np-custom-order > .np-section-label { display:none; }
-.np-layout-reset { margin-left:8px; border:1px solid #d1d5db; background:#fff; color:#374151; border-radius:6px; padding:2px 8px; font-size:12px; cursor:pointer; }
 #market-table { width:100%; border-collapse:collapse; min-width:680px; }
 #market-table th, #market-table td { border-bottom:1px solid #e5e7eb; padding:7px; text-align:left; }
 #market-table th button { background:none; border:0; cursor:pointer; font-weight:700; }
@@ -12767,6 +12743,7 @@ pub async fn nepse_page_handler(State(state): State<AppState>, Uid(uid): Uid,) -
           <button type="submit">Record</button>
         </form>
         <div id="txn-msg" class="np-note"></div></section>"#;
+    let layout_state = crate::page_layout::state_attr(&state.database_pool, uid, "nepse").await;
     let page = format!(
         r##"<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -12776,11 +12753,10 @@ pub async fn nepse_page_handler(State(state): State<AppState>, Uid(uid): Uid,) -
 </style></head>
 <body>
   {nav}
-  <div class="np-top"><h1>📈 NEPSE — Full Analysis</h1><span data-fresh="nepse" style="margin-left:auto;font-size:12px;color:#9ca3af">Updated —</span><button onclick="refreshOne('nepse',this)" title="Refresh NEPSE data only" style="background:#e5e7eb;color:#374151;border:none;border-radius:8px;padding:8px 12px;cursor:pointer;font-weight:600;font-size:14px">↻</button><button id="refresh-all" class="np-refresh-all" style="margin-left:0" title="Refresh all data">🔄 Refresh all</button></div>
-  <div class="np-container">
-    <p class="np-intro">A compact market read first. Portfolio health comes next. Deeper research and data-entry tools stay grouped below. Drag ⠿ to reorder sections.
-      <a href="/nepse/guide" style="color:#6d28d9;font-weight:600;white-space:nowrap">📖 How to use all of this ›</a>
-      <button type="button" id="np-layout-reset" class="np-layout-reset" hidden>Reset order</button></p>
+  <div class="np-top"><h1>📈 NEPSE — Full Analysis</h1><span data-fresh="nepse" style="margin-left:auto;font-size:12px;color:#9ca3af">Updated —</span><button type="button" data-layout-open="nepse" title="Change the order of the sections" style="background:#e5e7eb;color:#374151;border:none;border-radius:8px;padding:8px 12px;cursor:pointer;font-weight:600;font-size:14px">⇅ Reorder</button><button onclick="refreshOne('nepse',this)" title="Refresh NEPSE data only" style="background:#e5e7eb;color:#374151;border:none;border-radius:8px;padding:8px 12px;cursor:pointer;font-weight:600;font-size:14px">↻</button><button id="refresh-all" class="np-refresh-all" style="margin-left:0" title="Refresh all data">🔄 Refresh all</button></div>
+  <div class="np-container" data-layout="nepse" data-layout-state="{layout_state}">
+    <p class="np-intro">A compact market read first. Portfolio health comes next. Deeper research and data-entry tools stay grouped below. Use ⇅ Reorder to change the order, and ▾ to fold a section away.
+      <a href="/nepse/guide" style="color:#6d28d9;font-weight:600;white-space:nowrap">📖 How to use all of this ›</a></p>
     <!-- Primary interactive tools, pinned to the top and shown side by side. -->
     <details class="np-collapsible np-tools" id="research-tools">
       <summary>Research tools <span class="np-note">Look up a stock, run MIH analysis, or ask a question — <a href="/nepse/guide" onclick="event.stopPropagation()" style="color:#6d28d9;font-weight:600">full guide ›</a></span></summary>
@@ -12827,7 +12803,7 @@ pub async fn nepse_page_handler(State(state): State<AppState>, Uid(uid): Uid,) -
     </details>
     <!-- Lead with today's market read (index + badges + collapsed 9-question analysis). -->
     <div class="np-section-label">Today</div>
-    <div id="market-block"><div id="market-wrap">{market}</div></div>
+    <div id="market-block" data-layout-title="📊 Market"><div id="market-wrap" class="lay-headwrap">{market}</div></div>
     {body}
     <!-- Price alerts (hidden until one triggers) sit high so they're seen. -->
     <section class="np-block" id="alerts-block" style="display:none;"><h2>🔔 Alerts</h2><div id="alerts-list"></div></section>
@@ -12870,6 +12846,7 @@ pub async fn nepse_page_handler(State(state): State<AppState>, Uid(uid): Uid,) -
     </section>
     </details>
   </div>
+  <script src="/static/page-layout.js"></script>
   <script>
     {MD_JS}
     // A cold portfolio cache should recover without a manual lookup. The server
@@ -13353,7 +13330,6 @@ pub async fn nepse_page_handler(State(state): State<AppState>, Uid(uid): Uid,) -
     /*HTBL*/
   </script>
   <script src="/static/nepse-market.js" defer></script>
-  <script src="/static/nepse-layout.js" defer></script>
   <footer style="max-width:900px;margin:0 auto;padding:16px;color:#6b7280;font-size:12px;text-align:center;">
     Educational analysis of <b>unofficial</b> NEPSE data — <b>not investment advice</b>. Verify prices and do your own research before trading.
   </footer>
@@ -14010,8 +13986,8 @@ pub async fn static_file_handler(
             let js = include_str!("../../static/nepse-market.js");
             ([("content-type", "application/javascript")], js).into_response()
         }
-        "nepse-layout.js" => {
-            let js = include_str!("../../static/nepse-layout.js");
+        "page-layout.js" => {
+            let js = include_str!("../../static/page-layout.js");
             ([("content-type", "application/javascript")], js).into_response()
         }
         "nepse-targets.js" => {

@@ -29,6 +29,7 @@ mod auth;
 mod bank_rates;
 mod broker_import;
 mod dashboard_layout;
+mod page_layout;
 mod config;
 mod database;
 mod economy;
@@ -560,6 +561,7 @@ async fn main() -> Result<()> {
             "/api/nepse/transactions/csv",
             post(set_transactions_csv_handler),
         )
+        .route("/api/layout/:page", put(page_layout::set_page_layout_handler))
         .route(
             "/api/dashboard/widgets",
             get(dashboard_layout::widgets_handler).put(dashboard_layout::set_widgets_handler),

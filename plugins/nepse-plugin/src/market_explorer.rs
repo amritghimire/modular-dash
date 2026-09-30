@@ -211,7 +211,7 @@ pub(super) fn render(latest: Option<&StoredPulse>, sessions: &[StoredPulse]) -> 
             count
         ));
     }
-    out.push_str(&format!("</div><details class=\"np-explore-part\"><summary><h3>Market breadth</h3> <span class=\"np-note\">{} sessions</span></summary><p class=\"np-note\">{} available distinct sessions. Exchange breadth covers a wider security universe than the traded-equity table.</p><div class=\"np-breadth-list\">", sessions.len(), sessions.len()));
+    out.push_str(&format!("</div><details class=\"np-explore-part\" id=\"market-breadth\"><summary><h3>Market breadth</h3> <span class=\"np-note\">{} sessions</span></summary><p class=\"np-note\">{} available distinct sessions. Exchange breadth covers a wider security universe than the traded-equity table.</p><div class=\"np-breadth-list\">", sessions.len(), sessions.len()));
     if sessions.is_empty() {
         out.push_str("<p>No dated breadth sessions available.</p>");
     }
@@ -225,7 +225,7 @@ pub(super) fn render(latest: Option<&StoredPulse>, sessions: &[StoredPulse]) -> 
             ts.format("%Y-%m-%d %H:%M")
         ));
     }
-    out.push_str("</div></details><details class=\"np-explore-part\" open><summary><h3>Company table</h3></summary><label>Search symbol or company <input id=\"market-search\" type=\"search\"></label><label>Sector <select id=\"market-sector\"><option value=\"\">All sectors</option>");
+    out.push_str("</div></details><details class=\"np-explore-part\" id=\"market-companies\" open><summary><h3>Company table</h3></summary><label>Search symbol or company <input id=\"market-search\" type=\"search\"></label><label>Sector <select id=\"market-sector\"><option value=\"\">All sectors</option>");
     for name in sectors.keys() {
         out.push_str(&format!(
             "<option value=\"{}\">{}</option>",

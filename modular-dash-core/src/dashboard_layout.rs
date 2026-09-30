@@ -91,7 +91,7 @@ pub fn chooser_card(unavailable: &[String]) -> String {
         })
         .collect();
     format!(
-        r#"<div id="layout-chooser" class="widget full-width">
+        r#"<div id="layout-chooser" class="widget full-width" data-layout-fixed>
     <h2><span class="title-content">🧩 Choose what's on your dashboard</span></h2>
     <p style="color:#6b7280;font-size:13px;margin:0 0 10px">Untick what you don't need. You can change this any time in <a href="/settings#dashboard-layout" style="color:#6d28d9">Settings → Dashboard</a>.</p>
     <div class="lc-grid">{boxes}</div>

@@ -26,7 +26,7 @@ impl Write for LimitedWriter {
     fn flush(&mut self)->std::io::Result<()>{self.inner.flush()}
 }
 impl Seek for LimitedWriter { fn seek(&mut self,pos:SeekFrom)->std::io::Result<u64>{self.inner.seek(pos)} }
-const PREF_KEYS:&[&str]=&["nepse_transactions","nepse_cash","nepse_watchlist","nepse_alerts","nepse_ollama_model","news_translation_model","ollama_fallback_model","weather_location","assistant_permissions","notification_preferences","gold_purchase_price","silver_purchase_price"];
+const PREF_KEYS:&[&str]=&["nepse_transactions","nepse_cash","nepse_watchlist","nepse_alerts","nepse_ollama_model","news_translation_model","ollama_fallback_model","weather_location","assistant_permissions","notification_preferences","gold_purchase_price","silver_purchase_price","page_layout_home","page_layout_nepse"];
 fn error(status:StatusCode,message:&str)->Response{(status,Json(json!({"success":false,"error":message}))).into_response()}
 fn digest(bytes:&[u8])->String{format!("{:x}",Sha256::digest(bytes))}
 fn count(value:&Value)->usize{value.as_array().map(Vec::len).unwrap_or(0)}
