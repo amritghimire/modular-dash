@@ -403,11 +403,16 @@ document.querySelectorAll('.grun').forEach(function (box) {{
         + '&noloss=' + (box.dataset.noloss || '0') + '&refresh=0';
       var start = await (await fetch(q)).json();
       if (start.done) {{ stop('<div class="grun-frame">' + (start.html || 'No result.') + '</div>'); return; }}
-      var tries = 0, cap = Math.max(120, Math.ceil(estimate * 4));
+      var tries = 0, restarts = 0, cap = Math.max(120, Math.ceil(estimate * 4));
       var poll = setInterval(async function () {{
         tries++;
         try {{
           var d = await (await fetch('/api/nepse/lookup/status?job=' + start.job_id)).json();
+          if (d.expired) {{
+            if (++restarts > 2) {{ clearInterval(poll); stop('<div class="grun-err">The run was interrupted. Try again.</div>'); return; }}
+            d = await (await fetch(q)).json();
+            if (d.job_id) start.job_id = d.job_id;
+          }}
           if (d.done) {{ clearInterval(poll); stop('<div class="grun-frame">' + (d.html || 'No result.') + '</div>'); return; }}
         }} catch (e) {{ /* keep polling */ }}
         if (tries >= cap) {{ clearInterval(poll); stop('<div class="grun-err">Timed out after ' + tries + 's.</div>'); }}

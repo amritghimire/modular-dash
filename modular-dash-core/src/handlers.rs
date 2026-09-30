@@ -12855,7 +12855,8 @@ pub async fn nepse_page_handler(State(state): State<AppState>, Uid(uid): Uid,) -
       const card = document.getElementById('portfolio-analysis-pending');
       const target = document.getElementById('portfolio-analysis');
       if (!card || !target) return;
-      fetch('/api/nepse/lookup/start?kind=portfolio&deep=0')
+      let restarts = 0;
+      const begin = () => fetch('/api/nepse/lookup/start?kind=portfolio&deep=0')
         .then(r => r.json())
         .then(start => {{
           if (start.done) {{ target.innerHTML = start.html || '<div class="error">Portfolio analysis returned no result.</div>'; return; }}
@@ -12865,6 +12866,12 @@ pub async fn nepse_page_handler(State(state): State<AppState>, Uid(uid): Uid,) -
             fetch('/api/nepse/lookup/status?job=' + encodeURIComponent(start.job_id))
               .then(r => r.json())
               .then(result => {{
+                if (result.expired) {{
+                  clearInterval(poll);
+                  if (++restarts <= 2) begin();
+                  else card.innerHTML = '<div class="error">Portfolio analysis was interrupted. Reload the page to try again.</div>';
+                  return;
+                }}
                 if (!result.done) return;
                 clearInterval(poll);
                 target.innerHTML = result.html || '<div class="error">Portfolio analysis returned no result.</div>';
@@ -12873,6 +12880,7 @@ pub async fn nepse_page_handler(State(state): State<AppState>, Uid(uid): Uid,) -
           }}, 1000);
         }})
         .catch(() => {{ card.innerHTML = '<div class="error">Could not start portfolio analysis. Use Research tools to retry.</div>'; }});
+      begin();
     }})();
 
     // Poll the cheap portfolio valuation while the tab is visible. The read asks the server
@@ -13012,13 +13020,15 @@ pub async fn nepse_page_handler(State(state): State<AppState>, Uid(uid): Uid,) -
       const refresh = document.getElementById('lk-refresh').checked ? 1 : 0;
       const out = document.getElementById('lk-result');
       out.innerHTML = '<p class="loading">Starting…</p>';
+      const startUrl = `/api/nepse/lookup/start?kind=${{kind}}&arg=${{encodeURIComponent(arg)}}&deep=${{deep}}&noloss=${{noloss}}&refresh=${{refresh}}`;
       let start;
       try {{
-        const r = await fetch(`/api/nepse/lookup/start?kind=${{kind}}&arg=${{encodeURIComponent(arg)}}&deep=${{deep}}&noloss=${{noloss}}&refresh=${{refresh}}`);
+        const r = await fetch(startUrl);
         start = await r.json();
       }} catch (err) {{ out.innerHTML = '<div class="error">Failed to start.</div>'; return; }}
       if (start.done) {{ out.innerHTML = start.html || '<div class="error">No result.</div>'; return; }}
-      const jobId = start.job_id;
+      let jobId = start.job_id;
+      let restarts = 0;
       const holdings = start.holdings || 1;
       // A backtest's cost tracks sessions and validation trials, not holdings — it replays the
       // window once for the strategy and 25 more times for the random baseline. Sizing it off
@@ -13046,7 +13056,13 @@ pub async fn nepse_page_handler(State(state): State<AppState>, Uid(uid): Uid,) -
         polls++;
         try {{
           const r = await fetch('/api/nepse/lookup/status?job=' + jobId);
-          const d = await r.json();
+          let d = await r.json();
+          // The job is gone (the app restarted): start it again, usually straight from the cache.
+          if (d.expired) {{
+            if (++restarts > 2) {{ clearInterval(lkPoll); lkPoll = null; out.innerHTML = '<div class="error">The lookup was interrupted. Try again.</div>'; return; }}
+            d = await (await fetch(startUrl)).json();
+            if (d.job_id) jobId = d.job_id;
+          }}
           if (d.done) {{ clearInterval(lkPoll); lkPoll = null; out.innerHTML = d.html || '<div class="error">No result.</div>'; return; }}
         }} catch (err) {{ /* keep polling */ }}
         if (polls >= maxTries) {{ clearInterval(lkPoll); lkPoll = null; out.innerHTML = '<div class="error">Timed out after ' + polls + 's — the analysis is taking longer than expected. Try a shorter window, or check that mih/Ollama are reachable.</div>'; }}
@@ -13591,9 +13607,9 @@ pub async fn nepse_lookup_start_handler(
     let (job_id, permit) = {
         // Poison-safe lock; recover the guard rather than panicking the whole endpoint.
         let mut m = lookup_jobs().lock().unwrap_or_else(|e| e.into_inner());
-        // Expire finished-and-collected or long-abandoned jobs so the map can't grow
-        // without bound when clients start lookups and never poll them to completion.
-        m.retain(|_, j| j.created.elapsed() < std::time::Duration::from_secs(600));
+        // Drop old jobs so the map can't grow without bound when clients start lookups and
+        // never poll them. A running job gets longer: dropping it mid-run strands its poller.
+        m.retain(|_, j| j.created.elapsed() < std::time::Duration::from_secs(if j.done { 600 } else { 1800 }));
         // Dedup: if an identical lookup is already running, reuse it instead of
         // spawning another mih subprocess.
         if let Some((id, _)) = m.iter().find(|(_, j)| !j.done && j.key == key && j.owner == uid) {
@@ -13645,23 +13661,20 @@ pub async fn nepse_lookup_start_handler(
     Json(json!({ "done": false, "job_id": job_id, "slow": slow, "holdings": holdings })).into_response()
 }
 
-/// Poll a background lookup. Returns `{done:false}` while running, `{done:true,html}` when finished.
+/// Poll a background lookup. Returns `{done:false}` while running, `{done:true,html}` when
+/// finished, and `{done:false,expired:true}` when the job is gone (the app restarted, or it
+/// aged out), so the page starts the lookup again instead of showing an error.
 pub async fn nepse_lookup_status_handler(
     Uid(uid): Uid,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
     let id = params.get("job").cloned().unwrap_or_default();
-    let mut m = lookup_jobs().lock().unwrap_or_else(|e| e.into_inner());
+    let m = lookup_jobs().lock().unwrap_or_else(|e| e.into_inner());
+    // A finished job stays until it ages out: a deduplicated lookup can have two pollers.
     match m.get(&id).filter(|j| j.owner == uid) {
-        Some(j) if j.done => {
-            let html = j.html.clone();
-            m.remove(&id);
-            Json(json!({ "done": true, "html": html }))
-        }
+        Some(j) if j.done => Json(json!({ "done": true, "html": j.html })),
         Some(_) => Json(json!({ "done": false })),
-        None => Json(
-            json!({ "done": true, "html": "<div class=\"error\">Job expired — try again.</div>" }),
-        ),
+        None => Json(json!({ "done": false, "expired": true })),
     }
 }
 
