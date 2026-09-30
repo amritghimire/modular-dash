@@ -4,6 +4,7 @@
 //! real-time exchange rate tracking with historical analysis.
 
 use std::collections::HashMap;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -21,8 +22,7 @@ use modular_dash_plugins::data_store::ForexRate as SharedForexRate;
 pub struct ForexPlugin {
     client: reqwest::Client,
     context: Option<PluginContext>,
-    last_update: Option<DateTime<Utc>>,
-    cached_rates: HashMap<String, ForexRate>,
+    cached_rates: Mutex<HashMap<String, ForexRate>>,
     target_rates: Vec<RateTarget>,
 }
 
@@ -116,8 +116,7 @@ impl ForexPlugin {
         Self {
             client,
             context: None,
-            last_update: None,
-            cached_rates: HashMap::new(),
+            cached_rates: Mutex::new(HashMap::new()),
             target_rates: Vec::new(),
         }
     }
@@ -398,7 +397,7 @@ impl ForexPlugin {
 
     /// Calculate rate change percentage and trend
     fn calculate_rate_change(&self, currency: &str, current_rate: Decimal) -> (Option<Decimal>, RateTrend) {
-        if let Some(previous_rate_data) = self.cached_rates.get(currency) {
+        if let Some(previous_rate_data) = self.cached_rates.lock().unwrap().get(currency).cloned() {
             let previous_rate = previous_rate_data.buy_rate;
             // rust_decimal panics on divide-by-zero (unlike f64) — bail on a zero base.
             if previous_rate.is_zero() {
@@ -748,7 +747,7 @@ impl DashboardPlugin for ForexPlugin {
     }
 
     async fn render_widget(&self, _user_id: u32) -> Result<WidgetHtml, PluginError> {
-        let rates: Vec<_> = self.cached_rates.values().cloned().collect();
+        let rates: Vec<_> = self.cached_rates.lock().unwrap().values().cloned().collect();
         let weekly_data = self.get_weekly_historical_data().await;
 
         if rates.is_empty() {
@@ -770,7 +769,7 @@ impl DashboardPlugin for ForexPlugin {
         }
     }
 
-    async fn refresh(&mut self) -> Result<(), PluginError> {
+    async fn refresh(&self) -> Result<(), PluginError> {
         self.refresh_rates_now().await
     }
 
@@ -864,7 +863,7 @@ impl ForexPlugin {
         Ok(None)
     }
 
-    async fn fetch_and_cache_rates(&mut self) -> Result<()> {
+    async fn fetch_and_cache_rates(&self) -> Result<()> {
         match self.fetch_forex_rates().await {
             Ok(rates) => {
                 // Save to cache for future fallback
@@ -874,7 +873,7 @@ impl ForexPlugin {
 
                 // Cache rates in memory
                 for rate in &rates {
-                    self.cached_rates.insert(rate.currency.clone(), rate.clone());
+                    self.cached_rates.lock().unwrap().insert(rate.currency.clone(), rate.clone());
                 }
 
                 // Store in shared data store
@@ -902,7 +901,6 @@ impl ForexPlugin {
                     }
                 }
 
-                self.last_update = Some(Utc::now());
                 Ok(())
             }
             Err(e) => {
@@ -917,7 +915,7 @@ impl ForexPlugin {
                         for rate in &cached_rates {
                             let cached_rate = rate.clone();
                             // Mark as cached by updating source
-                            self.cached_rates.insert(rate.currency.clone(), cached_rate);
+                            self.cached_rates.lock().unwrap().insert(rate.currency.clone(), cached_rate);
                         }
 
                         // Store in shared data store with cached indicator
@@ -935,7 +933,6 @@ impl ForexPlugin {
                             }
                         }
 
-                        self.last_update = Some(Utc::now());
                         info!("Successfully loaded cached forex rates as fallback");
                         Ok(())
                     }
@@ -987,7 +984,7 @@ impl ForexPlugin {
     }
 
     /// Manually refresh forex rates (public method for API endpoint)
-    pub async fn refresh_rates_now(&mut self) -> Result<(), PluginError> {
+    pub async fn refresh_rates_now(&self) -> Result<(), PluginError> {
         info!("Manual forex rate refresh requested");
         self.fetch_and_cache_rates().await.map_err(|e| PluginError::Parsing(e.to_string()))
     }

@@ -172,9 +172,11 @@ impl PluginManager {
     }
 
     /// Trigger an on-demand data refresh for a plugin (re-fetch from upstream).
+    /// Takes the read lock: a refresh can run for minutes (MIH, the news scrape)
+    /// and every widget render needs the same lock.
     pub async fn refresh_plugin(&self, plugin_name: &str) -> Result<(), PluginError> {
-        let mut plugins = self.plugins.write().await;
-        if let Some(plugin) = plugins.get_mut(plugin_name) {
+        let plugins = self.plugins.read().await;
+        if let Some(plugin) = plugins.get(plugin_name) {
             plugin.refresh().await
         } else {
             Err(PluginError::NotFound(plugin_name.to_string()))
@@ -316,4 +318,62 @@ pub struct HealthSummary {
     pub data_store_summary: crate::data_store::DataStoreSummary,
     pub event_subscribers: HashMap<String, usize>,
     pub timestamp: chrono::DateTime<chrono::Utc>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+
+    struct Stub {
+        name: &'static str,
+        release: Arc<Notify>,
+    }
+
+    #[async_trait]
+    impl DashboardPlugin for Stub {
+        fn name(&self) -> &'static str { self.name }
+        fn version(&self) -> &'static str { "0" }
+        async fn initialize(&mut self, _: PluginContext) -> Result<(), PluginError> { Ok(()) }
+        async fn handle_event(&mut self, _: DashboardEvent) -> Result<Vec<DashboardEvent>, PluginError> { Ok(Vec::new()) }
+        async fn render_widget(&self, _: u32) -> Result<crate::WidgetHtml, PluginError> {
+            Ok(crate::WidgetHtml { content: self.name.into(), css_classes: Vec::new(), refresh_interval: None })
+        }
+        async fn refresh(&self) -> Result<(), PluginError> {
+            self.release.notified().await;
+            Ok(())
+        }
+        fn get_routes(&self) -> Vec<crate::PluginRoute> { Vec::new() }
+        async fn shutdown(&mut self) -> Result<(), PluginError> { Ok(()) }
+    }
+
+    #[tokio::test]
+    async fn widgets_render_while_a_refresh_is_running() {
+        let pool = sqlx::PgPool::connect_lazy("postgres://localhost/unused").unwrap();
+        let manager = Arc::new(PluginManager::new(pool, WorkLimits::new(Default::default()).unwrap()));
+        let release = Arc::new(Notify::new());
+        let config = PluginConfig { enabled: false, ..PluginConfig::default() };
+        for name in ["slow", "fast"] {
+            manager.load_plugin(Box::new(Stub { name, release: release.clone() }), Some(config.clone())).await.unwrap();
+        }
+
+        let refreshing = tokio::spawn({
+            let manager = manager.clone();
+            async move { manager.refresh_plugin("slow").await }
+        });
+        tokio::task::yield_now().await;
+
+        for name in ["fast", "slow"] {
+            let widget = tokio::time::timeout(Duration::from_secs(1), manager.render_plugin_widget(name, 1))
+                .await
+                .expect("a refresh must not block widget renders")
+                .unwrap();
+            assert_eq!(widget.content, name);
+        }
+        assert!(!refreshing.is_finished());
+        release.notify_one();
+        refreshing.await.unwrap().unwrap();
+    }
 }

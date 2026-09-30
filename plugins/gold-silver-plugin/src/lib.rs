@@ -4,6 +4,7 @@
 //! and provides price tracking, target alerts, and historical analysis.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -27,8 +28,8 @@ pub struct GoldSilverPlugin {
     client: reqwest::Client,
     _config: PluginConfig,
     context: Option<PluginContext>,
-    last_update: Option<DateTime<Utc>>,
-    cached_prices: HashMap<String, PriceData>,
+    last_update: Mutex<Option<DateTime<Utc>>>,
+    cached_prices: Mutex<HashMap<String, PriceData>>,
     price_targets: Vec<PriceTarget>,
 }
 
@@ -115,8 +116,8 @@ impl GoldSilverPlugin {
             client,
             _config: PluginConfig::default(),
             context: None,
-            last_update: None,
-            cached_prices: HashMap::new(),
+            last_update: Mutex::new(None),
+            cached_prices: Mutex::new(HashMap::new()),
             price_targets: Vec::new(),
         }
     }
@@ -462,7 +463,7 @@ impl DashboardPlugin for GoldSilverPlugin {
         }
     }
 
-    async fn refresh(&mut self) -> Result<(), PluginError> {
+    async fn refresh(&self) -> Result<(), PluginError> {
         self.refresh_prices_now().await
     }
 
@@ -681,7 +682,7 @@ impl GoldSilverPlugin {
         Ok(None)
     }
 
-    async fn fetch_and_cache_prices(&mut self) -> Result<()> {
+    async fn fetch_and_cache_prices(&self) -> Result<()> {
         match self.fetch_prices().await {
             Ok(price_data) => {
                 // Save to cache for future fallback
@@ -690,7 +691,7 @@ impl GoldSilverPlugin {
                 }
                 // Cache prices in memory
                 if let Some(gold) = &price_data.fine_gold {
-                    self.cached_prices.insert(
+                    self.cached_prices.lock().unwrap().insert(
                         "gold".to_string(),
                         PriceData {
                             asset: gold.asset.clone(),
@@ -705,7 +706,7 @@ impl GoldSilverPlugin {
                 }
 
                 if let Some(silver) = &price_data.silver {
-                    self.cached_prices.insert(
+                    self.cached_prices.lock().unwrap().insert(
                         "silver".to_string(),
                         PriceData {
                             asset: silver.asset.clone(),
@@ -721,7 +722,8 @@ impl GoldSilverPlugin {
 
                 // Store in shared data store
                 if let Some(context) = &self.context {
-                    for (asset, price_data) in &self.cached_prices {
+                    let prices = self.cached_prices.lock().unwrap().clone();
+                    for (asset, price_data) in &prices {
                         context
                             .data_store
                             .set_price_data(asset.clone(), price_data.clone())
@@ -737,7 +739,7 @@ impl GoldSilverPlugin {
                     }
                 }
 
-                self.last_update = Some(Utc::now());
+                *self.last_update.lock().unwrap() = Some(Utc::now());
                 Ok(())
             }
             Err(e) => {
@@ -750,7 +752,7 @@ impl GoldSilverPlugin {
 
                         // Update cached prices in memory
                         if let Some(gold) = &cached_data.fine_gold {
-                            self.cached_prices.insert(
+                            self.cached_prices.lock().unwrap().insert(
                                 "gold".to_string(),
                                 PriceData {
                                     asset: gold.asset.clone(),
@@ -765,7 +767,7 @@ impl GoldSilverPlugin {
                         }
 
                         if let Some(silver) = &cached_data.silver {
-                            self.cached_prices.insert(
+                            self.cached_prices.lock().unwrap().insert(
                                 "silver".to_string(),
                                 PriceData {
                                     asset: silver.asset.clone(),
@@ -781,7 +783,8 @@ impl GoldSilverPlugin {
 
                         // Store in shared data store
                         if let Some(context) = &self.context {
-                            for (asset, price_data) in &self.cached_prices {
+                            let prices = self.cached_prices.lock().unwrap().clone();
+                            for (asset, price_data) in &prices {
                                 context
                                     .data_store
                                     .set_price_data(asset.clone(), price_data.clone())
@@ -789,7 +792,7 @@ impl GoldSilverPlugin {
                             }
                         }
 
-                        self.last_update = Some(cached_data.fetch_timestamp);
+                        *self.last_update.lock().unwrap() = Some(cached_data.fetch_timestamp);
                         info!("Successfully loaded cached prices as fallback");
                         Ok(())
                     }
@@ -841,8 +844,9 @@ impl GoldSilverPlugin {
     }
 
     fn get_cached_prices(&self) -> Option<FenegosidaPriceData> {
-        let gold = self.cached_prices.get("gold");
-        let silver = self.cached_prices.get("silver");
+        let prices = self.cached_prices.lock().unwrap();
+        let gold = prices.get("gold");
+        let silver = prices.get("silver");
 
         if gold.is_none() && silver.is_none() {
             return None;
@@ -866,7 +870,7 @@ impl GoldSilverPlugin {
                 source: p.source.clone(),
             }),
             tejabi_gold: None,
-            fetch_timestamp: self.last_update.unwrap_or_else(Utc::now),
+            fetch_timestamp: self.last_update.lock().unwrap().unwrap_or_else(Utc::now),
             source_url: "https://www.fenegosida.org/".to_string(),
         })
     }
@@ -887,7 +891,7 @@ impl GoldSilverPlugin {
     }
 
     /// Manually refresh prices (public method for API endpoint)
-    pub async fn refresh_prices_now(&mut self) -> Result<(), PluginError> {
+    pub async fn refresh_prices_now(&self) -> Result<(), PluginError> {
         info!("Manual price refresh requested");
         self.fetch_and_cache_prices()
             .await

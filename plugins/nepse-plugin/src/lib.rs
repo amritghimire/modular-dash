@@ -728,7 +728,7 @@ impl DashboardPlugin for NepsePlugin {
         })
     }
 
-    async fn refresh(&mut self) -> Result<(), PluginError> {
+    async fn refresh(&self) -> Result<(), PluginError> {
         info!("nepse: manual refresh requested");
         if let Some(ctx) = &self.context {
             let Ok(permit) = ctx.work_limits.try_acquire(WorkKind::MihRefresh) else { return Ok(()) };

@@ -1344,7 +1344,7 @@ impl DashboardPlugin for NewsPlugin {
         })
     }
 
-    async fn refresh(&mut self) -> Result<(), PluginError> {
+    async fn refresh(&self) -> Result<(), PluginError> {
         info!("news: manual refresh requested");
         if let Some(ctx) = &self.context {
             self.scrape_all(&ctx.database_pool, &ctx.work_limits).await;

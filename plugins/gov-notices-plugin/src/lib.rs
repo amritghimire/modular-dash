@@ -335,7 +335,7 @@ impl DashboardPlugin for GovNoticesPlugin {
         })
     }
 
-    async fn refresh(&mut self) -> Result<(), PluginError> {
+    async fn refresh(&self) -> Result<(), PluginError> {
         info!("gov-notices: manual refresh requested");
         if let Some(ctx) = &self.context {
             Self::scrape_all(&self.client, &ctx.database_pool).await;

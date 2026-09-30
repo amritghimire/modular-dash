@@ -255,7 +255,7 @@ impl DashboardPlugin for BankRatesPlugin {
         })
     }
 
-    async fn refresh(&mut self) -> Result<(), PluginError> {
+    async fn refresh(&self) -> Result<(), PluginError> {
         info!("bank-rates: manual refresh requested");
         if let Some(ctx) = &self.context {
             Self::refresh_all(&self.client, &ctx.database_pool).await;

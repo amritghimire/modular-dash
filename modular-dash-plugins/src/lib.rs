@@ -42,7 +42,7 @@ pub trait DashboardPlugin: Send + Sync {
     /// (e.g. when the user clicks the widget's refresh button). Plugins that
     /// render purely from local state can rely on the default no-op and just
     /// have their widget re-rendered.
-    async fn refresh(&mut self) -> Result<(), PluginError> {
+    async fn refresh(&self) -> Result<(), PluginError> {
         Ok(())
     }
 
