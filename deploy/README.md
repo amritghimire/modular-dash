@@ -189,6 +189,83 @@ Migrations run on startup.
 - The admin page at `/admin/users` shows today's usage.
 - Set a cap to `0` to turn that group off.
 
+## YouTube sign-in check
+
+YouTube treats Oracle's IP ranges as datacenter traffic and asks yt-dlp to sign in. Parliament captions and the Parliament channel listing then fail. When that happens, the admin session page shows "YouTube is asking this server to sign in. Refresh the cookies file (see deploy/README.md).", and the news log shows "YouTube channel fetch failed:" followed by the same text.
+
+The fix is a cookies file from a signed-in YouTube session. The app copies the file into a fresh temp directory for every yt-dlp call, so yt-dlp's write-back never touches your file.
+
+### Export the cookies
+
+Use a throwaway Google account, not your own. YouTube can ban the account that makes automated requests.
+
+Never point yt-dlp at your everyday browser profile. `--cookies-from-browser firefox` reads every cookie in that profile, for every site you are signed in to, and writes them all to the file.
+
+**With a browser extension (simplest):**
+
+1. Install a `cookies.txt` exporter such as "Get cookies.txt LOCALLY" and allow it in private windows.
+2. Open a private window, sign in to the throwaway account and open youtube.com.
+3. Use the extension to export the cookies for the current site only, as `youtube-cookies.txt`.
+4. Close the private window without signing out. Signing out ends the session, and the cookies stop working.
+
+**With yt-dlp:** Firefox keeps private-window cookies in memory, so yt-dlp can't read them. Use a separate profile instead:
+
+1. Run `firefox -P`, create a profile called `youtube-bot`, sign in to the throwaway account there and open youtube.com. Quit Firefox.
+2. Export from that profile, keeping only the YouTube and Google cookies:
+
+   ```bash
+   yt-dlp --cookies-from-browser firefox:youtube-bot --cookies all-cookies.txt --skip-download "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+   awk '{ d = $1; sub(/^#HttpOnly_/, "", d) } /^# Netscape/ || d ~ /(^|\.)(youtube|google)\.com$/' all-cookies.txt > youtube-cookies.txt
+   rm all-cookies.txt
+   ```
+
+   The video fetch may fail (for example "The page needs to be reloaded" when yt-dlp has no JavaScript runtime). That's fine: yt-dlp writes the cookie file anyway. Check that `youtube-cookies.txt` has `.youtube.com` lines.
+
+### Install them on the VM
+
+```bash
+scp youtube-cookies.txt ubuntu@<vm>:~/modular-dash/deploy/secrets/youtube-cookies.txt
+ssh ubuntu@<vm> chmod 644 ~/modular-dash/deploy/secrets/youtube-cookies.txt
+```
+
+The container runs as `app`, so the file has to be readable by others. `deploy/secrets/` is gitignored and mounted read-only at `/run/secrets`. In `deploy/.env` set:
+
+```bash
+YTDLP_COOKIES=/run/secrets/youtube-cookies.txt
+```
+
+Then restart the app:
+
+```bash
+cd ~/modular-dash/deploy && docker compose -f docker-compose.prod.yml up -d app
+```
+
+If the path is set but the file is missing or unreadable, the app logs a warning and runs yt-dlp without cookies.
+
+### Check that they work
+
+yt-dlp writes back to the cookies file it is given, so test on a copy:
+
+```bash
+docker compose -f docker-compose.prod.yml exec app sh -c '
+  cp /run/secrets/youtube-cookies.txt /tmp/check-cookies.txt &&
+  yt-dlp --cookies /tmp/check-cookies.txt --flat-playlist --playlist-end 1 -J \
+    https://www.youtube.com/channel/UCXzCi3nCbsp_8lmWLoaOnfA/streams | head -c 300
+  rm -f /tmp/check-cookies.txt'
+```
+
+JSON means the cookies work. "Sign in to confirm you're not a bot" means they don't.
+
+### Rotate them
+
+Expect to do this every few weeks. The sign-in message on the admin session page or in the news log is the signal. Export a new file from the same account and install it as above. Only `up -d app` is needed; the app reads `YTDLP_COOKIES` on every call.
+
+If the error text changes to something other than the sign-in check, bump `YTDLP_VERSION` in the `Dockerfile` first. YouTube changes often break older yt-dlp releases.
+
+### Proxy fallback
+
+If YouTube bans the account, or fresh cookies still hit the check, send yt-dlp through a non-datacenter IP. Set `YTDLP_PROXY` in `deploy/.env`, for example `socks5://host:1080` or `http://user:pass@host:port`, and run `up -d app`. A residential proxy works. So does a Cloudflare WARP proxy such as a `wireproxy` sidecar, which this compose file does not include. Cookies and proxy can be used together.
+
 ## Capacity diagnostics and load test
 
 The admin-only endpoint `/api/admin/diagnostics` reports what the server is doing right now: request counts and p50/p95/p99 latency per request group (pages, API calls, event long polls, expensive jobs, static files), in-flight requests, active and rejected expensive work, database pool size and idle connections, process and child-process memory, and running job rows. Histogram buckets are fixed, so the endpoint costs the same however much traffic arrives. Poll it while a job runs to see which limit is being hit.

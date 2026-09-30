@@ -13,7 +13,9 @@ pub mod manager;
 pub mod data_store;
 pub mod llm_budget;
 pub mod versioned_cache;
+pub mod work_dir;
 pub mod work_limits;
+pub mod yt_dlp;
 
 pub use events::*;
 pub use manager::*;

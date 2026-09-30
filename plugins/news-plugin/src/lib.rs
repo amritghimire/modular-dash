@@ -1727,22 +1727,29 @@ pub async fn parliament_channel_listing(tab: &str, limit: usize) -> Result<Vec<C
         .and_then(|id| id.split('/').next())
         .map(|id| format!("https://www.youtube.com/channel/{id}/{tab}"))
         .ok_or_else(|| anyhow::anyhow!("invalid Parliament YouTube feed URL"))?;
-    let child = tokio::process::Command::new("yt-dlp")
-        .args([
-            "--flat-playlist",
-            "--dump-single-json",
-            "--playlist-end",
-            &limit.to_string(),
-            "--no-warnings",
-            &channel_url,
-        ])
-        .kill_on_drop(true)
-        .output();
+    let dir = modular_dash_plugins::work_dir::WorkDir::create("channel")
+        .map_err(|e| anyhow::anyhow!("Couldn't create a YouTube channel directory: {e}"))?;
+    let mut cmd = tokio::process::Command::new("yt-dlp");
+    cmd.args([
+        "--flat-playlist",
+        "--dump-single-json",
+        "--playlist-end",
+        &limit.to_string(),
+        "--no-warnings",
+    ]);
+    modular_dash_plugins::yt_dlp::add_access_args(&mut cmd, dir.path());
+    let child = cmd.arg(&channel_url).kill_on_drop(true).output();
     let output = tokio::time::timeout(Duration::from_secs(60), child)
         .await
         .map_err(|_| anyhow::anyhow!("YouTube channel fetch timed out"))?
         .map_err(|e| anyhow::anyhow!("YouTube channel reader unavailable: {e}"))?;
     if !output.status.success() {
+        if modular_dash_plugins::yt_dlp::bot_check(&output.stderr) {
+            anyhow::bail!(
+                "YouTube channel fetch failed: {}",
+                modular_dash_plugins::yt_dlp::BOT_CHECK_MESSAGE
+            );
+        }
         let detail = String::from_utf8_lossy(&output.stderr);
         anyhow::bail!("YouTube channel fetch failed: {}", detail.trim());
     }

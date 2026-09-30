@@ -1,10 +1,12 @@
 //! Bounded downloads and child-process extraction for PDFs and captions. Every request gets
 //! its own temporary directory that is removed when the request ends, however it ends.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use modular_dash_plugins::child_process::run_bounded;
+pub use modular_dash_plugins::work_dir::WorkDir;
+use modular_dash_plugins::yt_dlp;
 use tokio::process::Command;
 
 pub const MAX_PAGE_BYTES: usize = 4 * 1024 * 1024;
@@ -34,32 +36,6 @@ pub async fn download_text(response: reqwest::Response, limit: usize) -> Result<
     download(response, limit)
         .await
         .map(|body| String::from_utf8_lossy(&body).into_owned())
-}
-
-pub struct WorkDir {
-    path: PathBuf,
-}
-
-impl WorkDir {
-    pub fn create(prefix: &str) -> std::io::Result<Self> {
-        let path = std::env::temp_dir().join(format!(
-            "nepal-glance-{prefix}-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&path)?;
-        Ok(Self { path })
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for WorkDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
-    }
 }
 
 async fn run_extractor(
@@ -130,10 +106,9 @@ pub async fn youtube_vtt(id: &str) -> Result<String, String> {
         "vtt",
         "--no-playlist",
         "--no-warnings",
-        "-o",
-    ])
-    .arg(&out_tmpl)
-    .arg(&canonical);
+    ]);
+    yt_dlp::add_access_args(&mut cmd, dir.path());
+    cmd.arg("-o").arg(&out_tmpl).arg(&canonical);
     let (_, stderr, _) = run_extractor(&mut cmd, "yt-dlp", CAPTION_TIMEOUT, MAX_LOG_BYTES)
         .await
         .map_err(|e| {
@@ -160,6 +135,9 @@ pub async fn youtube_vtt(id: &str) -> Result<String, String> {
         }
     });
     let Some(file) = files.first() else {
+        if yt_dlp::bot_check(&stderr) {
+            return Err(yt_dlp::BOT_CHECK_MESSAGE.into());
+        }
         return Err(format!(
             "No captions available for this session yet. {}",
             String::from_utf8_lossy(&stderr)
