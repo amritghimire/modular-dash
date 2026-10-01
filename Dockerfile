@@ -101,6 +101,11 @@ RUN arch="$(uname -m)"; \
     curl -fsSL "https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}/$f" \
       -o /usr/local/bin/yt-dlp && chmod +x /usr/local/bin/yt-dlp
 
+# yt-dlp needs a JavaScript runtime to solve YouTube's player challenge. Without one it
+# fails with "n challenge solving failed" and "The page needs to be reloaded". The yt-dlp
+# binary already bundles the challenge solver scripts; Deno is the runtime it looks for.
+COPY --from=denoland/deno:bin-2.9.7 /deno /usr/local/bin/deno
+
 # nrb.org.np serves an incomplete TLS chain (leaf only, missing the
 # "GeoTrust TLS RSA CA G1" intermediate). OpenSSL can't build the chain and the
 # forex fetch fails with "unable to get local issuer certificate". Install the
