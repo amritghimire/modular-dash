@@ -375,10 +375,18 @@ impl NewsPlugin {
         feed: &'static Feed,
         url: &str,
     ) -> Result<Vec<Item>> {
-        let bytes = read_capped(client.get(url).send().await?, MAX_FEED_BYTES).await?;
+        let resp = client.get(url).send().await?.error_for_status()?;
+        let status = resp.status();
+        let bytes = read_capped(resp, MAX_FEED_BYTES).await?;
         // parse builds and drops the (non-Send) feed model within this sync
         // block, returning owned Items — safe across later awaits.
-        let parsed = parser::parse(&bytes[..])?;
+        let parsed = parser::parse(&bytes[..]).map_err(|e| {
+            anyhow::anyhow!(
+                "{e} (HTTP {status}, {} bytes, starts {:?})",
+                bytes.len(),
+                String::from_utf8_lossy(&bytes[..bytes.len().min(160)])
+            )
+        })?;
         let mut items = Vec::new();
         for e in parsed.entries {
             let title = e.title.map(|t| clean(&t.content)).unwrap_or_default();
