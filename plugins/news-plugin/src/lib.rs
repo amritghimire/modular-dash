@@ -54,6 +54,9 @@ mod fetch_limit_tests {
 
 const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
     AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
+/// Hacker News answers "419 Sorry" to a Safari user agent sent with our server's TLS
+/// handshake, but serves the feed to a client that says what it is.
+const HONEST_UA: &str = "NepalGlance/1.0 (+https://nepalglance.com)";
 /// How often the homepage reloads collected news, without fetching upstream feeds.
 pub const WIDGET_REFRESH_SECONDS: u64 = 60;
 /// Window (in days) we keep embedding + clustering fresh over.
@@ -375,7 +378,11 @@ impl NewsPlugin {
         feed: &'static Feed,
         url: &str,
     ) -> Result<Vec<Item>> {
-        let resp = client.get(url).send().await?.error_for_status()?;
+        let mut request = client.get(url);
+        if feed.key == "hackernews" {
+            request = request.header(reqwest::header::USER_AGENT, HONEST_UA);
+        }
+        let resp = request.send().await?.error_for_status()?;
         let status = resp.status();
         let bytes = read_capped(resp, MAX_FEED_BYTES).await?;
         // parse builds and drops the (non-Send) feed model within this sync
