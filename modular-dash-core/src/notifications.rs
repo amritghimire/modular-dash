@@ -23,7 +23,34 @@ pub async fn record_price_alert(pool: &sqlx::PgPool, uid: i32, alert: &crate::ha
     Ok(())
 }
 
+/// One bell row per pending signup for every active admin. Count changes don't make a row
+/// unread again, so the browser popup fires once per signup; rows clear once handled.
+pub async fn sync_pending_signups(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE notifications n SET dismissed_at=NOW(),updated_at=NOW() WHERE n.kind='pending_signup' AND n.dismissed_at IS NULL AND (NOT EXISTS (SELECT 1 FROM users u WHERE n.stable_key='pending_user:'||u.id AND u.status='pending') OR NOT EXISTS (SELECT 1 FROM users a WHERE a.id=n.user_id AND a.role='admin' AND a.status='active'))")
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO notifications(user_id,stable_key,kind,severity,title,body,target_url)
+        SELECT a.id,'pending_user:'||p.id,'pending_signup','important','New account waiting for approval',c.n||CASE WHEN c.n=1 THEN ' account' ELSE ' accounts' END||' waiting at Users','/admin/users'
+        FROM users a CROSS JOIN users p CROSS JOIN (SELECT COUNT(*) AS n FROM users WHERE status='pending') c
+        WHERE a.role='admin' AND a.status='active' AND p.status='pending'
+        ON CONFLICT(user_id,stable_key) DO UPDATE SET body=EXCLUDED.body,updated_at=NOW() WHERE notifications.body IS DISTINCT FROM EXCLUDED.body")
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+pub async fn sync_pending_signups_logged(pool: &sqlx::PgPool) {
+    if let Err(error) = sync_pending_signups(pool).await {
+        tracing::warn!(%error, "Could not update pending signup notifications");
+    }
+}
+
 async fn run_checks(state:&AppState,uid:i32) {
+    let admin = sqlx::query_scalar::<_, bool>("SELECT role='admin' AND status='active' FROM users WHERE id=$1")
+        .bind(uid).fetch_optional(&state.database_pool).await.ok().flatten().unwrap_or(false);
+    if admin {
+        sync_pending_signups_logged(&state.database_pool).await;
+    }
     // Clear an active source-failure notification as soon as that source has
     // recovered. The source status table is the authority; this keeps the
     // inbox from showing stale warnings after a successful retry.
@@ -149,5 +176,59 @@ mod tests {
         assert!(!super::claim_checks(&mut schedule, 1, now + std::time::Duration::from_secs(59)));
         assert!(super::claim_checks(&mut schedule, 1, now + std::time::Duration::from_secs(60)));
         assert_eq!(schedule.len(), 1);
+    }
+
+    async fn rows(pool: &sqlx::PgPool) -> Vec<(i32, String, String, bool)> {
+        sqlx::query_as("SELECT user_id, stable_key, body, dismissed_at IS NULL FROM notifications WHERE kind='pending_signup' ORDER BY user_id, stable_key")
+            .fetch_all(pool).await.unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore = "requires NOTIFICATIONS_TEST_DATABASE_URL; creates only connection-local temporary tables"]
+    async fn pending_signups_notify_every_admin_until_handled() {
+        let url = std::env::var("NOTIFICATIONS_TEST_DATABASE_URL")
+            .expect("NOTIFICATIONS_TEST_DATABASE_URL must point to a test database");
+        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(&url).await.unwrap();
+        sqlx::query("CREATE TEMP TABLE users (id INTEGER PRIMARY KEY, role TEXT NOT NULL, status TEXT NOT NULL)")
+            .execute(&pool).await.unwrap();
+        sqlx::query("CREATE TEMP TABLE notifications (id BIGSERIAL PRIMARY KEY, user_id INTEGER NOT NULL, stable_key TEXT NOT NULL, kind TEXT NOT NULL,
+            severity TEXT NOT NULL DEFAULT 'info', title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', target_url TEXT,
+            read_at TIMESTAMPTZ, dismissed_at TIMESTAMPTZ, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), UNIQUE(user_id, stable_key))")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO users VALUES (1,'admin','active'), (2,'admin','active'), (3,'admin','suspended'), (4,'user','active'), (10,'user','pending')")
+            .execute(&pool).await.unwrap();
+
+        super::sync_pending_signups(&pool).await.unwrap();
+        assert_eq!(rows(&pool).await, vec![
+            (1, "pending_user:10".into(), "1 account waiting at Users".into(), true),
+            (2, "pending_user:10".into(), "1 account waiting at Users".into(), true),
+        ]);
+
+        // A second signup updates the count without making the first row unread again.
+        sqlx::query("UPDATE notifications SET read_at=NOW() WHERE user_id=1").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO users VALUES (11,'user','pending')").execute(&pool).await.unwrap();
+        super::sync_pending_signups(&pool).await.unwrap();
+        assert!(rows(&pool).await.iter().all(|r| r.2 == "2 accounts waiting at Users" && r.3));
+        let read: bool = sqlx::query_scalar("SELECT read_at IS NOT NULL FROM notifications WHERE user_id=1 AND stable_key='pending_user:10'")
+            .fetch_one(&pool).await.unwrap();
+        assert!(read);
+
+        // Approving one and deleting the other clears their rows; a demoted admin's rows clear too.
+        sqlx::query("UPDATE users SET status='active' WHERE id=10").execute(&pool).await.unwrap();
+        sqlx::query("DELETE FROM users WHERE id=11").execute(&pool).await.unwrap();
+        super::sync_pending_signups(&pool).await.unwrap();
+        assert!(rows(&pool).await.iter().all(|r| !r.3));
+
+        sqlx::query("INSERT INTO users VALUES (12,'user','pending')").execute(&pool).await.unwrap();
+        sqlx::query("UPDATE users SET role='user' WHERE id=2").execute(&pool).await.unwrap();
+        super::sync_pending_signups(&pool).await.unwrap();
+        let open: Vec<_> = rows(&pool).await.into_iter().filter(|r| r.3).collect();
+        assert_eq!(open, vec![(1, "pending_user:12".into(), "1 account waiting at Users".into(), true)]);
+
+        let before = sqlx::query_scalar::<_, chrono::DateTime<chrono::Utc>>("SELECT MAX(updated_at) FROM notifications").fetch_one(&pool).await.unwrap();
+        super::sync_pending_signups(&pool).await.unwrap();
+        let after = sqlx::query_scalar::<_, chrono::DateTime<chrono::Utc>>("SELECT MAX(updated_at) FROM notifications").fetch_one(&pool).await.unwrap();
+        assert_eq!(before, after);
+        pool.close().await;
     }
 }

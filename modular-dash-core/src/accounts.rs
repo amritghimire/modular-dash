@@ -316,10 +316,13 @@ pub async fn signup_handler(
     .bind(&name)
     .execute(pool)
     .await;
-    if let Err(e) = inserted {
-        error!("signup insert failed: {e}");
-    } else {
-        info!("signup request from {email}");
+    match inserted {
+        Err(e) => error!("signup insert failed: {e}"),
+        Ok(result) if result.rows_affected() == 1 => {
+            info!("signup request from {email}");
+            crate::notifications::sync_pending_signups_logged(pool).await;
+        }
+        Ok(_) => info!("signup request from {email}"),
     }
     // Same answer whether or not the email already had an account.
     signup_page("", "Thanks. The admin will review your request. Try signing in later.", "", "").into_response()
@@ -759,6 +762,7 @@ pub async fn admin_user_action_handler(
     match result {
         Ok(()) => {
             auth::invalidate_user(id);
+            crate::notifications::sync_pending_signups_logged(pool).await;
             info!("admin {} ran {action} on user {id}", admin.id);
             Redirect::to("/admin/users").into_response()
         }
