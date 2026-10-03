@@ -443,6 +443,7 @@ window.openNewsReader = async function(id, originalUrl, retry = false) {
     listen.onclick = () => readerSpeech.toggle(listen, [...content.querySelectorAll('h1,h2,p,li,blockquote')].map(el => el.textContent).join('\n'));
     const feedback = action => fetch('/api/news/items/' + id + '/feedback', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action})}).catch(() => {});
     overlay.querySelector('[data-reader-up]').onclick = event => { feedback('up'); event.currentTarget.textContent = '👍 ✓'; overlay.querySelector('[data-reader-down]').textContent = '👎'; };
+    overlay.querySelector('[data-reader-original]').onclick = () => feedback('original');
     overlay.querySelector('[data-reader-down]').onclick = event => { feedback('down'); event.currentTarget.textContent = '👎 ✓'; overlay.querySelector('[data-reader-up]').textContent = '👍'; };
     save.onclick = async () => {
         save.disabled = true;

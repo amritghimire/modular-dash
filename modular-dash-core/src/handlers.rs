@@ -2352,8 +2352,9 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
     <script>
         /*MD_JS*/
         let ALL = [], SOURCES = [], TOPICS = [], COUNTS = {all:0, unread:0, new:0};
-        let active = 'all', readFilter = 'unread', offset = 0, hasMore = false, searchQ = '', newSince = '', newsSort = 'latest', newsWindow = '30d';
-        // Whichever tab you left on is the one you come back to.
+        let active = 'all', readFilter = 'unread', offset = 0, hasMore = false, searchQ = '', newSince = '', newsWindow = '30d';
+        // Whichever tab and order you left on is what you come back to.
+        let newsSort = (function () { try { return localStorage.getItem('mdNewsSort') === 'top' ? 'top' : 'latest'; } catch (e) { return 'latest'; } })();
         let viewMode = (function () { try { return localStorage.getItem('mdNewsView') === 'topics' ? 'topics' : 'timeline'; } catch (e) { return 'timeline'; } })();
         let requestVersion = 0, pageController = null, firstLoad = true;
         const PAGE = 50;
@@ -2551,14 +2552,13 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
                 '<button class="nf ' + (readFilter==='all'?'active':'') + '" data-f="all">All (' + (COUNTS.all || 0) + ')</button>' +
                 '<button class="nf ' + (readFilter==='unread'?'active':'') + '" data-f="unread">Unread (' + (COUNTS.unread || 0) + ')</button>' +
                 '<button class="nf ' + (readFilter==='new'?'active':'') + '" data-f="new">New (' + (COUNTS.new || 0) + ')</button>' +
-                '<button class="nf ' + (newsSort==='top'?'active':'') + '" data-sort="top" title="Rank by freshness, independent reports, source, and public impact">Top</button>' +
+                '<button class="nf ' + (newsSort==='top'?'active':'') + '" data-sort="top" title="Rank by coverage, homepage placement, source, freshness, and what you open">Top</button>' +
                 '<button class="nf ' + (newsSort==='latest'?'active':'') + '" data-sort="latest">Latest</button>' +
                 '<button class="nf nf-markall" id="mark-all-read" title="Mark every story read">✓ Mark all read</button>' +
                 '</div>';
         }
 
         function timelineHtml(items) {
-            if (newsSort === 'top') return items.map(storyHtml).join('');
             const groups = [], idx = {};
             for (const n of items) {
                 const d = n.day || 'undated';
@@ -2568,14 +2568,17 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
             let html = '';
             groups.forEach((g, gi) => {
                 const open = gi < 2 ? ' open' : '';
+                const summary = '<details class="daygroup"' + open + '><summary>' + esc(fmtDay(g.day)) +
+                    ' <span class="daycount">' + g.items.length + '</span></summary>';
+                // Top keeps the server's ranking within each day instead of splitting it by section.
+                if (newsSort === 'top') { html += summary + g.items.map(storyHtml).join('') + '</details>'; return; }
                 const sections = new Map();
                 g.items.forEach(n => {
                     const key = n.section || 'uncategorized';
                     if (!sections.has(key)) sections.set(key, { label: n.section_label || 'Other', items: [] });
                     sections.get(key).items.push(n);
                 });
-                html += '<details class="daygroup"' + open + '><summary>' + esc(fmtDay(g.day)) +
-                    ' <span class="daycount">' + g.items.length + '</span></summary>' +
+                html += summary +
                     Array.from(sections.values()).map(section => '<section class="day-section"><div class="day-section-title">' +
                         esc(section.label) + ' <span class="daycount">' + section.items.length + '</span></div>' +
                         section.items.map(storyHtml).join('') + '</section>').join('') + '</details>';
@@ -2618,7 +2621,7 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
         }
 
         function renderList() {
-            const bar = '<div style="padding:14px 12px 0;font-size:18px;font-weight:750;color:#111827">All news</div>' + filterBar() + (newsSort === 'top' ? '<div class="ranking-note">Top ranks recent stories using coverage, source provenance, freshness, and topic impact.</div>' : '');
+            const bar = '<div style="padding:14px 12px 0;font-size:18px;font-weight:750;color:#111827">All news</div>' + filterBar() + (newsSort === 'top' ? '<div class="ranking-note">Top ranks each day\'s stories by how many outlets covered them, where outlets placed them on their homepages, source, freshness, topic impact, and what you tend to open.</div>' : '');
             const main = document.getElementById('main');
             if (!ALL.length && !TOPICS.length) {
                 const empty = searchQ ? ('No news matching “' + esc(searchQ) + '”.') : ('No ' + readFilter + ' news.');
@@ -2687,7 +2690,11 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
             const range = document.getElementById('news-window');
             if (range) range.onchange = () => { newsWindow = range.value; fetchPage(true); };
             document.querySelectorAll('.nf[data-f]').forEach(b => b.onclick = () => { readFilter = b.dataset.f; fetchPage(true, true); });
-            document.querySelectorAll('.nf[data-sort]').forEach(b => b.onclick = () => { newsSort = b.dataset.sort; fetchPage(true, true); });
+            document.querySelectorAll('.nf[data-sort]').forEach(b => b.onclick = () => {
+                newsSort = b.dataset.sort;
+                try { localStorage.setItem('mdNewsSort', newsSort); } catch (e) {}
+                fetchPage(true, true);
+            });
             document.querySelectorAll('.nf[data-view]').forEach(b => b.onclick = () => {
                 viewMode = b.dataset.view;
                 try { localStorage.setItem('mdNewsView', viewMode); } catch (e) {}
@@ -6895,7 +6902,7 @@ pub(crate) fn nav_bar(active: &str) -> String {
     format!(
         r#"<nav class="mdnav" aria-label="Primary"><div class="mdnav-in"><button class="mdnav-menu" type="button" data-md-nav-toggle aria-label="Toggle navigation" aria-controls="mdnav-links" aria-expanded="false">☰</button><a class="mdnav-brand" href="/"><img src="/static/icons/icon-32.png" alt="" width="22" height="22"><span>Nepal Glance</span></a><div class="mdnav-links" id="mdnav-links">{links}</div><div class="mdnav-actions"><button type="button" class="mdnav-icon" data-md-notifications aria-label="Open notifications">🔔<span class="mdnav-badge" data-md-notification-count hidden></span></button><a class="mdnav-icon mdnav-account" href="/account" aria-label="Account" title="Account">👤</a><button type="button" class="mdnav-assistant" data-md-assistant-open aria-keyshortcuts="Control+K Meta+K">Ask <kbd>⌘K</kbd></button></div></div></nav>
 <div class="md-overlay" data-md-assistant-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-assistant-title"><header><strong id="md-assistant-title">Ask Nepal Glance</strong><button type="button" data-md-overlay-close aria-label="Close assistant">×</button></header><p>Ask about recent news, government records, macro data, or your portfolio. The assistant is read-only and does not retain a chat history.</p><textarea rows="4" data-md-assistant-input placeholder="What do you want to understand?"></textarea><div class="md-state" data-md-assistant-output hidden></div><div class="md-dialog-actions"><button type="button" data-md-overlay-close>Cancel</button><button type="button" data-md-research-submit disabled>Deep research</button><button type="button" data-md-assistant-submit disabled>Ask</button></div></section></div>
-<div class="md-overlay" data-md-notifications-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-notifications-title"><header><strong id="md-notifications-title">Notifications</strong><button type="button" data-md-overlay-close aria-label="Close notifications">×</button></header><div class="md-state md-state-empty" data-md-notifications-list>No notifications yet.</div></section></div><script src="/static/app.js?v=20260929-localtime" defer></script><style>
+<div class="md-overlay" data-md-notifications-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-notifications-title"><header><strong id="md-notifications-title">Notifications</strong><button type="button" data-md-overlay-close aria-label="Close notifications">×</button></header><div class="md-state md-state-empty" data-md-notifications-list>No notifications yet.</div></section></div><script src="/static/app.js?v=20261003-reader-original" defer></script><style>
 .mdnav{{background:rgba(15,23,42,.94);backdrop-filter:blur(16px);position:sticky;top:0;z-index:50;border-bottom:1px solid rgba(148,163,184,.16);box-shadow:0 8px 24px rgba(15,23,42,.08);}}
 .mdnav-in{{max-width:1280px;margin:0 auto;display:flex;align-items:center;gap:4px;padding:0 24px;overflow-x:auto;scrollbar-width:none;}}
 .mdnav-links{{display:flex;align-items:center;min-width:0;overflow-x:auto;scrollbar-width:none;}}

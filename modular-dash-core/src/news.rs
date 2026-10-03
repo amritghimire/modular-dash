@@ -169,30 +169,16 @@ impl Filter {
 
 const FIELDS: &str = "id, source_key, source_name, title, url, published_at, first_seen_at, excerpt, translated_title, translated_excerpt, also_sources, comments_url, section, section_label, desk";
 const ORDER: &str = " ORDER BY COALESCE(published_at, first_seen_at) DESC, id DESC";
-// Keep the score in SQL so LIMIT/OFFSET and section previews use the same order.
-// Source points reflect editorial or primary-source provenance, not a factuality verdict.
-const WEIGHT: &str = r#"(
-    GREATEST(-30, 8 - FLOOR(GREATEST(0,
-        EXTRACT(EPOCH FROM (NOW() - COALESCE(published_at, first_seen_at))) / 43200))::int)
-    + LEAST(3, (SELECT COUNT(DISTINCT report->>'name')::int
-        FROM jsonb_array_elements(COALESCE(also_sources, '[]'::jsonb)) AS reports(report)
-        WHERE report->>'name' IS DISTINCT FROM source_name)) * 4
-    + CASE
-        WHEN source_key IN ('nepal_gov','bills','bills_na','parliament') THEN 4
-        WHEN source_key IN ('bbc_nepali','bbc_world','guardian_world','guardian_tech',
-            'guardian_business','npr_world','npr_business','kathmandu_post','setopati',
-            'ekantipur','gorkhapatra','rising_nepal','nagarik','annapurna_post',
-            'bizmandu','mit_tech_review','ieee_spectrum') THEN 3
-        ELSE 1 END
-    + CASE WHEN section IN ('disasters','health','politics','business','world','infrastructure')
-        THEN 2 ELSE 0 END
-)"#;
+const NPT_DAY: &str = "(COALESCE(published_at, first_seen_at) AT TIME ZONE 'Asia/Kathmandu')::date";
 
-fn order(sort: Option<&str>) -> String {
-    if sort != Some("top") {
-        ORDER.to_string()
-    } else {
-        format!(" ORDER BY {WEIGHT} DESC, COALESCE(published_at, first_seen_at) DESC, id DESC")
+/// Top in the timeline ranks within each Nepal day, newest day first, so pages fill one day
+/// before the next. Everywhere else Top ranks across days.
+fn order(sort: Option<&str>, day_first: bool, uid: i32) -> String {
+    let score = news_plugin::ranking::score(uid);
+    match (sort == Some("top"), day_first) {
+        (false, _) => ORDER.to_string(),
+        (true, true) => format!(" ORDER BY {NPT_DAY} DESC, {score} DESC, COALESCE(published_at, first_seen_at) DESC, id DESC"),
+        (true, false) => format!(" ORDER BY {score} DESC, COALESCE(published_at, first_seen_at) DESC, id DESC"),
     }
 }
 
@@ -203,10 +189,11 @@ async fn list_rows(
     offset: i64,
     sort: Option<&str>,
 ) -> Result<(Vec<PgRow>, bool), sqlx::Error> {
-    let selected_order = order(sort);
+    // Section "Load more" must continue the section previews' order, which is not day-first.
+    let selected_order = order(sort, filter.section.is_none(), filter.uid);
     let mut sql = QueryBuilder::new("WITH selected AS MATERIALIZED (SELECT id FROM news_items");
     filter.push_where(&mut sql, true);
-    sql.push(order(sort))
+    sql.push(&selected_order)
         .push(" LIMIT ")
         .push_bind(limit + 1)
         .push(" OFFSET ")
@@ -409,9 +396,12 @@ async fn section_rows(
 ) -> Result<(Vec<PgRow>, Vec<PgRow>), sqlx::Error> {
     let mut groups = QueryBuilder::new("SELECT section, MAX(section_label) AS section_label, COUNT(*) AS count, COUNT(DISTINCT source_key) AS source_count FROM news_items");
     filter.push_where(&mut groups, true);
-    groups.push(
-        " GROUP BY section ORDER BY MAX(COALESCE(published_at, first_seen_at)) DESC, section",
-    );
+    if sort == Some("top") {
+        let score = news_plugin::ranking::score(filter.uid);
+        groups.push(format!(" GROUP BY section ORDER BY MAX({score}) DESC, section"));
+    } else {
+        groups.push(" GROUP BY section ORDER BY MAX(COALESCE(published_at, first_seen_at)) DESC, section");
+    }
     let groups = groups.build().fetch_all(pool).await?;
 
     // Limit each section before fetching wide text/JSON fields. Latest can use the
@@ -422,7 +412,7 @@ async fn section_rows(
     previews.push(" FROM unnest(");
     previews.push_bind(keys).push("::text[]) AS sections(key) CROSS JOIN LATERAL (SELECT id FROM news_items");
     filter.push_where(&mut previews, true);
-    previews.push(" AND section = sections.key").push(order(sort)).push(" LIMIT 3) selected JOIN news_items USING (id)").push(order(sort));
+    previews.push(" AND section = sections.key").push(order(sort, false, filter.uid)).push(" LIMIT 3) selected JOIN news_items USING (id)").push(order(sort, false, filter.uid));
     let previews = previews.build().fetch_all(pool).await?;
     Ok((groups, previews))
 }
@@ -444,6 +434,7 @@ pub async fn news_list_handler(
     Uid(uid): Uid,
     Query(q): Query<NewsQuery>,
 ) -> Response {
+    crate::intelligence::refresh_affinity_soon(&state.database_pool, uid);
     let since = crate::handlers::news_last_seen(&state.database_pool, uid).await;
     let filter = match Filter::new(&q, since, uid) {
         Ok(filter) => filter,
@@ -509,7 +500,7 @@ async fn briefing_rows(pool: &PgPool, uid: i32, now: DateTime<Utc>) -> Result<Ve
     sql.push(" AND COALESCE(published_at, first_seen_at) > ")
         .push_bind(now - chrono::Duration::hours(24))
         .push(" AND COALESCE(published_at, first_seen_at) <= ").push_bind(now)
-        .push(order(Some("top"))).push(" LIMIT 10");
+        .push(order(Some("top"), false, uid)).push(" LIMIT 10");
     sql.build().fetch_all(pool).await
 }
 
@@ -518,6 +509,7 @@ pub async fn news_topics_handler(
     Uid(uid): Uid,
     Query(q): Query<NewsQuery>,
 ) -> Response {
+    crate::intelligence::refresh_affinity_soon(&state.database_pool, uid);
     let since = crate::handlers::news_last_seen(&state.database_pool, uid).await;
     let filter = match Filter::new(&q, since, uid) {
         Ok(filter) => filter,
@@ -660,7 +652,8 @@ mod tests {
             section TEXT NOT NULL DEFAULT 'uncategorized', section_version INTEGER NOT NULL DEFAULT 0,
             section_label TEXT NOT NULL DEFAULT 'Needs classification', section_locked BOOLEAN NOT NULL DEFAULT FALSE,
             translated_title TEXT, translated_excerpt TEXT,
-            also_sources JSONB, comments_url TEXT, desk TEXT NOT NULL DEFAULT 'nepal')").execute(&pool).await.unwrap();
+            also_sources JSONB, comments_url TEXT, desk TEXT NOT NULL DEFAULT 'nepal',
+            lead_rank SMALLINT, cluster_lead_rank SMALLINT)").execute(&pool).await.unwrap();
         sqlx::query("CREATE TEMP TABLE news_source_preferences (user_id INTEGER, source_key TEXT, muted BOOLEAN NOT NULL DEFAULT FALSE)")
             .execute(&pool).await.unwrap();
         sqlx::query("CREATE TEMP TABLE user_preferences (user_id INTEGER, key TEXT, value JSONB)")
@@ -668,6 +661,8 @@ mod tests {
         sqlx::query("CREATE TEMP TABLE news_item_reads (user_id INTEGER, news_item_id INTEGER, read_at TIMESTAMPTZ NOT NULL DEFAULT NOW())")
             .execute(&pool).await.unwrap();
         sqlx::query("CREATE TEMP TABLE news_source_admin (source_key TEXT PRIMARY KEY, enabled BOOLEAN NOT NULL)")
+            .execute(&pool).await.unwrap();
+        sqlx::query("CREATE TEMP TABLE news_affinity (user_id INTEGER, kind TEXT, value TEXT, weight REAL)")
             .execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO news_items(id, title, url, source_key, source_name, published_at, first_seen_at, read_at)
             SELECT n, 'AI software update ' || n, 'https://example.com/' || n, 'hackernews', 'Hacker News',
@@ -805,6 +800,107 @@ mod tests {
             assert_eq!(rows.len() as i64, expected);
             assert!(!more);
         }
+        pool.close().await;
+    }
+
+    /// Start of today in Nepal, as SQL. Fixture rows sit on earlier days so none is in the future.
+    const NPT_TODAY: &str = "(date_trunc('day', NOW() AT TIME ZONE 'Asia/Kathmandu') AT TIME ZONE 'Asia/Kathmandu')";
+
+    fn ranktest_filter(section: Option<&str>) -> Filter {
+        ranktest_filter_for(section, 1)
+    }
+
+    fn ranktest_filter_for(section: Option<&str>, uid: i32) -> Filter {
+        Filter::new(&NewsQuery { source: Some("ranktest".into()), section: section.map(Into::into), ..Default::default() }, Utc::now(), uid).unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore = "requires NEWS_TEST_DATABASE_URL; creates only connection-local temporary tables"]
+    async fn top_timeline_ranks_within_each_day() {
+        let pool = fixture().await;
+        let wide = format!("'[{}]'", (0..12).map(|i| format!("{{\"name\":\"Outlet {i}\"}}")).collect::<Vec<_>>().join(","));
+        sqlx::query(&format!("INSERT INTO news_items(id,title,url,source_key,source_name,published_at,first_seen_at,section,section_label,also_sources) VALUES
+            (401,'Big story two days ago','https://example.com/401','ranktest','Rank Test',{NPT_TODAY}-INTERVAL '2 days'+INTERVAL '3 hours',NOW(),'politics','Politics and government',{wide}::jsonb),
+            (402,'Later single yesterday','https://example.com/402','ranktest','Rank Test',{NPT_TODAY}-INTERVAL '1 day'+INTERVAL '5 hours',NOW(),'politics','Politics and government',NULL),
+            (403,'Earlier covered yesterday','https://example.com/403','ranktest','Rank Test',{NPT_TODAY}-INTERVAL '1 day'+INTERVAL '2 hours',NOW(),'politics','Politics and government','[{{\"name\":\"A\"}},{{\"name\":\"B\"}}]'::jsonb)"))
+            .execute(&pool).await.unwrap();
+        let ids = |rows: Vec<PgRow>| rows.iter().map(|r| r.get::<i32, _>("id")).collect::<Vec<_>>();
+        let (top, _) = list_rows(&pool, &ranktest_filter(None), 10, 0, Some("top")).await.unwrap();
+        assert_eq!(ids(top), vec![403, 402, 401]);
+        let (latest, _) = list_rows(&pool, &ranktest_filter(None), 10, 0, Some("latest")).await.unwrap();
+        assert_eq!(ids(latest), vec![402, 403, 401]);
+        // Section "Load more" ranks across days, matching the section previews: the story twelve
+        // outlets covered two days ago beats yesterday's single report.
+        let (section, _) = list_rows(&pool, &ranktest_filter(Some("politics")), 10, 0, Some("top")).await.unwrap();
+        let section = ids(section);
+        let position = |id| section.iter().position(|&x| x == id).unwrap();
+        assert!(position(401) < position(402));
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires NEWS_TEST_DATABASE_URL; creates only connection-local temporary tables"]
+    async fn top_orders_sections_by_their_best_story() {
+        let pool = fixture().await;
+        sqlx::query(&format!("INSERT INTO news_items(id,title,url,source_key,source_name,published_at,first_seen_at,section,section_label,also_sources) VALUES
+            (411,'Covered policy story','https://example.com/411','ranktest','Rank Test',{NPT_TODAY}-INTERVAL '1 day'+INTERVAL '1 hour',NOW(),'politics','Politics and government','[{{\"name\":\"A\"}},{{\"name\":\"B\"}},{{\"name\":\"C\"}}]'::jsonb),
+            (412,'Newer match report','https://example.com/412','ranktest','Rank Test',{NPT_TODAY}-INTERVAL '1 day'+INTERVAL '6 hours',NOW(),'sports','Sports',NULL)"))
+            .execute(&pool).await.unwrap();
+        let keys = |rows: Vec<PgRow>| rows.iter().map(|r| r.get::<String, _>("section")).collect::<Vec<_>>();
+        let (top, _) = section_rows(&pool, &ranktest_filter(None), Some("top")).await.unwrap();
+        assert_eq!(keys(top), vec!["politics", "sports"]);
+        let (latest, _) = section_rows(&pool, &ranktest_filter(None), Some("latest")).await.unwrap();
+        assert_eq!(keys(latest), vec!["sports", "politics"]);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires NEWS_TEST_DATABASE_URL; creates only connection-local temporary tables"]
+    async fn wide_coverage_keeps_counting_past_three_outlets() {
+        let pool = fixture().await;
+        let reports = |n: usize| format!("[{}]", (0..n).map(|i| format!("{{\"name\":\"Outlet {i}\"}}")).collect::<Vec<_>>().join(","));
+        sqlx::query(&format!("INSERT INTO news_items(id,title,url,source_key,source_name,published_at,first_seen_at,section,section_label,also_sources) VALUES
+            (421,'Three outlets','https://example.com/421','ranktest','Rank Test',NOW()-INTERVAL '1 hour',NOW(),'sports','Sports','{}'::jsonb),
+            (422,'Ten outlets','https://example.com/422','ranktest','Rank Test',NOW()-INTERVAL '3 hours',NOW(),'sports','Sports','{}'::jsonb)", reports(3), reports(10)))
+            .execute(&pool).await.unwrap();
+        let (top, _) = list_rows(&pool, &ranktest_filter(Some("sports")), 1, 0, Some("top")).await.unwrap();
+        assert_eq!(top[0].get::<i32, _>("id"), 422);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires NEWS_TEST_DATABASE_URL; creates only connection-local temporary tables"]
+    async fn homepage_lead_story_outranks_an_equal_story() {
+        let pool = fixture().await;
+        sqlx::query("INSERT INTO news_items(id,title,url,source_key,source_name,published_at,first_seen_at,section,section_label,lead_rank,cluster_lead_rank) VALUES
+            (431,'Not on the homepage','https://example.com/431','ranktest','Rank Test',NOW()-INTERVAL '1 hour',NOW(),'sports','Sports',NULL,NULL),
+            (432,'Another outlet led with it','https://example.com/432','ranktest','Rank Test',NOW()-INTERVAL '2 hours',NOW(),'sports','Sports',NULL,1),
+            (433,'Own lead, not reclustered yet','https://example.com/433','ranktest','Rank Test',NOW()-INTERVAL '2 hours',NOW(),'sports','Sports',2,NULL)")
+            .execute(&pool).await.unwrap();
+        let (top, _) = list_rows(&pool, &ranktest_filter(Some("sports")), 3, 0, Some("top")).await.unwrap();
+        assert_eq!(top.iter().map(|r| r.get::<i32, _>("id")).collect::<Vec<_>>(), vec![432, 433, 431]);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires NEWS_TEST_DATABASE_URL; creates only connection-local temporary tables"]
+    async fn affinity_reorders_top_for_that_reader_only() {
+        let pool = fixture().await;
+        sqlx::query("INSERT INTO news_items(id,title,url,source_key,source_name,published_at,first_seen_at,section,section_label) VALUES
+            (441,'Match report','https://example.com/441','ranktest','Rank Test',NOW()-INTERVAL '2 hours',NOW(),'sports','Sports'),
+            (442,'Film review','https://example.com/442','ranktest','Rank Test',NOW()-INTERVAL '1 hour',NOW(),'entertainment','Entertainment')")
+            .execute(&pool).await.unwrap();
+        // Reader 1 opens a lot of sports; the 5.0 weight is capped at the score's 3-point limit.
+        sqlx::query("INSERT INTO news_affinity VALUES (1,'section','sports',5.0)").execute(&pool).await.unwrap();
+        let first = |uid| { let pool = pool.clone(); async move {
+            let (rows, _) = list_rows(&pool, &ranktest_filter_for(None, uid), 1, 0, Some("top")).await.unwrap();
+            rows[0].get::<i32, _>("id")
+        }};
+        assert_eq!(first(1).await, 441);
+        assert_eq!(first(2).await, 442);
+        // Capped: a story five points better still wins against a maxed-out affinity.
+        sqlx::query("UPDATE news_items SET also_sources='[{\"name\":\"A\"},{\"name\":\"B\"}]'::jsonb WHERE id=442").execute(&pool).await.unwrap();
+        assert_eq!(first(1).await, 442);
         pool.close().await;
     }
 

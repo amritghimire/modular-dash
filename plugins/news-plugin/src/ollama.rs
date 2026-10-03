@@ -297,6 +297,85 @@ fn title_match(a: &Headline, b: &Headline) -> (bool, bool) {
     (false, anchored)
 }
 
+/// Why a pair of reports was kept apart. The replay test reports these per missed pair.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Reject {
+    PartiesDisjoint,
+    TooFar,
+    RecurringOtherDay,
+    /// No exact title, no anchored terms, and the same-section fallback does not apply.
+    NoGate,
+    NoEmbedding,
+    BelowThreshold { needed: f32, got: f32 },
+}
+
+/// Sections whose stories overlap enough to cluster together: a landslide that blocks a
+/// highway is filed under either.
+fn section_group(section: &str) -> &str {
+    match section {
+        "infrastructure" => "disasters",
+        other => other,
+    }
+}
+
+/// One report with its parsed headlines and party names.
+struct Side<'a> {
+    item: &'a ClusterItem,
+    titles: &'a [Headline],
+    parties: &'a std::collections::BTreeSet<&'static str>,
+}
+
+/// Whether `item` may join `other`'s cluster, and with what score (2.0 for an exact match).
+/// `other_latest` is the newest report in `other`'s cluster.
+fn pair_decision(item: Side, other: Side, other_latest: i64, threshold: f32) -> Result<f32, Reject> {
+    let (item_titles, other_titles, item_parties, other_parties) = (item.titles, other.titles, item.parties, other.parties);
+    let (item, other) = (item.item, other.item);
+    let same_article = item.source == other.source
+        && article_key(&item.url).is_some()
+        && article_key(&item.url) == article_key(&other.url)
+        && item.published.abs_diff(other.published) <= 36 * 3600;
+    if !item_parties.is_empty() && !other_parties.is_empty() && item_parties.is_disjoint(other_parties) { return Err(Reject::PartiesDisjoint); }
+    if item.published.abs_diff(other.published) > 36 * 3600 { return Err(Reject::TooFar); }
+    if (recurring(&item.title) || recurring(&other.title))
+        && (item.published + 20700).div_euclid(86400) != (other.published + 20700).div_euclid(86400) { return Err(Reject::RecurringOtherDay); }
+    let mut exact = same_article;
+    let mut anchored = false;
+    let mut compatible_numbers = false;
+    for a in item_titles { for b in other_titles {
+        compatible_numbers |= numbers_compatible(&a.numbers, &b.numbers);
+        let matched = title_match(a, b);
+        exact |= matched.0;
+        anchored |= matched.1;
+    }}
+    let required_similarity = if exact {
+        0.0
+    } else if anchored {
+        threshold
+    } else if item.section != "uncategorized"
+        && section_group(&item.section) == section_group(&other.section)
+        && item.source != other.source
+        && item.published.abs_diff(other_latest) <= 12 * 3600
+        && compatible_numbers
+    {
+        threshold.max(0.80)
+    } else {
+        return Err(Reject::NoGate);
+    };
+    let score = if exact {
+        2.0
+    } else {
+        match (&item.embedding, &other.embedding) {
+            (Some(a), Some(b)) => cosine(a, b),
+            _ => return Err(Reject::NoEmbedding),
+        }
+    };
+    if score.is_finite() && score >= required_similarity {
+        Ok(score)
+    } else {
+        Err(Reject::BelowThreshold { needed: required_similarity, got: score })
+    }
+}
+
 /// Compare every member with a fixed representative, never via a chain of related stories.
 /// Exact and anchored headlines use the configured threshold. A stricter fallback compares
 /// recent cross-source reports in the same section when translated wording shares no terms.
@@ -316,6 +395,10 @@ pub fn cluster(items: &[ClusterItem], threshold: f32) -> Vec<(i32, i32, bool)> {
     let mut exact_titles: HashMap<String, Vec<usize>> = HashMap::new();
     let mut article_keys: HashMap<(String, String), Vec<usize>> = HashMap::new();
     let mut section_representatives: HashMap<String, Vec<usize>> = HashMap::new();
+    // Newest report in each representative's cluster. The same-section fallback stays open
+    // while a story keeps getting new reports, but similarity is still checked against the
+    // representative, never a chain of members.
+    let mut latest: HashMap<usize, i64> = HashMap::new();
     let mut assignments = vec![(0, 0, false); items.len()];
     for index in order {
         let item = &items[index];
@@ -334,10 +417,13 @@ pub fn cluster(items: &[ClusterItem], threshold: f32) -> Vec<(i32, i32, bool)> {
             }
         }
         if item.section != "uncategorized" {
-            if let Some(representatives) = section_representatives.get(&item.section) {
+            if let Some(representatives) = section_representatives.get(section_group(&item.section)) {
                 for &rep in representatives.iter().rev() {
-                    if item.published - items[rep].published > 12 * 3600 {
+                    if item.published - items[rep].published > 36 * 3600 {
                         break;
+                    }
+                    if item.published - latest[&rep] > 12 * 3600 {
+                        continue;
                     }
                     if item.source != items[rep].source {
                         candidates.insert(rep);
@@ -346,53 +432,17 @@ pub fn cluster(items: &[ClusterItem], threshold: f32) -> Vec<(i32, i32, bool)> {
             }
         }
         let mut best: Option<(usize, f32)> = None;
-        for rep in candidates {
+        for &rep in &candidates {
             let other = &items[rep];
-            let same_article = item.source == other.source
-                && article_key(&item.url).is_some()
-                && article_key(&item.url) == article_key(&other.url)
-                && item.published.abs_diff(other.published) <= 36 * 3600;
-            if !parties[index].is_empty() && !parties[rep].is_empty() && parties[index].is_disjoint(&parties[rep]) { continue; }
-            if item.published.abs_diff(other.published) > 36 * 3600 { continue; }
-            if (recurring(&item.title) || recurring(&other.title))
-                && (item.published + 20700).div_euclid(86400) != (other.published + 20700).div_euclid(86400) { continue; }
-            let mut exact = same_article;
-            let mut anchored = false;
-            let mut compatible_numbers = false;
-            for a in &titles[index] { for b in &titles[rep] {
-                compatible_numbers |= numbers_compatible(&a.numbers, &b.numbers);
-                let matched = title_match(a, b);
-                exact |= matched.0;
-                anchored |= matched.1;
-            }}
-            let required_similarity = if exact {
-                0.0
-            } else if anchored {
-                threshold
-            } else if item.section != "uncategorized"
-                && item.section == other.section
-                && item.source != other.source
-                && item.published.abs_diff(other.published) <= 12 * 3600
-                && compatible_numbers
-            {
-                threshold.max(0.80)
-            } else {
-                continue;
-            };
-            let score = if exact {
-                2.0
-            } else {
-                match (&item.embedding, &other.embedding) {
-                    (Some(a), Some(b)) => cosine(a, b),
-                    _ => continue,
-                }
-            };
-            if score.is_finite() && score >= required_similarity && best.is_none_or(|(previous_rep, previous)| score > previous || (score == previous && (other.published, other.id) < (items[previous_rep].published, items[previous_rep].id))) {
+            let Ok(score) = pair_decision(Side { item, titles: &titles[index], parties: &parties[index] }, Side { item: other, titles: &titles[rep], parties: &parties[rep] }, latest[&rep], threshold) else { continue };
+            if best.is_none_or(|(previous_rep, previous)| score > previous || (score == previous && (other.published, other.id) < (items[previous_rep].published, items[previous_rep].id))) {
                 best = Some((rep, score));
             }
         }
         let rep = best.map(|(rep, _)| rep).unwrap_or(index);
         assignments[index] = (item.id, items[rep].id, index == rep);
+        let newest = latest.entry(rep).or_insert(item.published);
+        *newest = (*newest).max(item.published);
         if index == rep {
             if let Some(key) = article_key(&item.url) {
                 article_keys.entry((item.source.clone(), key.to_string())).or_default().push(index);
@@ -401,7 +451,7 @@ pub fn cluster(items: &[ClusterItem], threshold: f32) -> Vec<(i32, i32, bool)> {
                 exact_titles.entry(title.normalized.clone()).or_default().push(index);
                 for term in &title.terms { terms.entry(term.clone()).or_default().push(index); }
             }
-            section_representatives.entry(item.section.clone()).or_default().push(index);
+            section_representatives.entry(section_group(&item.section).to_string()).or_default().push(index);
         }
     }
     assignments
@@ -416,6 +466,50 @@ mod tests {
             id: *id, embedding: embedding.clone(), title: title.clone(), url: format!("https://{id}.example/story-{id}.html"), translated_title: None,
             section: "uncategorized".into(), published: 0, source: "test".into(),
         }).collect::<Vec<_>>(), threshold)
+    }
+
+    fn report(id: i32, title: &str, source: &str, section: &str, hours: i64, embedding: Vec<f32>) -> ClusterItem {
+        ClusterItem { id, title: title.into(), url: format!("https://{source}.example/story-{id}.html"), translated_title: None,
+            section: section.into(), published: hours * 3600, source: source.into(), embedding: Some(embedding) }
+    }
+
+    #[test]
+    fn developing_story_stays_open_while_reports_keep_coming() {
+        // No shared headline terms, so only the same-section rule can join them. The third
+        // report is 14 h after the first but 6 h after the second, so the story is still live.
+        let items = [
+            report(1, "Kantipur Path completely closed", "a", "disasters", 0, vec![1.0, 0.0]),
+            report(2, "Highway traffic halted overnight", "b", "disasters", 8, vec![0.95, 0.31]),
+            report(3, "Debris clearing continues Lokpath", "c", "disasters", 14, vec![0.9, 0.44]),
+        ];
+        assert_eq!(super::cluster(&items, 0.62), vec![(1, 1, true), (2, 1, false), (3, 1, false)]);
+    }
+
+    #[test]
+    fn quiet_story_does_not_reopen_after_twelve_hours() {
+        let items = [
+            report(1, "Kantipur Path completely closed", "a", "disasters", 0, vec![1.0, 0.0]),
+            report(3, "Debris clearing continues Lokpath", "c", "disasters", 14, vec![0.9, 0.44]),
+        ];
+        assert_eq!(super::cluster(&items, 0.62), vec![(1, 1, true), (3, 3, true)]);
+    }
+
+    #[test]
+    fn road_blocking_landslides_match_across_disasters_and_infrastructure() {
+        let items = [
+            report(1, "Karnali highway sections blocked", "a", "infrastructure", 0, vec![1.0, 0.0]),
+            report(2, "Landslides hit western districts", "b", "disasters", 3, vec![0.95, 0.31]),
+        ];
+        assert_eq!(super::cluster(&items, 0.62), vec![(1, 1, true), (2, 1, false)]);
+    }
+
+    #[test]
+    fn other_sections_still_need_the_same_section() {
+        let items = [
+            report(1, "Prime minister addresses assembly", "a", "world", 0, vec![1.0, 0.0]),
+            report(2, "Premier meets secretary general", "b", "politics", 3, vec![0.95, 0.31]),
+        ];
+        assert_eq!(super::cluster(&items, 0.62), vec![(1, 1, true), (2, 2, true)]);
     }
 
     #[test]
@@ -585,5 +679,137 @@ mod entity_tests {
         let a = ClusterItem { id:1, title:"एमाले सचिवालय बैठक बस्दै".into(), url:"https://a.example/story-1.html".into(), translated_title:Some("Party secretariat meeting today".into()), embedding:Some(vec![1.0,0.0]), section:"politics".into(), published:0, source:"a".into() };
         let b = ClusterItem { id:2, title:"रास्वपाको सचिवालय बैठक बस्दै".into(), source:"b".into(), ..a.clone() };
         assert_eq!(cluster(&[a,b],0.62),vec![(1,1,true),(2,2,true)]);
+    }
+}
+
+/// Replays `cluster` on a real sample and reports, for each same-story pair it kept apart,
+/// which gate rejected it. The sample stays out of the repo (it holds embeddings); export it with
+///
+/// ```sh
+/// psql -At -c "SELECT json_build_object('id',id,'source',source_key,'title',title,
+///   'translated_title',translated_title,'section',section,'url',url,
+///   'published',EXTRACT(EPOCH FROM COALESCE(published_at,first_seen_at))::bigint,
+///   'embedding',embedding) FROM news_items WHERE COALESCE(published_at,first_seen_at)
+///   BETWEEN '2026-09-24' AND '2026-09-27' ORDER BY id" > sample.jsonl
+/// CLUSTER_SAMPLE=sample.jsonl cargo test -p news-plugin --lib cluster_replay -- --ignored --nocapture
+/// ```
+#[cfg(test)]
+mod cluster_replay {
+    use super::*;
+    use std::collections::{BTreeMap, HashMap};
+
+    /// Pairs at least this similar, from different outlets within 12 hours, count as the same story.
+    const SAME_STORY: f32 = 0.90;
+    /// A merged report this far from its representative is probably a wrong merge.
+    const WRONG_MERGE: f32 = 0.50;
+
+    fn load(path: &str) -> Vec<ClusterItem> {
+        std::fs::read_to_string(path).unwrap().lines().filter(|l| !l.trim().is_empty()).map(|line| {
+            let v: serde_json::Value = serde_json::from_str(line).unwrap();
+            ClusterItem {
+                id: v["id"].as_i64().unwrap() as i32,
+                embedding: v["embedding"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect()),
+                title: v["title"].as_str().unwrap_or_default().into(),
+                url: v["url"].as_str().unwrap_or_default().into(),
+                translated_title: v["translated_title"].as_str().map(Into::into),
+                section: v["section"].as_str().unwrap_or("uncategorized").into(),
+                published: v["published"].as_i64().unwrap(),
+                source: v["source"].as_str().unwrap_or_default().into(),
+            }
+        }).collect()
+    }
+
+    /// Mirrors how `cluster` gathers candidates for `item`, so a pair it never compared shows up
+    /// as "not a candidate" rather than as a gate rejection.
+    fn candidate(item: &ClusterItem, rep: &ClusterItem, item_titles: &[Headline], rep_titles: &[Headline]) -> bool {
+        let same_article = item.source == rep.source && article_key(&item.url).is_some() && article_key(&item.url) == article_key(&rep.url);
+        let shared_title = item_titles.iter().any(|a| rep_titles.iter().any(|b| a.normalized == b.normalized || !a.terms.is_disjoint(&b.terms)));
+        let section = item.section != "uncategorized" && section_group(&item.section) == section_group(&rep.section) && item.source != rep.source
+            && item.published - rep.published <= 36 * 3600;
+        same_article || shared_title || section
+    }
+
+    #[test]
+    #[ignore = "requires CLUSTER_SAMPLE pointing at an exported JSONL sample"]
+    fn cluster_replay() {
+        let path = std::env::var("CLUSTER_SAMPLE").expect("CLUSTER_SAMPLE must point at a JSONL sample");
+        let threshold = std::env::var("OLLAMA_SIM_THRESHOLD").ok().and_then(|s| s.parse().ok()).unwrap_or(DEFAULT_SIM_THRESHOLD);
+        let items: Vec<_> = load(&path).into_iter().filter(|i| !matches!(i.source.as_str(), "parliament" | "bills" | "bills_na")).collect();
+        let assignments = cluster(&items, threshold);
+        if let Ok(out) = std::env::var("CLUSTER_REPLAY_OUT") {
+            std::fs::write(out, assignments.iter().map(|(id, cid, _)| format!("{id} {cid}\n")).collect::<String>()).unwrap();
+        }
+        let index: HashMap<i32, usize> = items.iter().enumerate().map(|(i, item)| (item.id, i)).collect();
+        let rep_of: HashMap<i32, i32> = assignments.iter().map(|(id, cid, _)| (*id, *cid)).collect();
+        let titles: Vec<Vec<Headline>> = items.iter().map(|item| {
+            let mut versions = vec![headline(&item.title)];
+            if let Some(t) = item.translated_title.as_deref().filter(|s| !s.trim().is_empty()) { versions.push(headline(t)); }
+            versions
+        }).collect();
+        let parties: Vec<_> = items.iter().map(|item| parties(&item.title)).collect();
+        // Newest report in `rep`'s cluster up to time `at`, as `cluster` saw it then.
+        let latest = |rep: usize, at: i64| assignments.iter().filter(|(_, cid, _)| *cid == items[rep].id)
+            .map(|(id, _, _)| items[index[id]].published).filter(|p| *p <= at).max().unwrap_or(items[rep].published);
+        let sim = |a: &ClusterItem, b: &ClusterItem| match (&a.embedding, &b.embedding) { (Some(x), Some(y)) => Some(cosine(x, y)), _ => None };
+
+        let members = assignments.iter().filter(|(id, cid, _)| id != cid).count();
+        let wrong = assignments.iter().filter(|(id, cid, _)| id != cid)
+            .filter(|(id, cid, _)| sim(&items[index[id]], &items[index[cid]]).is_some_and(|s| s < WRONG_MERGE)).count();
+
+        let mut reasons: BTreeMap<String, Vec<(f32, String, String)>> = BTreeMap::new();
+        let mut cluster_pairs = std::collections::HashSet::new();
+        for (i, a) in items.iter().enumerate() {
+            for b in &items[i + 1..] {
+                if a.source == b.source || a.published.abs_diff(b.published) > 12 * 3600 || rep_of[&a.id] == rep_of[&b.id] { continue; }
+                let Some(s) = sim(a, b).filter(|s| *s >= SAME_STORY) else { continue };
+                cluster_pairs.insert((rep_of[&a.id].min(rep_of[&b.id]), rep_of[&a.id].max(rep_of[&b.id])));
+                // The later report was compared against the representative of the earlier one's cluster.
+                let (later, earlier) = if (a.published, a.id) > (b.published, b.id) { (a, b) } else { (b, a) };
+                let (li, ri) = (index[&later.id], index[&rep_of[&earlier.id]]);
+                let reason = if !candidate(later, &items[ri], &titles[li], &titles[ri]) {
+                    "not a candidate (no shared term, different section or >12h)".to_string()
+                } else {
+                    match pair_decision(Side { item: later, titles: &titles[li], parties: &parties[li] }, Side { item: &items[ri], titles: &titles[ri], parties: &parties[ri] }, latest(ri, later.published), threshold) {
+                        Ok(_) => {
+                            // Both clusters are this story: why did the later cluster's representative not join?
+                            let own = index[&rep_of[&later.id]];
+                            let verdict = if own == ri { "same".to_string() } else {
+                                let (first, second) = if (items[own].published, items[own].id) > (items[ri].published, items[ri].id) { (own, ri) } else { (ri, own) };
+                                match pair_decision(Side { item: &items[first], titles: &titles[first], parties: &parties[first] }, Side { item: &items[second], titles: &titles[second], parties: &parties[second] }, latest(second, items[first].published), threshold) {
+                                    Ok(_) => "reps match now".to_string(),
+                                    Err(Reject::BelowThreshold { needed, .. }) => format!("reps below {needed:.2}"),
+                                    Err(other) => format!("reps {other:?}"),
+                                }
+                            };
+                            format!("joined another cluster ({verdict})")
+                        }
+                        Err(Reject::BelowThreshold { needed, .. }) => format!("below threshold {needed:.2}"),
+                        Err(Reject::NoGate) => {
+                            let rep = &items[ri];
+                            let mut why = Vec::new();
+                            if later.section == "uncategorized" { why.push("uncategorized"); }
+                            if section_group(&later.section) != section_group(&rep.section) { why.push("different section"); }
+                            if later.published.abs_diff(latest(ri, later.published)) > 12 * 3600 { why.push("cluster quiet >12h"); }
+                            if !titles[li].iter().any(|a| titles[ri].iter().any(|b| numbers_compatible(&a.numbers, &b.numbers))) { why.push("numbers differ"); }
+                            format!("NoGate: {}", if why.is_empty() { "terms too few".to_string() } else { why.join(", ") })
+                        }
+                        Err(other) => format!("{other:?}"),
+                    }
+                };
+                let label = |x: &ClusterItem| format!("[{}] {}", x.section, x.translated_title.clone().unwrap_or_else(|| x.title.clone()).chars().take(60).collect::<String>());
+                reasons.entry(reason).or_default().push((s, label(later), label(&items[ri])));
+            }
+        }
+        let missed: usize = reasons.values().map(Vec::len).sum();
+        println!("stories {}, clusters {}, merged reports {members}", items.len(), assignments.iter().filter(|(_, _, p)| *p).count());
+        println!("wrong merges (cos < {WRONG_MERGE} to representative): {wrong} of {members}");
+        println!("missed same-story pairs (cos >= {SAME_STORY}, different outlets, <= 12h): {missed} pairs, {} cluster pairs", cluster_pairs.len());
+        for (reason, pairs) in &reasons {
+            println!("\n{reason}: {}", pairs.len());
+            let shown = if std::env::var("CLUSTER_REPLAY_ALL").is_ok() { pairs.len() } else { 6 };
+            for (s, later, rep) in pairs.iter().take(shown) {
+                println!("  {s:.2}  {later}\n        vs rep {rep}");
+            }
+        }
     }
 }

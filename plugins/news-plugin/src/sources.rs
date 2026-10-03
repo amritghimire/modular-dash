@@ -43,6 +43,8 @@ pub const FEEDS: &[Feed] = &[
         name: "eKantipur",
         url: "https://ekantipur.com/", desk: "nepal", default_enabled: true,
     },
+    // Naya Patrika has no RSS feed (/feed is a 404); its homepage is scraped instead.
+    feed!("nayapatrika", "Naya Patrika", "https://www.nayapatrikadaily.com/", "nepal", true),
     Feed {
         key: "nepal_gov",
         name: "Nepal Government",
@@ -197,6 +199,9 @@ pub struct Homepage {
     pub url: &'static str,
     /// True when an href found on the page is an article link for this outlet.
     pub is_article: fn(&str) -> bool,
+    /// Text that starts the outlet's lead block. Placement ranks articles from here on; without
+    /// one, from the top of the page. Checked against the live pages 2026-10-03.
+    pub lead_marker: Option<&'static str>,
 }
 
 pub const HOMEPAGES: &[Homepage] = &[
@@ -204,36 +209,49 @@ pub const HOMEPAGES: &[Homepage] = &[
         key: "arthasarokar",
         url: "https://arthasarokar.com/",
         is_article: arthasarokar_article,
+        lead_marker: None,
     },
     Homepage {
         key: "setopati",
         url: "https://www.setopati.com/",
         is_article: setopati_article,
+        lead_marker: Some("breaking-news-item"),
     },
     Homepage {
         key: "onlinekhabar",
         url: "https://www.onlinekhabar.com/",
         is_article: onlinekhabar_article,
+        lead_marker: Some("<section class=\"ok-bises"),
     },
     Homepage {
         key: "sidhakura",
         url: "https://www.sidhakura.com/",
         is_article: sidhakura_article,
+        lead_marker: None,
     },
     Homepage {
         key: "shilapatra",
         url: "https://shilapatra.com/",
         is_article: shilapatra_article,
+        lead_marker: None,
     },
     Homepage {
         key: "gorkhapatra",
         url: "https://gorkhapatraonline.com/",
         is_article: gorkhapatra_article,
+        lead_marker: None,
+    },
+    Homepage {
+        key: "nayapatrika",
+        url: "https://www.nayapatrikadaily.com/",
+        is_article: nayapatrika_article,
+        lead_marker: Some("breaking-news-headline"),
     },
     Homepage {
         key: "bbc_nepali",
         url: "https://www.bbc.com/nepali",
         is_article: bbc_nepali_article,
+        lead_marker: None,
     },
 ];
 
@@ -302,9 +320,27 @@ fn bbc_nepali_article(url: &str) -> bool {
     !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
+/// `https://www.nayapatrikadaily.com/news/<numeric id>/<slug>/`
+fn nayapatrika_article(url: &str) -> bool {
+    let Some(path) = url.strip_prefix("https://www.nayapatrikadaily.com/news/") else {
+        return false;
+    };
+    let id = path.split('/').next().unwrap_or("");
+    id.len() >= 4 && id.bytes().all(|b| b.is_ascii_digit())
+}
+
 #[cfg(test)]
 mod homepage_tests {
     use super::*;
+
+    #[test]
+    fn nayapatrika_article_links() {
+        assert!(nayapatrika_article("https://www.nayapatrikadaily.com/news/205953/accident/"));
+        assert!(nayapatrika_article("https://www.nayapatrikadaily.com/news/205923/news-205923/"));
+        assert!(!nayapatrika_article("https://www.nayapatrikadaily.com/category/headline/"));
+        assert!(!nayapatrika_article("https://www.nayapatrikadaily.com/keyword/5928"));
+        assert!(!nayapatrika_article("https://www.nayapatrikadaily.com/news/12/short/"));
+    }
 
     #[test]
     fn homepage_keys_map_to_registered_feeds() {
