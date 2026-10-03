@@ -21,10 +21,27 @@ const topics = [
 const payload = items => ({ success: true, counts, sources: [{ key: 'setopati', name: 'Setopati', count: 303 }],
     since: '2025-01-01T00:00:00Z', topics: items });
 
+// NEWS_TEST_COOKIE ("md_session=<token>") signs the pages in, since /news needs an account.
+async function newPage(browser, options = {}) {
+    const context = await browser.newContext(options);
+    const cookie = process.env.NEWS_TEST_COOKIE;
+    if (cookie) {
+        const [name, ...value] = cookie.split('=');
+        await context.addCookies([{ name, value: value.join('='), url: origin }]);
+    }
+    return context.newPage();
+}
+
+// The page opens on Timeline for a new browser; these checks start from Sections.
+const startInSections = page => page.addInitScript(() => {
+    if (!localStorage.getItem('mdNewsView')) localStorage.setItem('mdNewsView', 'topics');
+});
+
 (async () => {
     const browser = await chromium.launch({ headless: true, executablePath: process.env.NEWS_BROWSER_EXECUTABLE });
     try {
-        const page = await browser.newPage();
+        const page = await newPage(browser);
+        await startInSections(page);
         const errors = [];
         const writes = [];
         page.on('pageerror', error => errors.push(error.message));
@@ -83,15 +100,20 @@ const payload = items => ({ success: true, counts, sources: [{ key: 'setopati', 
         await page.locator('#news-search').fill('');
         await page.locator('#section-sports .story').waitFor();
         await page.locator('[data-view="timeline"]').click();
-        await page.locator('.daygroup').waitFor();
+        await page.locator('.daygroup').first().waitFor();
         assert.equal(await page.locator('.topicgroup').count(), 0);
         assert.equal(await page.locator('.daygroup').count(), 2);
         assert.equal(await page.locator('.daygroup').first().locator('.day-section').count(), 2);
         assert.equal(await page.locator('.daygroup').first().locator('[data-url="https://example.com/303"]').count(), 0);
         await page.locator('[data-sort="top"]').click();
-        await page.locator('.story').first().waitFor();
-        assert.equal(await page.locator('.daygroup').count(), 0);
+        await page.waitForFunction(() => document.querySelector('[data-sort="top"].active') && document.querySelector('.story') && !document.querySelector('.day-section'));
+        // Top keeps the day groups but ranks each day as one list, without section headings.
+        assert.equal(await page.locator('.daygroup').count(), 2);
+        assert.equal(await page.locator('.day-section').count(), 0);
         assert.equal(await page.locator('.story').first().getAttribute('data-url'), 'https://example.com/1');
+        await page.reload();
+        await page.locator('.story').first().waitFor();
+        assert.equal(await page.locator('[data-sort="top"].active').count(), 1);
         await page.locator('[data-view="topics"]').click();
         await page.locator('#section-sports .story').waitFor();
         await page.setViewportSize({ width: 390, height: 844 });
@@ -101,8 +123,9 @@ const payload = items => ({ success: true, counts, sources: [{ key: 'setopati', 
         await page.close();
         console.log('News page fixture checks passed: sections, pagination, read IDs, stale responses, search, timeline, mobile controls.');
 
-        const live = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+        const live = await newPage(browser, { viewport: { width: 1280, height: 900 } });
         live.on('pageerror', error => errors.push(error.message));
+        await startInSections(live);
         // Opening the page normally advances last-seen. Keep live read state unchanged.
         await live.route('**/api/**', route => route.request().method() === 'GET'
             ? route.continue() : route.fulfill({ json: { success: true } }));

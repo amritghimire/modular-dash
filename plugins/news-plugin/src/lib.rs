@@ -21,6 +21,7 @@ use modular_dash_plugins::*;
 mod bs_dates;
 mod translation;
 mod ollama;
+pub mod ranking;
 pub mod sections;
 mod sources;
 
@@ -100,6 +101,44 @@ struct Item {
     /// anchors carry no date and sometimes a truncated title, so these never
     /// overwrite an existing row (the feed stays the source of truth).
     from_homepage: bool,
+    /// Position in the outlet's homepage lead block or the HN front page, 1 = lead.
+    lead_rank: Option<i16>,
+}
+
+/// eKantipur's lead stories sit in its first `news-section` block.
+const EKANTIPUR_LEAD_MARKER: &str = "news-section";
+
+/// How many lead positions count as placement.
+const LEAD_POSITIONS: usize = 10;
+
+/// Rank article links in page order, starting at `marker` (the outlet's lead block) or at the
+/// top of the page when there is none. `article` turns an href into the stored URL, or None
+/// for links that are not articles. A configured marker missing from the page means the
+/// layout changed: no ranks rather than wrong ones.
+fn lead_ranks(html: &str, marker: Option<&str>, source: &str, article: impl Fn(&str) -> Option<String>) -> std::collections::HashMap<String, i16> {
+    let start = match marker {
+        None => 0,
+        Some(marker) => match html.find(marker) {
+            Some(start) => start,
+            None => {
+                warn!("news: lead marker {marker:?} not found on the {source} homepage; skipping placement");
+                return std::collections::HashMap::new();
+            }
+        },
+    };
+    let mut ranks = std::collections::HashMap::new();
+    for seg in html[start..].split("<a ").skip(1) {
+        let open_tag = seg.split('>').next().unwrap_or("");
+        let Some(hpos) = open_tag.find("href=\"") else { continue };
+        let Some(href) = open_tag[hpos + 6..].split('"').next() else { continue };
+        let Some(url) = article(href) else { continue };
+        let next = ranks.len() as i16 + 1;
+        ranks.entry(url).or_insert(next);
+        if ranks.len() >= LEAD_POSITIONS {
+            break;
+        }
+    }
+    ranks
 }
 
 fn date_at_collection_time(
@@ -324,7 +363,10 @@ impl NewsPlugin {
         // A dead feed shouldn't sink the source when we can still scrape its
         // homepage; sources without a homepage entry keep the old fail-fast path.
         let has_homepage = HOMEPAGES.iter().any(|h| h.key == feed.key);
-        let mut items = match Self::fetch_rss(client, feed, feed.url).await {
+        // A feed registered at its homepage URL has no RSS to try.
+        let homepage_only = HOMEPAGES.iter().any(|h| h.key == feed.key && h.url == feed.url);
+        let rss = if homepage_only { Ok(Vec::new()) } else { Self::fetch_rss(client, feed, feed.url).await };
+        let mut items = match rss {
             Ok(items) => items,
             Err(e) if has_homepage => {
                 warn!(
@@ -451,6 +493,8 @@ impl NewsPlugin {
                 published_time_is_estimated: false,
                 comments_url,
                 from_homepage: false,
+                // HN's /rss is the front page in rank order.
+                lead_rank: (feed.key == "hackernews" && items.len() < LEAD_POSITIONS).then(|| items.len() as i16 + 1),
             });
         }
         Ok(items)
@@ -486,6 +530,7 @@ impl NewsPlugin {
                 published_time_is_estimated: published_at.is_none(),
                 comments_url: None,
                 from_homepage: false,
+                lead_rank: None,
             });
         }
         if items.is_empty() {
@@ -592,6 +637,7 @@ impl NewsPlugin {
                     published_time_is_estimated: true,
                     comments_url: None,
                     from_homepage: false,
+                    lead_rank: None,
                 });
             }
             if page_rows == 0 {
@@ -614,6 +660,12 @@ impl NewsPlugin {
         let collected_at = Utc::now();
         let raw = read_capped(client.get(page_url).send().await?, MAX_FEED_BYTES).await?;
         let html = String::from_utf8_lossy(&raw);
+        // Only the homepage has a lead block; /breaking is a plain list.
+        let ranks = if page_url == feed.url {
+            lead_ranks(&html, Some(EKANTIPUR_LEAD_MARKER), feed.key, |href| ekantipur_article_date(href).map(|_| href.to_string()))
+        } else {
+            std::collections::HashMap::new()
+        };
         let mut items = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for seg in html.split("<a ").skip(1) {
@@ -652,6 +704,7 @@ impl NewsPlugin {
                 published_time_is_estimated: true,
                 comments_url: None,
                 from_homepage: false,
+                lead_rank: ranks.get(url).copied(),
             });
         }
         Ok(items)
@@ -930,9 +983,10 @@ impl NewsPlugin {
             // is left untouched; the feed pass fills in the real title/date on rows
             // the homepage found first.
             sqlx::query(
-                "INSERT INTO news_items (source_key, source_name, title, url, excerpt, published_at, comments_url, section, section_version, section_label, desk)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-                 ON CONFLICT (url) DO UPDATE SET scraped_at = NOW()",
+                "INSERT INTO news_items (source_key, source_name, title, url, excerpt, published_at, comments_url, section, section_version, section_label, desk, lead_rank)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                 ON CONFLICT (url) DO UPDATE SET scraped_at = NOW(),
+                     lead_rank = LEAST(news_items.lead_rank, EXCLUDED.lead_rank)",
             )
             .bind(it.source_key)
             .bind(it.source_name)
@@ -945,6 +999,7 @@ impl NewsPlugin {
             .bind(sections::VERSION)
             .bind(section_label)
             .bind(desk)
+            .bind(it.lead_rank)
             .execute(pool)
             .await?;
             return Ok(());
@@ -954,9 +1009,10 @@ impl NewsPlugin {
             // truth and an outlet (notably the parliament channel) can retitle/re-date a
             // video under the same id. Freezing these left stale rows (e.g. a sitting
             // stuck under an old date/title, hiding the corrected one).
-            "INSERT INTO news_items (source_key, source_name, title, url, excerpt, published_at, comments_url, section, section_version, section_label, desk)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $9, $10, $11, $12)
+            "INSERT INTO news_items (source_key, source_name, title, url, excerpt, published_at, comments_url, section, section_version, section_label, desk, lead_rank)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $9, $10, $11, $12, $13)
              ON CONFLICT (url) DO UPDATE SET scraped_at = NOW(),
+                 lead_rank = LEAST(news_items.lead_rank, EXCLUDED.lead_rank),
                  embedding = CASE WHEN news_items.title IS DISTINCT FROM EXCLUDED.title THEN NULL ELSE news_items.embedding END,
                  translated_title = CASE WHEN news_items.title IS DISTINCT FROM EXCLUDED.title THEN NULL ELSE news_items.translated_title END,
                  translated_excerpt = CASE WHEN news_items.excerpt IS DISTINCT FROM EXCLUDED.excerpt THEN NULL ELSE news_items.translated_excerpt END,
@@ -989,6 +1045,7 @@ impl NewsPlugin {
         .bind(sections::VERSION)
         .bind(section_label)
         .bind(desk)
+        .bind(it.lead_rank)
         .execute(pool)
         .await?;
         Ok(())
@@ -1046,7 +1103,7 @@ impl NewsPlugin {
             .fetch_one(&mut *transaction).await?;
         if !locked { return Ok(()); }
         let rows = sqlx::query(&format!(
-            "SELECT id, source_key, source_name, url, title, translated_title, embedding, section, COALESCE(published_at,first_seen_at) AS dated_at FROM news_items
+            "SELECT id, source_key, source_name, url, title, translated_title, embedding, section, lead_rank, COALESCE(published_at,first_seen_at) AS dated_at FROM news_items
              WHERE first_seen_at > NOW() - INTERVAL '{WINDOW}'
                 OR cluster_id IN (SELECT cluster_id FROM news_items WHERE first_seen_at > NOW() - INTERVAL '{WINDOW}' AND cluster_id IS NOT NULL)
              ORDER BY COALESCE(published_at, first_seen_at) ASC, id ASC"
@@ -1058,8 +1115,12 @@ impl NewsPlugin {
         let mut info: std::collections::HashMap<i32, (String, String, String)> =
             std::collections::HashMap::new();
         let mut parsed: Vec<ollama::ClusterItem> = Vec::new();
+        let mut lead_ranks: std::collections::HashMap<i32, i16> = std::collections::HashMap::new();
         for row in &rows {
             let id: i32 = row.get("id");
+            if let Some(rank) = row.get::<Option<i16>, _>("lead_rank") {
+                lead_ranks.insert(id, rank);
+            }
             let name: String = row.get("source_name");
             let url: String = row.get("url");
             let title: String = row.get("title");
@@ -1084,6 +1145,11 @@ impl NewsPlugin {
             members.entry(*cid).or_default().push(*id);
         }
 
+        // Every report of a story gets the best homepage rank any of them reached.
+        let cluster_rank: std::collections::HashMap<i32, i16> = members
+            .iter()
+            .filter_map(|(cid, ids)| ids.iter().filter_map(|m| lead_ranks.get(m)).min().map(|rank| (*cid, *rank)))
+            .collect();
         let mut updates = Vec::with_capacity(assignments.len());
         for (id, cid, is_primary) in &assignments {
             let also: Option<serde_json::Value> = if *is_primary {
@@ -1105,17 +1171,17 @@ impl NewsPlugin {
             } else {
                 None
             };
-            updates.push((*id, *cid, *is_primary, also));
+            updates.push((*id, *cid, *is_primary, also, cluster_rank.get(cid).copied()));
         }
         let mut changed = 0;
         for batch in updates.chunks(1000) {
             let mut query = QueryBuilder::<Postgres>::new(
-                "UPDATE news_items AS n SET cluster_id=v.cid,is_primary=v.primary_flag,also_sources=v.also FROM (",
+                "UPDATE news_items AS n SET cluster_id=v.cid,is_primary=v.primary_flag,also_sources=v.also,cluster_lead_rank=v.lead FROM (",
             );
-            query.push_values(batch, |mut row, (id, cid, primary, also)| {
-                row.push_bind(id).push_bind(cid).push_bind(primary).push_bind(also);
+            query.push_values(batch, |mut row, (id, cid, primary, also, lead)| {
+                row.push_bind(id).push_bind(cid).push_bind(primary).push_bind(also).push_bind(lead);
             });
-            query.push(") AS v(id,cid,primary_flag,also) WHERE n.id=v.id AND (n.cluster_id IS DISTINCT FROM v.cid OR n.is_primary IS DISTINCT FROM v.primary_flag OR n.also_sources IS DISTINCT FROM v.also)");
+            query.push(") AS v(id,cid,primary_flag,also,lead) WHERE n.id=v.id AND (n.cluster_id IS DISTINCT FROM v.cid OR n.is_primary IS DISTINCT FROM v.primary_flag OR n.also_sources IS DISTINCT FROM v.also OR n.cluster_lead_rank IS DISTINCT FROM v.lead)");
             changed += query.build().execute(&mut *transaction).await?.rows_affected();
         }
         transaction.commit().await?;
@@ -1145,17 +1211,18 @@ impl NewsPlugin {
         use sqlx::Row;
         let since = Self::last_seen(pool, user_id).await;
         // Read = before the user's "mark all read" cutoff, or opened since.
-        let rows = sqlx::query(
+        let rows = sqlx::query(&format!(
             "SELECT n.source_name, n.title, n.url, n.published_at, n.first_seen_at, n.also_sources, n.comments_url,
                     (n.first_seen_at > $1) AS is_new,
-                    (n.first_seen_at <= COALESCE((SELECT (value #>> '{}')::timestamptz FROM user_preferences
+                    (n.first_seen_at <= COALESCE((SELECT (value #>> '{{}}')::timestamptz FROM user_preferences
                                                   WHERE user_id = $2 AND key = 'news_read_before'), 'epoch'::timestamptz)
                      OR EXISTS (SELECT 1 FROM news_item_reads r WHERE r.user_id = $2 AND r.news_item_id = n.id)) AS is_read
              FROM news_items n
              WHERE n.is_primary = TRUE AND n.source_key NOT IN (SELECT source_key FROM news_source_admin WHERE NOT enabled)
-             ORDER BY COALESCE(n.published_at, n.first_seen_at) DESC
+             ORDER BY {} DESC, COALESCE(n.published_at, n.first_seen_at) DESC
              LIMIT 12",
-        )
+            ranking::score(user_id)
+        ))
         .bind(since)
         .bind(user_id)
         .fetch_all(pool)
@@ -1478,8 +1545,26 @@ fn ekantipur_article_date(url: &str) -> Option<(i32, u32, u32)> {
 /// params can't defeat URL dedup against the feed. Image-only anchors (no text)
 /// are skipped without marking the URL seen, so a later titled anchor for the
 /// same article still lands; very short text (icons, "»") is treated the same.
+/// The stored URL for an href on `hp`'s page, or None when it is not one of its articles.
+/// Query strings and fragments are dropped so tracking params can't defeat URL dedup.
+/// Relative links (Naya Patrika) are joined to the homepage's origin first.
+fn homepage_article_url(hp: &Homepage, href: &str) -> Option<String> {
+    let path = href.split(['?', '#']).next().unwrap_or(href).trim();
+    let url = if path.starts_with('/') && !path.starts_with("//") {
+        let origin_end = hp.url.match_indices('/').nth(2).map_or(hp.url.len(), |(i, _)| i);
+        format!("{}{path}", &hp.url[..origin_end])
+    } else {
+        path.to_string()
+    };
+    if !(url.starts_with("https://") || url.starts_with("http://")) || !(hp.is_article)(&url) {
+        return None;
+    }
+    Some(url)
+}
+
 fn parse_homepage_items(html: &str, hp: &Homepage, feed: &'static Feed) -> Vec<Item> {
     const MIN_TITLE_CHARS: usize = 8;
+    let ranks = lead_ranks(html, hp.lead_marker, hp.key, |href| homepage_article_url(hp, href));
     let mut items = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for seg in html.split("<a ").skip(1) {
@@ -1490,11 +1575,10 @@ fn parse_homepage_items(html: &str, hp: &Homepage, feed: &'static Feed) -> Vec<I
         let Some(href) = open_tag[hpos + 6..].split('"').next() else {
             continue;
         };
-        let url = href.split(['?', '#']).next().unwrap_or(href).trim();
-        if !(url.starts_with("https://") || url.starts_with("http://")) {
+        let Some(url) = homepage_article_url(hp, href) else {
             continue;
-        }
-        if !(hp.is_article)(url) || seen.contains(url) {
+        };
+        if seen.contains(&url) {
             continue;
         }
         let inner = seg.split_once('>').map(|(_, rest)| rest).unwrap_or("");
@@ -1503,12 +1587,13 @@ fn parse_homepage_items(html: &str, hp: &Homepage, feed: &'static Feed) -> Vec<I
         if title.chars().count() < MIN_TITLE_CHARS {
             continue;
         }
-        seen.insert(url.to_string());
+        seen.insert(url.clone());
         items.push(Item {
             source_key: feed.key,
             source_name: feed.name,
             title,
-            url: url.to_string(),
+            lead_rank: ranks.get(&url).copied(),
+            url,
             excerpt: None,
             published_at: None,
             published_time_is_estimated: true,
@@ -1569,6 +1654,7 @@ fn parse_nepal_gov_updates(raw: &[u8], feed: &'static Feed) -> Result<Vec<Item>>
             published_time_is_estimated: false,
             comments_url: None,
             from_homepage: false,
+            lead_rank: None,
         });
     }
     Ok(items)
@@ -1837,6 +1923,65 @@ mod bs_tests {
             ekantipur_article_date("https://www.onlinekhabar.com/2026/08/11/x.html"),
             None
         );
+    }
+
+    #[test]
+    fn ranks_homepage_lead_block_from_its_marker() {
+        let hp = HOMEPAGES.iter().find(|h| h.key == "onlinekhabar").unwrap();
+        let feed = feed_by_key("onlinekhabar").unwrap();
+        // Modelled on onlinekhabar.com, 2026-10-03: lifestyle widgets come before the lead block.
+        let html = r#"
+            <style>.ok-bises { color: red }</style>
+            <a href="https://www.onlinekhabar.com/2026/10/2031001">जीवनशैली प्रमुख समाचार</a>
+            <section class="ok-bises ok-bises-default"><div class="ok-container">
+            <h2><a href="https://www.onlinekhabar.com/2026/10/2031180/bus-accident">नवलपरासी पूर्वमा बस दुर्घटना</a></h2>
+            <a href="https://www.onlinekhabar.com/2026/10/2031180/bus-accident"><img src="x.jpg"></a>
+            <h2><a href="https://www.onlinekhabar.com/2026/10/2031150">सलामी बहसः कस्तो प्रोटोकल</a></h2>
+            </div></section>
+            <a href="https://www.onlinekhabar.com/2026/10/2031100">रास्वपाको बैठक बस्दै आज</a>
+        "#;
+
+        let items = parse_homepage_items(html, hp, feed);
+        let rank = |url: &str| items.iter().find(|i| i.url == url).and_then(|i| i.lead_rank);
+
+        assert_eq!(rank("https://www.onlinekhabar.com/2026/10/2031001"), None);
+        assert_eq!(rank("https://www.onlinekhabar.com/2026/10/2031180/bus-accident"), Some(1));
+        assert_eq!(rank("https://www.onlinekhabar.com/2026/10/2031150"), Some(2));
+        assert_eq!(rank("https://www.onlinekhabar.com/2026/10/2031100"), Some(3));
+    }
+
+    #[test]
+    fn resolves_relative_links_and_skips_the_stale_trending_block() {
+        let hp = HOMEPAGES.iter().find(|h| h.key == "nayapatrika").unwrap();
+        let feed = feed_by_key("nayapatrika").unwrap();
+        // Modelled on nayapatrikadaily.com, 2026-10-03: a trending block of years-old stories
+        // comes before the lead headlines.
+        let html = r#"
+            <a href="/category/headline/">मुख्य समाचार</a>
+            <div class="trending_news-grid-data-title"><a href="/news/96811/news-96811/">राजा बेच्ने पुरानो समाचार</a></div>
+            <div class="breaking-news-headline"><a href="/news/205954/bhotikoshi/">भोटेकोशीले तहसनहस पारेको सडक</a></div>
+            <div class="breaking-news-headline"><a href="/news/205953/accident/?utm=x">नवलपरासीमा बस दुर्घटना</a></div>
+        "#;
+
+        let items = parse_homepage_items(html, hp, feed);
+        let found: Vec<_> = items.iter().map(|i| (i.url.as_str(), i.lead_rank)).collect();
+
+        assert_eq!(found, vec![
+            ("https://www.nayapatrikadaily.com/news/96811/news-96811/", None),
+            ("https://www.nayapatrikadaily.com/news/205954/bhotikoshi/", Some(1)),
+            ("https://www.nayapatrikadaily.com/news/205953/accident/", Some(2)),
+        ]);
+    }
+
+    #[test]
+    fn missing_lead_marker_gives_no_ranks_and_no_marker_uses_page_order() {
+        let accept = |href: &str| href.starts_with("https://x.test/a/").then(|| href.to_string());
+        let html = r#"<a href="https://x.test/nav">Nav</a><a href="https://x.test/a/1">One</a><a href="https://x.test/a/2">Two</a>"#;
+        assert!(lead_ranks(html, Some("lead-block"), "test", accept).is_empty());
+        let ranks = lead_ranks(html, None, "test", accept);
+        assert_eq!((ranks.get("https://x.test/a/1"), ranks.get("https://x.test/a/2")), (Some(&1), Some(&2)));
+        let many: String = (1..=15).map(|i| format!(r#"<a href="https://x.test/a/{i}">Story</a>"#)).collect();
+        assert_eq!(lead_ranks(&many, None, "test", accept).len(), LEAD_POSITIONS);
     }
 
     #[test]

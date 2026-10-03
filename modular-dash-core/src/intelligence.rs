@@ -18,6 +18,7 @@ pub async fn feedback(State(state):State<AppState>, Uid(uid): Uid,Path(id):Path<
         "up"=>sqlx::query("INSERT INTO news_interactions(user_id,news_item_id,feedback) VALUES($1,$2,1) ON CONFLICT(user_id,news_item_id) DO UPDATE SET feedback=1,updated_at=NOW()").bind(uid).bind(id).execute(&state.database_pool).await,
         "down"=>sqlx::query("INSERT INTO news_interactions(user_id,news_item_id,feedback) VALUES($1,$2,-1) ON CONFLICT(user_id,news_item_id) DO UPDATE SET feedback=-1,updated_at=NOW()").bind(uid).bind(id).execute(&state.database_pool).await,
         "open"=>sqlx::query("INSERT INTO news_interactions(user_id,news_item_id,opened_at) VALUES($1,$2,NOW()) ON CONFLICT(user_id,news_item_id) DO UPDATE SET opened_at=COALESCE(news_interactions.opened_at,NOW()),updated_at=NOW()").bind(uid).bind(id).execute(&state.database_pool).await,
+        "original"=>sqlx::query("INSERT INTO news_interactions(user_id,news_item_id,opened_at,original_at) VALUES($1,$2,NOW(),NOW()) ON CONFLICT(user_id,news_item_id) DO UPDATE SET opened_at=COALESCE(news_interactions.opened_at,NOW()),original_at=COALESCE(news_interactions.original_at,NOW()),updated_at=NOW()").bind(uid).bind(id).execute(&state.database_pool).await,
         "dwell"=>sqlx::query("INSERT INTO news_interactions(user_id,news_item_id,dwell_seconds) VALUES($1,$2,$3) ON CONFLICT(user_id,news_item_id) DO UPDATE SET dwell_seconds=LEAST(300,news_interactions.dwell_seconds+$3),updated_at=NOW()").bind(uid).bind(id).bind(body.seconds.unwrap_or(0).clamp(0,60)).execute(&state.database_pool).await,
         _=>return (StatusCode::BAD_REQUEST,Json(json!({"success":false,"error":"Unknown feedback action."}))).into_response()
     };
@@ -25,6 +26,7 @@ pub async fn feedback(State(state):State<AppState>, Uid(uid): Uid,Path(id):Path<
 }
 
 pub async fn reset(State(state):State<AppState>, Uid(uid): Uid,)->Response {
+    if let Err(e)=sqlx::query("DELETE FROM news_affinity WHERE user_id=$1").bind(uid).execute(&state.database_pool).await {return fail(&e,"Could not clear reading signals.")}
     match sqlx::query("DELETE FROM news_interactions WHERE user_id=$1").bind(uid).execute(&state.database_pool).await {Ok(r)=>Json(json!({"success":true,"cleared":r.rows_affected()})).into_response(),Err(e)=>fail(&e,"Could not clear reading signals.")}
 }
 
@@ -110,5 +112,113 @@ pub async fn developing(State(state): State<AppState>, Query(query): Query<Limit
             Json(json!({"success": true, "items": items.iter().take(limit).collect::<Vec<_>>() })).into_response()
         }
         Err(e) => fail(&e,"Could not load developing stories."),
+    }
+}
+
+/// Opens below this leave Top unpersonalized, so a new reader sees the plain ranking.
+const MIN_OPENS: f64 = 20.0;
+
+/// One section's or source's pull: its open rate against the reader's overall open rate, in
+/// doubling steps, capped at ±2. Section and source add up, and the score caps the sum at ±3.
+fn affinity_weight(opens: f64, ignores: f64, base_rate: f64) -> f64 {
+    let rate = (opens + 1.0) / (opens + ignores + 2.0);
+    (2.0 * (rate / base_rate).log2()).clamp(-2.0, 2.0)
+}
+
+/// Rebuild one reader's `news_affinity` from the last 30 days. Per story: opened in the
+/// reader 1, opened the original 2, 👍 3; 👎 counts as 3 ignores. A story never opened counts as
+/// 1 ignore when it went through "Mark shown read" and 0.25 when only "Mark all read" covered it,
+/// since that also sweeps stories nobody scrolled to.
+pub async fn refresh_affinity(pool: &sqlx::PgPool, uid: i32) -> Result<(), sqlx::Error> {
+    let rows = sqlx::query_as::<_, (String, String, f64, f64)>(
+        "WITH cutoff AS (SELECT COALESCE((SELECT (value #>> '{}')::timestamptz FROM user_preferences WHERE user_id=$1 AND key='news_read_before'), 'epoch'::timestamptz) AS t),
+         signals AS (
+            SELECT n.section, n.source_key,
+                CASE WHEN i.feedback = -1 THEN 0 WHEN i.feedback = 1 THEN 3 WHEN i.original_at IS NOT NULL THEN 2 WHEN i.opened_at IS NOT NULL THEN 1 ELSE 0 END AS opens,
+                CASE WHEN i.feedback = -1 THEN 3
+                     WHEN i.feedback = 1 OR i.original_at IS NOT NULL OR i.opened_at IS NOT NULL THEN 0
+                     WHEN r.news_item_id IS NOT NULL THEN 1
+                     WHEN n.first_seen_at <= (SELECT t FROM cutoff) THEN 0.25 ELSE 0 END AS ignores
+            FROM news_items n
+            LEFT JOIN news_interactions i ON i.news_item_id = n.id AND i.user_id = $1
+            LEFT JOIN news_item_reads r ON r.news_item_id = n.id AND r.user_id = $1
+            WHERE n.is_primary AND COALESCE(n.published_at, n.first_seen_at) > NOW() - INTERVAL '30 days')
+         SELECT 'section', section, SUM(opens)::float8, SUM(ignores)::float8 FROM signals GROUP BY section
+         UNION ALL
+         SELECT 'source', source_key, SUM(opens)::float8, SUM(ignores)::float8 FROM signals GROUP BY source_key",
+    )
+    .bind(uid)
+    .fetch_all(pool)
+    .await?;
+    let sections = rows.iter().filter(|r| r.0 == "section");
+    let (opens, ignores) = sections.fold((0.0, 0.0), |(o, i), r| (o + r.2, i + r.3));
+    let weights: Vec<_> = if opens < MIN_OPENS {
+        Vec::new()
+    } else {
+        let base_rate = (opens + 1.0) / (opens + ignores + 2.0);
+        rows.into_iter()
+            .map(|(kind, value, opens, ignores)| (kind, value, affinity_weight(opens, ignores, base_rate) as f32))
+            .filter(|(_, _, weight)| weight.abs() >= 0.1)
+            .collect()
+    };
+    let mut transaction = pool.begin().await?;
+    sqlx::query("DELETE FROM news_affinity WHERE user_id=$1").bind(uid).execute(&mut *transaction).await?;
+    if !weights.is_empty() {
+        let mut insert = sqlx::QueryBuilder::<sqlx::Postgres>::new("INSERT INTO news_affinity(user_id,kind,value,weight) ");
+        insert.push_values(&weights, |mut row, (kind, value, weight)| {
+            row.push_bind(uid).push_bind(kind).push_bind(value).push_bind(weight);
+        });
+        insert.build().execute(&mut *transaction).await?;
+    }
+    transaction.commit().await
+}
+
+fn claim_affinity(schedule: &mut std::collections::HashMap<i32, std::time::Instant>, uid: i32, now: std::time::Instant) -> bool {
+    schedule.retain(|_, started| now.duration_since(*started) < std::time::Duration::from_secs(3600));
+    if schedule.contains_key(&uid) { return false; }
+    schedule.insert(uid, now);
+    true
+}
+
+/// Rebuild the reader's affinity in the background, at most once an hour.
+pub fn refresh_affinity_soon(pool: &sqlx::PgPool, uid: i32) {
+    use std::sync::{Mutex, OnceLock};
+    static SCHEDULE: OnceLock<Mutex<std::collections::HashMap<i32, std::time::Instant>>> = OnceLock::new();
+    let claimed = {
+        let mut schedule = SCHEDULE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+        claim_affinity(&mut schedule, uid, std::time::Instant::now())
+    };
+    if claimed {
+        let pool = pool.clone();
+        tokio::spawn(async move {
+            if let Err(error) = refresh_affinity(&pool, uid).await {
+                tracing::warn!(%error, uid, "Could not refresh news affinity");
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn affinity_follows_open_rate_against_the_readers_own_baseline() {
+        let base = 0.2;
+        assert!(affinity_weight(30.0, 30.0, base) > 1.0);
+        assert!(affinity_weight(1.0, 60.0, base) < -1.0);
+        assert!(affinity_weight(9.0, 40.0, base).abs() < 0.1);
+        assert_eq!(affinity_weight(500.0, 0.0, base), 2.0);
+        assert_eq!(affinity_weight(0.0, 5000.0, base), -2.0);
+    }
+
+    #[test]
+    fn affinity_refresh_is_throttled_per_user_for_an_hour() {
+        let mut schedule = std::collections::HashMap::new();
+        let now = std::time::Instant::now();
+        assert!(claim_affinity(&mut schedule, 1, now));
+        assert!(!claim_affinity(&mut schedule, 1, now + std::time::Duration::from_secs(3599)));
+        assert!(claim_affinity(&mut schedule, 2, now));
+        assert!(claim_affinity(&mut schedule, 1, now + std::time::Duration::from_secs(3600)));
     }
 }
