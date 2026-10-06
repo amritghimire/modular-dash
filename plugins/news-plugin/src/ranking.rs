@@ -43,8 +43,9 @@ pub const MAX_AFFINITY: f64 = 3.0;
 /// The Top score for one reader: the shared score plus their section and source affinity.
 pub fn score(uid: i32) -> String {
     format!(
-        "({} + LEAST({MAX_AFFINITY}, GREATEST(-{MAX_AFFINITY}, COALESCE((SELECT SUM(a.weight) FROM news_affinity a
-            WHERE a.user_id = {uid} AND ((a.kind = 'section' AND a.value = section) OR (a.kind = 'source' AND a.value = source_key))), 0))))",
+        "({} + LEAST({MAX_AFFINITY}, GREATEST(-{MAX_AFFINITY},
+            COALESCE(((SELECT jsonb_object_agg(kind || ':' || value, weight) FROM news_affinity WHERE user_id = {uid}) ->> ('section:' || section))::real, 0)
+            + COALESCE(((SELECT jsonb_object_agg(kind || ':' || value, weight) FROM news_affinity WHERE user_id = {uid}) ->> ('source:' || source_key))::real, 0))))",
         SCORE.as_str()
     )
 }
