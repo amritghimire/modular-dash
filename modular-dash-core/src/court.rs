@@ -96,13 +96,13 @@ fn court_url(raw: &str, kind: &str) -> Option<String> {
                     .any(|(k, v)| k == "f" && v == "case_details")
                 && url
                     .query_pairs()
-                    .any(|(k, v)| k == "caseno" && v.parse::<i64>().is_ok())
+                    .any(|(k, v)| k == "caseno" && v.parse::<i64>().is_ok_and(|n| n > 0))
         }
         "pdf" => {
             url.path() == "/lic/viewpdf.php"
                 && url
                     .query_pairs()
-                    .any(|(k, v)| k == "case_id" && v.parse::<i64>().is_ok())
+                    .any(|(k, v)| k == "case_id" && v.parse::<i64>().is_ok_and(|n| n > 0))
                 && url.query_pairs().any(|(k, v)| {
                     k == "hearing_date" && v.len() == 8 && v.chars().all(|c| c.is_ascii_digit())
                 })
@@ -125,6 +125,7 @@ fn caseno(url: &str) -> Option<i64> {
         .1
         .parse()
         .ok()
+        .filter(|n: &i64| *n > 0)
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Appearance {
@@ -526,7 +527,6 @@ async fn fetch_list(
     String,
 > {
     let url = if source == "regular" {
-        let _ = get_court(pool, REGULAR, false).await?;
         REGULAR.to_string()
     } else {
         let archive = get_court(pool, ARCHIVE, false).await?;
@@ -535,7 +535,6 @@ async fn fetch_list(
         let Some((_, href)) = entries.into_iter().find(|(d, _)| d == date) else {
             return Ok(("missing_archive".into(), vec![], vec![], latest));
         };
-        let _ = get_court(pool, &href, false).await?;
         href
     };
     let parts = date.split('-').collect::<Vec<_>>();
@@ -1005,37 +1004,40 @@ async fn fetch_pdf(pool: &PgPool, url: &str) -> Response {
     if court_url(url, "pdf").is_none() {
         return problem("PDF link is invalid.");
     }
-    if let Err(e) = claim_wait(pool, false).await {
-        return failed(&e);
-    }
-    let response = match client().get(url).send().await {
-        Ok(r) => r,
-        Err(_) => return failed("Court PDF is unavailable."),
+    let lease_until = match claim_wait(pool, false).await {
+        Ok(lease_until) => lease_until,
+        Err(e) => return failed(&e),
     };
-    if !response.status().is_success() || response.content_length().unwrap_or(0) > 8_000_000 {
-        return failed("Court PDF is unavailable.");
+    let result = async {
+        let response = client().get(url).send().await.map_err(|_| "Court PDF is unavailable.")?;
+        if !response.status().is_success() || response.content_length().unwrap_or(0) > 8_000_000 {
+            return Err("Court PDF is unavailable.");
+        }
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        let bytes = response.bytes().await.map_err(|_| "Court PDF is unavailable.")?;
+        if !valid_pdf(&content_type, &bytes) {
+            return Err("Court returned a page instead of a PDF.");
+        }
+        Ok(bytes)
     }
-    let content_type = response
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_string();
-    let bytes = match response.bytes().await {
-        Ok(b) => b,
-        Err(_) => return failed("Court PDF is unavailable."),
-    };
-    if !valid_pdf(&content_type, &bytes) {
-        return failed("Court returned a page instead of a PDF.");
+    .await;
+    release_claim(pool, lease_until).await;
+    match result {
+        Ok(bytes) => (
+            [
+                (header::CONTENT_TYPE, "application/pdf"),
+                (header::CONTENT_DISPOSITION, "inline; filename=case.pdf"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(e) => failed(e),
     }
-    (
-        [
-            (header::CONTENT_TYPE, "application/pdf"),
-            (header::CONTENT_DISPOSITION, "inline; filename=case.pdf"),
-        ],
-        bytes,
-    )
-        .into_response()
 }
 pub async fn page(Uid(_uid): Uid) -> Html<String> {
     Html(format!(
@@ -1096,6 +1098,12 @@ mod tests {
         assert_eq!(d.pdfs.len(), 1);
         assert!(court_url("", "pdf").is_none());
         assert!(court_url("https://example.com/lic/viewpdf.php?case_id=1", "pdf").is_none());
+        let detail = "https://supremecourt.gov.np/lic/sys.php?d=reports&f=case_details&caseno=";
+        assert_eq!(court_url(&format!("{detail}5"), "detail").and_then(|u| caseno(&u)), Some(5));
+        assert!(court_url(&format!("{detail}0"), "detail").is_none());
+        assert!(court_url(&format!("{detail}-5"), "detail").is_none());
+        assert_eq!(court_url(&format!("{detail}0&caseno=5"), "detail").and_then(|u| caseno(&u)), None);
+        assert!(court_url("https://supremecourt.gov.np/lic/viewpdf.php?case_id=0&hearing_date=20830620", "pdf").is_none());
         assert!(!valid_pdf("text/html", b"<html>"));
         assert!(valid_pdf("application/pdf", b"%PDF-1.4 test"));
         let ad = adtobs::NepaliDate::from_bs_ymd(2083, 6, 20)
