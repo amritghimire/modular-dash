@@ -6880,12 +6880,10 @@ pub(crate) fn nav_bar(active: &str) -> String {
         ("/", "home", "Dashboard"),
         ("/nepse", "nepse", "NEPSE"),
         ("/news", "news", "News"),
-        ("/country-situation", "situation", "Situation"),
         ("/shows", "tv", "TV Shows"),
         ("/gov-notices", "gov", "Gov Notices"),
         ("/parliament", "parliament", "Parliament"),
-        ("/ird-prizes", "ird", "IRD Prizes"),
-        ("/bank-rates", "bank", "Bank Rates"),
+        ("/court-cases", "court", "Court cases"),
         ("/settings", "settings", "Settings"),
     ];
     let links: String = items
@@ -14009,6 +14007,12 @@ pub async fn static_file_handler(
         "page-layout.js" => {
             let js = include_str!("../../static/page-layout.js");
             ([("content-type", "application/javascript")], js).into_response()
+        }
+        "court-cases.js" => {
+            ([ ("content-type", "application/javascript") ], include_str!("../../static/court-cases.js")).into_response()
+        }
+        "court-cases.css" => {
+            ([ ("content-type", "text/css") ], include_str!("../../static/court-cases.css")).into_response()
         }
         "nepse-targets.js" => {
             let js = include_str!("../../static/nepse-targets.js");

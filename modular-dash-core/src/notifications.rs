@@ -1,4 +1,4 @@
-use axum::{extract::{Path, Query, State}, http::StatusCode, response::{IntoResponse, Response}, Json};
+use axum::{extract::{Path, Query, State}, http::StatusCode, response::{IntoResponse, Response, Redirect}, Json};
 use serde::Deserialize;
 use serde_json::{json,Value};
 use sqlx::Row;
@@ -231,4 +231,9 @@ mod tests {
         assert_eq!(before, after);
         pool.close().await;
     }
+}
+
+pub async fn open(State(state):State<AppState>,Uid(uid):Uid,Path(id):Path<i64>)->Response{
+    let row=sqlx::query("UPDATE notifications SET read_at=now(),updated_at=now() WHERE id=$1 AND user_id=$2 AND kind='court_case' AND target_url LIKE '/court-cases?%' RETURNING target_url").bind(id).bind(uid).fetch_optional(&state.database_pool).await;
+    match row{Ok(Some(r))=>Redirect::to(&r.get::<String,_>("target_url")).into_response(),Ok(None)=>(StatusCode::NOT_FOUND,"Alert not found.").into_response(),Err(_)=>(StatusCode::SERVICE_UNAVAILABLE,"Could not open this alert.").into_response()}
 }

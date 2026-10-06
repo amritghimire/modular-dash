@@ -24,6 +24,7 @@ use tokio::net::TcpListener;
 use tracing::{info, Level};
 use tracing_subscriber;
 
+mod court;
 mod accounts;
 mod auth;
 mod bank_rates;
@@ -109,6 +110,7 @@ async fn main() -> Result<()> {
     research::recover(&pool).await?;
     routines::recover(&pool).await?;
     tokio::spawn(routines::scheduler(pool.clone(), work_limits.clone()));
+    tokio::spawn(court::worker(pool.clone()));
 
     // Prime the local-model cache so the very first cloud usage-limit trip already has
     // somewhere to fail over to.
@@ -503,6 +505,15 @@ async fn main() -> Result<()> {
         .route("/settings", get(settings_handler))
         .route("/currency-analysis", get(currency_analysis_page_handler))
         .route("/gov-notices", get(gov_notices_page_handler))
+        .route("/court-cases", get(court::page))
+        .route("/api/court/date", get(court::date))
+        .route("/api/court/list", get(court::list))
+        .route("/api/court/watches", get(court::watches).post(court::watch))
+        .route("/api/court/cases/:source/:id", get(court::detail).delete(court::unwatch))
+        .route("/api/court/cases/:source/:id/note", put(court::note))
+        .route("/api/court/cases/:source/:id/retry", post(court::retry_case))
+        .route("/api/court/cases/:source/:id/pdf/:index", get(court::pdf))
+        .route("/api/court/appearances/:source/:date/:id/pdf", get(court::appearance_pdf))
         .route("/news", get(news_page_handler))
         .route("/shows", get(tv_shows_page_handler))
         .route("/nepse", get(nepse_page_handler))
@@ -746,6 +757,7 @@ async fn main() -> Result<()> {
         .route("/api/notifications", get(notifications::list))
         .route("/api/notifications/read-all", post(notifications::read_all))
         .route("/api/notifications/:id/action", post(notifications::action))
+        .route("/api/notifications/:id/open", get(notifications::open))
         .route("/api/routines", get(routines::list).post(routines::create))
         .route("/api/routines/:id", put(routines::update).delete(routines::remove))
         .route("/api/routines/:id/toggle", post(routines::toggle))

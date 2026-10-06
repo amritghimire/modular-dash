@@ -1991,6 +1991,7 @@ version = "0.1.0"
 name = "modular-dash-core"
 version = "0.1.0"
 dependencies = [
+ "adtobs",
  "ammonia",
  "anyhow",
  "argon2",
