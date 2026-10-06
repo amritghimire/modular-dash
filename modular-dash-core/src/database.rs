@@ -49,6 +49,11 @@ pub async fn run_migrations(pool: &PgPool) -> Result<()> {
     sqlx::raw_sql(include_str!("../../migrations/013_news_affinity.sql"))
         .execute(pool).await?;
 
+    sqlx::raw_sql(include_str!("../../migrations/014_court_cases.sql"))
+        .execute(pool).await?;
+    sqlx::query("UPDATE court_lists SET state='failed', error='The previous court check was interrupted. Checking again.', last_attempt=NULL WHERE state='checking'")
+        .execute(pool).await?;
+
     // Create indexes for performance
     create_indexes(pool).await?;
 
