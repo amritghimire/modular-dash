@@ -1141,7 +1141,7 @@ async fn fetch_pdf(pool: &PgPool, url: &str) -> Response {
 }
 pub async fn page(Uid(_uid): Uid) -> Html<String> {
     Html(format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Court cases · Nepal Glance</title><link rel="stylesheet" href="/static/court-cases.css?v=2"></head><body>{}<main id="court-app" class="court"><h1>Court cases</h1><p>Loading court cases…</p></main><script src="/static/court-cases.js?v=3" defer></script></body></html>"#,
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Court cases · Nepal Glance</title><link rel="stylesheet" href="/static/court-cases.css?v=3"></head><body>{}<main id="court-app" class="court"><h1>Court cases</h1><p>Loading court cases…</p></main><script src="/static/court-cases.js?v=4" defer></script></body></html>"#,
         crate::handlers::nav_bar("court")
     ))
 }
