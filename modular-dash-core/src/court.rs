@@ -134,6 +134,9 @@ struct Appearance {
     parties: String,
     status: String,
     outcome: String,
+    registered_date: Option<String>,
+    mudda: String,
+    kaifiyat: String,
     bench: String,
     pdf_url: Option<String>,
 }
@@ -150,6 +153,8 @@ struct Detail {
     parties: String,
     status: String,
     outcome: String,
+    registered_date: Option<String>,
+    mudda: String,
     facts: Vec<Fact>,
     pdfs: Vec<String>,
 }
@@ -160,6 +165,13 @@ fn client() -> reqwest::Client {
         .user_agent("NepalGlance/1.0 public court reader")
         .build()
         .unwrap()
+}
+fn request_budget() -> i32 {
+    std::env::var("COURT_DAILY_REQUEST_BUDGET")
+        .ok()
+        .and_then(|v| v.parse::<i32>().ok())
+        .unwrap_or(120)
+        .clamp(20, 1000)
 }
 fn parse_archive(html: &str) -> Vec<(String, String)> {
     let d = Document::parse_document(html);
@@ -281,6 +293,9 @@ fn parse_list(
                     parties: txt(cells[5]),
                     status: txt(cells[9]),
                     outcome: txt(cells[10]),
+                    registered_date: bs_date(&txt(cells[2])),
+                    mudda: txt(cells[3]),
+                    kaifiyat: txt(cells[8]),
                     bench,
                     pdf_url: cells[10]
                         .select(&sel("a[href]"))
@@ -321,6 +336,15 @@ fn parse_detail(html: &str) -> Result<Detail, String> {
     let status = fields
         .iter()
         .find(|(k, v)| k.contains("मुद्दाको स्थिती") && !v.is_empty())
+        .map(|(_, v)| v.clone())
+        .unwrap_or_default();
+    let registered_date = fields
+        .iter()
+        .find(|(k, _)| k.contains("दर्ता मिती") || k.contains("दर्ता मिति"))
+        .and_then(|(_, v)| bs_date(v));
+    let mudda = fields
+        .iter()
+        .find(|(k, _)| k.trim_end_matches(':').trim() == "मुद्दा")
         .map(|(_, v)| v.clone())
         .unwrap_or_default();
     let plaintiff = fields
@@ -395,6 +419,8 @@ fn parse_detail(html: &str) -> Result<Detail, String> {
         parties,
         status,
         outcome: latest_outcome,
+        registered_date,
+        mudda,
         facts,
         pdfs,
     })
@@ -427,11 +453,7 @@ async fn claim(pool: &PgPool, watched: bool) -> Result<chrono::DateTime<Utc>, St
     } else {
         0
     };
-    let budget = std::env::var("COURT_DAILY_REQUEST_BUDGET")
-        .ok()
-        .and_then(|v| v.parse::<i32>().ok())
-        .unwrap_or(120)
-        .clamp(20, 1000);
+    let budget = request_budget();
     let reserved = (budget * 4) / 5;
     let hour = now
         .with_timezone(&chrono::FixedOffset::east_opt(20700).unwrap())
@@ -590,7 +612,7 @@ async fn store_list(
             .execute(&mut *tx)
             .await?;
         for r in rows {
-            sqlx::query("INSERT INTO court_appearances(source,bs_date,bench,caseno,number,parties,status,outcome,pdf_url) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING").bind(source).bind(date).bind(&r.bench).bind(r.caseno).bind(&r.number).bind(&r.parties).bind(&r.status).bind(&r.outcome).bind(&r.pdf_url).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO court_appearances(source,bs_date,bench,caseno,number,parties,status,outcome,pdf_url,registered_date,mudda,kaifiyat) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT DO NOTHING").bind(source).bind(date).bind(&r.bench).bind(r.caseno).bind(&r.number).bind(&r.parties).bind(&r.status).bind(&r.outcome).bind(&r.pdf_url).bind(&r.registered_date).bind(&r.mudda).bind(&r.kaifiyat).execute(&mut *tx).await?;
         }
     }
     sqlx::query("UPDATE court_lists SET state=$3,benches=$4,archive_date=$5,last_success=CASE WHEN $3='published' THEN now() ELSE last_success END,error=NULL,failures=0 WHERE source=$1 AND bs_date=$2").bind(source).bind(date).bind(state).bind(json!(benches)).bind(latest).execute(&mut *tx).await?;
@@ -608,6 +630,84 @@ async fn refresh_list(pool: PgPool, source: String, date: String) {
     };
     if let Err(e) = result {
         let _=sqlx::query("UPDATE court_lists SET state='failed',error=$3,failures=failures+1 WHERE source=$1 AND bs_date=$2").bind(&source).bind(&date).bind(e).execute(&pool).await;
+    }
+}
+fn scheduled_slot(now: chrono::DateTime<chrono::FixedOffset>) -> Option<chrono::DateTime<Utc>> {
+    let minute = now.hour() * 60 + now.minute();
+    [(11, 30), (18, 30)].into_iter().find_map(|(hour, minute_of_hour)| {
+        let start = hour * 60 + minute_of_hour;
+        if minute < start || minute >= start + 30 {
+            return None;
+        }
+        Some(
+            (now.date_naive().and_hms_opt(hour, minute_of_hour, 0).unwrap()
+                - chrono::Duration::seconds(20_700))
+            .and_utc(),
+        )
+    })
+}
+fn has_scheduled_budget(watched: i32, other: i32, budget: i32, needed: i32) -> bool {
+    watched + other + needed <= budget && other + needed <= budget - budget * 4 / 5
+}
+async fn schedule_list(pool: &PgPool, source: &str, ad: &str, bs: &str, slot: chrono::DateTime<Utc>) {
+    if sqlx::query("INSERT INTO court_lists(source,bs_date) VALUES($1,$2) ON CONFLICT DO NOTHING")
+        .bind(source).bind(bs).execute(pool).await.is_err() {
+        tracing::warn!(source, "Could not prepare the scheduled court list");
+        return;
+    }
+    let row = match sqlx::query("SELECT state,last_attempt FROM court_lists WHERE source=$1 AND bs_date=$2")
+        .bind(source).bind(bs).fetch_one(pool).await {
+        Ok(row) => row,
+        Err(error) => { tracing::warn!(source, %error, "Could not check the scheduled court list"); return; }
+    };
+    let last: Option<chrono::DateTime<Utc>> = row.get("last_attempt");
+    if last.is_some_and(|at| at >= slot) || row.get::<String, _>("state") == "checking" {
+        return;
+    }
+
+    let gate = match sqlx::query("SELECT day,watched_count,other_count FROM court_request_gate WHERE id=1")
+        .fetch_one(pool).await {
+        Ok(row) => row,
+        Err(error) => { tracing::warn!(source, %error, "Could not check the court request budget"); return; }
+    };
+    let today = Utc::now().with_timezone(&chrono::FixedOffset::east_opt(20_700).unwrap()).date_naive();
+    let (watched, other) = if gate.get::<NaiveDate, _>("day") == today {
+        (gate.get::<i32, _>("watched_count"), gate.get::<i32, _>("other_count"))
+    } else { (0, 0) };
+    let budget = request_budget();
+    let needed = if source == "constitutional" { 3 } else { 2 };
+    if !has_scheduled_budget(watched, other, budget, needed) {
+        tracing::debug!(source, watched, other, budget, "Scheduled court refresh waiting for request budget");
+        return;
+    }
+    let claimed = sqlx::query("UPDATE court_lists SET state='checking',last_attempt=now() WHERE source=$1 AND bs_date=$2 AND state<>'checking' AND (last_attempt IS NULL OR last_attempt<$3)")
+        .bind(source).bind(bs).bind(slot).execute(pool).await
+        .ok().is_some_and(|result| result.rows_affected() == 1);
+    if !claimed { return; }
+
+    tracing::info!(source, ad, bs, watched, other, budget, "Starting scheduled court list refresh");
+    refresh_list(pool.clone(), source.to_string(), bs.to_string()).await;
+    if let Ok(row) = sqlx::query("SELECT l.state,l.error,g.watched_count,g.other_count FROM court_lists l CROSS JOIN court_request_gate g WHERE l.source=$1 AND l.bs_date=$2 AND g.id=1")
+        .bind(source).bind(bs).fetch_one(pool).await {
+        let state: String = row.get("state");
+        let error: Option<String> = row.get("error");
+        let watched_count: i32 = row.get("watched_count");
+        let other_count: i32 = row.get("other_count");
+        tracing::info!(source, ad, bs, state, error, watched_count, other_count, budget, "Scheduled court list refresh finished");
+    }
+}
+pub async fn list_scheduler(pool: PgPool) {
+    let mut tick = tokio::time::interval(Duration::from_secs(60));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tick.tick().await;
+        let now = Utc::now().with_timezone(&chrono::FixedOffset::east_opt(20_700).unwrap());
+        let Some(slot) = scheduled_slot(now) else { continue };
+        let ad = now.date_naive().to_string();
+        let Ok((bs, _)) = date_from_ad(&ad) else { continue };
+        for source in ["regular", "constitutional"] {
+            schedule_list(&pool, source, &ad, &bs, slot).await;
+        }
     }
 }
 #[derive(Deserialize)]
@@ -704,8 +804,8 @@ pub async fn list(
             tokio::spawn(refresh_list(pool.clone(), source.to_string(), bs.clone()));
         }
     }
-    let rows=sqlx::query("SELECT a.bench,a.caseno,a.number,a.parties,a.status,a.outcome,a.pdf_url,w.user_id IS NOT NULL AS watched FROM court_appearances a LEFT JOIN court_watches w ON w.source=a.source AND w.caseno=a.caseno AND w.user_id=$3 WHERE a.source=$1 AND a.bs_date=$2 ORDER BY a.bench,a.number LIMIT 1000").bind(source).bind(&bs).bind(uid).fetch_all(pool).await.unwrap_or_default();
-    let items=rows.iter().map(|r|json!({"bench":r.get::<String,_>("bench"),"caseno":r.get::<i64,_>("caseno"),"number":r.get::<String,_>("number"),"parties":r.get::<String,_>("parties"),"status":r.get::<String,_>("status"),"outcome":r.get::<String,_>("outcome"),"pdf":r.get::<Option<String>,_>("pdf_url").is_some(),"watched":r.get::<bool,_>("watched")})).collect::<Vec<_>>();
+    let rows=sqlx::query("SELECT a.bench,a.caseno,a.number,a.parties,a.status,a.outcome,a.pdf_url,a.registered_date,COALESCE(a.mudda,'') AS mudda,COALESCE(a.kaifiyat,'') AS kaifiyat,w.user_id IS NOT NULL AS watched FROM court_appearances a LEFT JOIN court_watches w ON w.source=a.source AND w.caseno=a.caseno AND w.user_id=$3 WHERE a.source=$1 AND a.bs_date=$2 ORDER BY a.bench,a.number").bind(source).bind(&bs).bind(uid).fetch_all(pool).await.unwrap_or_default();
+    let items=rows.iter().map(|r|json!({"bench":r.get::<String,_>("bench"),"caseno":r.get::<i64,_>("caseno"),"number":r.get::<String,_>("number"),"parties":r.get::<String,_>("parties"),"status":r.get::<String,_>("status"),"outcome":r.get::<String,_>("outcome"),"registered_date":r.get::<Option<String>,_>("registered_date"),"mudda":r.get::<String,_>("mudda"),"kaifiyat":r.get::<String,_>("kaifiyat"),"pdf":r.get::<Option<String>,_>("pdf_url").is_some(),"watched":r.get::<bool,_>("watched")})).collect::<Vec<_>>();
     Json(json!({"source":source,"ad":ad,"bs":bs,"state":if started {"checking"} else {&state_name},"error":row.get::<Option<String>,_>("error"),"last_success":success,"checking":started || state_name=="checking" || state_name=="pending","latest_archive":row.get::<Option<String>,_>("archive_date"),"benches":row.get::<Value,_>("benches"),"items":items})).into_response()
 }
 async fn refresh_case(pool: &PgPool, source: &str, id: i64) -> Result<(), String> {
@@ -812,8 +912,8 @@ fn valid_source(source: &str) -> bool {
     source == "regular" || source == "constitutional"
 }
 pub async fn watches(State(state): State<AppState>, Uid(uid): Uid) -> Response {
-    let rows=match sqlx::query("SELECT c.source,c.caseno,c.number,c.parties,c.status,c.outcome,c.last_success,c.next_check,c.error,w.note,w.baseline_revision,(SELECT count(*) FROM notifications n WHERE n.user_id=$1 AND n.kind='court_case' AND n.read_at IS NULL AND n.dismissed_at IS NULL AND n.stable_key LIKE 'court:'||c.source||':'||c.caseno||':%') AS unread FROM court_watches w JOIN court_cases c ON c.source=w.source AND c.caseno=w.caseno WHERE w.user_id=$1 ORDER BY unread DESC,c.last_success DESC NULLS LAST LIMIT 200").bind(uid).fetch_all(&state.database_pool).await{Ok(v)=>v,Err(_)=>return failed("Could not load watches.")};
-    Json(json!({"items":rows.iter().map(|r|json!({"source":r.get::<String,_>("source"),"caseno":r.get::<i64,_>("caseno"),"number":r.get::<String,_>("number"),"parties":r.get::<String,_>("parties"),"status":r.get::<String,_>("status"),"outcome":r.get::<String,_>("outcome"),"note":r.get::<String,_>("note"),"last_success":r.get::<Option<chrono::DateTime<Utc>>,_>("last_success"),"next_check":r.get::<Option<chrono::DateTime<Utc>>,_>("next_check"),"error":r.get::<Option<String>,_>("error"),"pending":r.get::<Option<i64>,_>("baseline_revision").is_none(),"unread":r.get::<i64,_>("unread")})).collect::<Vec<_>>()})).into_response()
+    let rows=match sqlx::query("SELECT c.source,c.caseno,c.number,c.parties,COALESCE(NULLIF(a.status,''),c.status,'') AS status,c.outcome,c.last_success,c.next_check,c.error,w.note,w.baseline_revision,COALESCE(NULLIF(c.snapshot->>'registered_date',''),a.registered_date) AS registered_date,COALESCE(NULLIF(c.snapshot->>'mudda',''),a.mudda,'') AS mudda,COALESCE(a.kaifiyat,'') AS kaifiyat,(SELECT count(*) FROM notifications n WHERE n.user_id=$1 AND n.kind='court_case' AND n.read_at IS NULL AND n.dismissed_at IS NULL AND n.stable_key LIKE 'court:'||c.source||':'||c.caseno||':%') AS unread FROM court_watches w JOIN court_cases c ON c.source=w.source AND c.caseno=w.caseno LEFT JOIN LATERAL (SELECT status,registered_date,mudda,kaifiyat FROM court_appearances WHERE source=c.source AND caseno=c.caseno ORDER BY bs_date DESC LIMIT 1) a ON true WHERE w.user_id=$1 ORDER BY unread DESC,c.last_success DESC NULLS LAST LIMIT 200").bind(uid).fetch_all(&state.database_pool).await{Ok(v)=>v,Err(_)=>return failed("Could not load watches.")};
+    Json(json!({"items":rows.iter().map(|r|json!({"source":r.get::<String,_>("source"),"caseno":r.get::<i64,_>("caseno"),"number":r.get::<String,_>("number"),"parties":r.get::<String,_>("parties"),"status":r.get::<String,_>("status"),"outcome":r.get::<String,_>("outcome"),"registered_date":r.get::<Option<String>,_>("registered_date"),"mudda":r.get::<String,_>("mudda"),"kaifiyat":r.get::<String,_>("kaifiyat"),"note":r.get::<String,_>("note"),"last_success":r.get::<Option<chrono::DateTime<Utc>>,_>("last_success"),"next_check":r.get::<Option<chrono::DateTime<Utc>>,_>("next_check"),"error":r.get::<Option<String>,_>("error"),"pending":r.get::<Option<i64>,_>("baseline_revision").is_none(),"unread":r.get::<i64,_>("unread")})).collect::<Vec<_>>()})).into_response()
 }
 #[derive(Deserialize)]
 pub struct WatchBody {
@@ -1041,13 +1141,29 @@ async fn fetch_pdf(pool: &PgPool, url: &str) -> Response {
 }
 pub async fn page(Uid(_uid): Uid) -> Html<String> {
     Html(format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Court cases · Nepal Glance</title><link rel="stylesheet" href="/static/court-cases.css?v=1"></head><body>{}<main id="court-app" class="court"><h1>Court cases</h1><p>Loading court cases…</p></main><script src="/static/court-cases.js?v=2" defer></script></body></html>"#,
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Court cases · Nepal Glance</title><link rel="stylesheet" href="/static/court-cases.css?v=2"></head><body>{}<main id="court-app" class="court"><h1>Court cases</h1><p>Loading court cases…</p></main><script src="/static/court-cases.js?v=3" defer></script></body></html>"#,
         crate::handlers::nav_bar("court")
     ))
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scheduled_court_slots_use_nepal_time() {
+        let at = |time: &str| chrono::DateTime::parse_from_rfc3339(time).unwrap();
+        assert!(scheduled_slot(at("2026-10-08T11:29:00+05:45")).is_none());
+        assert_eq!(scheduled_slot(at("2026-10-08T11:30:00+05:45")).unwrap().to_rfc3339(), "2026-10-08T05:45:00+00:00");
+        assert_eq!(scheduled_slot(at("2026-10-08T11:59:59+05:45")).unwrap().to_rfc3339(), "2026-10-08T05:45:00+00:00");
+        assert!(scheduled_slot(at("2026-10-08T12:00:00+05:45")).is_none());
+        assert_eq!(scheduled_slot(at("2026-10-08T18:30:00+05:45")).unwrap().to_rfc3339(), "2026-10-08T12:45:00+00:00");
+        assert!(scheduled_slot(at("2026-10-08T19:00:00+05:45")).is_none());
+    }
+    #[test]
+    fn scheduled_lists_respect_the_court_request_allowance() {
+        assert!(has_scheduled_budget(0, 19, 120, 3));
+        assert!(!has_scheduled_budget(0, 22, 120, 3));
+        assert!(!has_scheduled_budget(118, 0, 120, 3));
+    }
     #[test]
     fn fixtures_and_dates() {
         let benches = parse_benches(
@@ -1070,6 +1186,9 @@ mod tests {
         assert_eq!(state, "published");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].caseno, 123456);
+        assert_eq!(rows[0].registered_date.as_deref(), Some("2083-06-16"));
+        assert_eq!(rows[0].mudda, "विविध");
+        assert_eq!(rows[0].kaifiyat, "प्राथमिकता");
         assert!(rows[0].pdf_url.is_some());
         assert!(parse_list(
             include_str!("../../tests/fixtures/court/result.html"),
@@ -1090,6 +1209,8 @@ mod tests {
         );
         let d = parse_detail(include_str!("../../tests/fixtures/court/detail.html")).unwrap();
         assert_eq!(d.status, "चलिरहेको");
+        assert_eq!(d.registered_date.as_deref(), Some("2083-06-16"));
+        assert_eq!(d.mudda, "विविध");
         assert!(d
             .facts
             .iter()
@@ -1192,6 +1313,8 @@ mod database_tests {
             parties: "Sample parties".into(),
             status: "चलिरहेको".into(),
             outcome: String::new(),
+            registered_date: Some("2083-06-16".into()),
+            mudda: "विविध".into(),
             facts: vec![Fact {
                 key: "hearing:2083-06-20:first".into(),
                 kind: "hearing".into(),
@@ -1260,6 +1383,9 @@ mod database_tests {
             parties: "Sample parties".into(),
             status: "आदेश".into(),
             outcome: String::new(),
+            registered_date: Some("2083-06-16".into()),
+            mudda: "विविध".into(),
+            kaifiyat: String::new(),
             bench: "Sample Bench".into(),
             pdf_url: None,
         };

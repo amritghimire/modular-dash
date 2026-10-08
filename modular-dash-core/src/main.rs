@@ -111,6 +111,7 @@ async fn main() -> Result<()> {
     routines::recover(&pool).await?;
     tokio::spawn(routines::scheduler(pool.clone(), work_limits.clone()));
     tokio::spawn(court::worker(pool.clone()));
+    tokio::spawn(court::list_scheduler(pool.clone()));
 
     // Prime the local-model cache so the very first cloud usage-limit trip already has
     // somewhere to fail over to.
