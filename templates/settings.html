@@ -571,7 +571,7 @@
                 ? `${enabled} of ${newsSources.length} on for everyone${health}`
                 : `${newsSources.length} sources${health}`;
             document.getElementById('source-list').innerHTML = visible.length ? visible.map(s => {
-                const h = sourceHealth(s), detail = s.error_category ? ` · ${esc(s.error_category.replaceAll('_',' '))}` : '';
+                const h = sourceHealth(s), detail = s.error_category ? ` · ${esc(s.error_category === 'http_forbidden' ? 'Source denied access (HTTP 403)' : s.error_category.replaceAll('_',' '))}` : '';
                 const toggle = s.can_toggle
                     ? `<button type="button" class="source-action ${s.enabled?'on':''}" data-source-action="enabled" aria-pressed="${s.enabled}" title="Switches this source on or off for every user">${s.enabled?'On for everyone':'Off for everyone'}</button>`
                     : '';

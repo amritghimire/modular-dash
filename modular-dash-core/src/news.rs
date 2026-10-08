@@ -383,8 +383,12 @@ pub async fn news_source_refresh_handler(State(state): State<AppState>, Uid(uid)
         Ok(count) => {let _=sqlx::query("INSERT INTO activity_events(user_id,action_type,status,summary,target_url,source_refs) VALUES($3,'source_refresh','complete',$1,'/settings#news-sources',$2)").bind(format!("Refreshed {key}: {count} items")).bind(json!([{"source_key":&key}])).bind(uid).execute(&state.database_pool).await;Json(json!({"success": true, "source_key": key, "items": count})).into_response()},
         Err(error) => {
             tracing::warn!("news source refresh failed for {key}: {error:#}");
-            let _=sqlx::query("INSERT INTO activity_events(user_id,action_type,status,summary,target_url,source_refs) VALUES($3,'source_refresh','failed',$1,'/settings#news-sources',$2)").bind(format!("Source refresh failed for {key}")).bind(json!([{"source_key":key}])).bind(uid).execute(&state.database_pool).await;
-            (StatusCode::BAD_GATEWAY, Json(json!({"success": false, "error": "This source could not be refreshed. Check its health and try again."}))).into_response()
+            let forbidden = error.downcast_ref::<reqwest::Error>()
+                .and_then(reqwest::Error::status) == Some(reqwest::StatusCode::FORBIDDEN);
+            let summary = if forbidden { format!("Source refresh blocked by {key} (HTTP 403)") } else { format!("Source refresh failed for {key}") };
+            let message = if forbidden { "This source denied the feed request (HTTP 403). Its latest saved stories remain available; try again later." } else { "This source could not be refreshed. Check its health and try again." };
+            let _=sqlx::query("INSERT INTO activity_events(user_id,action_type,status,summary,target_url,source_refs) VALUES($3,'source_refresh','failed',$1,'/settings#news-sources',$2)").bind(summary).bind(json!([{"source_key":key}])).bind(uid).execute(&state.database_pool).await;
+            (StatusCode::BAD_GATEWAY, Json(json!({"success": false, "error": message}))).into_response()
         }
     }
 }

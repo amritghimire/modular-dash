@@ -68,6 +68,19 @@ const WINDOW: &str = "3 days";
 const MAX_FEED_BYTES: usize = 8 * 1024 * 1024;
 const MAX_CONCURRENT_FEEDS: usize = 4;
 
+fn fetch_error_category(error: &anyhow::Error) -> &'static str {
+    if error.downcast_ref::<reqwest::Error>()
+        .and_then(reqwest::Error::status) == Some(reqwest::StatusCode::FORBIDDEN) {
+        "http_forbidden"
+    } else if error.to_string().contains("exceeded") {
+        "response_too_large"
+    } else if error.to_string().contains("timed out") {
+        "timeout"
+    } else {
+        "fetch_failed"
+    }
+}
+
 /// Read a response body but abort once it exceeds `max` bytes. Request timeouts
 /// bound time, not size, so we stream and cap the accumulation ourselves.
 async fn read_capped(resp: reqwest::Response, max: usize) -> Result<Vec<u8>> {
@@ -328,8 +341,7 @@ impl NewsPlugin {
                 Ok(count)
             }
             Err(error) => {
-                let message = error.to_string();
-                let category = if message.contains("exceeded") { "response_too_large" } else if message.contains("timed out") { "timeout" } else { "fetch_failed" };
+                let category = fetch_error_category(&error);
                 let _ = sqlx::query("INSERT INTO news_source_status(source_key, last_attempt_at, consecutive_failures, error_category, updated_at) VALUES($1,NOW(),1,$2,NOW()) ON CONFLICT(source_key) DO UPDATE SET last_attempt_at=NOW(), consecutive_failures=news_source_status.consecutive_failures+1, error_category=$2, updated_at=NOW()")
                     .bind(feed.key).bind(category).execute(pool).await;
                 Err(error)
@@ -753,7 +765,7 @@ impl NewsPlugin {
                     debug!("news: {} -> {} items", feed.key, n);
                 }
                 Err(e) => {
-                    let category = if e.to_string().contains("exceeded") { "response_too_large" } else if e.to_string().contains("timed out") { "timeout" } else { "fetch_failed" };
+                    let category = fetch_error_category(&e);
                     let _ = sqlx::query("INSERT INTO news_source_status(source_key, last_attempt_at, consecutive_failures, error_category, updated_at) VALUES($1,NOW(),1,$2,NOW()) ON CONFLICT(source_key) DO UPDATE SET last_attempt_at=NOW(), consecutive_failures=news_source_status.consecutive_failures+1, error_category=$2, updated_at=NOW()")
                         .bind(feed.key).bind(category).execute(pool).await;
                     warn!("news: feed '{}' failed: {}", feed.key, e)
