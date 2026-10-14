@@ -109,7 +109,21 @@ impl GovNoticesPlugin {
         let html = Self::fetch(client, &url).await?;
         // `parse` builds and drops the (non-Send) Html internally, returning
         // owned data — safe to hold across the awaits below.
-        let raws = adapters::parse(src, &html);
+        let mut raws = adapters::parse(src, &html);
+        if src.adapter == sources::Adapter::MoljpaCards {
+            // Headlines are published on the homepage, separately from the notice listing.
+            match Self::fetch(client, src.base).await {
+                Ok(homepage) => {
+                    for raw in adapters::parse(src, &homepage) {
+                        if raw.url.starts_with(&format!("{}/headline/", src.base))
+                            && !raws.iter().any(|existing| existing.url == raw.url) {
+                            raws.push(raw);
+                        }
+                    }
+                }
+                Err(e) => warn!("gov-notices: moljpa headlines failed: {}", e),
+            }
+        }
         if raws.is_empty() {
             warn!("gov-notices: '{}' parsed 0 notices (selector drift?)", src.key);
             return Ok(0);

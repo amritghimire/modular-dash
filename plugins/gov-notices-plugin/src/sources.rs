@@ -57,7 +57,8 @@ pub const SOURCES: &[Source] = &[
 
     // ---- Outliers -----------------------------------------------------------
     Source { key: "moha", name_en: "Ministry of Home Affairs", name_np: "गृह मन्त्रालय", url: "https://www.moha.gov.np/archive", base: "https://www.moha.gov.np", adapter: Adapter::MohaArchive },
-    Source { key: "mofaga", name_en: "Ministry of Federal Affairs & General Administration", name_np: "संघीय मामिला तथा सामान्य प्रशासन मन्त्रालय", url: "https://mofaga.gov.np/notices", base: "https://mofaga.gov.np", adapter: Adapter::MofagaTable },
+    // Keep the legacy key so stored notices and ministry filters retain their history.
+    Source { key: "mofaga", name_en: "Ministry of Land Management, Cooperatives, Federal Affairs & General Administration", name_np: "भूमि व्यवस्था, सहकारी, सङ्घीय मामिला तथा सामान्य प्रशासन मन्त्रालय", url: "https://molcfaga.gov.np/category/highlights-content/", base: "https://molcfaga.gov.np", adapter: Adapter::SharedCms },
     Source { key: "moljpa", name_en: "Ministry of Law, Justice & Parliamentary Affairs", name_np: "कानून, न्याय तथा संसदीय मामिला मन्त्रालय", url: "https://www.moljpa.gov.np/notice?categoryId=13", base: "https://www.moljpa.gov.np", adapter: Adapter::MoljpaCards },
 
     // rajpatra: {t}/{bs_year}. The BS year in the URL is rewritten to the

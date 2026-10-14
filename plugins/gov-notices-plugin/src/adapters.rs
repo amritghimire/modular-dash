@@ -175,7 +175,7 @@ fn moljpa_cards(doc: &Html, src: &Source) -> Vec<RawNotice> {
     let card = Selector::parse(".notice__card[data-bs-target]").unwrap();
     let title_sel = Selector::parse("h3").unwrap();
     let date_sel = Selector::parse(".date-wrapper .date, .date").unwrap();
-    let mut out = Vec::new();
+    let mut out = moljpa_headlines(doc, src);
     for (i, c) in doc.select(&card).enumerate() {
         let Some(h3) = c.select(&title_sel).next() else { continue };
         let title = clean(&h3.text().collect::<String>());
@@ -190,6 +190,22 @@ fn moljpa_cards(doc: &Html, src: &Source) -> Vec<RawNotice> {
         out.push(RawNotice { title, url: format!("{}#{}", src.url, frag), date_raw });
     }
     out
+}
+
+fn moljpa_headlines(doc: &Html, src: &Source) -> Vec<RawNotice> {
+    let link = Selector::parse(".marquee .marquee-text a[href]").unwrap();
+    let mut seen = std::collections::HashSet::new();
+    doc.select(&link).filter_map(|a| {
+        let title = clean(&a.text().collect::<String>());
+        let url = reqwest::Url::parse(&absolutize(src.base, a.value().attr("href")?)).ok()?;
+        let base = reqwest::Url::parse(src.base).ok()?;
+        if title.is_empty() || url.origin() != base.origin()
+            || !url.path().starts_with("/headline/") || url.path() == "/headline/"
+            || !seen.insert(url.to_string()) {
+            return None;
+        }
+        Some(RawNotice { title, url: url.to_string(), date_raw: None })
+    }).collect()
 }
 
 // -- rajpatra.dop.gov.np ------------------------------------------------------
@@ -334,10 +350,48 @@ mod tests {
             <td class="text-center">२०८३-०४-०४</td>
             <td align="center"><a href="x.pdf">pdf</a></td>
         </tr></tbody></table>"#;
-        let n = parse(source_by_key("mofaga").unwrap(), html);
+        let legacy = Source { adapter: Adapter::MofagaTable, ..*source_by_key("mofaga").unwrap() };
+        let n = parse(&legacy, html);
         assert_eq!(n.len(), 1);
         assert_eq!(n[0].url, "https://mofaga.gov.np/detail/4105");
         assert_eq!(n[0].date_raw.as_deref(), Some("२०८३-०४-०४"));
+    }
+
+    #[test]
+    fn moljpa_includes_headlines_and_notice_cards() {
+        let html = r##"<div class="marquee"><div class="marquee-text">
+            <a href="/headline/91"> भूमि सम्बन्धी केही नेपाल ऐन संशोधन गर्ने अध्यादेश, २०८३ </a>
+            <span>•</span><a href="/headline/90">वन सम्बन्धी अध्यादेश, २०८३</a>
+            <a href="/headline/89">विपद्सम्बन्धी अध्यादेश, २०८३</a>
+            <a href="/headline/91">Duplicate</a><a href="/headline/92"> </a>
+            <a href="https://example.com/headline/93">External</a>
+            <a href="/notice">Other link</a><a>Missing href</a>
+        </div></div><a href="/headline/94">Outside marquee</a>
+        <div class="notice__card" data-bs-target="#notice-modal-0">
+            <h3>Existing notice</h3><span class="date">Mon Sep 21 2026 00:00:00 GMT+0000</span>
+        </div><div class="notice__card"><h3>Modal copy</h3></div>"##;
+        let n = parse(source_by_key("moljpa").unwrap(), html);
+        assert_eq!(n.len(), 4);
+        assert_eq!(n[0].title, "भूमि सम्बन्धी केही नेपाल ऐन संशोधन गर्ने अध्यादेश, २०८३");
+        for (notice, id) in n[..3].iter().zip([91, 90, 89]) {
+            assert_eq!(notice.url, format!("https://www.moljpa.gov.np/headline/{id}"));
+            assert!(notice.date_raw.is_none());
+        }
+        assert_eq!(n[3].url, "https://www.moljpa.gov.np/notice?categoryId=13#notice-modal-0");
+        assert!(n[3].date_raw.is_some());
+    }
+
+    #[test]
+    fn merged_ministry_uses_shared_cms() {
+        let source = source_by_key("mofaga").unwrap();
+        assert_eq!(source.url, "https://molcfaga.gov.np/category/highlights-content/");
+        let n = parse(source, r#"<div class="card__details">
+            <h3 class="card__title"><a href="/content/524/notice/">करार कर्मचारी व्यवस्थापन सम्बन्धमा</a></h3>
+            <div class="meta post__date"><p>२६ असोज, २०८३</p></div>
+        </div>"#);
+        assert_eq!(n.len(), 1);
+        assert_eq!(n[0].url, "https://molcfaga.gov.np/content/524/notice/");
+        assert_eq!(n[0].date_raw.as_deref(), Some("२६ असोज, २०८३"));
     }
 
     #[test]
