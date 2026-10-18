@@ -13,7 +13,7 @@ if (root) {
     const refresh = async () => {
         const state = await cacheStatus();
         status.textContent = state.available ? 'नेपाली / Nepali: ' + (state.nepali ? 'cached' : 'not downloaded') + ' · English: ' +
-            (state.english ? 'cached' : 'not downloaded') + ' · ' + (state.bytes/1048576).toFixed(1) + ' MiB cached. Browser storage may be cleared by the device.' : 'Persistent storage is unavailable. Audio can still work for this visit.';
+            (state.english ? 'cached' : 'not downloaded') + ' · ' + (state.bytes/1048576).toFixed(1) + ' MiB cached. ' + (state.persistent ? 'Persistent storage enabled.' : 'Storage is managed by the browser and may be cleared by the device.') : 'Persistent storage is unavailable. Audio can still work for this visit.';
     };
     root.querySelector('[data-tts-clear]').onclick = async event => {
         const button = event.currentTarget; button.disabled = true;

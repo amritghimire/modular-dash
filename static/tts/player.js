@@ -1,6 +1,6 @@
 import {preferences, savePreferences, SPEAKERS, SPEEDS} from './preferences.js';
 import {textChunks} from './text.js';
-import {handleCacheRequest} from './storage.js';
+import {handleCacheRequest, requestPersistentStorage} from './storage.js';
 
 export function supported() {
     return Boolean(window.isSecureContext && window.Worker && window.WebAssembly && (window.AudioContext || window.webkitAudioContext) && window.crypto?.subtle);
@@ -51,6 +51,8 @@ export class NewsPlayer {
     async initialize(language) {
         clearTimeout(this.idleTimer);
         if (this.ready) return;
+        this.usedCachedAssets = false;
+        this.storageWarning = false;
         const worker = this.worker = new Worker(new URL('./worker.js', import.meta.url));
         this.worker.onerror = error => {
             this.terminate(new Error(error.message || 'Worker failed'));
@@ -59,9 +61,11 @@ export class NewsPlayer {
             if (data.type === 'cache-request') { handleCacheRequest(worker, data); return; }
             if (data.type === 'progress') {
                 if (data.stage === 'storage-unavailable') this.storageWarning = true;
+                if (data.stage === 'cached') this.usedCachedAssets = true;
                 if (this.state !== 'paused' && this.state !== 'playing') {
+                    const assetLabel = data.name === 'ne.data' ? 'नेपाली / Nepali voice' : data.name === 'en.data' ? 'English voice' : 'Speech runtime';
                     const percent = data.total ? Math.round(data.loaded / data.total * 100) + '%' : '';
-                    this.emit('loading', data.stage === 'download' ? 'अडियो सामग्री डाउनलोड हुँदैछ… ' + percent : 'आवाज तयार हुँदैछ…');
+                    this.emit('loading', data.stage === 'download' ? 'डाउनलोड हुँदैछ… / Downloading ' + assetLabel + '… ' + percent : this.usedCachedAssets ? 'सुरक्षित आवाज लोड हुँदैछ… / Loading saved voice…' : 'आवाज तयार हुँदैछ… / Preparing voice…');
                 }
                 return;
             }
@@ -92,6 +96,7 @@ export class NewsPlayer {
         }
         this.stop(); this.target = target;
         if (!preferences().enabled) { this.emit('error', 'अडियो बन्द छ। Settings मा सक्षम गर्नुहोस्।'); return; }
+        void requestPersistentStorage();
         const chunks = textChunks(text);
         if (!chunks.length) { this.emit('idle'); return; }
         const token = this.generation;

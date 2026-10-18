@@ -1,6 +1,17 @@
 // IndexedDB stores each public asset once. Cache Storage is a fallback when IndexedDB is unavailable.
 // Asynchronous storage runs in the page; hashing, phonemization and inference stay in the worker.
 let databasePromise;
+let persistenceRequested;
+// Ask only when Listen is used. Browsers may decline without preventing caching.
+export function requestPersistentStorage() {
+    persistenceRequested ||= (async () => {
+        try {
+            if (await navigator.storage?.persisted?.()) return true;
+            return Boolean(await navigator.storage?.persist?.());
+        } catch (_) { return false; }
+    })();
+    return persistenceRequested;
+}
 function database() {
     if (!globalThis.indexedDB) return Promise.reject(new Error('IndexedDB unavailable'));
     databasePromise ||= new Promise((resolve, reject) => {
@@ -72,7 +83,9 @@ export async function storageInfo() {
             available = true;
         } catch (_) {}
     }
-    return {available,entries};
+    let persistent = false;
+    try { persistent = Boolean(await navigator.storage?.persisted?.()); } catch (_) {}
+    return {available,entries,persistent};
 }
 export async function clearStorage() {
     let failure;

@@ -16,8 +16,8 @@ export function savePreferences(values) {
     return next;
 }
 export async function cacheStatus() {
-    const {available, entries} = await storageInfo();
-    return {available, nepali:entries.some(entry=>entry.url.endsWith('/ne.data')), english:entries.some(entry=>entry.url.endsWith('/en.data')), bytes:entries.reduce((sum,entry)=>sum+entry.bytes,0)};
+    const {available, entries, persistent} = await storageInfo();
+    return {available, persistent, nepali:entries.some(entry=>entry.url.endsWith('/ne.data')), english:entries.some(entry=>entry.url.endsWith('/en.data')), bytes:entries.reduce((sum,entry)=>sum+entry.bytes,0)};
 }
 export async function clearCache() {
     window.dispatchEvent(new Event('tts-cache-cleared'));

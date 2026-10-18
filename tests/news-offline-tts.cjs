@@ -86,11 +86,16 @@ async function run(browser) {
         // Reload and initialize a new worker with network access to model assets denied.
         await page.reload(); await page.locator('#ne').click(); await listen.waitFor({state:'visible'});
         assetsBlocked = true;
+        const assetRequestsBefore = requests.filter(p=>p.startsWith('/static/tts/assets/') && !p.endsWith('/manifest.json')).length;
+        await page.evaluate(()=>{window.cacheMessages=[];readerSpeech.subscribe(state=>window.cacheMessages.push(state.message));});
         await listen.click();
         await page.waitForFunction(()=>['playing','error'].includes(readerSpeech.getState().state),null,{timeout:180000});
         assert.equal(await page.evaluate(()=>readerSpeech.getState().state),'playing',await listen.textContent());
         await page.locator('[data-tts-stop]').click();
+        assert.equal(requests.filter(p=>p.startsWith('/static/tts/assets/') && !p.endsWith('/manifest.json')).length,assetRequestsBefore,'Cached runtime and models must not be downloaded again');
+        assert.ok(await page.evaluate(()=>window.cacheMessages.some(message=>message.includes('Loading saved voice'))));
         assetsBlocked = false;
+        if (process.env.TTS_CACHE_ONLY) { console.log('Real bilingual synthesis and cached Nepali playback after reload passed without runtime/model downloads.'); return; }
         await page.locator('[data-reader-close]').click(); await page.locator('#long').click(); await listen.waitFor({state:'visible'});
         const beforeLong=await page.evaluate(()=>{window.ticks=0;window.heartbeat=setInterval(()=>window.ticks++,10);return window.__synthRequests.length;});
         await listen.click(); await page.waitForFunction(()=>['playing','error'].includes(readerSpeech.getState().state),null,{timeout:180000});
