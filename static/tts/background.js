@@ -29,13 +29,12 @@ export class BackgroundTrack {
         this.root.dataset.backgroundPlayer = '';
         this.root.setAttribute('aria-label', 'Background news audio');
         this.root.style.cssText = 'position:fixed;bottom:calc(12px + env(safe-area-inset-bottom));left:12px;right:12px;z-index:9100;padding:12px;background:#f5f3ff;color:#1f2937;border:1px solid #a78bfa;border-radius:12px;font:14px system-ui;box-shadow:0 2px 12px #0003';
-        const label = document.createElement('p');
+        const label = this.label = document.createElement('p');
         label.textContent = 'अडियो तयार छ। Play थिचेर फोन लक गर्नुहोस्। / Ready: tap Play, then lock your phone.';
         label.style.margin = '0 0 8px';
         this.audio = document.createElement('audio');
         this.audio.controls = true; this.audio.preload = 'auto'; this.audio.style.cssText = 'width:min(100%,600px);vertical-align:middle';
-        this.url = URL.createObjectURL(new Blob([waveHeader(bytes), ...parts], {type:'audio/wav'}));
-        this.audio.src = this.url; this.audio.playbackRate = speed;
+        this.load(parts, bytes, speed);
         this.audio.onplay = () => this.state('playing');
         this.audio.onpause = () => { if (!this.audio.ended) this.state('paused'); };
         this.audio.onended = onStop;
@@ -53,6 +52,13 @@ export class BackgroundTrack {
             for (const [action, handler] of Object.entries(handlers)) { try { session.setActionHandler(action, handler); } catch (_) {} }
         }
     }
+    load(parts, bytes, speed) {
+        const previous = this.url;
+        this.url = URL.createObjectURL(new Blob([waveHeader(bytes), ...parts], {type:'audio/wav'}));
+        this.audio.src = this.url; this.audio.playbackRate = speed;
+        if (previous) URL.revokeObjectURL(previous);
+    }
+    setMessage(message) { this.label.textContent = message; }
     state(state) {
         try { if (navigator.mediaSession) navigator.mediaSession.playbackState = state; } catch (_) {}
         this.onState(state);
@@ -73,4 +79,67 @@ export class BackgroundTrack {
             try { session.metadata = null; session.playbackState = 'none'; } catch (_) {}
         }
     }
+}
+
+
+// Retain the playing track and one prepared batch; never synthesize the whole feed ahead.
+export class BatchPlaylist {
+    constructor(batches, render, createTrack, onState, onComplete, current) {
+        this.batches = batches; this.render = render; this.createTrack = createTrack;
+        this.onState = onState; this.onComplete = onComplete; this.current = current;
+        this.index = 0; this.active = true;
+    }
+    range(index) { const batch = this.batches[index]; return 'Stories ' + batch.start + '–' + batch.end; }
+    valid() { return this.active && this.current(); }
+    async start() {
+        const first = await this.render(this.batches[0], 0);
+        if (!this.valid()) return;
+        this.track = this.createTrack(first);
+        this.track.audio.onended = () => { void this.advance(); };
+        const onplay = this.track.audio.onplay;
+        this.track.audio.onplay = () => {
+            if (this.waiting) { this.track.audio.pause(); void this.advance(); }
+            else onplay?.();
+        };
+        this.onState('ready', this.range(0) + ' ready. Tap Play.');
+        this.prefetch();
+    }
+    prefetch() {
+        if (!this.valid()) return;
+        if (this.index + 1 >= this.batches.length) { this.next = null; this.track.setMessage(this.range(this.index) + ' ready. Final batch.'); return; }
+        const index = this.index + 1;
+        this.track.setMessage(this.range(this.index) + ' ready. Preparing ' + this.range(index).toLowerCase() + ' next. iPhone may pause preparation when locked.');
+        this.next = this.render(this.batches[index], index).then(data => {
+            if (this.valid() && index === this.index + 1) this.track.setMessage(this.range(this.index) + ' ready · ' + this.range(index) + ' ready next.');
+            return {data};
+        }, error => {
+            if (this.valid()) this.track.setMessage(this.range(this.index) + ' ready. Next batch could not be prepared; tap Play after this batch to retry.');
+            return {error};
+        });
+    }
+    async advance() {
+        if (!this.valid() || this.advancing) return;
+        if (this.index + 1 >= this.batches.length) { this.onComplete(); return; }
+        this.advancing = true;
+        let shouldPlay = false;
+        try {
+            if (!this.next) this.prefetch();
+            this.onState('loading', 'Preparing ' + this.range(this.index + 1).toLowerCase() + '…');
+            const result = await this.next;
+            if (!this.valid()) return;
+            if (result.error) {
+                this.next = null;
+                this.waiting = true;
+                this.onState('ready', 'Next batch failed. Tap Play to retry.');
+                return;
+            }
+            this.index++;
+            this.track.load(result.data.parts, result.data.bytes, this.track.audio.playbackRate);
+            this.next = null; this.waiting = false;
+            this.prefetch();
+            shouldPlay = true;
+        } finally { this.advancing = false; }
+        if (shouldPlay && this.valid()) await this.track.play();
+    }
+    dispose() { this.active = false; this.next = null; }
 }

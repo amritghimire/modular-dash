@@ -7,7 +7,7 @@ const code = handlers.slice(start, handlers.indexOf('        function filterBar(
 function fixture(respond) {
     let snapshot={target:null,state:'idle',message:''};
     const calls=[],requests=[],listeners=[],buttons={'listen-unread':{},'stop-unread':{}};
-    const speech={available:true,getState:()=>snapshot,subscribe:fn=>listeners.push(fn),stop(){snapshot={...snapshot,state:'idle',message:''};listeners.forEach(fn=>fn(snapshot));},async toggle(target,texts){calls.push(JSON.parse(JSON.stringify(texts)));snapshot={target,state:'playing',message:''};listeners.forEach(fn=>fn(snapshot));}};
+    const speech={available:true,getState:()=>snapshot,subscribe:fn=>listeners.push(fn),stop(){snapshot={...snapshot,state:'idle',message:''};listeners.forEach(fn=>fn(snapshot));},async toggle(target,texts,options){assert.equal(options?.batchSize,20);assert.equal(options?.background,true);calls.push(JSON.parse(JSON.stringify(texts)));snapshot={target,state:'playing',message:''};listeners.forEach(fn=>fn(snapshot));}};
     const context={window:{readerSpeech:speech,addEventListener(){}},document:{getElementById:id=>buttons[id]},URLSearchParams,AbortController,
         newsParams:()=>new URLSearchParams('status=all&sort=latest&window=all&source=test&q=news'),
         fetch:async(url,options)=>{const parsed=new URL(url,'http://test');requests.push(parsed);return respond(parsed,options);}};
@@ -26,7 +26,7 @@ const json=data=>({ok:true,json:async()=>data});
         assert.equal(section,'sports');assert.equal(offset,'0');return json({items:[{id:3,source_name:'नेपाली स्रोत',title:'खेल समाचार',excerpt:'नेपालको खेल।'}],has_more:false});
     });
     await f.context.listenUnread();
-    assert.deepEqual(f.calls,[[{text:'Economy',language:'ne'},{text:'Nepali Source. नेपालको आर्थिक समाचार. आज आर्थिक विकास र स्वास्थ्यबारे मुख्य समाचार।',language:'ne'},{text:'Sports',language:'ne'},{text:'नेपाली स्रोत. खेल समाचार. नेपालको खेल।',language:'ne'},{text:'Economy',language:'en'},{text:'A. Highest ranked. First',language:'en'},{text:'B. Lower ranked. Second',language:'en'}]]);
+    assert.deepEqual(f.calls,[[{text:'Economy',language:'ne',kind:'section'},{storyId:4,text:'Nepali Source. नेपालको आर्थिक समाचार. आज आर्थिक विकास र स्वास्थ्यबारे मुख्य समाचार।',language:'ne'},{text:'Sports',language:'ne',kind:'section'},{storyId:3,text:'नेपाली स्रोत. खेल समाचार. नेपालको खेल।',language:'ne'},{text:'Economy',language:'en',kind:'section'},{storyId:1,text:'A. Highest ranked. First',language:'en'},{storyId:2,text:'B. Lower ranked. Second',language:'en'}]]);
     assert.equal(f.requests.length,4);
     let release,signal;
     const canceled=fixture((url,options)=>{signal=options.signal;return new Promise(resolve=>release=resolve);});

@@ -1,0 +1,141 @@
+{
+  "browser": "chromium",
+  "results": [
+    {
+      "language": "ne",
+      "limit": 240,
+      "round": 0,
+      "calls": 8,
+      "ms": 2732,
+      "audioSeconds": 37.37
+    },
+    {
+      "language": "ne",
+      "limit": 480,
+      "round": 0,
+      "calls": 2,
+      "ms": 2645,
+      "audioSeconds": 36.37
+    },
+    {
+      "language": "ne",
+      "limit": 960,
+      "round": 0,
+      "calls": 1,
+      "ms": 2680,
+      "audioSeconds": 36.73
+    },
+    {
+      "language": "ne",
+      "limit": 960,
+      "round": 1,
+      "calls": 1,
+      "ms": 2667,
+      "audioSeconds": 36.51
+    },
+    {
+      "language": "ne",
+      "limit": 480,
+      "round": 1,
+      "calls": 2,
+      "ms": 2668,
+      "audioSeconds": 36.33
+    },
+    {
+      "language": "ne",
+      "limit": 240,
+      "round": 1,
+      "calls": 8,
+      "ms": 2698,
+      "audioSeconds": 37.22
+    },
+    {
+      "language": "en",
+      "limit": 240,
+      "round": 0,
+      "calls": 8,
+      "ms": 44452,
+      "audioSeconds": 27.12
+    },
+    {
+      "language": "en",
+      "limit": 480,
+      "round": 0,
+      "calls": 1,
+      "ms": 44216,
+      "audioSeconds": 26.7
+    },
+    {
+      "language": "en",
+      "limit": 960,
+      "round": 0,
+      "calls": 1,
+      "ms": 43997,
+      "audioSeconds": 26.67
+    },
+    {
+      "language": "en",
+      "limit": 960,
+      "round": 1,
+      "calls": 1,
+      "ms": 43693,
+      "audioSeconds": 26.7
+    },
+    {
+      "language": "en",
+      "limit": 480,
+      "round": 1,
+      "calls": 1,
+      "ms": 43792,
+      "audioSeconds": 27
+    },
+    {
+      "language": "en",
+      "limit": 240,
+      "round": 1,
+      "calls": 8,
+      "ms": 43029,
+      "audioSeconds": 26.35
+    }
+  ],
+  "environment": "Desktop macOS Playwright Chromium; not iPhone measurements. Two alternating-order trials per setting after per-language warmup. Other local browser tests overlapped some trials; small differences are not a reliable speedup.",
+  "chosenLimit": 480,
+  "summary": [
+    {
+      "language": "ne",
+      "limit": 240,
+      "calls": 8,
+      "meanMs": 2715
+    },
+    {
+      "language": "ne",
+      "limit": 480,
+      "calls": 2,
+      "meanMs": 2656.5
+    },
+    {
+      "language": "ne",
+      "limit": 960,
+      "calls": 1,
+      "meanMs": 2673.5
+    },
+    {
+      "language": "en",
+      "limit": 240,
+      "calls": 8,
+      "meanMs": 43740.5
+    },
+    {
+      "language": "en",
+      "limit": 480,
+      "calls": 1,
+      "meanMs": 44004
+    },
+    {
+      "language": "en",
+      "limit": 960,
+      "calls": 1,
+      "meanMs": 43845
+    }
+  ]
+}

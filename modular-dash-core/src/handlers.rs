@@ -2555,8 +2555,6 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
                 collecting: 'Loading unread news…', loading: 'Loading voices…',
                 playing: '⏸ Pause', paused: '▶ Resume', ready: '▶ Play audio'
             }[unreadAudioState] || '🔊 Listen to unread';
-            const background = document.getElementById('background-unread');
-            if (background) background.disabled = ['collecting', 'loading'].includes(unreadAudioState);
             const stop = document.getElementById('stop-unread');
             if (stop) stop.disabled = !['collecting', 'loading', 'playing', 'paused', 'ready'].includes(unreadAudioState);
         }
@@ -2570,7 +2568,7 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
         }
         window.addEventListener('news-reader-open', stopUnreadAudio);
         window.addEventListener('pagehide', stopUnreadAudio);
-        async function listenUnread(background = false) {
+        async function listenUnread() {
             const speech = window.readerSpeech;
             if (!speech?.available) return;
             speech.prepare?.();
@@ -2582,7 +2580,7 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
                 });
                 unreadSubscribed = true;
             }
-            if (!background && ['playing', 'paused', 'ready'].includes(unreadAudioState)) {
+            if (['playing', 'paused', 'ready'].includes(unreadAudioState)) {
                 const texts = unreadTexts;
                 await speech.toggle(unreadAudioOwner, texts);
                 return;
@@ -2631,15 +2629,15 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
                             const en = (story.match(/[A-Za-z]/g) || []).length;
                             const selected = ne > 0 && ne >= en ? 'ne' : 'en';
                             if (selected !== language) continue;
-                            if (!announced) { texts.push({text:section.label || section.key, language}); announced = true; }
-                            texts.push({text:[item.source_name || item.source_key || '', item.title || '', item.excerpt || ''].filter(Boolean).join('. '), language});
+                            if (!announced) { texts.push({text:section.label || section.key, language, kind:'section'}); announced = true; }
+                            texts.push({storyId:item.id, text:[item.source_name || item.source_key || '', item.title || '', item.excerpt || ''].filter(Boolean).join('. '), language});
                         }
                     }
                 }
                 if (!texts.some(entry => entry.text.trim())) {
                     unreadAudioState = 'idle'; unreadAudioMessage = 'No unread news'; updateUnreadAudio(); return;
                 }
-                await speech.toggle(unreadAudioOwner, texts, {background});
+                await speech.toggle(unreadAudioOwner, texts, {background:true, batchSize:20, autoPlay:true});
                 if (version === unreadAudioVersion && ['ready', 'playing', 'paused'].includes(unreadAudioState)) unreadTexts = texts;
             } catch (_) {
                 if (version !== unreadAudioVersion) return;
@@ -2656,7 +2654,7 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
                 '<button class="nf ' + (viewMode==='timeline'?'active':'') + '" data-view="timeline">Timeline</button></span>' +
                 '<button class="nf ' + (readFilter==='all'?'active':'') + '" data-f="all">All (' + (COUNTS.all || 0) + ')</button>' +
                 '<button class="nf ' + (readFilter==='unread'?'active':'') + '" data-f="unread">Unread (' + (COUNTS.unread || 0) + ')</button>' +
-                (readFilter === 'unread' && window.readerSpeech?.available ? '<button class="nf" id="listen-unread" title="Read unread sections in order, with stories ranked by Top: source, headline, and excerpt">🔊 Listen to unread</button><button class="nf" id="background-unread" title="Prepare one audio track, then play before locking your phone">☾ Background listening</button><button class="nf" id="stop-unread">Stop audio</button>' : '') +
+                (readFilter === 'unread' && window.readerSpeech?.available ? '<button class="nf" id="listen-unread" title="Read 20 stories at a time, Nepali first, grouped by section and rank">🔊 Listen to unread</button><button class="nf" id="stop-unread">Stop audio</button>' : '') +
                 '<button class="nf ' + (readFilter==='new'?'active':'') + '" data-f="new">New (' + (COUNTS.new || 0) + ')</button>' +
                 '<button class="nf ' + (newsSort==='top'?'active':'') + '" data-sort="top" title="Rank by coverage, homepage placement, source, freshness, and what you open">Top</button>' +
                 '<button class="nf ' + (newsSort==='latest'?'active':'') + '" data-sort="latest">Latest</button>' +
@@ -2795,8 +2793,6 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
         function wireFilter() {
             const listen = document.getElementById('listen-unread');
             if (listen) listen.onclick = () => listenUnread();
-            const background = document.getElementById('background-unread');
-            if (background) background.onclick = () => listenUnread(true);
             const stop = document.getElementById('stop-unread');
             if (stop) stop.onclick = stopUnreadAudio;
             updateUnreadAudio();
@@ -7014,7 +7010,7 @@ pub(crate) fn nav_bar(active: &str) -> String {
     format!(
         r#"<nav class="mdnav" aria-label="Primary"><div class="mdnav-in"><button class="mdnav-menu" type="button" data-md-nav-toggle aria-label="Toggle navigation" aria-controls="mdnav-links" aria-expanded="false">☰</button><a class="mdnav-brand" href="/"><img src="/static/icons/icon-32.png" alt="" width="22" height="22"><span>Nepal Glance</span></a><div class="mdnav-links" id="mdnav-links">{links}</div><div class="mdnav-actions"><button type="button" class="mdnav-icon" data-md-notifications aria-label="Open notifications">🔔<span class="mdnav-badge" data-md-notification-count hidden></span></button><a class="mdnav-icon mdnav-account" href="/account" aria-label="Account" title="Account">👤</a><button type="button" class="mdnav-assistant" data-md-assistant-open aria-keyshortcuts="Control+K Meta+K">Ask <kbd>⌘K</kbd></button></div></div></nav>
 <div class="md-overlay" data-md-assistant-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-assistant-title"><header><strong id="md-assistant-title">Ask Nepal Glance</strong><button type="button" data-md-overlay-close aria-label="Close assistant">×</button></header><p>Ask about recent news, government records, macro data, or your portfolio. The assistant is read-only and does not retain a chat history.</p><textarea rows="4" data-md-assistant-input placeholder="What do you want to understand?"></textarea><div class="md-state" data-md-assistant-output hidden></div><div class="md-dialog-actions"><button type="button" data-md-overlay-close>Cancel</button><button type="button" data-md-research-submit disabled>Deep research</button><button type="button" data-md-assistant-submit disabled>Ask</button></div></section></div>
-<div class="md-overlay" data-md-notifications-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-notifications-title"><header><strong id="md-notifications-title">Notifications</strong><button type="button" data-md-overlay-close aria-label="Close notifications">×</button></header><div class="md-state md-state-empty" data-md-notifications-list>No notifications yet.</div></section></div><script src="/static/app.js?v=20261018-background" defer></script><style>
+<div class="md-overlay" data-md-notifications-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-notifications-title"><header><strong id="md-notifications-title">Notifications</strong><button type="button" data-md-overlay-close aria-label="Close notifications">×</button></header><div class="md-state md-state-empty" data-md-notifications-list>No notifications yet.</div></section></div><script src="/static/app.js?v=20261018-audio-batches" defer></script><style>
 .mdnav{{background:rgba(15,23,42,.94);backdrop-filter:blur(16px);position:sticky;top:0;z-index:50;border-bottom:1px solid rgba(148,163,184,.16);box-shadow:0 8px 24px rgba(15,23,42,.08);}}
 .mdnav-in{{max-width:1280px;margin:0 auto;display:flex;align-items:center;gap:4px;padding:0 24px;overflow-x:auto;scrollbar-width:none;}}
 .mdnav-links{{display:flex;align-items:center;min-width:0;overflow-x:auto;scrollbar-width:none;}}

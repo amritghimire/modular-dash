@@ -4,9 +4,13 @@
 
 Article Listen reads the displayed headline and full body. Nepali articles show **🔊 समाचार सुन्नुहोस्**; English articles show **Listen**. The compact player provides pause/resume, stop, 0.75×/1×/1.25×/1.5× speed, and 18 Nepali speakers labeled Nepali Voice 1–18. Speaker ID 0 is the default. English has a separate single-speaker voice.
 
-**Listen to unread** collects sections in the existing server's Top order and stories in Top order within each section. It speaks **section name → source → title → excerpt**, paginating each section fully before advancing. Source, search and date filters remain active. It does not request full article bodies or mark unread stories read. This grouping/ranking applies even when the visible list uses Timeline or Latest.
+**Listen to unread** prepares and plays 20 stories at a time, while preparing at most the next 20. It collects sections in the existing server's Top order and stories in Top order within each section. It speaks **section name → source → title → excerpt**, paginating each section fully before advancing. Source, search and date filters remain active. It does not request full article bodies or mark unread stories read. This grouping/ranking applies even when the visible list uses Timeline or Latest.
 
 Text is normalized without rewriting numbers, dates or abbreviations. Sentence boundaries and bounded chunks preserve reading order. The dominant script across the full story selects its voice once: Nepali model/`ne` phonemizer or English model/`en-us` phonemizer. Short embedded words, source names and section labels keep the story’s voice. Unread stories play Nepali first, then English, preserving section order and Top rank within each language. Numeric-only text inherits the story language. Romanized Nepali cannot be detected reliably and is treated as English. Pronunciation of numbers, names and abbreviations depends on eSpeak and the model; there is no translation or Hindi substitution.
+
+## Nepali pronunciation labels
+
+`static/tts/pronunciation.js` holds editable speech-only mappings for every configured section and source. Nepali section narration uses Nepali labels, including the requested “Society and public services” → “सामाजिक तथा सर्वसाधारण सुबिधा”. Source names are pronounced in Nepali, including both “onlinekhabar” and “Online Khabar” → “अनलाईनखबर”. Matching ignores case and ordinary whitespace. Brand replacements match whole names rather than substrings of unrelated words. English narration bypasses these replacements. Displayed text, article storage, source attribution and language ordering are unchanged. Unknown labels remain intact. Tests check the configured registry so newly added labels require a pronunciation mapping.
 
 ## Architecture and files
 
@@ -17,6 +21,7 @@ The existing application is Rust/Axum with server-rendered HTML and plain JavaSc
 | `static/app.js` | Small lazy player facade, audio unlocking during a click, article text extraction and lifecycle. Replaces device speech synthesis. |
 | `static/tts/player.js` | Web Audio playback, bounded buffering, pause/resume/stop, speed and compact controls. |
 | `static/tts/worker.js` | Model downloads and integrity checks, WASM initialization, Nepali/English phonemization and inference. |
+| `static/tts/pronunciation.js` | Nepali section labels and source-name pronunciations for speech only. |
 | `static/tts/text.js` | Unicode-preserving sentence chunks and story language selection. |
 | `static/tts/background.js` | Single WAV track, native media playback and Media Session controls. |
 | `static/tts/storage.js` | Asynchronous IndexedDB storage, Cache Storage fallback, transferable asset buffers. |
@@ -88,11 +93,13 @@ A previously downloaded model can work without network access. Reading an uncach
 
 ## Background listening on phones
 
-Choose **Background listening** in Unread, or **Background** on an article. Keep the app open until preparation finishes. Tap Play on the native audio player, then lock the phone or switch apps. This mode renders the entire selected transcript before playback; it takes longer to start than normal Listen. Source, title and excerpt remain the only unread transcript content.
+Choose **Listen to unread** to prepare the first 20 stories, then play them as one uninterrupted WAV track. Playback starts automatically where the browser permits it; otherwise tap Play once when ready. During that track, the worker prepares only the next 20 stories. Batches advance in order automatically when the next track is ready, waiting if necessary. The final batch contains the remainder. Source, title and excerpt remain the only unread transcript content. Section headings repeat at batch boundaries for context and do not count toward the 20-story limit.
 
-A single WAV Blob plays through an HTML audio element, with native seeking, duration and speed. Media Session handlers provide play, pause, stop and seeking where supported, and Audio Session requests the playback category where available. Playback needs no worker synthesis, JavaScript timers or chunk handoffs after preparation. The inference worker is released before playback. Audio stays in memory, is not uploaded or persisted, and is released on Stop or navigation. Preparation is cancelable and sequential, retaining compact 16-bit PCM instead of all floating-point output. Both sample rates are resampled to 22.05 kHz for the single track. A 128 MiB PCM limit bounds memory; larger selections show an error asking for fewer stories or ordinary Listen.
+An article's **Background** button still prepares its complete text as one track. Both modes use an HTML audio element with native seeking, duration and speed. Media Session handlers provide play, pause, stop and seeking where supported, and Audio Session requests the playback category where available. Each complete track can play without synthesis or JavaScript chunk handoffs within that track. Unread retains the current batch and one upcoming batch, with a 64 MiB PCM limit per batch (128 MiB total), rather than generating the entire feed before starting. Audio stays in memory and is released on Stop or navigation. Stop also cancels pending preparation. A failed next batch leaves the current track usable and offers retry at the boundary.
 
-Browser processes can be suspended while locked, so generating new speech in the background is not reliable. Do not lock during preparation. Physical iPhone Safari and installed-app lock-screen playback have not been tested here; desktop WebKit testing does not establish that support. Page navigation still stops playback.
+The progress label names story ranges and a percentage rather than displaying ambiguous chunk fractions. Short sentences are combined into chunks of up to 480 Unicode characters without crossing voice boundaries; generation stays on one worker. Nepali stories still precede English, preserving section and rank order within each language.
+
+On iPhone, iOS may suspend the worker or JavaScript when locked. The current 20-story track is self-contained; preparation of later batches and automatic track changes cannot be guaranteed while locked. If preparation or advancement stops, return to the app to continue. Physical iPhone Safari and installed-app lock-screen playback have not been tested here; desktop WebKit testing does not establish that support. No server TTS or hidden audio keep-alive is used.
 
 References: [WebKit background media handoff issue](https://bugs.webkit.org/show_bug.cgi?id=173332), [Audio Session explainer](https://github.com/w3c/audio-session/blob/main/explainer.md), [Media Session specification](https://www.w3.org/TR/mediasession/).
 
@@ -104,7 +111,8 @@ Prepare assets, then run:
 node tests/news-speech.cjs
 node tests/news-unread-speech.cjs
 node tests/news-background.cjs
-TTS_BACKGROUND_TEST=1 node tests/news-offline-tts.cjs
+TTS_BATCH_TEST=1 TTS_BACKGROUND_TEST=1 node tests/news-offline-tts.cjs
+node tests/benchmark-tts-chunks.cjs
 node tests/news-reader.cjs
 SQLX_OFFLINE=true cargo build --offline -p modular-dash-core
 ```
@@ -120,6 +128,19 @@ The prepared single-track mode generated and played real WAV audio in desktop Ch
 Recorded per-speaker PCM statistics and inference timings are in `docs/nepali-tts-browser-results.json`. Final integration runs passed in all three desktop engines.
 
 The existing article display, escaping and Retry checks pass. Text/settings and unread section/rank/pagination/source/filter/cancellation/failure checks pass. The Rust application builds with cached SQLx metadata. The asset whitelist/path-traversal regression test also passes. The full production Docker image was not built locally; its asset preparation command was executed successfully outside Docker. Repository-wide formatting has existing unrelated differences and was not rewritten.
+
+## Larger chunk benchmark
+
+`tests/benchmark-tts-chunks.cjs` compares the existing sentence-based 240-character chunks with packed 480- and 960-character chunks, using identical Nepali/English text, real PCM, per-language warmup and two trials in alternating order. Desktop Chromium results are recorded in `docs/tts-chunk-benchmark.json`; these are not iPhone estimates. Some other local browser tests overlapped the trials, so small timing differences should not be treated as reliable gains.
+
+| Language | Existing 240 (calls / mean time) | Packed 480 | Packed 960 |
+| --- | --- | --- | --- |
+| Nepali | 8 / 2.715 s | 2 / 2.657 s | 1 / 2.674 s |
+| English | 8 / 43.741 s | 1 / 44.004 s | 1 / 43.845 s |
+
+Packing reduced synthesis calls substantially but did not produce a meaningful overall speedup. The implementation uses 480 as a conservative bound, avoiding the larger individual buffers of 960. The main startup improvement is preparing only the first 20 stories, rather than every unread story. English's current high-quality model is much slower than Nepali on this tested runtime; no server upgrade changes on-device inference time.
+
+Real native playback across 20/20/5-story batches passed in Chromium and WebKit, including bounded prefetch, automatic source changes and final cleanup. Unit checks also cover failure/retry and cancellation while a next batch is pending. Physical iPhone lock-screen preparation and batch changes remain unverified and subject to iOS suspension.
 
 ## Browser limits
 

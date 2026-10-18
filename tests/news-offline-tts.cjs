@@ -116,6 +116,32 @@ async function run(browser) {
             await page.locator('[data-tts-stop]').click();
             assert.equal(await page.locator('[data-background-player]').count(),0);
         }
+        if (process.env.TTS_BATCH_TEST) {
+            await page.evaluate(() => {
+                readerSpeech.stop(true);
+                const entries = Array.from({length:45},(_,i)=>({storyId:i,text:'News story ' + (i+1) + '.',language:'en'}));
+                return readerSpeech.toggle(document.querySelector('[data-reader-listen]'),entries,{background:true,batchSize:20});
+            });
+            const media = page.locator('[data-background-player] audio');
+            await page.waitForFunction(()=>readerSpeech.getState().state==='ready');
+            assert.match(await listen.textContent(),/Stories 1–20/);
+            await page.waitForFunction(()=>document.querySelector('[data-background-player] p').textContent.includes('Stories 21–40 ready next'));
+            assert.equal(await page.evaluate(()=>window.__synthRequests.some(message=>message.text.includes('News story 41'))),false,'Only the next batch is prepared ahead');
+            await listen.click();
+            for (const nextRange of ['Stories 41–45 ready next',null]) {
+                const previousSrc = await media.getAttribute('src');
+                await media.evaluate(audio=>{audio.currentTime=audio.duration-0.05;});
+                await page.waitForFunction(previous=>document.querySelector('[data-background-player] audio')?.src!==previous,previousSrc);
+                await page.waitForFunction(()=>readerSpeech.getState().state==='playing');
+                if(nextRange) await page.waitForFunction(text=>document.querySelector('[data-background-player] p').textContent.includes(text),nextRange);
+            }
+            await page.waitForFunction(()=>{const audio=document.querySelector('[data-background-player] audio');return audio.readyState>=3 && !audio.paused && audio.currentSrc===audio.src;});
+            await media.evaluate(audio=>{audio.currentTime=audio.duration-0.05;});
+            await page.waitForFunction(()=>readerSpeech.getState().state==='idle');
+            assert.equal(await page.locator('[data-background-player]').count(),0);
+            assert.deepEqual(errors,[]);
+            console.log('Real 20/20/5-story playback, single-next-batch preparation, automatic transitions and final cleanup passed.');
+        }
         if (process.env.TTS_CACHE_ONLY) { console.log('Real bilingual synthesis, cache reuse' + (process.env.TTS_BACKGROUND_TEST ? ', complete background WAV playback, pause/resume, seeking, speed, and cleanup' : '') + ' passed.'); return; }
         await page.locator('[data-reader-close]').click(); await page.locator('#long').click(); await listen.waitFor({state:'visible'});
         const beforeLong=await page.evaluate(()=>{window.ticks=0;window.heartbeat=setInterval(()=>window.ticks++,10);return window.__synthRequests.length;});
@@ -181,6 +207,9 @@ async function run(browser) {
         } finally {await englishContext.close();}
         console.log(JSON.stringify({browser:browser.browserType().name(),...result},null,2));
         return result;
+    } catch (error) {
+        console.log('Failure state:',await page.evaluate(()=>{const audio=document.querySelector('[data-background-player] audio');return {state:window.readerSpeech?.getState().state,audio:audio&&{time:audio.currentTime,duration:audio.duration,paused:audio.paused,ended:audio.ended,readyState:audio.readyState},label:document.querySelector('[data-background-player] p')?.textContent};}).catch(()=>null));
+        throw error;
     } finally {await context.close(); server.closeAllConnections(); await new Promise(resolve=>server.close(resolve));}
 }
 module.exports={run};

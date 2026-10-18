@@ -1,6 +1,6 @@
 import {preferences, savePreferences, SPEAKERS, SPEEDS} from './preferences.js';
-import {textChunks} from './text.js';
-import {BackgroundTrack, pcm16, MAX_BACKGROUND_BYTES} from './background.js';
+import {textChunks, packedChunks, storyBatches} from './text.js';
+import {BackgroundTrack, BatchPlaylist, pcm16, MAX_BACKGROUND_BYTES} from './background.js';
 import {handleCacheRequest, requestPersistentStorage} from './storage.js';
 
 export function supported() {
@@ -33,6 +33,7 @@ export class NewsPlayer {
     }
     stop(dispose = false) {
         this.generation++;
+        this.playlist?.dispose(); this.playlist = null;
         this.backgroundTrack?.dispose(); this.backgroundTrack = null;
         const source = this.source; this.source = null;
         if (source) { source.onended = null; try { source.stop(); } catch (_) {} source.disconnect(); }
@@ -64,7 +65,7 @@ export class NewsPlayer {
             if (data.type === 'progress') {
                 if (data.stage === 'storage-unavailable') this.storageWarning = true;
                 if (data.stage === 'cached') this.usedCachedAssets = true;
-                if (this.state !== 'paused' && this.state !== 'playing') {
+                if (!this.backgroundTrack && this.state !== 'paused' && this.state !== 'playing') {
                     const assetLabel = data.name === 'ne.data' ? 'नेपाली / Nepali voice' : data.name === 'en.data' ? 'English voice' : 'Speech runtime';
                     const percent = data.total ? Math.round(data.loaded / data.total * 100) + '%' : '';
                     this.emit('loading', data.stage === 'download' ? 'डाउनलोड हुँदैछ… / Downloading ' + assetLabel + '… ' + percent : this.usedCachedAssets ? 'सुरक्षित आवाज लोड हुँदैछ… / Loading saved voice…' : 'आवाज तयार हुँदैछ… / Preparing voice…');
@@ -81,35 +82,46 @@ export class NewsPlayer {
         };
         await this.request({type:'init', language}, 'init'); this.ready = true;
     }
-    async generate(chunk) {
+    async generate(chunk, speaker = preferences().speaker) {
         const id = this.nextId++;
-        return this.request({type:'synthesize', id, ...chunk, speaker:preferences().speaker}, id);
+        return this.request({type:'synthesize', id, ...chunk, speaker}, id);
     }
     setSpeed(speed) {
         this.speed = SPEEDS.includes(speed) ? speed : 1;
         if (this.source) this.source.playbackRate.value = this.speed;
         if (this.backgroundTrack) this.backgroundTrack.audio.playbackRate = this.speed;
     }
-    async prepareBackground(chunks, token) {
-        const parts = []; let bytes = 0;
-        for (let i = 0; i < chunks.length; i++) {
-            if (token !== this.generation) return;
-            this.emit('loading', 'फोन खुला राख्नुहोस् / Keep app open: preparing background audio ' + (i + 1) + '/' + chunks.length);
-            const audio = await this.generate(chunks[i]);
-            if (token !== this.generation) return;
-            const part = pcm16(audio.samples, audio.sampleRate);
-            bytes += part.byteLength;
-            if (bytes > MAX_BACKGROUND_BYTES) throw new Error('background_too_large');
-            parts.push(part);
-        }
-        if (token !== this.generation) return;
-        this.terminate();
-        this.backgroundTrack = new BackgroundTrack(parts, bytes, this.speed,
-            (state, message = '') => this.emit(state, message), () => this.stop(true));
-        this.emit('ready', 'अडियो तयार छ। ▶ Play थिचेर फोन लक गर्नुहोस्। / Ready: tap Play, then lock your phone.');
+    async prepareBackground(input, token, options) {
+        const batches = storyBatches(input, options.batchSize || 20);
+        const speaker = preferences().speaker;
+        const render = async (batch, index) => {
+            const chunks = packedChunks(batch.entries, 480);
+            const parts = []; let bytes = 0;
+            for (let i = 0; i < chunks.length; i++) {
+                if (token !== this.generation) throw new DOMException('Stopped', 'AbortError');
+                const message = 'Preparing stories ' + batch.start + '–' + batch.end + ': ' + Math.round(i / chunks.length * 100) + '%';
+                if (!this.backgroundTrack || this.backgroundTrack.audio.ended) this.emit('loading', message);
+                else this.backgroundTrack.setMessage('Playing or ready · ' + message + ' next. Keep app open to prepare.');
+                const audio = await this.generate(chunks[i], speaker);
+                if (token !== this.generation) throw new DOMException('Stopped', 'AbortError');
+                const part = pcm16(audio.samples, audio.sampleRate);
+                bytes += part.byteLength;
+                if (bytes > MAX_BACKGROUND_BYTES / 2) throw new Error('background_too_large');
+                parts.push(part);
+            }
+            return {parts, bytes};
+        };
+        this.playlist = new BatchPlaylist(batches, render, data => {
+            this.backgroundTrack = new BackgroundTrack(data.parts, data.bytes, this.speed,
+                (state, message = '') => this.emit(state, message), () => this.stop(true));
+            return this.backgroundTrack;
+        }, (state, message) => this.emit(state, message), () => this.stop(true), () => token === this.generation);
+        await this.playlist.start();
+        if (options.autoPlay && token === this.generation) await this.backgroundTrack?.play();
     }
     async toggle(target, text, options = {}) {
         if (target === this.target && this.backgroundTrack && (!options.background || this.state === 'ready')) {
+            if (this.playlist?.waiting) { await this.playlist.advance(); return; }
             if (this.state === 'playing') this.backgroundTrack.pause(); else await this.backgroundTrack.play();
             return;
         }
@@ -132,7 +144,7 @@ export class NewsPlayer {
             if (token !== this.generation) return;
             if (options.background) {
                 await this.context.suspend();
-                await this.prepareBackground(chunks, token);
+                await this.prepareBackground(text, token, options);
                 return;
             }
             await this.context.resume();
