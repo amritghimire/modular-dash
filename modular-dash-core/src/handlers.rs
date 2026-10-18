@@ -2544,6 +2544,85 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
                 '</div>';
         }
 
+        let unreadAudioVersion = 0, unreadController = null, unreadTexts = null;
+        let unreadAudioState = 'idle', unreadAudioMessage = '', unreadSubscribed = false;
+        const unreadAudioOwner = {};
+        function updateUnreadAudio() {
+            const button = document.getElementById('listen-unread');
+            if (!button) return;
+            button.disabled = unreadAudioState === 'collecting' || unreadAudioState === 'loading';
+            button.textContent = unreadAudioMessage || {
+                collecting: 'Loading unread news…', loading: 'Loading voices…',
+                playing: '⏸ Pause', paused: '▶ Resume', ready: '▶ Play audio'
+            }[unreadAudioState] || '🔊 Listen to unread';
+            const stop = document.getElementById('stop-unread');
+            if (stop) stop.disabled = !['collecting', 'loading', 'playing', 'paused', 'ready'].includes(unreadAudioState);
+        }
+        function stopUnreadAudio() {
+            unreadAudioVersion++;
+            if (unreadController) unreadController.abort();
+            unreadController = null; unreadTexts = null;
+            unreadAudioState = 'idle'; unreadAudioMessage = '';
+            if (window.readerSpeech?.getState().target === unreadAudioOwner) window.readerSpeech.stop();
+            updateUnreadAudio();
+        }
+        window.addEventListener('news-reader-open', stopUnreadAudio);
+        window.addEventListener('pagehide', stopUnreadAudio);
+        async function listenUnread() {
+            const speech = window.readerSpeech;
+            if (!speech?.available) return;
+            if (!unreadSubscribed) {
+                speech.subscribe(snapshot => {
+                    if (snapshot.target !== unreadAudioOwner) return;
+                    unreadAudioState = snapshot.state; unreadAudioMessage = snapshot.message;
+                    updateUnreadAudio();
+                });
+                unreadSubscribed = true;
+            }
+            if (['playing', 'paused', 'ready'].includes(unreadAudioState)) {
+                const texts = unreadTexts;
+                await speech.toggle(unreadAudioOwner, texts);
+                return;
+            }
+            if (['collecting', 'loading'].includes(unreadAudioState)) return;
+            stopUnreadAudio();
+            const version = unreadAudioVersion;
+            const controller = new AbortController(); unreadController = controller;
+            unreadAudioState = 'collecting'; updateUnreadAudio();
+            const params = newsParams();
+            params.set('status', 'unread'); params.set('limit', '100'); params.set('metadata', 'false');
+            const texts = [], seen = new Set();
+            let position = 0;
+            try {
+                while (version === unreadAudioVersion) {
+                    params.set('offset', String(position));
+                    const response = await fetch('/api/news?' + params, { signal: controller.signal });
+                    if (!response.ok) throw new Error();
+                    const data = await response.json();
+                    if (version !== unreadAudioVersion) return;
+                    const items = data.items || [];
+                    for (const item of items) {
+                        if (seen.has(item.id)) continue;
+                        seen.add(item.id);
+                        texts.push(item.source_name || item.source_key || '', item.title || '', item.excerpt || '');
+                    }
+                    position += items.length;
+                    if (!data.has_more || !items.length) break;
+                }
+                if (version !== unreadAudioVersion) return;
+                if (!texts.some(text => text.trim())) {
+                    unreadAudioState = 'idle'; unreadAudioMessage = 'No unread news'; updateUnreadAudio(); return;
+                }
+                await speech.toggle(unreadAudioOwner, texts);
+                if (version === unreadAudioVersion && ['ready', 'playing', 'paused'].includes(unreadAudioState)) unreadTexts = texts;
+            } catch (_) {
+                if (version !== unreadAudioVersion) return;
+                unreadAudioState = 'error'; unreadAudioMessage = 'Could not load audio. Try again.'; updateUnreadAudio();
+            } finally {
+                if (unreadController === controller) unreadController = null;
+            }
+        }
+
         function filterBar() {
             return '<div class="newsfilter">' +
                 '<select id="news-window" class="nf" aria-label="News date range"><option value="30d"'+(newsWindow==='30d'?' selected':'')+'>Last 30 days</option><option value="all"'+(newsWindow==='all'?' selected':'')+'>Full archive</option></select>' +
@@ -2551,6 +2630,7 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
                 '<button class="nf ' + (viewMode==='timeline'?'active':'') + '" data-view="timeline">Timeline</button></span>' +
                 '<button class="nf ' + (readFilter==='all'?'active':'') + '" data-f="all">All (' + (COUNTS.all || 0) + ')</button>' +
                 '<button class="nf ' + (readFilter==='unread'?'active':'') + '" data-f="unread">Unread (' + (COUNTS.unread || 0) + ')</button>' +
+                (readFilter === 'unread' && window.readerSpeech?.available ? '<button class="nf" id="listen-unread" title="Read each source, headline, and excerpt matching the current filters">🔊 Listen to unread</button><button class="nf" id="stop-unread">Stop audio</button>' : '') +
                 '<button class="nf ' + (readFilter==='new'?'active':'') + '" data-f="new">New (' + (COUNTS.new || 0) + ')</button>' +
                 '<button class="nf ' + (newsSort==='top'?'active':'') + '" data-sort="top" title="Rank by coverage, homepage placement, source, freshness, and what you open">Top</button>' +
                 '<button class="nf ' + (newsSort==='latest'?'active':'') + '" data-sort="latest">Latest</button>' +
@@ -2687,6 +2767,11 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
             };
         }
         function wireFilter() {
+            const listen = document.getElementById('listen-unread');
+            if (listen) listen.onclick = listenUnread;
+            const stop = document.getElementById('stop-unread');
+            if (stop) stop.onclick = stopUnreadAudio;
+            updateUnreadAudio();
             const range = document.getElementById('news-window');
             if (range) range.onchange = () => { newsWindow = range.value; fetchPage(true); };
             document.querySelectorAll('.nf[data-f]').forEach(b => b.onclick = () => { readFilter = b.dataset.f; fetchPage(true, true); });
@@ -2794,6 +2879,7 @@ pub async fn news_page_handler(State(_state): State<AppState>) -> impl IntoRespo
         }
 
         async function fetchPage(reset, useCache = false) {
+            if (reset) stopUnreadAudio();
             if (!useCache) invalidateNewsCache();
             const generation = cacheGeneration;
             if (pageController) pageController.abort();
@@ -6900,7 +6986,7 @@ pub(crate) fn nav_bar(active: &str) -> String {
     format!(
         r#"<nav class="mdnav" aria-label="Primary"><div class="mdnav-in"><button class="mdnav-menu" type="button" data-md-nav-toggle aria-label="Toggle navigation" aria-controls="mdnav-links" aria-expanded="false">☰</button><a class="mdnav-brand" href="/"><img src="/static/icons/icon-32.png" alt="" width="22" height="22"><span>Nepal Glance</span></a><div class="mdnav-links" id="mdnav-links">{links}</div><div class="mdnav-actions"><button type="button" class="mdnav-icon" data-md-notifications aria-label="Open notifications">🔔<span class="mdnav-badge" data-md-notification-count hidden></span></button><a class="mdnav-icon mdnav-account" href="/account" aria-label="Account" title="Account">👤</a><button type="button" class="mdnav-assistant" data-md-assistant-open aria-keyshortcuts="Control+K Meta+K">Ask <kbd>⌘K</kbd></button></div></div></nav>
 <div class="md-overlay" data-md-assistant-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-assistant-title"><header><strong id="md-assistant-title">Ask Nepal Glance</strong><button type="button" data-md-overlay-close aria-label="Close assistant">×</button></header><p>Ask about recent news, government records, macro data, or your portfolio. The assistant is read-only and does not retain a chat history.</p><textarea rows="4" data-md-assistant-input placeholder="What do you want to understand?"></textarea><div class="md-state" data-md-assistant-output hidden></div><div class="md-dialog-actions"><button type="button" data-md-overlay-close>Cancel</button><button type="button" data-md-research-submit disabled>Deep research</button><button type="button" data-md-assistant-submit disabled>Ask</button></div></section></div>
-<div class="md-overlay" data-md-notifications-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-notifications-title"><header><strong id="md-notifications-title">Notifications</strong><button type="button" data-md-overlay-close aria-label="Close notifications">×</button></header><div class="md-state md-state-empty" data-md-notifications-list>No notifications yet.</div></section></div><script src="/static/app.js?v=20261003-reader-original" defer></script><style>
+<div class="md-overlay" data-md-notifications-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-notifications-title"><header><strong id="md-notifications-title">Notifications</strong><button type="button" data-md-overlay-close aria-label="Close notifications">×</button></header><div class="md-state md-state-empty" data-md-notifications-list>No notifications yet.</div></section></div><script src="/static/app.js?v=20261018-news-audio" defer></script><style>
 .mdnav{{background:rgba(15,23,42,.94);backdrop-filter:blur(16px);position:sticky;top:0;z-index:50;border-bottom:1px solid rgba(148,163,184,.16);box-shadow:0 8px 24px rgba(15,23,42,.08);}}
 .mdnav-in{{max-width:1280px;margin:0 auto;display:flex;align-items:center;gap:4px;padding:0 24px;overflow-x:auto;scrollbar-width:none;}}
 .mdnav-links{{display:flex;align-items:center;min-width:0;overflow-x:auto;scrollbar-width:none;}}

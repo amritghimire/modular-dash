@@ -7,6 +7,14 @@ const { chromium } = require('playwright');
     const browser = await chromium.launch({ headless: true, executablePath: process.env.NEWS_BROWSER_EXECUTABLE });
     try {
         const page = await browser.newPage();
+        await page.addInitScript(() => {
+            window.__readerSpoken = [];
+            window.SpeechSynthesisUtterance = function(text) { this.text = text; };
+            Object.defineProperty(window, 'speechSynthesis', {value: {
+                getVoices: () => [{lang:'en-US'}], cancel() {}, pause() {}, resume() {},
+                speak(u) { window.__readerSpoken.push(u); }
+            }});
+        });
         const requests = [];
         const errors = [];
         page.on('pageerror', error => errors.push(error.message));
@@ -43,6 +51,18 @@ const { chromium } = require('playwright');
         await status.waitFor({ state: 'hidden' });
         assert.equal(requests.at(-1), '/api/news/items/2/content?retry=true');
         assert.equal(requests.length, 4);
+        await page.locator('[data-reader-listen]').click();
+        assert.match(await page.locator('[data-reader-listen]').textContent(), /Pause/);
+        await page.locator('[data-reader-listen]').click();
+        assert.match(await page.locator('[data-reader-listen]').textContent(), /Resume/);
+        await page.locator('[data-reader-listen]').click();
+        await page.locator('[data-reader-close]').click();
+        const count = await page.evaluate(() => {
+            const before = window.__readerSpoken.length;
+            window.__readerSpoken.at(-1).onend();
+            return [before, window.__readerSpoken.length];
+        });
+        assert.equal(count[0], count[1]);
         assert.deepEqual(errors, []);
         console.log('Reader fallback display, text escaping, and Retry checks passed.');
     } finally {

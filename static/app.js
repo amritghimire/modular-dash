@@ -367,54 +367,109 @@ function initializeSharedShell() {
     loadNotifications();
 }
 
-// Read an article aloud with the device's own voices, so it costs nothing on the server.
-// Nepali text uses a Nepali voice, or a Hindi one (same script) when there is none.
+// Use device voices, with the browser's language default while voices load.
 window.readerSpeech = window.readerSpeech || (() => {
     const synth = window.speechSynthesis;
-    let queue = [];
-    let button = null;
-    const label = state => { if (button) button.textContent = { playing: '⏸ Pause', paused: '▶ Resume' }[state] || '🔊 Listen'; };
-    const pickVoice = text => {
+    const available = Boolean(synth && window.SpeechSynthesisUtterance);
+    const listeners = new Set();
+    let queue = [], button = null, current = null, generation = 0, state = 'idle', message = '', cancelWait = null;
+    const snapshot = () => ({ target: button, state, message });
+    const label = (value, detail = '') => {
+        state = value; message = detail;
+        if (button) button.textContent = detail || { playing: '⏸ Pause', paused: '▶ Resume', loading: 'Loading voices…' }[value] || '🔊 Listen';
+        listeners.forEach(listener => listener(snapshot()));
+    };
+    const language = text => /[ऀ-ॿ]/.test(text) ? 'ne-NP' : 'en-US';
+    const pickVoice = lang => {
         const voices = synth.getVoices();
-        const prefixes = /[ऀ-ॿ]/.test(text) ? ['ne', 'hi'] : ['en'];
-        for (const prefix of prefixes) {
-            const voice = voices.find(v => v.lang.toLowerCase().startsWith(prefix));
+        for (const prefix of (lang === 'ne-NP' ? ['ne', 'hi'] : ['en'])) {
+            const voice = voices.find(v => v.lang.toLowerCase().split(/[-_]/)[0] === prefix);
             if (voice) return voice;
         }
         return null;
     };
-    // Short pieces: some browsers stop long utterances part way.
-    const pieces = text => text.split(/(?<=[।.!?])\s+/).reduce((out, sentence) => {
-        const last = out[out.length - 1];
-        if (last && last.length + sentence.length < 220) out[out.length - 1] = last + ' ' + sentence;
-        else if (sentence.trim()) out.push(sentence);
+    const pieces = text => {
+        const sentences = String(text || '').replace(/\s+/gu, ' ').trim().match(/[^।.!?]+[।.!?]*|[।.!?]+/gu) || [];
+        const out = [];
+        for (const sentence of sentences) {
+            let chars = Array.from(sentence.trim());
+            while (chars.length) {
+                let end = Math.min(200, chars.length);
+                if (end < chars.length) {
+                    const space = chars.slice(0, end).lastIndexOf(' ');
+                    if (space > 0) end = space;
+                }
+                const part = chars.slice(0, end).join('').trim();
+                if (part) out.push(part);
+                chars = chars.slice(end);
+                while (chars[0] === ' ') chars.shift();
+            }
+        }
         return out;
-    }, []);
-    function speakNext(voice) {
+    };
+    function stop() {
+        generation++; queue = []; current = null;
+        if (cancelWait) cancelWait();
+        if (available) synth.cancel();
+        label('idle');
+    }
+    function fail(error, token) {
+        if (token !== generation) return;
+        stop();
+        if (error === 'canceled' || error === 'interrupted') return;
+        label(error === 'not-allowed' ? 'ready' : 'error',
+            error === 'not-allowed' ? '▶ Play audio' :
+            error === 'language-unavailable' || error === 'voice-unavailable'
+                ? 'Install a voice for this language in device settings, then retry.'
+                : 'Could not play audio. Try again.');
+    }
+    function speakNext(token) {
+        if (token !== generation) return;
         const text = queue.shift();
-        if (!text) { label('idle'); return; }
+        if (!text) { current = null; label('idle'); return; }
         const utterance = new SpeechSynthesisUtterance(text);
-        utterance.voice = voice;
-        utterance.lang = voice.lang;
+        const lang = language(text), voice = pickVoice(lang);
+        if (voice) utterance.voice = voice;
+        utterance.lang = voice ? voice.lang : lang;
         utterance.rate = 0.95;
-        utterance.onend = () => speakNext(voice);
-        synth.speak(utterance);
+        current = utterance;
+        utterance.onend = () => speakNext(token);
+        utterance.onerror = event => fail(event.error, token);
+        try { synth.speak(utterance); } catch (_) { fail('synthesis-failed', token); }
     }
-    function stop() { queue = []; if (synth) synth.cancel(); label('idle'); }
-    function toggle(target, text) {
-        button = target;
-        if (synth.speaking && !synth.paused) { synth.pause(); label('paused'); return; }
-        if (synth.paused) { synth.resume(); label('playing'); return; }
-        const voice = pickVoice(text);
-        if (!voice) { target.textContent = 'No voice for this language on this device'; return; }
-        queue = pieces(text);
-        label('playing');
-        speakNext(voice);
+    async function toggle(target, text) {
+        if (!available) return;
+        if (button === target && state === 'playing') { synth.pause(); label('paused'); return; }
+        if (button === target && state === 'paused') { synth.resume(); label('playing'); return; }
+        if (button === target && state === 'loading') { stop(); return; }
+        stop(); button = target;
+        const token = generation;
+        queue = (Array.isArray(text) ? text : [text]).flatMap(pieces);
+        if (!queue.length) { label('idle'); return; }
+        if (!synth.getVoices().length) {
+            label('loading');
+            await new Promise(resolve => {
+                const ready = () => {
+                    clearTimeout(timer); synth.removeEventListener('voiceschanged', changed);
+                    cancelWait = null; resolve();
+                };
+                const changed = () => { if (synth.getVoices().length) ready(); };
+                const timer = setTimeout(ready, 1000);
+                cancelWait = ready;
+                synth.addEventListener('voiceschanged', changed);
+                changed();
+            });
+        }
+        if (token !== generation) return;
+        synth.resume(); label('playing'); speakNext(token);
     }
-    return { available: Boolean(synth), toggle, stop };
+    window.addEventListener('pagehide', stop);
+    return { available, toggle, stop, getState: snapshot,
+        subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); } };
 })();
 
 window.openNewsReader = async function(id, originalUrl, retry = false) {
+    window.dispatchEvent(new Event('news-reader-open'));
     let overlay = document.getElementById('news-reader-overlay');
     if (!overlay) {
         overlay = document.createElement('div');
