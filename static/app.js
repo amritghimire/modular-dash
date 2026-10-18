@@ -367,105 +367,77 @@ function initializeSharedShell() {
     loadNotifications();
 }
 
-// Use device voices, with the browser's language default while voices load.
-window.readerSpeech = window.readerSpeech || (() => {
-    const synth = window.speechSynthesis;
-    const available = Boolean(synth && window.SpeechSynthesisUtterance);
+// Runtime and voice models load only after an explicit Listen action.
+window.readerSpeech = (() => {
+    const capable = Boolean(window.isSecureContext && window.Worker && window.WebAssembly && (window.AudioContext || window.webkitAudioContext) && window.crypto?.subtle);
+    let context, player, modulePromise, generation = 0;
+    let snapshot = {target:null, state:'idle', message:''};
     const listeners = new Set();
-    let queue = [], button = null, current = null, generation = 0, state = 'idle', message = '', cancelWait = null;
-    const snapshot = () => ({ target: button, state, message });
-    const label = (value, detail = '') => {
-        state = value; message = detail;
-        if (button) button.textContent = detail || { playing: '⏸ Pause', paused: '▶ Resume', loading: 'Loading voices…' }[value] || '🔊 Listen';
-        listeners.forEach(listener => listener(snapshot()));
-    };
-    const language = text => /[ऀ-ॿ]/.test(text) ? 'ne-NP' : 'en-US';
-    const pickVoice = lang => {
-        const voices = synth.getVoices();
-        for (const prefix of (lang === 'ne-NP' ? ['ne', 'hi'] : ['en'])) {
-            const voice = voices.find(v => v.lang.toLowerCase().split(/[-_]/)[0] === prefix);
-            if (voice) return voice;
+    const enabled = () => { try { return JSON.parse(localStorage.getItem('mdOfflineTts') || '{}').enabled !== false; } catch (_) { return true; } };
+    function notify(next) {
+        snapshot = next;
+        const target = next.target;
+        if (target) target.textContent = next.message || {playing:'⏸ Pause', paused:'▶ Resume', loading:'Preparing audio…', ready:'▶ Play audio'}[next.state] || target.dataset?.speechIdleLabel || '🔊 Listen';
+        const overlay = document.getElementById('news-reader-overlay');
+        if (overlay && target === overlay.querySelector('[data-reader-listen]')) {
+            target.disabled = next.state === 'loading';
+            const status = overlay.querySelector('[data-tts-status]');
+            if (status) status.textContent = (next.message || (next.state === 'playing' ? 'बज्दैछ / Playing' : next.state === 'paused' ? 'विराम / Paused' : '')) + (next.warning ? ' ' + next.warning : '');
+            const toggle = overlay.querySelector('[data-tts-toggle]');
+            if (toggle) { toggle.disabled = next.state === 'loading'; toggle.textContent = next.state === 'playing' ? '⏸ विराम / Pause' : '▶ बजाउनुहोस् / Play'; }
         }
-        return null;
-    };
-    const pieces = text => {
-        const sentences = String(text || '').replace(/\s+/gu, ' ').trim().match(/[^।.!?]+[।.!?]*|[।.!?]+/gu) || [];
-        const out = [];
-        for (const sentence of sentences) {
-            let chars = Array.from(sentence.trim());
-            while (chars.length) {
-                let end = Math.min(200, chars.length);
-                if (end < chars.length) {
-                    const space = chars.slice(0, end).lastIndexOf(' ');
-                    if (space > 0) end = space;
-                }
-                const part = chars.slice(0, end).join('').trim();
-                if (part) out.push(part);
-                chars = chars.slice(end);
-                while (chars[0] === ' ') chars.shift();
-            }
-        }
-        return out;
-    };
-    function stop() {
-        generation++; queue = []; current = null;
-        if (cancelWait) cancelWait();
-        if (available) synth.cancel();
-        label('idle');
+        listeners.forEach(listener => listener(next));
     }
-    function fail(error, token) {
-        if (token !== generation) return;
-        stop();
-        if (error === 'canceled' || error === 'interrupted') return;
-        label(error === 'not-allowed' ? 'ready' : 'error',
-            error === 'not-allowed' ? '▶ Play audio' :
-            error === 'language-unavailable' || error === 'voice-unavailable'
-                ? 'Install a voice for this language in device settings, then retry.'
-                : 'Could not play audio. Try again.');
+    function stop(dispose = false) {
+        generation++;
+        if (player) player.stop(dispose);
+        else notify({...snapshot, state:'idle', message:''});
     }
-    function speakNext(token) {
-        if (token !== generation) return;
-        const text = queue.shift();
-        if (!text) { current = null; label('idle'); return; }
-        const utterance = new SpeechSynthesisUtterance(text);
-        const lang = language(text), voice = pickVoice(lang);
-        if (voice) utterance.voice = voice;
-        utterance.lang = voice ? voice.lang : lang;
-        utterance.rate = 0.95;
-        current = utterance;
-        utterance.onend = () => speakNext(token);
-        utterance.onerror = event => fail(event.error, token);
-        try { synth.speak(utterance); } catch (_) { fail('synthesis-failed', token); }
+    function prepare() {
+        if (!capable || !enabled()) return false;
+        try {
+            context ||= new (window.AudioContext || window.webkitAudioContext)();
+            context.resume().catch(() => {});
+            return true;
+        } catch (_) { return false; }
     }
     async function toggle(target, text) {
-        if (!available) return;
-        if (button === target && state === 'playing') { synth.pause(); label('paused'); return; }
-        if (button === target && state === 'paused') { synth.resume(); label('playing'); return; }
-        if (button === target && state === 'loading') { stop(); return; }
-        stop(); button = target;
+        if (!capable || !enabled()) { notify({target,state:'error',message:'अडियो उपलब्ध छैन। Settings वा ब्राउजर जाँच्नुहोस्। / Audio unavailable.'}); return; }
+        // Unlock audio during the click, before imports, downloads, or WASM initialization.
+        if (!prepare()) { notify({target,state:'error',message:'ब्राउजरमा अडियो सुरु भएन। / Could not start browser audio.'}); return; }
+        const unlocked = context.resume().catch(() => {});
         const token = generation;
-        queue = (Array.isArray(text) ? text : [text]).flatMap(pieces);
-        if (!queue.length) { label('idle'); return; }
-        if (!synth.getVoices().length) {
-            label('loading');
-            await new Promise(resolve => {
-                const ready = () => {
-                    clearTimeout(timer); synth.removeEventListener('voiceschanged', changed);
-                    cancelWait = null; resolve();
-                };
-                const changed = () => { if (synth.getVoices().length) ready(); };
-                const timer = setTimeout(ready, 1000);
-                cancelWait = ready;
-                synth.addEventListener('voiceschanged', changed);
-                changed();
-            });
+        if (!player) {
+            notify({target,state:'loading',message:'आवाज तयार हुँदैछ… / Preparing audio…'});
+            try {
+                modulePromise ||= import('/static/tts/player.js?v=1');
+                const module = await modulePromise;
+                if (token !== generation) return;
+                player ||= new module.NewsPlayer(context, notify);
+            } catch (error) {
+                modulePromise = null;
+                if (token === generation) notify({target,state:'error',message:'अडियो लोड भएन। फेरि प्रयास गर्नुहोस्। / Could not load audio. Retry.'});
+                return;
+            }
         }
+        await unlocked;
         if (token !== generation) return;
-        synth.resume(); label('playing'); speakNext(token);
+        const overlay = document.getElementById('news-reader-overlay');
+        if (overlay && target === overlay.querySelector('[data-reader-listen]')) {
+            const module = await modulePromise;
+            if (token !== generation) return;
+            module.mountArticleControls(overlay, player);
+        }
+        return player.toggle(target, text);
     }
-    window.addEventListener('pagehide', stop);
-    return { available, toggle, stop, getState: snapshot,
-        subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); } };
+    window.addEventListener('pagehide', () => { generation++; player?.dispose(); context?.close().catch(() => {}); context = null; player = null; });
+    window.addEventListener('tts-preferences', () => {
+        if (!enabled()) stop(true);
+        const listen = document.querySelector('[data-reader-listen]');
+        if (listen) listen.hidden = !capable || !enabled();
+    });
+    return {get available() { return capable && enabled(); }, prepare, toggle, stop, getState:() => snapshot,
+        subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); }};
 })();
 
 window.openNewsReader = async function(id, originalUrl, retry = false) {
@@ -495,7 +467,30 @@ window.openNewsReader = async function(id, originalUrl, retry = false) {
     const listen = overlay.querySelector('[data-reader-listen]');
     readerSpeech.stop();
     listen.hidden = true;
-    listen.onclick = () => readerSpeech.toggle(listen, [...content.querySelectorAll('h1,h2,p,li,blockquote')].map(el => el.textContent).join('\n'));
+    listen.onclick = null;
+    const summaryButton = overlay.querySelector('[data-reader-summary]');
+    summaryButton.disabled = false;
+    const showOriginal = () => {
+        content.replaceChildren();
+        listen.hidden = true;
+        listen.onclick = null;
+        summaryButton.disabled = true;
+        status.style.display = 'block';
+        status.textContent = 'Showing the original page. If it cannot be displayed here, use Open original. ';
+        const link = overlay.querySelector('[data-reader-original]');
+        let url;
+        try { url = new URL(link.href); } catch (_) { return; }
+        if (!['https:', 'http:'].includes(url.protocol) || url.origin === location.origin) return;
+        const frame = document.createElement('iframe');
+        frame.title = 'Original article';
+        frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox');
+        frame.referrerPolicy = 'no-referrer';
+        frame.style.cssText = 'width:100%;height:75vh;border:0;background:white';
+        frame.src = url.href;
+        content.style.maxWidth = '100%';
+        content.appendChild(frame);
+    };
+    content.style.maxWidth = '680px';
     const feedback = action => fetch('/api/news/items/' + id + '/feedback', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action})}).catch(() => {});
     overlay.querySelector('[data-reader-up]').onclick = event => { feedback('up'); event.currentTarget.textContent = '👍 ✓'; overlay.querySelector('[data-reader-down]').textContent = '👎'; };
     overlay.querySelector('[data-reader-original]').onclick = () => feedback('original');
@@ -519,7 +514,7 @@ window.openNewsReader = async function(id, originalUrl, retry = false) {
         finally { save.disabled = false; }
     };
     overlay.querySelector('[data-reader-ask]').onclick = () => {
-        overlay.hidden = true; document.body.style.overflow = '';
+        readerSpeech.stop(); overlay.hidden = true; document.body.style.overflow = '';
         document.querySelector('[data-md-assistant-open]')?.click();
         const input = document.querySelector('[data-md-assistant-input]');
         if (input) { input.dataset.contextType = 'news_item'; input.dataset.contextId = String(id); input.placeholder = 'Ask about this article…'; input.focus(); }
@@ -542,12 +537,31 @@ window.openNewsReader = async function(id, originalUrl, retry = false) {
         if (data.original_url) overlay.querySelector('[data-reader-original]').href = data.original_url;
         status.style.display = 'none'; save.dataset.saved = String(Boolean(data.saved)); save.dataset.folder = data.folder || ''; save.textContent = data.saved ? 'Saved ✓' : 'Save';
         if (data.partial) {
-            status.style.display = 'block';
-            status.textContent = 'Showing available text. The full article could not be isolated. ';
-            const retryButton = document.createElement('button'); retryButton.textContent = 'Retry'; retryButton.className = 'nf'; retryButton.onclick = () => window.openNewsReader(id, originalUrl, true); status.appendChild(retryButton);
+            showOriginal();
+            return;
         }
         const heading = document.createElement('h1'); heading.textContent = data.title || 'Article'; content.appendChild(heading);
-        (data.blocks || []).forEach(block => { const tag = block.type === 'heading' ? 'h2' : block.type === 'quote' ? 'blockquote' : block.type === 'list_item' ? 'li' : 'p'; const element = document.createElement(tag); element.textContent = block.text; content.appendChild(element); });
+        const safeTags = new Set(['p', 'h2', 'h3', 'h4', 'h5', 'h6', 'strong', 'b', 'em', 'i', 'u', 's', 'sub', 'sup', 'ul', 'ol', 'li', 'blockquote', 'br', 'code', 'pre', 'span']);
+        const renderFormatted = (node, depth = 0) => {
+            if (!node || depth > 40) return document.createTextNode('');
+            if (typeof node.text === 'string') return document.createTextNode(node.text);
+            const element = document.createElement(safeTags.has(node.tag) ? node.tag : 'span');
+            if (node.tag === 'ol' && Number.isSafeInteger(node.start)) element.start = node.start;
+            if (node.tag === 'pre') { element.style.whiteSpace = 'pre-wrap'; element.style.overflowWrap = 'anywhere'; }
+            if (Array.isArray(node.children)) node.children.forEach(child => element.appendChild(renderFormatted(child, depth + 1)));
+            return element;
+        };
+        (data.blocks || []).forEach(block => {
+            if (block.formatted && typeof block.formatted === 'object') {
+                content.appendChild(renderFormatted(block.formatted));
+            } else {
+                const tag = block.type === 'heading' ? 'h2' : block.type === 'quote' ? 'blockquote' : block.type === 'list_item' ? 'li' : 'p';
+                const element = document.createElement(tag); element.textContent = block.text; content.appendChild(element);
+            }
+        });
+        listen.onclick = () => readerSpeech.toggle(listen, [data.title || 'Article', ...(data.blocks || []).map(block => block.text || '')]);
+        listen.dataset.speechIdleLabel = /[ऀ-ॿ]/.test(content.textContent) ? '🔊 समाचार सुन्नुहोस्' : '🔊 Listen';
+        listen.textContent = listen.dataset.speechIdleLabel;
         listen.hidden = !readerSpeech.available;
         document.dispatchEvent(new Event('news-state-changed'));
         fetch('/api/news/read', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:originalUrl})}).finally(() => document.dispatchEvent(new Event('news-state-changed'))).catch(() => {});
@@ -555,7 +569,8 @@ window.openNewsReader = async function(id, originalUrl, retry = false) {
         if (overlay._dwellTimer) clearInterval(overlay._dwellTimer);
         overlay._dwellTimer = setInterval(() => { if (!overlay.hidden && document.visibilityState === 'visible') fetch('/api/news/items/' + id + '/feedback', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'dwell',seconds:30})}).catch(() => {}); }, 30000);
     } catch (error) {
-        status.textContent = (error.message || 'This article could not be opened.') + ' ';
+        showOriginal();
+        status.appendChild(document.createTextNode((error.message || 'This article could not be opened.') + ' '));
         const retry = document.createElement('button'); retry.textContent = 'Retry'; retry.className = 'nf'; retry.onclick = () => window.openNewsReader(id, originalUrl, true); status.appendChild(retry);
     }
 };

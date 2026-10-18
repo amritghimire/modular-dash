@@ -1,0 +1,25 @@
+import {storageInfo, clearStorage} from './storage.js';
+export const SPEAKERS = Array.from({length:18}, (_, id) => id);
+export const SPEEDS = [0.75, 1, 1.25, 1.5];
+const KEY = 'mdOfflineTts';
+export function preferences() {
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(KEY) || '{}'); } catch (_) {}
+    if (!saved || typeof saved !== 'object') saved = {};
+    return {enabled:saved.enabled !== false, speaker:SPEAKERS.includes(saved.speaker) ? saved.speaker : 0, speed:SPEEDS.includes(saved.speed) ? saved.speed : 1};
+}
+export function savePreferences(values) {
+    const next = {...preferences(), ...values};
+    if (!SPEAKERS.includes(next.speaker) || !SPEEDS.includes(next.speed)) throw new Error('Invalid speech preference');
+    try { localStorage.setItem(KEY, JSON.stringify(next)); } catch (_) {}
+    window.dispatchEvent(new CustomEvent('tts-preferences', {detail:next}));
+    return next;
+}
+export async function cacheStatus() {
+    const {available, entries} = await storageInfo();
+    return {available, nepali:entries.some(entry=>entry.url.endsWith('/ne.data')), english:entries.some(entry=>entry.url.endsWith('/en.data')), bytes:entries.reduce((sum,entry)=>sum+entry.bytes,0)};
+}
+export async function clearCache() {
+    window.dispatchEvent(new Event('tts-cache-cleared'));
+    await clearStorage();
+}

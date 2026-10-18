@@ -15,7 +15,7 @@ use axum::{
 pub const THEME_COLOR: &str = "#0f172a";
 
 /// Bump when mobile.css, the icons or the service worker change, so browsers refetch them.
-const ASSET_VERSION: &str = "20260930-1";
+const ASSET_VERSION: &str = "20261018-reader-3";
 
 const HEAD_TAGS: &str = concat!(
     r#"<link rel="manifest" href="/manifest.webmanifest">"#,
@@ -132,7 +132,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith('nepal-glance-') && k !== CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
@@ -147,6 +147,8 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(fetch(req).catch(() => new Response(OFFLINE, { headers: { 'Content-Type': 'text/html; charset=utf-8' } })));
     return;
   }
+  // Large TTS assets have their own versioned cache and removal controls.
+  if (url.pathname.startsWith('/static/tts/assets/')) return;
   if (url.pathname.startsWith('/static/')) {
     event.respondWith(
       caches.open(CACHE).then((cache) =>

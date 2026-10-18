@@ -1,0 +1,580 @@
+{
+  "environment": "Desktop Playwright engines on macOS; physical Safari, Android and iOS not tested",
+  "modelVersion": "sherpa-1.13.8-bilingual-1",
+  "pronunciationFeedback": "User listened to generated Nepali paragraph and answered: Understandable",
+  "engines": {
+    "chromium": {
+      "browser": "chromium",
+      "version": "sherpa-1.13.8-bilingual-1",
+      "results": [
+        {
+          "speaker": 0,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 174535,
+          "finite": true,
+          "peak": 0.37740039825439453,
+          "ms": 828
+        },
+        {
+          "speaker": 1,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 40960,
+          "finite": true,
+          "peak": 0.3039145767688751,
+          "ms": 186
+        },
+        {
+          "speaker": 2,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 38851,
+          "finite": true,
+          "peak": 0.6208899021148682,
+          "ms": 190
+        },
+        {
+          "speaker": 3,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 38809,
+          "finite": true,
+          "peak": 0.4905731678009033,
+          "ms": 189
+        },
+        {
+          "speaker": 4,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 49152,
+          "finite": true,
+          "peak": 0.5221418142318726,
+          "ms": 225
+        },
+        {
+          "speaker": 5,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 41216,
+          "finite": true,
+          "peak": 0.5639015436172485,
+          "ms": 188
+        },
+        {
+          "speaker": 6,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 40960,
+          "finite": true,
+          "peak": 0.5729028582572937,
+          "ms": 190
+        },
+        {
+          "speaker": 7,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 36096,
+          "finite": true,
+          "peak": 0.2630161941051483,
+          "ms": 161
+        },
+        {
+          "speaker": 8,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 37120,
+          "finite": true,
+          "peak": 0.3647538721561432,
+          "ms": 168
+        },
+        {
+          "speaker": 9,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 36904,
+          "finite": true,
+          "peak": 0.7728461623191833,
+          "ms": 175
+        },
+        {
+          "speaker": 10,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 37376,
+          "finite": true,
+          "peak": 0.3131771683692932,
+          "ms": 170
+        },
+        {
+          "speaker": 11,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 43836,
+          "finite": true,
+          "peak": 0.5686990022659302,
+          "ms": 208
+        },
+        {
+          "speaker": 12,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 49664,
+          "finite": true,
+          "peak": 0.29240110516548157,
+          "ms": 219
+        },
+        {
+          "speaker": 13,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 49152,
+          "finite": true,
+          "peak": 0.3973821997642517,
+          "ms": 217
+        },
+        {
+          "speaker": 14,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 33280,
+          "finite": true,
+          "peak": 0.4703424274921417,
+          "ms": 152
+        },
+        {
+          "speaker": 15,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 40960,
+          "finite": true,
+          "peak": 0.4687570333480835,
+          "ms": 187
+        },
+        {
+          "speaker": 16,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 40752,
+          "finite": true,
+          "peak": 0.39756304025650024,
+          "ms": 199
+        },
+        {
+          "speaker": 17,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 43520,
+          "finite": true,
+          "peak": 0.2685337960720062,
+          "ms": 192
+        },
+        {
+          "speaker": 0,
+          "language": "en",
+          "sampleRate": 22050,
+          "samples": 83200,
+          "finite": true,
+          "peak": 0.5835121273994446
+        }
+      ],
+      "switchedBack": 16000,
+      "mixed": [
+        {
+          "text": "नेपालको",
+          "language": "ne"
+        },
+        {
+          "text": "education and health",
+          "language": "en"
+        },
+        {
+          "text": "समाचार।",
+          "language": "ne"
+        }
+      ]
+    },
+    "webkit": {
+      "browser": "webkit",
+      "version": "sherpa-1.13.8-bilingual-1",
+      "results": [
+        {
+          "speaker": 0,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 173312,
+          "finite": true,
+          "peak": 0.41209879517555237,
+          "ms": 906
+        },
+        {
+          "speaker": 1,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 40448,
+          "finite": true,
+          "peak": 0.30610471963882446,
+          "ms": 204
+        },
+        {
+          "speaker": 2,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 41216,
+          "finite": true,
+          "peak": 0.5710275769233704,
+          "ms": 206
+        },
+        {
+          "speaker": 3,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 41728,
+          "finite": true,
+          "peak": 0.4589732885360718,
+          "ms": 212
+        },
+        {
+          "speaker": 4,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 47104,
+          "finite": true,
+          "peak": 0.4625013768672943,
+          "ms": 220
+        },
+        {
+          "speaker": 5,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 44800,
+          "finite": true,
+          "peak": 0.5265175700187683,
+          "ms": 219
+        },
+        {
+          "speaker": 6,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 38912,
+          "finite": true,
+          "peak": 0.6610699892044067,
+          "ms": 193
+        },
+        {
+          "speaker": 7,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 35328,
+          "finite": true,
+          "peak": 0.2539205849170685,
+          "ms": 177
+        },
+        {
+          "speaker": 8,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 33912,
+          "finite": true,
+          "peak": 0.39022764563560486,
+          "ms": 180
+        },
+        {
+          "speaker": 9,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 37632,
+          "finite": true,
+          "peak": 0.6853124499320984,
+          "ms": 173
+        },
+        {
+          "speaker": 10,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 36608,
+          "finite": true,
+          "peak": 0.3505140244960785,
+          "ms": 180
+        },
+        {
+          "speaker": 11,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 44800,
+          "finite": true,
+          "peak": 0.5922178626060486,
+          "ms": 208
+        },
+        {
+          "speaker": 12,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 45824,
+          "finite": true,
+          "peak": 0.3395483195781708,
+          "ms": 211
+        },
+        {
+          "speaker": 13,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 42752,
+          "finite": true,
+          "peak": 0.3653545081615448,
+          "ms": 204
+        },
+        {
+          "speaker": 14,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 33536,
+          "finite": true,
+          "peak": 0.6230096220970154,
+          "ms": 162
+        },
+        {
+          "speaker": 15,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 39168,
+          "finite": true,
+          "peak": 0.47953203320503235,
+          "ms": 195
+        },
+        {
+          "speaker": 16,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 36378,
+          "finite": true,
+          "peak": 0.36145249009132385,
+          "ms": 186
+        },
+        {
+          "speaker": 17,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 39936,
+          "finite": true,
+          "peak": 0.2608086168766022,
+          "ms": 187
+        },
+        {
+          "speaker": 0,
+          "language": "en",
+          "sampleRate": 22050,
+          "samples": 79616,
+          "finite": true,
+          "peak": 0.522255003452301
+        }
+      ],
+      "switchedBack": 16000,
+      "mixed": [
+        {
+          "text": "नेपालको",
+          "language": "ne"
+        },
+        {
+          "text": "education and health",
+          "language": "en"
+        },
+        {
+          "text": "समाचार।",
+          "language": "ne"
+        }
+      ]
+    },
+    "firefox": {
+      "browser": "firefox",
+      "version": "sherpa-1.13.8-bilingual-1",
+      "results": [
+        {
+          "speaker": 0,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 172488,
+          "finite": true,
+          "peak": 0.3820750117301941,
+          "ms": 16906
+        },
+        {
+          "speaker": 1,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 41936,
+          "finite": true,
+          "peak": 0.3258211016654968,
+          "ms": 4241
+        },
+        {
+          "speaker": 2,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 44032,
+          "finite": true,
+          "peak": 0.6255245208740234,
+          "ms": 4178
+        },
+        {
+          "speaker": 3,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 41412,
+          "finite": true,
+          "peak": 0.5464566349983215,
+          "ms": 4191
+        },
+        {
+          "speaker": 4,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 45906,
+          "finite": true,
+          "peak": 0.47596022486686707,
+          "ms": 4591
+        },
+        {
+          "speaker": 5,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 41216,
+          "finite": true,
+          "peak": 0.5799028277397156,
+          "ms": 3941
+        },
+        {
+          "speaker": 6,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 38144,
+          "finite": true,
+          "peak": 0.7095432877540588,
+          "ms": 3658
+        },
+        {
+          "speaker": 7,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 37888,
+          "finite": true,
+          "peak": 0.23096415400505066,
+          "ms": 3601
+        },
+        {
+          "speaker": 8,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 36096,
+          "finite": true,
+          "peak": 0.35885748267173767,
+          "ms": 3438
+        },
+        {
+          "speaker": 9,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 39168,
+          "finite": true,
+          "peak": 0.775640070438385,
+          "ms": 3722
+        },
+        {
+          "speaker": 10,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 33024,
+          "finite": true,
+          "peak": 0.3146197497844696,
+          "ms": 3218
+        },
+        {
+          "speaker": 11,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 41216,
+          "finite": true,
+          "peak": 0.5175483226776123,
+          "ms": 3924
+        },
+        {
+          "speaker": 12,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 51200,
+          "finite": true,
+          "peak": 0.30120494961738586,
+          "ms": 4770
+        },
+        {
+          "speaker": 13,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 42752,
+          "finite": true,
+          "peak": 0.35103580355644226,
+          "ms": 4030
+        },
+        {
+          "speaker": 14,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 33792,
+          "finite": true,
+          "peak": 0.5153262615203857,
+          "ms": 3238
+        },
+        {
+          "speaker": 15,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 40192,
+          "finite": true,
+          "peak": 0.5139034390449524,
+          "ms": 3786
+        },
+        {
+          "speaker": 16,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 36814,
+          "finite": true,
+          "peak": 0.33988335728645325,
+          "ms": 3802
+        },
+        {
+          "speaker": 17,
+          "language": "ne",
+          "sampleRate": 16000,
+          "samples": 41984,
+          "finite": true,
+          "peak": 0.22745062410831451,
+          "ms": 3979
+        },
+        {
+          "speaker": 0,
+          "language": "en",
+          "sampleRate": 22050,
+          "samples": 81472,
+          "finite": true,
+          "peak": 0.37591907382011414
+        }
+      ],
+      "switchedBack": 16000,
+      "mixed": [
+        {
+          "text": "नेपालको",
+          "language": "ne"
+        },
+        {
+          "text": "education and health",
+          "language": "en"
+        },
+        {
+          "text": "समाचार।",
+          "language": "ne"
+        }
+      ]
+    }
+  }
+}

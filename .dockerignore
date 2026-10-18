@@ -49,3 +49,4 @@ node_modules/
 # Temporary files
 tmp/
 temp/
+static/tts/assets

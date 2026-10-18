@@ -1,58 +1,28 @@
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const vm = require('node:vm');
-const source = fs.readFileSync('static/app.js', 'utf8');
-const speechCode = source.slice(source.indexOf('window.readerSpeech ='), source.indexOf('\nwindow.openNewsReader'));
-function fixture(voices = []) {
-    const spoken = [], listeners = new Map();
-    const synth = { getVoices: () => voices, speak: u => spoken.push(u), cancel() {}, pause() {}, resume() {},
-        addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener: name => listeners.delete(name) };
-    const window = { speechSynthesis: synth, SpeechSynthesisUtterance: function() {}, addEventListener() {} };
-    vm.runInNewContext(speechCode, { window, SpeechSynthesisUtterance: function(text) { this.text = text; }, setTimeout, clearTimeout });
-    return { speech: window.readerSpeech, spoken, ready(next) { voices = next; listeners.get('voiceschanged')?.(); } };
-}
+const path = require('node:path');
+const {pathToFileURL} = require('node:url');
 (async () => {
-    const unsupported = {addEventListener() {}};
-    vm.runInNewContext(speechCode, {window:unsupported});
-    assert.equal(unsupported.readerSpeech.available, false);
-    await unsupported.readerSpeech.toggle({}, 'Not supported');
-    const f = fixture(), button = {};
-    const waiting = f.speech.toggle(button, 'English headline.');
-    assert.equal(button.textContent, 'Loading voices…');
-    f.ready([]);
-    assert.equal(f.spoken.length, 0);
-    f.ready([{ lang: 'en-US' }]); await waiting;
-    assert.equal(f.spoken[0].voice.lang, 'en-US');
-    await f.speech.toggle(button, 'unused'); assert.equal(button.textContent, '▶ Resume');
-    await f.speech.toggle(button, 'unused'); assert.equal(button.textContent, '⏸ Pause');
-    const stale = f.spoken[0]; f.speech.stop(); stale.onend(); assert.equal(f.spoken.length, 1);
-    for (const voices of [[{ lang: 'ne-NP' }], [{ lang: 'hi-IN' }], [{ lang: 'en-US' }], []]) {
-        const x = fixture(voices);
-        await x.speech.toggle({}, 'नेपाल समाचार।');
-        assert.equal(x.spoken[0].lang, voices[0]?.lang === 'en-US' ? 'ne-NP' : voices[0]?.lang || 'ne-NP');
-        x.spoken[0].onerror({ error: 'language-unavailable' });
-    }
-    const x = fixture([{ lang: 'en-US' }, { lang: 'ne-NP' }]);
-    await x.speech.toggle({}, ['English headline.', 'नेपाल समाचार।', 'word '.repeat(150)]);
-    for (let i = 0; i < x.spoken.length; i++) {
-        assert.ok(x.spoken[i].text.length <= 200);
-        x.spoken[i].onend();
-    }
-    assert.equal(x.spoken[1].lang, 'ne-NP');
-    // Splitting must preserve all non-whitespace characters, including multiline Unicode.
-    const longText = 'first line\nsecond line ' + 'नेपाल '.repeat(100) + '😀'.repeat(230);
-    const multiline = fixture([{lang:'en-US'}, {lang:'ne-NP'}]);
-    await multiline.speech.toggle({}, longText);
-    for (let i = 0; i < multiline.spoken.length; i++) multiline.spoken[i].onend();
-    assert.equal(multiline.spoken.map(u => u.text).join('').replace(/\s/gu,''), longText.replace(/\s/gu,''));
-    assert.ok(multiline.spoken.every(u => Array.from(u.text).length <= 200));
-    const canceled = fixture();
-    const pending = canceled.speech.toggle({}, 'Do not speak'); canceled.speech.stop();
-    await pending; canceled.ready([{lang:'en-US'}]); assert.equal(canceled.spoken.length, 0);
-    const states = [];
-    const observed = fixture([{lang:'en-US'}]); observed.speech.subscribe(s => states.push(s.state));
-    await observed.speech.toggle({}, 'Retry me'); observed.spoken[0].onerror({error:'not-allowed'});
-    assert.equal(observed.speech.getState().state, 'ready');
-    assert.ok(states.includes('playing'));
-    console.log('Speech voice loading, fallback, controls, text preservation, errors, and cancellation passed.');
-})().catch(error => { console.error(error); process.exitCode = 1; });
+    const {textChunks} = await import(pathToFileURL(path.resolve(__dirname,'../static/tts/text.js')));
+    const input = 'Dr. Smith reported 12.5% growth on 2026-10-18. नमस्कार, आजका मुख्य समाचार। नेपालमा education and health सुधार हुँदैछ।';
+    const chunks = textChunks(input);
+    assert.equal(chunks.map(c=>c.text).join('').replace(/\s/gu,''),input.normalize('NFC').replace(/\s/gu,''));
+    assert.equal(chunks[0].language,'en');
+    assert.ok(chunks.some(c=>c.language==='ne'));
+    assert.ok(chunks.some(c=>c.language==='en' && c.text.includes('education and health')));
+    assert.ok(chunks.some(c=>c.text.includes('12.5%') && c.text.includes('2026-10-18')));
+    const long = 'नेपाल '.repeat(200) + 'English '.repeat(150) + '😀'.repeat(5);
+    const split = textChunks(long);
+    assert.ok(split.every(c=>Array.from(c.text).length<=240));
+    assert.deepEqual(textChunks(['',null,'   ']),[]);
+    const store = new Map();
+    global.localStorage={getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v)};
+    global.window={dispatchEvent() {}};
+    global.CustomEvent=class {constructor(type,options){this.type=type;this.detail=options.detail;}};
+    const {preferences,savePreferences}=await import(pathToFileURL(path.resolve(__dirname,'../static/tts/preferences.js')));
+    assert.deepEqual(preferences(),{enabled:true,speaker:0,speed:1});
+    savePreferences({speaker:17,speed:1.5}); assert.deepEqual(preferences(),{enabled:true,speaker:17,speed:1.5});
+    store.set('mdOfflineTts','null');assert.equal(preferences().speaker,0);
+    store.set('mdOfflineTts','{"speaker":99,"speed":10}');assert.equal(preferences().speaker,0);assert.equal(preferences().speed,1);
+    assert.throws(()=>savePreferences({speaker:18}));
+    console.log('Bilingual text preservation, language selection, bounded chunks, and preference validation passed.');
+})().catch(error=>{console.error(error);process.exitCode=1;});

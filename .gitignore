@@ -28,3 +28,6 @@ mih/**/__pycache__/
 Thumbs.db
 *.log
 node_modules/
+
+# Prepared browser TTS binaries (rebuild with scripts/prepare-nepali-tts.py)
+/static/tts/assets/

@@ -41,6 +41,7 @@ mod handlers;
 mod llm_guard;
 mod event_feed;
 mod pwa;
+mod tts_assets;
 mod seo;
 mod mp_score;
 mod news;

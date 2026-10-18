@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Settings - Nepal Glance</title>
     <script src="https://unpkg.com/htmx.org@1.9.10"></script>
-    <script src="/static/app.js?v=20261003-reader-original" defer></script>
+    <script src="/static/app.js?v=20261018-reader-fallback" defer></script>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
@@ -187,7 +187,7 @@
     </div>
 
     <nav class="settings-jump" aria-label="Settings sections">
-        <a href="#setup">Setup</a><a href="#news-sources">News sources</a><a href="#portfolio-settings">Portfolio</a><a href="#ai-settings">AI models</a><a href="#routines">Routines</a><a href="#system-health">System &amp; backup</a><a href="#market-settings">Market</a><a href="#other-settings">Other</a>
+        <a href="#setup">Setup</a><a href="#news-sources">News sources</a><a href="#news-audio-settings">News audio</a><a href="#portfolio-settings">Portfolio</a><a href="#ai-settings">AI models</a><a href="#routines">Routines</a><a href="#system-health">System &amp; backup</a><a href="#market-settings">Market</a><a href="#other-settings">Other</a>
     </nav>
 
     <div class="settings-container">
@@ -223,6 +223,19 @@
             <div class="source-summary" id="source-summary">Loading sources…</div>
             <div class="source-list" id="source-list" aria-live="polite"></div>
         </section>
+
+        <section class="section" id="news-audio-settings" data-tts-settings>
+            <h3>🔊 समाचार अडियो / News audio</h3>
+            <p>English and Nepali speech runs on this device. Each voice model downloads only when you first listen to its language. Downloaded voices can work offline when browser storage persists.</p>
+            <div class="form-group"><label><input type="checkbox" data-tts-enabled> अडियो सक्षम / Enable news audio</label></div>
+            <div class="form-group"><label>नेपाली आवाज / Preferred Nepali voice <select data-tts-speaker></select></label></div>
+            <div class="form-group"><label>गति / Default speed <select data-tts-speed></select></label></div>
+            <p>English uses a separate LJSpeech voice. Nepali speaker choices do not change English pronunciation. Preferences are saved in this browser.</p>
+            <p data-tts-cache-status role="status" aria-live="polite">Checking downloaded voices…</p>
+            <button type="button" class="btn btn-secondary" data-tts-clear>डाउनलोड हटाउनुहोस् / Remove cached voices</button>
+            <p style="margin-top:10px"><a href="/static/tts/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener">Voice and runtime licenses</a></p>
+        </section>
+        <script type="module" src="/static/tts/settings.js"></script>
 
         <div class="section" id="portfolio-settings" style="margin-top: 20px;">
             <h3>💼 NEPSE Portfolio</h3>

@@ -124,7 +124,7 @@ async fn load_or_extract(state: &AppState, id: i32, retry: bool) -> Result<Value
         let method: String = row.get("extraction_method");
         if status == "ready" {
             let cached = json!({"success":true,"cached":true,"partial":method=="fallback","id":id,"title":row.get::<Option<String>,_>("title"),"blocks":row.get::<Value,_>("blocks"),"content_hash":row.get::<Option<String>,_>("content_hash"),"fetched_at":row.get::<chrono::DateTime<chrono::Utc>,_>("fetched_at"),"original_url":stored_url});
-            if !retry && method != "legacy" { return Ok(cached); }
+            if !retry && method != "legacy" && cached["blocks"].as_array().is_some_and(|blocks| !blocks.is_empty() && blocks.iter().all(|block| block["format_version"] == 2)) { return Ok(cached); }
             previous_content = Some(cached);
         } else if !retry {
             let category = row.get::<Option<String>,_>("error_category").unwrap_or_else(|| "unsupported_page".into());

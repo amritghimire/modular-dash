@@ -13,7 +13,9 @@ fn noise(node: ElementRef<'_>) -> bool {
     let el = node.value();
     if el
         .classes()
-        .any(|class| matches!(class, "ai_summary_block" | "author-info" | "updated-time"))
+        .any(|class| matches!(class, "ai_summary_block" | "author-info" | "updated-time"
+            | "ok-post-emoji" | "ok-conversation-section" | "nh_widget_wrap"
+            | "ok-details-adv-in-left" | "okam-ad-position-wrap"))
     {
         return true;
     }
@@ -128,22 +130,84 @@ fn walk(node: ElementRef<'_>, blocks: &mut Vec<Value>, pending: &mut String, kin
     }
 }
 
+// Store formatting as a restricted tree, never as publisher-supplied HTML.
+fn formatted_node(node: ElementRef<'_>) -> Option<Value> {
+    if noise(node) { return None; }
+    let mut children = Vec::new();
+    for child in node.children() {
+        if let Some(text) = child.value().as_text() {
+            children.push(json!({"text": text.to_string()}));
+        } else if let Some(element) = ElementRef::wrap(child) {
+            if let Some(value) = formatted_node(element) { children.push(value); }
+        }
+    }
+    let tag = node.value().name();
+    let safe = matches!(tag, "p" | "h2" | "h3" | "h4" | "h5" | "h6" | "strong" | "b" | "em" | "i" | "u" | "s" | "sub" | "sup" | "ul" | "ol" | "li" | "blockquote" | "br" | "code" | "pre");
+    let mut value = json!({"tag": if tag == "h1" { "h2" } else if safe { tag } else { "span" }, "children": children});
+    if tag == "ol" {
+        if let Some(start) = node.value().attr("start").and_then(|v| v.parse::<i32>().ok()) {
+            value["start"] = json!(start);
+        }
+    }
+    Some(value)
+}
+
+fn collect_formatted(node: ElementRef<'_>, blocks: &mut Vec<Value>, pending: &mut String) {
+    if noise(node) { return; }
+    let tag = node.value().name();
+    if matches!(tag, "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "ul" | "ol" | "blockquote" | "pre" | "figcaption") {
+        push_block(blocks, pending, "paragraph");
+        let mut plain_blocks = Vec::new();
+        let mut text = String::new();
+        walk(node, &mut plain_blocks, &mut text, "paragraph");
+        push_block(&mut plain_blocks, &mut text, "paragraph");
+        let text = plain_blocks.iter().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n");
+        if !text.is_empty() {
+            let kind = match tag { "ul" | "ol" => "list", "blockquote" => "quote", "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => "heading", _ => "paragraph" };
+            blocks.push(json!({"type": kind, "text": text, "formatted": formatted_node(node)}));
+        }
+        return;
+    }
+    if matches!(tag, "div" | "section" | "article" | "main" | "body" | "br" | "tr") {
+        push_block(blocks, pending, "paragraph");
+    }
+    // Retain inline formatting in text that has no paragraph wrapper.
+    if node.children().all(|child| ElementRef::wrap(child).is_none_or(|el| matches!(el.value().name(), "strong" | "b" | "em" | "i" | "u" | "s" | "sub" | "sup" | "span" | "a" | "code" | "br"))) {
+        let mut plain = Vec::new();
+        let mut text = String::new();
+        walk(node, &mut plain, &mut text, "paragraph");
+        push_block(&mut plain, &mut text, "paragraph");
+        let text = plain.iter().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n");
+        if !text.is_empty() {
+            push_block(blocks, pending, "paragraph");
+            blocks.push(json!({"type":"paragraph", "text":text, "formatted":formatted_node(node)}));
+        }
+        return;
+    }
+    for child in node.children() {
+        if let Some(text) = child.value().as_text() { pending.push_str(text); }
+        else if let Some(el) = ElementRef::wrap(child) { collect_formatted(el, blocks, pending); }
+    }
+    push_block(blocks, pending, "paragraph");
+}
+
 fn blocks_from(root: ElementRef<'_>) -> Vec<Value> {
     let mut blocks = Vec::new();
     let mut pending = String::new();
-    walk(root, &mut blocks, &mut pending, "paragraph");
+    collect_formatted(root, &mut blocks, &mut pending);
     push_block(&mut blocks, &mut pending, "paragraph");
     blocks
 }
 
 fn finish(
     title: String,
-    blocks: Vec<Value>,
+    mut blocks: Vec<Value>,
     method: &'static str,
 ) -> Result<(String, Vec<Value>, String, String, &'static str), &'static str> {
     if blocks.is_empty() {
         return Err("no_content");
     }
+    for block in &mut blocks { block["format_version"] = json!(2); }
     let plain = blocks
         .iter()
         .filter_map(|b| b["text"].as_str())
@@ -328,13 +392,37 @@ mod tests {
             "<blockquote><p>A quote.</p></blockquote><ul><li><p>A point.</p></li></ul>",
         );
         let blocks = blocks_from(document.root_element());
-        assert_eq!(
-            blocks,
-            vec![
-                json!({"type":"quote","text":"A quote."}),
-                json!({"type":"list_item","text":"A point."})
-            ]
-        );
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["text"], "A quote.");
+        assert_eq!(blocks[1]["text"], "A point.");
+        assert_eq!(blocks[0]["formatted"]["tag"], "blockquote");
+        assert_eq!(blocks[1]["formatted"]["tag"], "ul");
+    }
+
+    #[test]
+    fn retains_safe_formatting_and_list_structure() {
+        let html = r#"<div class="article-body"><h3>शीर्षक</h3><p>A <strong onclick="bad()">bold</strong> and <em>italic</em> report.<script>bad()</script></p><ol start="3"><li>First<ul><li>Nested</li></ul></li><li>Second</li></ol><blockquote><p>A quote.</p></blockquote></div>"#;
+        let (_, blocks, plain, _, _) = extract(html, "Report").unwrap();
+        assert_eq!(blocks.len(), 4);
+        assert_eq!(blocks[0]["formatted"]["tag"], "h3");
+        assert_eq!(blocks[1]["formatted"]["children"][1]["tag"], "strong");
+        assert_eq!(blocks[1]["formatted"]["children"][3]["tag"], "em");
+        assert_eq!(blocks[2]["formatted"]["tag"], "ol");
+        assert_eq!(blocks[2]["formatted"]["start"], 3);
+        assert_eq!(blocks[2]["formatted"]["children"][0]["children"][1]["tag"], "ul");
+        assert_eq!(plain.matches("Nested").count(), 1);
+        assert_eq!(plain.matches("A quote.").count(), 1);
+        let encoded = serde_json::to_string(&blocks).unwrap();
+        assert!(!encoded.contains("onclick"));
+        assert!(!encoded.contains("bad()"));
+        assert!(blocks.iter().all(|block| block["format_version"] == 2));
+    }
+
+    #[test]
+    fn excludes_onlinekhabar_engagement_and_property_widgets() {
+        let html = r#"<div class="entry-content"><p>समाचारको वास्तविक विवरण।</p><div class="ok-post-emoji"><h5>यो खबर पढेर तपाईलाई कस्तो महसुस भयो ?</h5><p>खुसी</p></div><div class="ok-conversation-section"><h3>प्रतिक्रिया</h3></div><div class="nh_widget_wrap"><h3>Hot Properties</h3><p>House for Sale</p></div><p>अन्तिम विवरण।</p></div>"#;
+        let (_, _, plain, _, _) = extract(html, "Report").unwrap();
+        assert_eq!(plain, "समाचारको वास्तविक विवरण।\n\nअन्तिम विवरण।");
     }
 
     #[test]

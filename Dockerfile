@@ -77,6 +77,12 @@ COPY mih/ ./
 RUN pip install --no-cache-dir -e '.[live,build]' && bash scripts/build-binary.sh
 # -> /mih/dist/mih/ (self-contained; no Python runtime needed)
 
+# Public browser speech assets; no inference service or runtime Python dependency.
+FROM python:3.12-slim-bookworm as tts-assets
+WORKDIR /prepare
+COPY scripts/prepare-nepali-tts.py ./scripts/prepare-nepali-tts.py
+RUN python3 scripts/prepare-nepali-tts.py --output /tts-assets
+
 # Runtime stage
 FROM debian:bookworm-slim as runtime
 
@@ -134,6 +140,7 @@ RUN ln -s /opt/mih/mih /usr/local/bin/mih
 
 # Copy static files and templates
 COPY static/ ./static/
+COPY --from=tts-assets /tts-assets/ ./static/tts/assets/
 COPY templates/ ./templates/
 COPY migrations/ ./migrations/
 
