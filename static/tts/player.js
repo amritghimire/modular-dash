@@ -1,5 +1,6 @@
 import {preferences, savePreferences, SPEAKERS, SPEEDS} from './preferences.js';
 import {textChunks} from './text.js';
+import {BackgroundTrack, pcm16, MAX_BACKGROUND_BYTES} from './background.js';
 import {handleCacheRequest, requestPersistentStorage} from './storage.js';
 
 export function supported() {
@@ -32,6 +33,7 @@ export class NewsPlayer {
     }
     stop(dispose = false) {
         this.generation++;
+        this.backgroundTrack?.dispose(); this.backgroundTrack = null;
         const source = this.source; this.source = null;
         if (source) { source.onended = null; try { source.stop(); } catch (_) {} source.disconnect(); }
         this.buffered = null;
@@ -86,12 +88,35 @@ export class NewsPlayer {
     setSpeed(speed) {
         this.speed = SPEEDS.includes(speed) ? speed : 1;
         if (this.source) this.source.playbackRate.value = this.speed;
+        if (this.backgroundTrack) this.backgroundTrack.audio.playbackRate = this.speed;
     }
-    async toggle(target, text) {
-        if (target === this.target && this.state === 'playing') {
+    async prepareBackground(chunks, token) {
+        const parts = []; let bytes = 0;
+        for (let i = 0; i < chunks.length; i++) {
+            if (token !== this.generation) return;
+            this.emit('loading', 'फोन खुला राख्नुहोस् / Keep app open: preparing background audio ' + (i + 1) + '/' + chunks.length);
+            const audio = await this.generate(chunks[i]);
+            if (token !== this.generation) return;
+            const part = pcm16(audio.samples, audio.sampleRate);
+            bytes += part.byteLength;
+            if (bytes > MAX_BACKGROUND_BYTES) throw new Error('background_too_large');
+            parts.push(part);
+        }
+        if (token !== this.generation) return;
+        this.terminate();
+        this.backgroundTrack = new BackgroundTrack(parts, bytes, this.speed,
+            (state, message = '') => this.emit(state, message), () => this.stop(true));
+        this.emit('ready', 'अडियो तयार छ। ▶ Play थिचेर फोन लक गर्नुहोस्। / Ready: tap Play, then lock your phone.');
+    }
+    async toggle(target, text, options = {}) {
+        if (target === this.target && this.backgroundTrack && (!options.background || this.state === 'ready')) {
+            if (this.state === 'playing') this.backgroundTrack.pause(); else await this.backgroundTrack.play();
+            return;
+        }
+        if (!options.background && target === this.target && this.state === 'playing') {
             await this.context.suspend(); this.emit('paused'); return;
         }
-        if (target === this.target && this.state === 'paused') {
+        if (!options.background && target === this.target && this.state === 'paused') {
             await this.context.resume(); this.emit('playing'); return;
         }
         this.stop(); this.target = target;
@@ -105,6 +130,11 @@ export class NewsPlayer {
         try {
             await this.initialize(chunks[0].language);
             if (token !== this.generation) return;
+            if (options.background) {
+                await this.context.suspend();
+                await this.prepareBackground(chunks, token);
+                return;
+            }
             await this.context.resume();
             if (this.context.state !== 'running') { this.emit('ready', '▶ अडियो बजाउनुहोस् / Play audio'); return; }
             let index = 0;
@@ -138,7 +168,7 @@ export class NewsPlayer {
             await play().catch(failed);
         } catch (error) {
             if (token !== this.generation || error.name === 'AbortError') return;
-            this.stop(true); this.emit('error', 'अडियो तयार भएन। डाउनलोड वा ब्राउजर जाँचेर फेरि प्रयास गर्नुहोस्।');
+            this.stop(true); this.emit('error', error.message === 'background_too_large' ? 'धेरै समाचार भए। कम समाचार छान्नुहोस् वा सामान्य Listen प्रयोग गर्नुहोस्। / Too much audio: select fewer stories or use Listen.' : 'अडियो तयार भएन। डाउनलोड वा ब्राउजर जाँचेर फेरि प्रयास गर्नुहोस्।');
             console.warn('Offline TTS:', error.message);
         }
     }

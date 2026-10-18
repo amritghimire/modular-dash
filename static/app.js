@@ -394,6 +394,7 @@ window.readerSpeech = (() => {
         else notify({...snapshot, state:'idle', message:''});
     }
     function prepare() {
+        try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (_) {}
         if (!capable || !enabled()) return false;
         try {
             context ||= new (window.AudioContext || window.webkitAudioContext)();
@@ -401,7 +402,7 @@ window.readerSpeech = (() => {
             return true;
         } catch (_) { return false; }
     }
-    async function toggle(target, text) {
+    async function toggle(target, text, options = {}) {
         if (!capable || !enabled()) { notify({target,state:'error',message:'अडियो उपलब्ध छैन। Settings वा ब्राउजर जाँच्नुहोस्। / Audio unavailable.'}); return; }
         // Unlock audio during the click, before imports, downloads, or WASM initialization.
         if (!prepare()) { notify({target,state:'error',message:'ब्राउजरमा अडियो सुरु भएन। / Could not start browser audio.'}); return; }
@@ -428,7 +429,7 @@ window.readerSpeech = (() => {
             if (token !== generation) return;
             module.mountArticleControls(overlay, player);
         }
-        return player.toggle(target, text);
+        return player.toggle(target, text, options);
     }
     window.addEventListener('pagehide', () => { generation++; player?.dispose(); context?.close().catch(() => {}); context = null; player = null; });
     window.addEventListener('tts-preferences', () => {
@@ -447,7 +448,7 @@ window.openNewsReader = async function(id, originalUrl, retry = false) {
         overlay = document.createElement('div');
         overlay.id = 'news-reader-overlay';
         overlay.style.cssText = 'position:fixed;inset:0;z-index:9000;background:rgba(15,23,42,.72);padding:3vh 12px;overflow:auto';
-        overlay.innerHTML = '<article style="max-width:820px;margin:auto;background:#fff;border-radius:16px;min-height:90vh;padding:22px"><div style="display:flex;gap:8px;align-items:center;position:sticky;top:0;z-index:2;background:#fff;padding:8px 0;border-bottom:1px solid #e5e7eb;flex-wrap:wrap"><button type="button" data-reader-close class="nf">← Back</button><a data-reader-original class="nf" target="_blank" rel="noopener">Open original ↗</a><button type="button" data-reader-up class="nf" title="More like this">👍</button><button type="button" data-reader-down class="nf" title="Less like this">👎</button><button type="button" data-reader-listen class="nf" title="Read this article aloud" hidden>🔊 Listen</button><button type="button" data-reader-save class="nf" style="margin-left:auto">Save</button><button type="button" data-reader-ask class="nf">Ask about this</button><button type="button" data-reader-summary class="nf">Summarize</button><button type="button" data-reader-regenerate class="nf" hidden>Regenerate</button></div><div data-reader-status class="state">Loading article…</div><div data-reader-content style="max-width:680px;margin:30px auto;font:17px/1.75 Georgia,serif"></div><div data-reader-summary-output style="max-width:680px;margin:20px auto;padding:16px;background:#f5f3ff;border-radius:10px;white-space:pre-wrap" hidden></div></article>';
+        overlay.innerHTML = '<article style="max-width:820px;margin:auto;background:#fff;border-radius:16px;min-height:90vh;padding:22px"><div style="display:flex;gap:8px;align-items:center;position:sticky;top:0;z-index:2;background:#fff;padding:8px 0;border-bottom:1px solid #e5e7eb;flex-wrap:wrap"><button type="button" data-reader-close class="nf">← Back</button><a data-reader-original class="nf" target="_blank" rel="noopener">Open original ↗</a><button type="button" data-reader-up class="nf" title="More like this">👍</button><button type="button" data-reader-down class="nf" title="Less like this">👎</button><button type="button" data-reader-listen class="nf" title="Read this article aloud" hidden>🔊 Listen</button><button type="button" data-reader-background class="nf" title="Prepare one audio track for background listening" hidden>☾ Background</button><button type="button" data-reader-save class="nf" style="margin-left:auto">Save</button><button type="button" data-reader-ask class="nf">Ask about this</button><button type="button" data-reader-summary class="nf">Summarize</button><button type="button" data-reader-regenerate class="nf" hidden>Regenerate</button></div><div data-reader-status class="state">Loading article…</div><div data-reader-content style="max-width:680px;margin:30px auto;font:17px/1.75 Georgia,serif"></div><div data-reader-summary-output style="max-width:680px;margin:20px auto;padding:16px;background:#f5f3ff;border-radius:10px;white-space:pre-wrap" hidden></div></article>';
         document.body.appendChild(overlay);
         const close = () => { readerSpeech.stop(); overlay.hidden = true; document.body.style.overflow = ''; if (overlay._dwellTimer) { clearInterval(overlay._dwellTimer); overlay._dwellTimer = null; } };
         overlay.querySelector('[data-reader-close]').onclick = close;
@@ -467,12 +468,16 @@ window.openNewsReader = async function(id, originalUrl, retry = false) {
     const listen = overlay.querySelector('[data-reader-listen]');
     readerSpeech.stop();
     listen.hidden = true;
+    const background = overlay.querySelector('[data-reader-background]');
+    background.hidden = true;
+    background.onclick = null;
     listen.onclick = null;
     const summaryButton = overlay.querySelector('[data-reader-summary]');
     summaryButton.disabled = false;
     const showOriginal = () => {
         content.replaceChildren();
         listen.hidden = true;
+        background.hidden = true;
         listen.onclick = null;
         summaryButton.disabled = true;
         status.style.display = 'block';
@@ -559,7 +564,10 @@ window.openNewsReader = async function(id, originalUrl, retry = false) {
                 const element = document.createElement(tag); element.textContent = block.text; content.appendChild(element);
             }
         });
-        listen.onclick = () => readerSpeech.toggle(listen, [data.title || 'Article', ...(data.blocks || []).map(block => block.text || '')]);
+        const transcript = [data.title || 'Article', ...(data.blocks || []).map(block => block.text || '')];
+        listen.onclick = () => readerSpeech.toggle(listen, transcript);
+        background.onclick = () => readerSpeech.toggle(listen, transcript, {background:true});
+        background.hidden = !readerSpeech.available;
         listen.dataset.speechIdleLabel = /[ऀ-ॿ]/.test(content.textContent) ? '🔊 समाचार सुन्नुहोस्' : '🔊 Listen';
         listen.textContent = listen.dataset.speechIdleLabel;
         listen.hidden = !readerSpeech.available;

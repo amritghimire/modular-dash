@@ -8,6 +8,10 @@ use tokio::io::AsyncReadExt;
 
 pub async fn serve(path: &str) -> Response {
     let small = match path {
+        "background.js" => Some((
+            "application/javascript",
+            include_str!("../../static/tts/background.js"),
+        )),
         "player.js" => Some((
             "application/javascript",
             include_str!("../../static/tts/player.js"),

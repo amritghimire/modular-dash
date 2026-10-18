@@ -15,7 +15,7 @@ use axum::{
 pub const THEME_COLOR: &str = "#0f172a";
 
 /// Bump when mobile.css, the icons or the service worker change, so browsers refetch them.
-const ASSET_VERSION: &str = "20261018-tts-cache-4";
+const ASSET_VERSION: &str = "20261018-background-5";
 
 const HEAD_TAGS: &str = concat!(
     r#"<link rel="manifest" href="/manifest.webmanifest">"#,

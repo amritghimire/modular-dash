@@ -6,7 +6,7 @@ Article Listen reads the displayed headline and full body. Nepali articles show 
 
 **Listen to unread** collects sections in the existing server's Top order and stories in Top order within each section. It speaks **section name → source → title → excerpt**, paginating each section fully before advancing. Source, search and date filters remain active. It does not request full article bodies or mark unread stories read. This grouping/ranking applies even when the visible list uses Timeline or Latest.
 
-Text is normalized without rewriting numbers, dates or abbreviations. Sentence boundaries and bounded chunks preserve reading order. Script runs choose the Nepali model/`ne` phonemizer for Devanagari and the English model/`en-us` phonemizer for Latin text, including English phrases within Nepali articles. Numeric-only text inherits its surrounding script. Romanized Nepali cannot be detected reliably and is treated as English. Pronunciation of numbers, names and abbreviations depends on eSpeak and the model; there is no translation or Hindi substitution.
+Text is normalized without rewriting numbers, dates or abbreviations. Sentence boundaries and bounded chunks preserve reading order. The dominant script across the full story selects its voice once: Nepali model/`ne` phonemizer or English model/`en-us` phonemizer. Short embedded words, source names and section labels keep the story’s voice. Unread stories play Nepali first, then English, preserving section order and Top rank within each language. Numeric-only text inherits the story language. Romanized Nepali cannot be detected reliably and is treated as English. Pronunciation of numbers, names and abbreviations depends on eSpeak and the model; there is no translation or Hindi substitution.
 
 ## Architecture and files
 
@@ -17,7 +17,8 @@ The existing application is Rust/Axum with server-rendered HTML and plain JavaSc
 | `static/app.js` | Small lazy player facade, audio unlocking during a click, article text extraction and lifecycle. Replaces device speech synthesis. |
 | `static/tts/player.js` | Web Audio playback, bounded buffering, pause/resume/stop, speed and compact controls. |
 | `static/tts/worker.js` | Model downloads and integrity checks, WASM initialization, Nepali/English phonemization and inference. |
-| `static/tts/text.js` | Unicode-preserving sentence/chunk/script segmentation. |
+| `static/tts/text.js` | Unicode-preserving sentence chunks and story language selection. |
+| `static/tts/background.js` | Single WAV track, native media playback and Media Session controls. |
 | `static/tts/storage.js` | Asynchronous IndexedDB storage, Cache Storage fallback, transferable asset buffers. |
 | `static/tts/preferences.js`, `settings.js` | Browser preferences, cached model status and removal. No inference downloads on settings load. |
 | `static/tts/player.css` | Compact responsive controls with light/dark styling. |
@@ -85,6 +86,16 @@ The engine persists across articles when idle. There is at most one generated ch
 
 A previously downloaded model can work without network access. Reading an uncached news article offline still depends on whether its text is available; this change does not cache private articles or replace the application's offline-page policy.
 
+## Background listening on phones
+
+Choose **Background listening** in Unread, or **Background** on an article. Keep the app open until preparation finishes. Tap Play on the native audio player, then lock the phone or switch apps. This mode renders the entire selected transcript before playback; it takes longer to start than normal Listen. Source, title and excerpt remain the only unread transcript content.
+
+A single WAV Blob plays through an HTML audio element, with native seeking, duration and speed. Media Session handlers provide play, pause, stop and seeking where supported, and Audio Session requests the playback category where available. Playback needs no worker synthesis, JavaScript timers or chunk handoffs after preparation. The inference worker is released before playback. Audio stays in memory, is not uploaded or persisted, and is released on Stop or navigation. Preparation is cancelable and sequential, retaining compact 16-bit PCM instead of all floating-point output. Both sample rates are resampled to 22.05 kHz for the single track. A 128 MiB PCM limit bounds memory; larger selections show an error asking for fewer stories or ordinary Listen.
+
+Browser processes can be suspended while locked, so generating new speech in the background is not reliable. Do not lock during preparation. Physical iPhone Safari and installed-app lock-screen playback have not been tested here; desktop WebKit testing does not establish that support. Page navigation still stops playback.
+
+References: [WebKit background media handoff issue](https://bugs.webkit.org/show_bug.cgi?id=173332), [Audio Session explainer](https://github.com/w3c/audio-session/blob/main/explainer.md), [Media Session specification](https://www.w3.org/TR/mediasession/).
+
 ## Verification
 
 Prepare assets, then run:
@@ -92,7 +103,8 @@ Prepare assets, then run:
 ```sh
 node tests/news-speech.cjs
 node tests/news-unread-speech.cjs
-node tests/news-offline-tts.cjs
+node tests/news-background.cjs
+TTS_BACKGROUND_TEST=1 node tests/news-offline-tts.cjs
 node tests/news-reader.cjs
 SQLX_OFFLINE=true cargo build --offline -p modular-dash-core
 ```
@@ -102,6 +114,8 @@ The browser tests require Playwright and an installed browser. Existing page tes
 The proof of concept used the requested Nepali paragraph and generated real PCM with the exact Nepali model before UI work. All speaker IDs 0–17 produced finite, non-silent 16 kHz audio in Chromium, Firefox and WebKit. The user listened to the generated paragraph and confirmed the pronunciation was understandable.
 
 Real browser integration checks cover both languages and switching between them, all exposed speakers, every speed option, pause/resume/stop, mobile control width, no initial TTS download, language-specific lazy models, page reload with model network requests refused by the fixture server, cache removal, preserved unrelated caches, bounded long-article buffering, responsive main-thread heartbeat and Stop cancellation. Model network failure is simulated by the server rather than browser interception, to avoid changing WebKit cache behavior during the test.
+
+The prepared single-track mode generated and played real WAV audio in desktop Chromium and WebKit. Checks cover complete duration, pause/resume, native seeking, speed, Stop cleanup and no additional synthesis during playback. `tests/news-background.cjs` checks sample-rate conversion, WAV headers, clipping and cancellation during preparation. Use `TTS_BACKGROUND_TEST=1` to include the native-track checks in the real-browser suite, or add `TTS_CACHE_ONLY=1` to finish after the cache/background checks. These checks do not simulate an iPhone lock screen.
 
 Recorded per-speaker PCM statistics and inference timings are in `docs/nepali-tts-browser-results.json`. Final integration runs passed in all three desktop engines.
 

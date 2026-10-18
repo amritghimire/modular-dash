@@ -95,7 +95,28 @@ async function run(browser) {
         assert.equal(requests.filter(p=>p.startsWith('/static/tts/assets/') && !p.endsWith('/manifest.json')).length,assetRequestsBefore,'Cached runtime and models must not be downloaded again');
         assert.ok(await page.evaluate(()=>window.cacheMessages.some(message=>message.includes('Loading saved voice'))));
         assetsBlocked = false;
-        if (process.env.TTS_CACHE_ONLY) { console.log('Real bilingual synthesis and cached Nepali playback after reload passed without runtime/model downloads.'); return; }
+        if (process.env.TTS_BACKGROUND_TEST) {
+            await page.locator('[data-reader-background]').click();
+            await page.waitForFunction(()=>['ready','error'].includes(readerSpeech.getState().state),null,{timeout:180000});
+            assert.equal(await page.evaluate(()=>readerSpeech.getState().state),'ready');
+            const media = page.locator('[data-background-player] audio');
+            await media.evaluate(audio=>audio.readyState>=1 ? Promise.resolve() : new Promise(resolve=>audio.addEventListener('loadedmetadata',resolve,{once:true})));
+            assert.ok(await media.evaluate(audio=>audio.duration)>5,'Complete background track has a real duration');
+            assert.equal(await media.getAttribute('src').then(src=>src.startsWith('blob:')),true);
+            const beforeBackgroundPlay = await page.evaluate(()=>window.__synthRequests.length);
+            await listen.click(); await page.waitForFunction(()=>readerSpeech.getState().state==='playing');
+            await page.waitForTimeout(200);
+            assert.ok(await media.evaluate(audio=>audio.currentTime)>0);
+            await page.locator('[data-tts-speed]').selectOption('1.5');
+            assert.equal(await media.evaluate(audio=>audio.playbackRate),1.5);
+            await listen.click(); await page.waitForFunction(()=>readerSpeech.getState().state==='paused');
+            await media.evaluate(audio=>{audio.currentTime=1;});
+            await listen.click(); await page.waitForFunction(()=>readerSpeech.getState().state==='playing');
+            assert.equal(await page.evaluate(()=>window.__synthRequests.length),beforeBackgroundPlay,'Prepared playback performs no synthesis');
+            await page.locator('[data-tts-stop]').click();
+            assert.equal(await page.locator('[data-background-player]').count(),0);
+        }
+        if (process.env.TTS_CACHE_ONLY) { console.log('Real bilingual synthesis, cache reuse' + (process.env.TTS_BACKGROUND_TEST ? ', complete background WAV playback, pause/resume, seeking, speed, and cleanup' : '') + ' passed.'); return; }
         await page.locator('[data-reader-close]').click(); await page.locator('#long').click(); await listen.waitFor({state:'visible'});
         const beforeLong=await page.evaluate(()=>{window.ticks=0;window.heartbeat=setInterval(()=>window.ticks++,10);return window.__synthRequests.length;});
         await listen.click(); await page.waitForFunction(()=>['playing','error'].includes(readerSpeech.getState().state),null,{timeout:180000});
@@ -134,7 +155,7 @@ async function run(browser) {
                 results.push({speaker:0,language:en.language,sampleRate:en.sampleRate,samples:en.samples.length,finite:en.samples.every(Number.isFinite),peak:en.samples.reduce((p,n)=>Math.max(p,Math.abs(n)),0)});
                 const back=await send(19,{type:'synthesize',id:19,language:'ne',speaker:17,text:'नेपालको समाचार।'});
                 const mod=await import('/static/tts/text.js');
-                return {version:ready.version,results,switchedBack:back.sampleRate,mixed:mod.textChunks('नेपालको education and health समाचार।')};
+                return {version:ready.version,results,switchedBack:back.sampleRate,mixed:mod.textChunks('नेपालको आर्थिक अवस्था र स्वास्थ्यसम्बन्धी education समाचार।')};
             } finally {worker.terminate();}
         },SAMPLE);
         for (const audio of result.results) {
@@ -142,7 +163,7 @@ async function run(browser) {
             assert.equal(audio.sampleRate,audio.language==='ne'?16000:22050);
         }
         assert.equal(result.switchedBack,16000);
-        assert.deepEqual(result.mixed.map(c=>c.language),['ne','en','ne']);
+        assert.deepEqual(result.mixed.map(c=>c.language),['ne']);
         assert.deepEqual(errors,[]);
         const status = await page.evaluate(async()=>{const prefs=await import('/static/tts/preferences.js');const before=await prefs.cacheStatus();const keys=await Promise.all((await caches.keys()).map(async name=>({name,urls:(await (await caches.open(name)).keys()).map(r=>r.url)})));await caches.open('unrelated-test-cache');await prefs.clearCache();const after=await prefs.cacheStatus();return {before,after,keys,other:await caches.has('unrelated-test-cache')};});
         if (!status.before.nepali || !status.before.english) console.log('Cache diagnostic:',JSON.stringify(status));

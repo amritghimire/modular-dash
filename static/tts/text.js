@@ -1,9 +1,19 @@
+// Choose once per story, so names and short embedded phrases keep the story's voice.
+export function storyLanguage(text) {
+    const value = String(text || '');
+    const nepali = (value.match(/\p{Script=Devanagari}/gu) || []).length;
+    const english = (value.match(/[A-Za-z]/g) || []).length;
+    return nepali > 0 && nepali >= english ? 'ne' : 'en';
+}
+
 // Keep numbers, dates, punctuation and abbreviations intact; eSpeak normalizes them.
 export function textChunks(input, limit = 240) {
     const entries = Array.isArray(input) ? input : [input];
     const chunks = [];
+    const defaultLanguage = storyLanguage(entries.map(entry => typeof entry === 'object' && entry ? entry.text || '' : entry || '').join(' '));
     for (const entry of entries) {
-        const text = String(entry || '').normalize('NFC').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').replace(/\s+/gu,' ').trim();
+        const language = entry && ['ne','en'].includes(entry.language) ? entry.language : defaultLanguage;
+        const text = String(entry && typeof entry === 'object' ? entry.text || '' : entry || '').normalize('NFC').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').replace(/\s+/gu,' ').trim();
         if (!text) continue;
         const sentences = [];
         let start = 0;
@@ -20,27 +30,15 @@ export function textChunks(input, limit = 240) {
         }
         if (text.slice(start).trim()) sentences.push(text.slice(start));
         for (const sentence of sentences) {
-            // Select the phonemizer/model by script runs, including English phrases in Nepali articles.
-            const runs = sentence.match(/[\p{Script=Devanagari}]+|[A-Za-z]+|[^\p{Script=Devanagari}A-Za-z]+/gu) || [];
-            let current = '', language = /[\p{Script=Devanagari}]/u.test(sentence) ? 'ne' : 'en';
-            const flush = () => {
-                const chars = Array.from(current.trim());
-                let offset = 0;
-                while (offset < chars.length) {
-                    let end = Math.min(offset + limit, chars.length);
-                    if (end < chars.length) { const space = chars.slice(offset, end).lastIndexOf(' '); if (space > 0) end = offset + space; }
-                    const part = chars.slice(offset, end).join('').trim();
-                    if (/[\p{L}\p{N}]/u.test(part)) chunks.push({text:part, language});
-                    offset = end; while (chars[offset] === ' ') offset++;
-                }
-                current = '';
-            };
-            for (const run of runs) {
-                const next = /[\p{Script=Devanagari}]/u.test(run) ? 'ne' : /[A-Za-z]/.test(run) ? 'en' : language;
-                if (next !== language && current.trim()) flush();
-                language = next; current += run;
+            const chars = Array.from(sentence.trim());
+            let offset = 0;
+            while (offset < chars.length) {
+                let end = Math.min(offset + limit, chars.length);
+                if (end < chars.length) { const space = chars.slice(offset, end).lastIndexOf(' '); if (space > 0) end = offset + space; }
+                const part = chars.slice(offset, end).join('').trim();
+                if (/[\p{L}\p{N}]/u.test(part)) chunks.push({text:part, language});
+                offset = end; while (chars[offset] === ' ') offset++;
             }
-            flush();
         }
     }
     return chunks;
