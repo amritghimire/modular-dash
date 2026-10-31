@@ -85,6 +85,7 @@
     const maxTries = Math.max(120, Math.ceil(estimate * 4));
     let polls = 0;
     lkPoll = setInterval(async () => {
+      if (document.hidden) return;
       progress(); polls++;
       try {
         let d = await (await fetch('/api/nepse/lookup/status?job=' + jobId)).json();
@@ -156,7 +157,7 @@
     if (!m || document.hidden) return;
     try { const r = await fetch('/api/nepse/metrics'); if (r.ok) m.innerHTML = await r.text(); } catch (_) {}
   }
-  if ($('metrics-wrap')) { setInterval(refreshMetrics, 45000); document.addEventListener('visibilitychange', refreshMetrics); }
+  if ($('metrics-wrap')) (window.ngPoll || setInterval)(refreshMetrics, 45000);
 
   // ── Index history: one line on the page's own scale ──────────────────────
   let chartDone = false;

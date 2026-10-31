@@ -665,12 +665,17 @@
         setTimeout(() => location.reload(), 9000);
     });
 
+    // The player is replaced only when a sitting starts or ends, so playback isn't cut.
+    let liveHtml = null;
     async function loadParliamentLive() {
-        if (document.visibilityState !== 'visible') return;
-        try { $('#parliament-live').innerHTML = await (await fetch('/api/nepse/parliament-live?live_only=1')).text(); } catch (_) {}
+        if (document.hidden) return;
+        try {
+            const html = await (await fetch('/api/nepse/parliament-live?live_only=1')).text();
+            if (html !== liveHtml) { liveHtml = html; $('#parliament-live').innerHTML = html; }
+        } catch (_) {}
     }
     loadParliamentLive();
-    setInterval(loadParliamentLive, 120000);
+    (window.ngPoll || setInterval)(loadParliamentLive, 120000);
 
     // ── Listening queue: batches with their running time ─────────────────────
     const queueBox = $('[data-listen-queue]');

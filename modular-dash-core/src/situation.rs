@@ -3259,8 +3259,7 @@ fn cell(value: Option<&Value>) -> String {
 pub async fn situation_widget_handler(State(state): State<AppState>) -> impl IntoResponse {
     let Some(snapshot) = latest_snapshot(&state.database_pool).await else {
         return Html(
-            "<div style=\"color:#6b7280;font-size:13px\">No situation snapshot yet. \
-             Open <a href=\"/country-situation\">Situation</a> and press Run analysis.</div>"
+            r#"<p class="g-state empty">No situation reading yet. Open <a href="/country-situation">Situation</a> and run the analysis.</p>"#
                 .to_string(),
         );
     };
@@ -3294,25 +3293,15 @@ pub async fn situation_widget_handler(State(state): State<AppState>) -> impl Int
                 .get("event_count")
                 .and_then(Value::as_i64)
                 .unwrap_or(0);
-            let colour = match direction {
-                "rising" => "#7c3aed",
-                "easing" => "#0891b2",
-                "steady" => "#4b5563",
-                "no_baseline" => "#6b7280",
-                _ => "#9ca3af",
+            // Civic ink marks a change; steady and unknown read in plain ink.
+            let area = if matches!(direction, "rising" | "easing") { r#" data-area="civic""# } else { "" };
+            let events = match events {
+                1 => "1 event".to_string(),
+                n => format!("{} events", crate::today::indian(n)),
             };
             format!(
-                "<a href=\"/country-situation\" style=\"flex:1 1 150px;display:block;\
-                 text-decoration:none;color:inherit;background:#fafafe;border:1px solid #eef0f3;\
-                 border-radius:10px;padding:9px 13px\">\
-                 <div style=\"font-size:11px;color:#6b7280;text-transform:uppercase;\
-                 letter-spacing:.3px\">{label}</div>\
-                 <div style=\"font-size:15px;font-weight:700;margin-top:3px;color:{colour}\">\
-                 {arrow} {direction_label}</div>\
-                 <div style=\"font-size:11px;color:#9ca3af;margin-top:1px\">{events} event(s) · \
-                 confidence {confidence:.0}%</div></a>",
+                r#"<li class="g-row"><div><a class="g-row-t" href="/country-situation">{label}</a><div class="g-row-s">{events} · confidence {confidence:.0}%</div></div><span class="g-row-n"{area}>{direction_label}</span></li>"#,
                 label = crate::handlers::esc_html(label),
-                arrow = direction_arrow(direction),
                 direction_label = direction_label(direction),
                 confidence = confidence * 100.0,
             )
@@ -3332,9 +3321,7 @@ pub async fn situation_widget_handler(State(state): State<AppState>) -> impl Int
     };
 
     Html(format!(
-        "<div style=\"display:flex;gap:10px;flex-wrap:wrap\">{tiles}</div>\
-         <div style=\"font-size:11px;color:#9ca3af;margin-top:8px\">Window {start} → {end} · \
-         generated {generated}{note}. Activity direction, not a judgement of the country.</div>",
+        r#"<ul class="g-list">{tiles}</ul><p class="g-meta">{start} to {end} · generated {generated}{note}. This shows the direction of activity, not a judgement of the country.</p>"#,
         start = snapshot
             .get("period_start")
             .and_then(|v| v.as_str())
@@ -3760,7 +3747,7 @@ function addWatch(){
 }
 function removeWatch(index){ WATCH.splice(index, 1); saveWatch(); }
 
-function startPolling(){ if (!POLL) POLL = setInterval(load, 5000); }
+function startPolling(){ if (!POLL) POLL = setInterval(() => { if (!document.hidden) load(); }, 5000); }
 function stopPolling(){ if (POLL) { clearInterval(POLL); POLL = null; } }
 
 async function startRun(){

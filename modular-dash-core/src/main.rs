@@ -778,6 +778,7 @@ async fn main() -> Result<()> {
         .route("/api/setup/status", get(operations::setup))
         .route("/api/home/today-digest", get(operations::today_digest))
         .route("/api/today/brief", get(today::brief_fragment))
+        .route("/api/today/live", get(today::live_fragment))
         .route("/api/onboarding", post(onboarding::update_handler))
         .route("/api/assistant/stream", post(assistant::stream))
         .route("/api/assistant/permissions", get(assistant::get_permissions).put(assistant::set_permissions))

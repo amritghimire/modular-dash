@@ -1977,7 +1977,7 @@ async fn check_parliament_live() -> anyhow::Result<Option<(bool, String, String)
 
 /// Read the stored live target → `(live_now, video_id, title)`. Present whenever we have a
 /// broadcast id (live OR most-recently concluded); None only if never polled / no id.
-async fn read_parliament_live(pool: &sqlx::PgPool) -> Option<(bool, String, String)> {
+pub(crate) async fn read_parliament_live(pool: &sqlx::PgPool) -> Option<(bool, String, String)> {
     let v = read_cache_value(pool, "parliament_live").await?;
     let vid = v.get("video_id")?.as_str()?.to_string();
     if vid.is_empty() {
@@ -2016,7 +2016,7 @@ pub async fn refresh_parliament_live(pool: &sqlx::PgPool) {
     // (see parliament_sessions_handler / news is_blocked), and only while it is live.
 }
 
-fn parliament_live_block(video_id: &str, title: &str) -> String {
+pub(crate) fn parliament_live_block(video_id: &str, title: &str) -> String {
     format!(
         r#"<section class="g-live" aria-label="Parliament is live"><div class="g-live-h"><span class="g-live-dot" aria-hidden="true"></span><b>Live</b><span class="g-live-t">Parliament · {title}</span></div><div class="g-live-frame"><iframe src="https://www.youtube.com/embed/{vid}?rel=0" title="Parliament live" loading="lazy" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe></div></section>"#,
         vid = esc_html(video_id),
@@ -2180,12 +2180,12 @@ function mdToHtml(s){
     // A line that opens/contains an HTML tag is passed through verbatim (block HTML).
     if(/^<\/?[a-zA-Z!]/.test(line)){ closeList(); html += rawline + '\n'; raw += netDepth(line); if(raw<0) raw=0; continue; }
     const m = line.match(/^([•\-\*]|\d+\.)\s+(.*)$/);
-    if(m){ if(!inList){html+='<ul style="margin:4px 0;padding-left:20px">';inList=true;} html+='<li>'+inline(m[2])+'</li>'; continue; }
+    if(m){ if(!inList){html+='<ul class="g-md-list">';inList=true;} html+='<li>'+inline(m[2])+'</li>'; continue; }
     closeList();
     if(!line){ continue; }
     const h = line.match(/^#{1,6}\s+(.*)$/);
-    if(h){ html+='<div style="font-weight:700;margin:8px 0 2px">'+inline(h[1])+'</div>'; continue; }
-    html+='<div style="margin:3px 0">'+inline(line)+'</div>';
+    if(h){ html+='<div class="g-md-h">'+inline(h[1])+'</div>'; continue; }
+    html+='<div class="g-md-p">'+inline(line)+'</div>';
   }
   closeList();
   return sanitizeHtml(html);
@@ -3826,8 +3826,9 @@ pub async fn tv_untrack_handler(
 /// Full "TV Shows" page: add shows via search, then a grid of countdown cards.
 pub async fn tv_shows_page_handler() -> impl IntoResponse {
     let body = format!(
-        "{}{TV_PAGE_BODY}",
-        crate::shell::head("TV shows", "New episodes of the shows you follow, with a countdown to the next one.", "")
+        "{}{}",
+        crate::shell::head("TV shows", "New episodes of the shows you follow, with a countdown to the next one.", ""),
+        TV_PAGE_BODY.replace("__CHEVRON__", &crate::shell::icon("chevron-down", "sm"))
     );
     Html(crate::shell::page("TV shows", "tv", "", &body))
 }
@@ -3898,87 +3899,49 @@ pub async fn tv_shows_widget_handler(State(state): State<AppState>, Uid(uid): Ui
     items.sort_by_key(|x| x.0);
 
     if items.is_empty() {
-        let msg = if total == 0 {
-            r#"No shows tracked yet. <a href="/shows" style="color:#7c3aed;font-weight:600;">Add shows →</a>"#.to_string()
-        } else {
-            format!(
-                r#"✅ All {total} shows caught up — nothing scheduled. <a href="/shows" style="color:#7c3aed;font-weight:600;">Manage →</a>"#
-            )
+        let msg = match total {
+            0 => r#"No shows followed yet. <a href="/shows">Follow a show</a>"#.to_string(),
+            1 => r#"Your show is caught up. <a href="/shows">Manage shows</a>"#.to_string(),
+            n => format!(r#"All {n} shows are caught up. <a href="/shows">Manage shows</a>"#),
         };
-        return Html(format!(
-            r#"<div class="loading" style="padding:14px 4px">{msg}</div>"#
-        ));
+        return Html(format!(r#"<p class="g-state empty">{msg}</p>"#));
     }
 
-    // Two rows keeps this card the same height as the weather card beside it.
-    // The rest are one click away.
     let shown = items.len().min(2);
     let mut lis = String::new();
-    for (air, aired, name, code, ep_name, image) in items.iter().take(shown) {
+    for (air, aired, name, code, ep_name, _) in items.iter().take(shown) {
         let air_npt = air.with_timezone(&npt);
         let air_day = air_npt.date_naive();
-        let (label, cls) = if *aired {
-            ("▶ Now".to_string(), "tvw-now")
+        let label = if *aired {
+            "Out now".to_string()
         } else if air_day == today {
-            (format!("📅 Today {}", air_npt.format("%H:%M")), "tvw-today")
+            format!("Today {}", air_npt.format("%H:%M"))
         } else if air_day == today.succ_opt().unwrap_or(today) {
-            ("Tomorrow".to_string(), "tvw-soon")
+            "Tomorrow".to_string()
         } else {
-            let days = (air_day - today).num_days().max(0);
-            (format!("in {days}d"), "tvw-later")
+            match (air_day - today).num_days().max(0) {
+                1 => "In 1 day".to_string(),
+                days => format!("In {days} days"),
+            }
         };
-        let ep = if ep_name.is_empty() {
-            code.clone()
-        } else {
-            format!("{code} · {ep_name}")
-        };
-        let img = image.clone().unwrap_or_default();
+        let ep = if ep_name.is_empty() { code.clone() } else { format!("{code} · {ep_name}") };
         lis.push_str(&format!(
-            r#"<div class="tvw-item {cls}">
-                <img src="{img}" onerror="this.style.visibility='hidden'">
-                <div class="tvw-info"><div class="tvw-nm">{name}</div><div class="tvw-ep">{ep}</div></div>
-                <span class="tvw-cd {cls}">{label}</span>
-            </div>"#,
-            cls = cls,
-            img = esc_html(&img),
+            r#"<li class="g-row"><div><a class="g-row-t" href="/shows">{name}</a><div class="g-row-s">{ep}</div></div><span class="g-row-n">{label}</span></li>"#,
             name = esc_html(name),
             ep = esc_html(&ep),
             label = esc_html(&label),
         ));
     }
-    let more = if items.len() > shown {
-        format!(
-            r#"<a class="tvw-all" href="/shows">+{} more →</a>"#,
-            items.len() - shown
-        )
-    } else {
-        r#"<a class="tvw-all" href="/shows">Manage shows →</a>"#.to_string()
+    let more = match items.len() - shown {
+        0 => String::new(),
+        n => format!(r#"<p class="g-meta"><a href="/shows">{n} more</a></p>"#),
     };
-
-    Html(format!(
-        r#"<div class="tvw-list">{lis}</div>{more}
-        <style>
-        .tvw-list {{ display:flex; flex-direction:column; }}
-        .tvw-item {{ display:flex; align-items:center; gap:9px; padding:6px 4px; border-bottom:1px solid #f0f0f0; }}
-        .tvw-item:last-child {{ border-bottom:0; }}
-        .tvw-item img {{ width:28px; height:40px; object-fit:cover; border-radius:4px; background:#e5e7eb; flex:none; }}
-        .tvw-info {{ flex:1; min-width:0; }}
-        .tvw-nm {{ font-weight:600; font-size:13px; line-height:1.3; color:#1f2937; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
-        .tvw-ep {{ font-size:11.5px; line-height:1.3; color:#6b7280; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
-        .tvw-cd {{ font-size:11px; font-weight:700; padding:3px 9px; border-radius:999px; white-space:nowrap; flex:none; }}
-        .tvw-cd.tvw-now {{ background:#dcfce7; color:#166534; }}
-        .tvw-cd.tvw-today {{ background:#fef3c7; color:#92400e; }}
-        .tvw-cd.tvw-soon {{ background:#ede9fe; color:#6d28d9; }}
-        .tvw-cd.tvw-later {{ background:#f3f4f6; color:#6b7280; }}
-        .tvw-item.tvw-today, .tvw-item.tvw-now {{ background:#fffbeb22; }}
-        .tvw-all {{ display:inline-block; margin-top:7px; font-size:12.5px; font-weight:600; color:#7c3aed; text-decoration:none; }}
-        </style>"#,
-    ))
+    Html(format!(r#"<ul class="g-list">{lis}</ul>{more}"#))
 }
 
 const TV_PAGE_BODY: &str = r##"<div class="g-field g-tv-search"><label for="q">Follow a show</label><input id="q" type="search" placeholder="Search by name, such as Ted Lasso" autocomplete="off" aria-controls="results"><ul class="g-list g-tv-results" id="results" aria-live="polite"></ul></div>
 <section class="g-section" aria-labelledby="h-next"><h2 class="g-section-h" id="h-next">Coming up</h2><ul class="g-list" id="grid"><li class="g-state">Loading your shows…</li></ul></section>
-<details class="g-disclose" id="caught" hidden><summary><svg class="g-ico sm" aria-hidden="true"><use href="/static/icons.svg#chevron-down"></use></svg><span id="caughtSummary"></span></summary><ul class="g-list" id="caughtGrid"></ul></details>
+<details class="g-disclose" id="caught" hidden><summary>__CHEVRON__<span id="caughtSummary"></span></summary><ul class="g-list" id="caughtGrid"></ul></details>
 <script>
 (() => {
     const esc = s => String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -4356,18 +4319,18 @@ async fn render_fundamentals(pool: &sqlx::PgPool, uid: i32) -> String {
             have += 1;
             // Colour valuation: cheap = green, rich = red.
             let pe_c = if pe > 0.0 && pe < 15.0 {
-                "#16a34a"
+                " g-up"
             } else if pe > 30.0 {
-                "#dc2626"
+                " g-down"
             } else {
-                "#374151"
+                ""
             };
             let pbv_c = if pbv > 0.0 && pbv < 2.0 {
-                "#16a34a"
+                " g-up"
             } else if pbv > 4.0 {
-                "#dc2626"
+                " g-down"
             } else {
-                "#374151"
+                ""
             };
             let pe_s = if pe > 0.0 {
                 format!("{pe:.1}")
@@ -4380,7 +4343,7 @@ async fn render_fundamentals(pool: &sqlx::PgPool, uid: i32) -> String {
                 "—".to_string()
             };
             rows.push_str(&format!(
-                r#"<tr><td class="np-sym">{sym}</td><td class="np-num">{eps:.2}</td><td class="np-num" style="color:{pe_c}">{pe_s}</td><td class="np-num" style="color:{pbv_c}">{pbv_s}</td><td class="np-num">{div:.1}%</td></tr>"#,
+                r#"<tr><td class="np-sym">{sym}</td><td class="np-num">{eps:.2}</td><td class="np-num{pe_c}">{pe_s}</td><td class="np-num{pbv_c}">{pbv_s}</td><td class="np-num">{div:.1}%</td></tr>"#,
                 sym = esc_html(sym),
             ));
         }
@@ -4407,35 +4370,35 @@ async fn render_fundamentals(pool: &sqlx::PgPool, uid: i32) -> String {
 const KTM_LAT: &str = "27.7172";
 const KTM_LON: &str = "85.3240";
 
-fn wmo_desc(code: i64) -> (&'static str, &'static str) {
+fn wmo_desc(code: i64) -> &'static str {
     match code {
-        0 => ("☀️", "Clear sky"),
-        1 => ("🌤️", "Mainly clear"),
-        2 => ("⛅", "Partly cloudy"),
-        3 => ("☁️", "Overcast"),
-        45 | 48 => ("🌫️", "Fog"),
-        51 | 53 | 55 => ("🌦️", "Drizzle"),
-        56 | 57 => ("🌧️", "Freezing drizzle"),
-        61 | 63 | 65 => ("🌧️", "Rain"),
-        66 | 67 => ("🌧️", "Freezing rain"),
-        71 | 73 | 75 | 77 => ("🌨️", "Snow"),
-        80 | 81 | 82 => ("🌦️", "Rain showers"),
-        85 | 86 => ("🌨️", "Snow showers"),
-        95 => ("⛈️", "Thunderstorm"),
-        96 | 99 => ("⛈️", "Thunderstorm w/ hail"),
-        _ => ("🌡️", "—"),
+        0 => "Clear sky",
+        1 => "Mainly clear",
+        2 => "Partly cloudy",
+        3 => "Overcast",
+        45 | 48 => "Fog",
+        51 | 53 | 55 => "Drizzle",
+        56 | 57 => "Freezing drizzle",
+        61 | 63 | 65 => "Rain",
+        66 | 67 => "Freezing rain",
+        71 | 73 | 75 | 77 => "Snow",
+        80 | 81 | 82 => "Rain showers",
+        85 | 86 => "Snow showers",
+        95 => "Thunderstorm",
+        96 | 99 => "Thunderstorm with hail",
+        _ => "Weather",
     }
 }
 
-/// (color, label) for a US AQI value.
+/// (class, label) for a US AQI value: unhealthy air reads in the loss colour.
 fn aqi_band(aqi: i64) -> (&'static str, &'static str) {
     match aqi {
-        i64::MIN..=50 => ("#16a34a", "Good"),
-        51..=100 => ("#d97706", "Moderate"),
-        101..=150 => ("#ea580c", "Unhealthy for sensitive"),
-        151..=200 => ("#dc2626", "Unhealthy"),
-        201..=300 => ("#7c3aed", "Very unhealthy"),
-        _ => ("#7f1d1d", "Hazardous"),
+        i64::MIN..=50 => ("", "Good"),
+        51..=100 => ("", "Moderate"),
+        101..=150 => (r#" class="g-down""#, "Unhealthy for sensitive groups"),
+        151..=200 => (r#" class="g-down""#, "Unhealthy"),
+        201..=300 => (r#" class="g-down""#, "Very unhealthy"),
+        _ => (r#" class="g-down""#, "Hazardous"),
     }
 }
 
@@ -4482,7 +4445,7 @@ async fn weather_location(pool: &sqlx::PgPool, uid: i32) -> (String, String, Str
 /// so everyone in the same city shares one fetch.
 async fn weather_widget(pool: &sqlx::PgPool, uid: i32) -> String {
     let (lat, lon, label) = weather_location(pool, uid).await;
-    let key = format!("weather:{lat},{lon}");
+    let key = format!("weather2:{lat},{lon}");
     if let Some((value, updated)) = read_cache_entry(pool, &key).await {
         if let Some(html) = value.get("html").and_then(|h| h.as_str()) {
             if (chrono::Utc::now() - updated).num_seconds() < 1200 {
@@ -4523,7 +4486,7 @@ async fn render_weather(lat: &str, lon: &str, label: &str) -> String {
     };
     let (wx, aq) = tokio::join!(fetch(wx_url), fetch(aq_url));
     let Some(wx) = wx else {
-        return r#"<p class="loading">Weather unavailable right now.</p>"#.to_string();
+        return r#"<p class="g-state error">Weather is unavailable right now. Try again in a few minutes.</p>"#.to_string();
     };
     let cur = wx.get("current");
     let f = |k: &str| cur.and_then(|c| c.get(k)).and_then(|v| v.as_f64());
@@ -4540,10 +4503,10 @@ async fn render_weather(lat: &str, lon: &str, label: &str) -> String {
             .and_then(|v| v.as_f64())
     };
     let hilo = match (arr0("temperature_2m_max"), arr0("temperature_2m_min")) {
-        (Some(h), Some(l)) => format!("H {h:.0}° · L {l:.0}°"),
+        (Some(h), Some(l)) => format!(r#"<div class="g-kv"><span>High and low</span><span>{h:.0}° / {l:.0}°</span></div>"#),
         _ => String::new(),
     };
-    let (emoji, desc) = wmo_desc(code);
+    let desc = wmo_desc(code);
     let aqi_html = match aq
         .as_ref()
         .and_then(|a| a.get("current"))
@@ -4552,34 +4515,20 @@ async fn render_weather(lat: &str, lon: &str, label: &str) -> String {
     {
         Some(aqi) => {
             let aqi = aqi as i64;
-            let (color, label) = aqi_band(aqi);
+            let (class, band) = aqi_band(aqi);
             let pm = aq
                 .as_ref()
                 .and_then(|a| a.get("current"))
                 .and_then(|c| c.get("pm2_5"))
                 .and_then(|v| v.as_f64())
-                .map(|p| format!(" · PM2.5 {p:.0}"))
+                .map(|p| format!(", PM2.5 {p:.0}"))
                 .unwrap_or_default();
-            format!(
-                r#"<div style="margin-top:12px;display:flex;align-items:center;gap:8px"><span style="background:{color};color:#fff;padding:3px 10px;border-radius:999px;font-weight:700;font-size:13px">AQI {aqi}</span><span style="color:#374151;font-size:13px">{label}{pm}</span></div>"#
-            )
+            format!(r#"<div class="g-kv"><span>Air quality: {band}{pm}</span><b{class}>AQI {aqi}</b></div>"#)
         }
         None => String::new(),
     };
     format!(
-        r#"<div style="display:flex;align-items:center;gap:16px">
-          <div style="font-size:44px;line-height:1">{emoji}</div>
-          <div>
-            <div style="font-size:30px;font-weight:800;color:#111827;line-height:1.05">{temp:.0}°C</div>
-            <div style="color:#6b7280;font-size:13px">{desc} · feels {feels:.0}°</div>
-          </div>
-          <div style="margin-left:auto;text-align:right;color:#374151;font-size:13px">
-            <div>{hilo}</div>
-            <div>💧 {hum:.0}%  ·  🌬 {wind:.0} km/h</div>
-          </div>
-        </div>
-        {aqi_html}
-        <div style="margin-top:10px;color:#6b7280;font-size:11px">{label} · updated {asof} · Open-Meteo</div>"#,
+        r#"<div class="g-kvs"><div class="g-kv"><span>{desc}, feels like {feels:.0}°</span><b>{temp:.0}°C</b></div>{hilo}<div class="g-kv"><span>Humidity and wind</span><span>{hum:.0}% · {wind:.0} km/h</span></div>{aqi_html}</div><p class="g-meta">{label} · updated {asof} · Open-Meteo</p>"#,
         label = esc_html(label),
         asof = npt_hhmm(),
     )
@@ -4736,101 +4685,48 @@ pub async fn patro_handler(State(_state): State<AppState>) -> impl IntoResponse 
 }
 
 fn render_patro() -> String {
-    use chrono::{Datelike, FixedOffset, Utc};
+    use chrono::{FixedOffset, Utc};
     let npt = FixedOffset::east_opt(5 * 3600 + 45 * 60).unwrap();
-    let now = Utc::now().with_timezone(&npt);
-    let today = now.date_naive();
-    let ad_str = now.format("%b %d, %Y").to_string();
-    let Some((y, m, d)) = news_plugin::ad_to_bs(today) else {
-        return format!(
-            r#"<div style="color:#6b7280">Nepali date unavailable for {ad_str}.</div>"#
-        );
+    let today = Utc::now().with_timezone(&npt).date_naive();
+    let ad = today.format("%A %-d %b %Y");
+    let Some((y, _, _)) = news_plugin::ad_to_bs(today) else {
+        return format!(r#"<p class="g-state empty">The Nepali date isn't available for {ad}.</p>"#);
     };
-    let month = news_plugin::BS_MONTHS[(m - 1) as usize];
-    let wd = news_plugin::NP_WEEKDAYS[today.weekday().num_days_from_sunday() as usize];
-    // A festival falling today gets a banner; otherwise show the next few upcoming.
-    let today_fest: Vec<&str> = NEPAL_FESTIVALS
+    let bs = crate::today::bs_label(today).unwrap_or_default();
+    let in_days = |days: i64| if days == 1 { "tomorrow".to_string() } else { format!("in {days} days") };
+    let dated: Vec<(chrono::NaiveDate, &str)> = NEPAL_FESTIVALS
         .iter()
-        .filter(|(dt, _)| chrono::NaiveDate::parse_from_str(dt, "%Y-%m-%d").ok() == Some(today))
-        .map(|(_, name)| *name)
+        .filter_map(|(dt, name)| Some((chrono::NaiveDate::parse_from_str(dt, "%Y-%m-%d").ok()?, *name)))
         .collect();
-    let today_html = if today_fest.is_empty() {
-        String::new()
-    } else {
-        format!(
-            r#"<div style="margin-top:12px;background:#fef3c7;color:#92400e;border-radius:8px;padding:8px 12px;font-weight:600;font-size:13px">🎊 Today: {}</div>"#,
-            today_fest.join(", ")
-        )
-    };
-    // Compact inline "next festivals" line instead of a multi-row list.
-    let upcoming_items: Vec<String> = NEPAL_FESTIVALS
+    // Today's festival, then the next two.
+    let mut rows: String = dated
         .iter()
-        .filter_map(|(dt, name)| {
-            let fd = chrono::NaiveDate::parse_from_str(dt, "%Y-%m-%d").ok()?;
-            let days = (fd - today).num_days();
-            if days <= 0 {
-                return None;
-            }
-            let when = if days == 1 {
-                "tomorrow".to_string()
-            } else {
-                format!("in {days}d")
-            };
-            Some(format!(
-                r#"<b>{name}</b> <span style="color:#9ca3af">{when}</span>"#
-            ))
-        })
-        .take(2)
+        .filter(|(d, _)| *d == today)
+        .map(|(_, name)| format!(r#"<div class="g-kv"><span><b>{name}</b></span><span data-area="today">today</span></div>"#))
         .collect();
-    let upcoming_html = if upcoming_items.is_empty() {
-        String::new()
-    } else {
-        format!(
-            r#"<div style="margin-top:8px;font-size:13px;color:#374151">🎉 {}</div>"#,
-            upcoming_items.join(" &nbsp;·&nbsp; ")
-        )
-    };
-    // Full chronological list of every festival this Nepali year (past ones dimmed).
-    let all_rows: String = NEPAL_FESTIVALS
-        .iter()
-        .filter_map(|(dt, name)| {
-            let fd = chrono::NaiveDate::parse_from_str(dt, "%Y-%m-%d").ok()?;
-            let dim = if fd < today { "opacity:.4" } else { "" };
-            let ds = fd.format("%b %d").to_string();
-            Some(format!(
-                r#"<div style="display:flex;justify-content:space-between;gap:10px;padding:3px 0;border-top:1px solid #f6f7f9;font-size:12px;{dim}"><span>{name}</span><span style="color:#6b7280;white-space:nowrap">{ds}</span></div>"#
-            ))
-        })
-        .collect();
-    let all_html = format!(
-        r#"<details style="margin-top:10px"><summary style="cursor:pointer;font-size:12px;color:#6d28d9;font-weight:600">All festivals (2083 BS)</summary><div style="margin-top:4px;max-height:260px;overflow-y:auto">{all_rows}</div></details>"#
+    rows.extend(
+        dated
+            .iter()
+            .filter(|(d, _)| *d > today)
+            .take(2)
+            .map(|(d, name)| format!(r#"<div class="g-kv"><span>{name}</span><span class="g-meta">{}</span></div>"#, in_days((*d - today).num_days()))),
     );
-    let fest_html = format!("{upcoming_html}{all_html}");
-    let ny_note = match news_plugin::nepali_new_year_ad(y + 1) {
-        Some(ny) => {
-            let days = (ny - today).num_days();
-            if days > 0 {
-                format!(" · Nawabarsha {} in {} days", y + 1, days)
-            } else {
-                String::new()
-            }
-        }
-        None => String::new(),
-    };
+    let all: String = dated
+        .iter()
+        .map(|(d, name)| {
+            let past = if *d < today { r#" class="g-kv g-past""# } else { r#" class="g-kv""# };
+            format!(r#"<div{past}><span>{name}</span><span>{}</span></div>"#, d.format("%-d %b"))
+        })
+        .collect();
+    let new_year = news_plugin::nepali_new_year_ad(y + 1)
+        .map(|ny| (ny - today).num_days())
+        .filter(|days| *days > 0)
+        .map(|days| format!(" · New Year {} {}", crate::today::devanagari_digits(&(y + 1).to_string()), in_days(days)))
+        .unwrap_or_default();
     format!(
-        r#"<div style="display:flex;align-items:center;gap:12px">
-          <div style="background:#7c3aed;color:#fff;border-radius:10px;padding:6px 11px;text-align:center;min-width:50px">
-            <div style="font-size:22px;font-weight:800;line-height:1">{d}</div>
-            <div style="font-size:10px;opacity:.9;margin-top:1px">{month}</div>
-          </div>
-          <div style="line-height:1.3">
-            <div style="font-size:16px;font-weight:800;color:#111827">{month} {d}, {y} <span style="color:#6b7280;font-weight:600;font-size:12px">BS</span></div>
-            <div style="color:#6b7280;font-size:12px">{wd} · {ad_str}</div>
-          </div>
-        </div>
-        {today_html}
-        {fest_html}
-        <div style="margin-top:8px;color:#9ca3af;font-size:11px">Bikram Sambat{ny_note}</div>"#,
+        r#"<p class="g-patro-d" data-area="today"><span lang="ne">{bs} {year}</span></p><p class="g-meta">{ad}{new_year}</p><div class="g-kvs">{rows}</div><details class="g-disclose g-patro-all"><summary>{chev}All festivals this year</summary><div class="g-kvs">{all}</div></details>"#,
+        year = crate::today::devanagari_digits(&y.to_string()),
+        chev = crate::shell::icon("chevron-down", "sm"),
     )
 }
 
@@ -4948,14 +4844,14 @@ pub async fn github_handler(
     crate::auth::CurrentUser(user): crate::auth::CurrentUser,
 ) -> impl IntoResponse {
     if !user.is_admin() {
-        return Html(r#"<div style="color:#6b7280;font-size:13px">The GitHub panel is only available to the admin.</div>"#.to_string());
+        return Html(r#"<p class="g-state empty">The GitHub panel is only available to the admin.</p>"#.to_string());
     }
     Html(render_github(&state.database_pool, user.id).await)
 }
 
 async fn render_github(pool: &sqlx::PgPool, uid: i32) -> String {
     let Some(token) = github_token(pool, uid).await else {
-        return r#"<div style="color:#6b7280;font-size:13px">Connect GitHub in <a href="/settings" style="color:#6d28d9">Settings → GitHub</a> (paste a personal access token) to see PRs awaiting your review and your open PRs.</div>"#.to_string();
+        return r#"<p class="g-state empty">Connect GitHub in <a href="/settings#system">Settings</a> with a personal access token to see pull requests waiting on you.</p>"#.to_string();
     };
     let client = reqwest::Client::new();
     let (reviews, mine) = tokio::join!(
@@ -4963,44 +4859,29 @@ async fn render_github(pool: &sqlx::PgPool, uid: i32) -> String {
         gh_search(&client, &token, "is:open is:pr author:@me"),
     );
     let Some((rev_n, rev_items)) = reviews else {
-        return r#"<div style="color:#991b1b;font-size:13px">GitHub unavailable — check that GITHUB_TOKEN is valid.</div>"#.to_string();
+        return r#"<p class="g-state error">GitHub didn't answer. Check that the token in Settings is still valid.</p>"#.to_string();
     };
     let (mine_n, mine_items) = mine.unwrap_or((0, vec![]));
 
     let list = |items: &[(String, String, String)]| -> String {
         if items.is_empty() {
-            return r#"<div style="color:#9ca3af;font-size:12px;padding:2px 0">Nothing here 🎉</div>"#.to_string();
+            return r#"<p class="g-state empty">Nothing here.</p>"#.to_string();
         }
-        items
+        let rows: String = items
             .iter()
             .map(|(title, url, repo)| {
                 format!(
-                    r#"<div style="padding:5px 0;border-top:1px solid #f3f4f6;font-size:13px"><a href="{url}" target="_blank" rel="noopener" style="color:#111827;text-decoration:none">{t}</a> <span style="color:#6b7280;font-size:11px">{repo}</span></div>"#,
-                    url = url,
+                    r#"<li class="g-row"><div><a class="g-row-t" href="{url}" target="_blank" rel="noopener">{t}</a><div class="g-row-s">{repo}</div></div><span></span></li>"#,
+                    url = esc_html(url),
                     t = esc_html(title),
                     repo = esc_html(repo),
                 )
             })
-            .collect()
+            .collect();
+        format!(r#"<ul class="g-list">{rows}</ul>"#)
     };
     format!(
-        r#"<div style="display:flex;gap:10px;margin-bottom:12px">
-          <span style="background:#7c3aed;color:#fff;padding:3px 10px;border-radius:999px;font-weight:700;font-size:13px">🔍 {rev_n} to review</span>
-          <span style="background:#eef2ff;color:#3730a3;padding:3px 10px;border-radius:999px;font-weight:700;font-size:13px">📤 {mine_n} open PRs</span>
-        </div>
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:24px">
-          <div>
-            <div style="font-size:12px;color:#6b7280;text-transform:uppercase;letter-spacing:.04em;margin-bottom:4px">Awaiting your review</div>
-            {rev_list}
-          </div>
-          <div>
-            <div style="font-size:12px;color:#6b7280;text-transform:uppercase;letter-spacing:.04em;margin-bottom:4px">Your open PRs</div>
-            {mine_list}
-          </div>
-        </div>
-        <div style="margin-top:12px;color:#6b7280;font-size:11px">GitHub · updated {asof} NPT</div>"#,
-        rev_n = rev_n,
-        mine_n = mine_n,
+        r#"<div class="g-gh"><div><h3 class="g-section-h">Waiting for your review <span class="g-meta">{rev_n}</span></h3>{rev_list}</div><div><h3 class="g-section-h">Your open pull requests <span class="g-meta">{mine_n}</span></h3>{mine_list}</div></div><p class="g-meta">Updated {asof} NPT</p>"#,
         rev_list = list(&rev_items),
         mine_list = list(&mine_items),
         asof = npt_hhmm(),
@@ -7611,7 +7492,7 @@ pub async fn analyze_parliament_session(state: AppState, video_id: String, url: 
 
     let summary_html = if topics.is_empty() && merged.is_empty() {
         // Nothing substantive extracted (e.g. procedural sitting or low-quality captions).
-        String::from("<div style=\"color:#6b7280\">No civic topics or speakers could be extracted from this sitting's captions — they may be procedural, low-quality, or unavailable. Try ↻ Re-analyze, or watch the recording.</div>")
+        String::from(r#"<p class="g-state empty">No topics or speakers could be found in this sitting's captions. The sitting may have been procedural, or the captions poor or missing. Try analysing it again, or watch the recording.</p>"#)
     } else {
         let sum_prompt = format!(
             "You are a civic analyst writing a citizen briefing on a Nepal House of Representatives \
@@ -9788,11 +9669,7 @@ pub async fn static_file_handler(
     if let Some(path) = file_path.strip_prefix("tts/") {
         return crate::tts_assets::serve(path).await;
     }
-    match file_path.as_str() {
-        "app.css" => {
-            let css = include_str!("../../static/app.css");
-            ([("content-type", "text/css")], css).into_response()
-        }
+    let mut response = match file_path.as_str() {
         "app.js" => {
             let js = include_str!("../../static/app.js");
             ([("content-type", "application/javascript")], js).into_response()
@@ -9820,9 +9697,14 @@ pub async fn static_file_handler(
             let js = include_str!("../../static/nepse-targets.js");
             ([("content-type", "application/javascript")], js).into_response()
         }
-        other => crate::pwa::static_asset(other)
+        other => return crate::pwa::static_asset(other)
             .unwrap_or_else(|| (StatusCode::NOT_FOUND, "File not found").into_response()),
-    }
+    };
+    // Pages link these with ?v=ASSET_VERSION, so browsers may keep them for a week.
+    // nepse-targets.html links its script without a version.
+    let cache = if file_path == "nepse-targets.js" { "no-cache" } else { "public, max-age=604800" };
+    response.headers_mut().insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static(cache));
+    response
 }
 
 /// Update purchase prices handler

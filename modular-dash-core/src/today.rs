@@ -352,9 +352,10 @@ fn brief_section(brief: &HomeBrief, admin: bool, listen_lang: &str) -> String {
             body.push_str(&format!(r#"<p class="g-note">{what}. <a href="/settings#ai-settings">Check AI settings</a></p>"#));
         }
     }
-    let poll = if brief.generating { r#" hx-get="/api/today/brief" hx-trigger="every 15s" hx-swap="outerHTML""# } else { "" };
+    // While a brief is being written, Today's one refresh call (live_fragment) asks for it.
+    let state = if brief.generating { r#"<input type="hidden" name="brief" value="1" data-today-state>"# } else { "" };
     format!(
-        r#"<section class="g-section g-brief" id="brief-widget" aria-labelledby="h-brief"{poll}><h2 class="g-section-h" id="h-brief">Daily Brief</h2>{body}</section>"#
+        r#"<section class="g-section g-brief" id="brief-widget" aria-labelledby="h-brief">{state}<h2 class="g-section-h" id="h-brief">Daily Brief</h2>{body}</section>"#
     )
 }
 
@@ -431,7 +432,7 @@ fn value_row(v: &Values, now: DateTime<FixedOffset>, money: bool) -> String {
         String::new()
     };
     let n = if money { "" } else { " n3" };
-    format!(r#"<div class="g-values{n}">{today}{news}{civic}{nepse}</div>"#)
+    format!(r#"<div class="g-values{n}" id="today-values">{today}{news}{civic}{nepse}</div>"#)
 }
 
 fn stories_section(stories: &[TopStory]) -> String {
@@ -462,7 +463,21 @@ fn stories_section(stories: &[TopStory]) -> String {
     )
 }
 
-fn civic_section(notice: Option<&Notice>) -> String {
+/// The Parliament live player shown above Civic while a sitting is on air. The hidden input
+/// tells the refresh call which sitting is showing, so the player is only replaced on a change.
+fn live_strip(live: Option<&(String, String)>) -> String {
+    let (vid, block) = match live {
+        Some((vid, title)) => (esc(vid), handlers::parliament_live_block(vid, title)),
+        None => (String::new(), String::new()),
+    };
+    format!(r#"<div id="today-live"><input type="hidden" name="live" value="{vid}" data-today-state>{block}</div>"#)
+}
+
+async fn live_now(pool: &sqlx::PgPool) -> Option<(String, String)> {
+    handlers::read_parliament_live(pool).await.and_then(|(live, vid, title)| live.then_some((vid, title)))
+}
+
+fn civic_section(notice: Option<&Notice>, live: &str) -> String {
     let body = match notice {
         Some(n) => {
             let meta = [esc(&n.ministry), esc(&n.date)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
@@ -475,7 +490,7 @@ fn civic_section(notice: Option<&Notice>) -> String {
         None => r#"<p class="g-state empty">No government notices yet. <a href="/gov-notices">Open Notices</a></p>"#.into(),
     };
     format!(
-        r#"<section class="g-section" id="gov-notices-widget" aria-labelledby="h-civic"><div hx-get="/api/nepse/parliament-live?live_only=1" hx-trigger="load, every 120s"></div><h2 class="g-section-h" id="h-civic" data-area="civic">Civic <a href="/gov-notices">All notices</a></h2>{body}</section>"#
+        r#"<section class="g-section" id="gov-notices-widget" aria-labelledby="h-civic">{live}<h2 class="g-section-h" id="h-civic" data-area="civic">Civic <a href="/gov-notices">All notices</a></h2>{body}</section>"#
     )
 }
 
@@ -628,10 +643,57 @@ fn welcome_card(user: &Identity, ob: &Onboarding) -> String {
     )
 }
 
+/// Today's only timer: one call a minute brings back the value row, the Parliament player
+/// when a sitting starts or ends, and the brief while it is being written. The shell skips
+/// it while the tab is hidden (static/app.js).
+const REFRESH: &str = r#"<div hidden hx-get="/api/today/live" hx-trigger="every 60s" hx-swap="none" hx-include="[data-today-state]"></div>"#;
+
+#[derive(serde::Deserialize)]
+pub struct LiveQuery {
+    live: Option<String>,
+    brief: Option<String>,
+}
+
+/// GET /api/today/live: the parts of the edition that change during the day, as htmx
+/// out-of-band swaps.
+pub async fn live_fragment(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    axum::extract::Query(q): axum::extract::Query<LiveQuery>,
+) -> Html<String> {
+    let pool = &state.database_pool;
+    let (ob, (news_count, notices, _), index, money_data, live) = tokio::join!(
+        onboarding::load(pool, user.id),
+        handlers::glance_counts(pool, user.id),
+        handlers::nepse_index_line(pool),
+        money(&state, user.id),
+        live_now(pool),
+    );
+    let values = Values {
+        news: news_count,
+        notices,
+        index: index.as_deref().and_then(parse_index),
+        portfolio_pct: money_data.portfolio.and_then(|(_, p)| p),
+    };
+    let now = Utc::now().with_timezone(&npt());
+    let mut out = value_row(&values, now, ob.follows_nepse).replacen(r#"id="today-values""#, r#"id="today-values" hx-swap-oob="true""#, 1);
+    if let Some(showing) = q.live {
+        if live.as_ref().map(|(vid, _)| vid.as_str()).unwrap_or("") != showing {
+            out.push_str(&live_strip(live.as_ref()).replacen(r#"id="today-live""#, r#"id="today-live" hx-swap-oob="true""#, 1));
+        }
+    }
+    if q.brief.is_some() {
+        let brief = handlers::home_brief(pool).await;
+        let section = brief_section(&brief, user.is_admin(), ob.listen_lang.as_str());
+        out.push_str(&section.replacen(r#"id="brief-widget""#, r#"id="brief-widget" hx-swap-oob="true""#, 1));
+    }
+    Html(out)
+}
+
 /// The Today page for a signed-in user.
 pub async fn page(state: AppState, user: Identity, headers: &HeaderMap) -> Response {
     let pool = &state.database_pool;
-    let (ob, hidden, order, (news_count, notices, _), index, brief, stories, notice, money_data) = tokio::join!(
+    let (ob, hidden, order, (news_count, notices, _), index, brief, stories, notice, money_data, live) = tokio::join!(
         onboarding::load(pool, user.id),
         dashboard_layout::hidden_widgets(&state, &user),
         crate::page_layout::saved_order(pool, user.id, "home"),
@@ -641,6 +703,7 @@ pub async fn page(state: AppState, user: Identity, headers: &HeaderMap) -> Respo
         news::top_stories(pool, user.id, STORIES),
         newest_notice(pool),
         money(&state, user.id),
+        live_now(pool),
     );
     let show_money = ob.follows_nepse;
     let admin = user.is_admin();
@@ -657,7 +720,7 @@ pub async fn page(state: AppState, user: Identity, headers: &HeaderMap) -> Respo
         match id {
             "brief-widget" => brief_section(&brief, admin, lang),
             "news-widget" => stories_section(&stories),
-            "gov-notices-widget" => civic_section(notice.as_ref()),
+            "gov-notices-widget" => civic_section(notice.as_ref(), &live_strip(live.as_ref())),
             "money-widget" => money_section(&money_data),
             _ => String::new(),
         }
@@ -679,7 +742,7 @@ pub async fn page(state: AppState, user: Identity, headers: &HeaderMap) -> Respo
         String::new()
     };
     let body = format!(
-        r#"{welcome}<h1 class="g-sr" id="today-title" tabindex="-1">Today</h1>{values}<div class="g-cols g-edition"><div class="g-col-main">{main}</div><div class="g-col-side">{side}</div></div>{more}<div class="g-today-tools"><button type="button" class="g-btn ghost sm" data-today-edit aria-controls="today-edit" aria-expanded="false">{pencil}Edit Today</button>{refresh}<span class="g-meta" role="status" data-tools-status></span></div>{edit}<script src="/static/today.js?v={ASSET_VERSION}" defer></script>"#,
+        r#"{welcome}<h1 class="g-sr" id="today-title" tabindex="-1">Today</h1>{values}<div class="g-cols g-edition"><div class="g-col-main">{main}</div><div class="g-col-side">{side}</div></div>{more}<div class="g-today-tools"><button type="button" class="g-btn ghost sm" data-today-edit aria-controls="today-edit" aria-expanded="false">{pencil}Edit Today</button>{refresh}<span class="g-meta" role="status" data-tools-status></span></div>{edit}{REFRESH}<script src="/static/today.js?v={ASSET_VERSION}" defer></script>"#,
         values = value_row(&values, now, show_money),
         more = more_section(&more_visible),
         pencil = icon("pencil", "sm"),

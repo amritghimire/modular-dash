@@ -160,12 +160,13 @@ fn run_widget(spec: &str) -> String {
     format!(
         "<div class=\"grun\" data-kind=\"{kind}\" data-arg=\"{arg}\" data-deep=\"{deep}\" \
 data-noloss=\"{noloss}\"><div class=\"grun-head\">{stock_picker}\
-<button type=\"button\" class=\"grun-btn\"><svg class=\"g-ico sm\" aria-hidden=\"true\"><use href=\"/static/icons.svg#play\"></use></svg>{label}</button>{note_html}</div>\
+<button type=\"button\" class=\"grun-btn\">{play}{label}</button>{note_html}</div>\
 <div class=\"grun-out\"></div></div>",
         kind = esc(&kind),
         arg = esc(&arg),
         label = esc(&label),
         stock_picker = stock_picker,
+        play = crate::shell::icon("play", "sm"),
     )
 }
 

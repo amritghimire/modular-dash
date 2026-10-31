@@ -321,7 +321,7 @@
             }
             if (d.status === 'running') {
                 html += '<p class="g-state" role="status">' + (d.chunks_total ? 'Analysing the transcript, part ' + d.chunks_done + ' of ' + d.chunks_total + '. This page updates by itself.' : 'Preparing the transcript…') + '</p>';
-                view.innerHTML = html; timer = setTimeout(poll, 4000); return;
+                view.innerHTML = html; timer = setTimeout(function again() { timer = document.hidden ? setTimeout(again, 4000) : (poll(), null); }, 4000); return;
             }
             if (d.status !== 'done') {
                 html += d.status === 'failed'

@@ -22,6 +22,29 @@ window.renderSavedReport = function(container, markdown) {
 
 // ModularDash Client-side JavaScript
 
+// Every poll pauses while the tab is hidden. ngPoll runs fn every ms while the page is
+// visible, and once on return when a turn was skipped. htmx "every" triggers are skipped
+// the same way and fire once when the tab comes back.
+window.ngPoll = (fn, ms) => {
+    let missed = false;
+    const id = setInterval(() => { if (document.hidden) missed = true; else fn(); }, ms);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && missed) { missed = false; fn(); } });
+    return id;
+};
+document.addEventListener('htmx:beforeRequest', event => {
+    const el = event.detail.elt;
+    if (!document.hidden || !/\bevery\b/.test(el.getAttribute?.('hx-trigger') || '')) return;
+    event.preventDefault();
+    el.dataset.ngMissed = '1';
+});
+document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    document.querySelectorAll('[data-ng-missed]').forEach(el => {
+        delete el.dataset.ngMissed;
+        window.htmx?.ajax('GET', el.getAttribute('hx-get'), { source: el });
+    });
+});
+
 // The server writes instants as <time datetime data-local> with NPT text; show them in the
 // viewer's own time zone, including in fragments that htmx or fetch swap in later.
 const localTime = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' });
@@ -40,8 +63,10 @@ new MutationObserver(ms => ms.forEach(m => m.addedNodes.forEach(formatLocalTimes
 document.addEventListener('DOMContentLoaded', function() {
     console.log('ModularDash dashboard initialized');
 
-    // Initialize dashboard functionality
-    initializeLiveEvents();
+    // Initialize dashboard functionality. Live events wait until the page has loaded so
+    // they never hold up the first screen.
+    const startLive = () => setTimeout(initializeLiveEvents, 3000);
+    if (document.readyState === 'complete') startLive(); else window.addEventListener('load', startLive, { once: true });
     initializeErrorHandling();
     initializePerformanceMonitoring();
     initializeSharedShell();
@@ -110,10 +135,9 @@ function initializeSharedShell() {
             list.className = 'md-notification-list';
             data.items.forEach(item => {
                 const card = document.createElement('article');
-                card.style.cssText = 'padding:12px;border-bottom:1px solid #e5e7eb';
                 const title = document.createElement('strong'); title.textContent = item.title; card.appendChild(title);
-                const body = document.createElement('p'); body.textContent = item.body; body.style.cssText = 'margin:5px 0;color:#64748b;font-size:13px'; card.appendChild(body);
-                const actions = document.createElement('div'); actions.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap';
+                const body = document.createElement('p'); body.textContent = item.body; card.appendChild(body);
+                const actions = document.createElement('div'); actions.className = 'md-nf-actions';
                 const act = async (action, minutes) => { await fetch('/api/notifications/' + item.id + '/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,snooze_minutes:minutes})}); await loadNotifications(); };
                 if (item.target_url) { const link = document.createElement('a'); link.href=item.kind==='court_case'?'/api/notifications/'+item.id+'/open':item.target_url; link.textContent=item.kind==='routine_complete'?'View result':'Open'; link.className='nf'; link.addEventListener('click', async (event) => { if(item.kind!=='court_case'||event.metaKey||event.ctrlKey||event.shiftKey||event.button!==0)return; event.preventDefault(); try { const response=await fetch('/api/notifications/'+item.id+'/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'read'})}); if(!response.ok)throw Error('Could not mark this alert read. Try again.'); await loadNotifications(); location.href=item.target_url; } catch(error) { const p=document.createElement('p');p.textContent=error.message;p.setAttribute('role','alert');card.appendChild(p); } }); actions.appendChild(link); }
                 [['read',item.read?'Unread':'Read'],['snooze','Snooze 1h'],['dismiss','Dismiss']].forEach(([action,label]) => { const button=document.createElement('button');button.type='button';button.className='nf';button.textContent=label;button.onclick=()=>act(action==='read'&&item.read?'unread':action,60);actions.appendChild(button); });
@@ -202,13 +226,11 @@ function initializeSharedShell() {
         }
     });
     const researchPanel = document.createElement('section');
-    researchPanel.style.cssText = 'margin-top:16px;border-top:1px solid #e5e7eb;padding-top:12px';
     researchPanel.setAttribute('aria-label', 'Research reports');
     researchPanel.className = 'md-research';
     const historyLabel = document.createElement('label');
     historyLabel.textContent = 'Research history ';
     const history = document.createElement('select');
-    history.style.cssText = 'max-width:100%;display:block;margin:8px 0';
     history.setAttribute('aria-label', 'Saved research');
     historyLabel.appendChild(history);
     const reportOutput = document.createElement('div');
@@ -281,7 +303,8 @@ function initializeSharedShell() {
             if (selectedResearch) await showResearch(selectedResearch);
             if (wasActive && !activeResearch) loadNotifications();
         } catch (error) { reportOutput.textContent = error.message; }
-        historyTimer = setTimeout(refreshResearch, activeResearch ? 3000 : 30000);
+        // History refreshes only while the Ask dialog is open.
+        if (!assistant.hidden) historyTimer = setTimeout(refreshResearch, activeResearch ? 3000 : 30000);
     }
     history.onchange = () => { if (history.value) showResearch(history.value); };
     research?.addEventListener('click', async () => {
@@ -297,12 +320,13 @@ function initializeSharedShell() {
     });
     const openResearchLink = () => {
         const match = location.hash.match(/^#research-([a-f0-9-]{36})$/i);
-        if (match) { selectedResearch = match[1]; open(assistant, document.querySelector('[data-md-assistant-open]')); showResearch(selectedResearch); }
+        if (match) { selectedResearch = match[1]; open(assistant, document.querySelector('[data-md-assistant-open]')); refreshResearch(); }
     };
     window.addEventListener('hashchange', openResearchLink);
     openResearchLink();
-    if (research) refreshResearch();
-    setInterval(loadNotifications, 30000);
+    if (research) document.querySelectorAll('[data-md-assistant-open]').forEach(button => button.addEventListener('click', refreshResearch));
+    document.addEventListener('keydown', event => { if (research && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') refreshResearch(); });
+    window.ngPoll(loadNotifications, 30000);
     loadNotifications();
 }
 

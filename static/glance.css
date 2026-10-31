@@ -70,7 +70,7 @@ table{border-collapse:collapse}
 .g-tool:hover{background:var(--wash)}
 .g-tool[aria-current="page"]{box-shadow:inset 0 -3px 0 var(--area)}
 .g-tool kbd{font:var(--t-cap)/1 var(--font-text);color:var(--ink-2);border:1px solid var(--rule-strong);border-radius:3px;padding:2px 4px}
-.g-count{position:absolute;top:4px;right:2px;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--today);color:#fff;font-size:11px;font-weight:700;line-height:18px;text-align:center}
+.g-count{margin-left:calc(var(--s1) * -1);min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--today);color:#fff;font-size:var(--t-cap);font-weight:700;line-height:18px;text-align:center;box-sizing:border-box}
 .g-count[hidden]{display:none}
 .g-subnav{border-top:1px solid var(--rule);background:var(--ground)}
 .g-subnav-in{max-width:var(--page-max);margin:0 auto;display:flex;gap:var(--s5);padding:0 var(--s5);overflow-x:auto;scrollbar-width:none}
@@ -209,7 +209,12 @@ body.md-overlay-open{overflow:hidden}
 .md-state{padding:var(--s5) 0;color:var(--ink-2);text-align:left}
 .md-research p{margin:var(--s2) 0}
 .md-research h3{margin:var(--s4) 0 var(--s2)}
-.md-research button,.md-research a.nf{display:inline-flex;align-items:center;min-height:36px;padding:0 var(--s3);border:1px solid var(--rule-strong);border-radius:var(--radius);background:var(--ground);color:var(--ink);font-weight:700;cursor:pointer;text-decoration:none}
+.md-research{margin-top:var(--s4);border-top:1px solid var(--rule);padding-top:var(--s3)}
+.md-research select{display:block;max-width:100%;margin:var(--s2) 0}
+.md-notification-list article{padding:var(--s3) 0;border-bottom:1px solid var(--rule)}
+.md-notification-list article p{margin:var(--s1) 0;color:var(--ink-2);font-size:var(--t-small)}
+.md-nf-actions{display:flex;flex-wrap:wrap;gap:var(--s1)}
+.md-notification-list .nf,.md-research button,.md-research a.nf{display:inline-flex;align-items:center;min-height:36px;padding:0 var(--s3);border:1px solid var(--rule-strong);border-radius:var(--radius);background:var(--ground);color:var(--ink);font-weight:700;cursor:pointer;text-decoration:none}
 
 /* Money switched off during onboarding or in Settings */
 .g-no-money [data-area-link="money"]{display:none}
@@ -1059,3 +1064,28 @@ body.md-overlay-open{overflow:hidden}
 .g-tv-cd{font-weight:700}
 @media (max-width:760px){.g-tv-row{flex-wrap:wrap}.g-tv-row .g-set-ctl{flex-basis:100%;padding-left:60px}}
 .g-set-ctl .g-link{font-size:var(--t-small)}
+
+/* Phone basics (were mobile.css): fields at 16px so Safari doesn't zoom, nothing wider than the screen */
+@media (max-width:640px){input:not([type=checkbox]):not([type=radio]),select,textarea{font-size:16px}video,iframe{max-width:100%}html,body{overflow-x:clip}}
+
+/* Model answers rendered by mdToHtml */
+.g-md-list{margin:var(--s1) 0;padding-left:20px}
+.g-md-h{font-weight:700;margin:var(--s2) 0 2px}
+.g-md-p{margin:3px 0}
+
+/* Today More: Nepali calendar, GitHub */
+.g-patro-d{margin:0;font-family:var(--font-head);font-weight:700;font-size:var(--t-h3)}
+.g-patro-d+.g-meta{margin:0 0 var(--s2)}
+.g-patro-all{margin:var(--s3) 0 0;border-bottom:0}
+.g-patro-all .g-kvs{max-height:260px;overflow-y:auto}
+.g-kv.g-past{color:var(--ink-2)}
+.g-gh{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:0 var(--s5)}
+
+/* Offline page */
+.g-offline{display:grid;place-items:center;min-height:100vh;padding:var(--s5);text-align:center}
+.g-offline img{width:64px;height:64px;border-radius:14px}
+.g-offline h1{margin:var(--s4) 0 var(--s1)}
+.g-offline p{color:var(--ink-2);margin:0 0 var(--s4)}
+
+/* Guest home: the NEPSE heading follows the Parliament list in the same section */
+.g-section > .g-guest-h{margin-top:var(--s5)}
