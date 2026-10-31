@@ -4,7 +4,7 @@
 (function () {
     const view = document.getElementById('view');
     const tabs = [...document.querySelectorAll('[data-parl-tab]')];
-    let tab = (() => { try { return localStorage.getItem('mdParlTab') || 'official'; } catch (_) { return 'official'; } })();
+    let tab = new URLSearchParams(location.search).get('tab') || (() => { try { return localStorage.getItem('mdParlTab') || 'official'; } catch (_) { return 'official'; } })();
     if (!tabs.some(t => t.dataset.parlTab === tab)) tab = 'official';
     let sessionDays = '30';
     let MEMBERS = null;

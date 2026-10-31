@@ -1156,3 +1156,8 @@ details:not(.g-pop)[open]>summary:not(:has(.g-ico))::after{transform:rotate(180d
 .cur-actions{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s3)}
 .cur-actions .g-meta{margin:0}
 .cur-act{white-space:nowrap}
+
+/* Today Civic: a new bill and the newest notice, one row each */
+.g-civic-item p{margin:0}
+.g-civic-item .g-meta{margin-top:var(--s1)}
+.g-civic-item+.g-civic-item{margin-top:var(--s3);padding-top:var(--s3);border-top:1px solid var(--rule)}

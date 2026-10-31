@@ -136,6 +136,35 @@ async fn newest_notice(pool: &sqlx::PgPool) -> Option<Notice> {
     Some(Notice { title: row.get("title"), url: row.get("url"), ministry: row.get("ministry_name"), date })
 }
 
+/// Bills registered in Parliament (either house) in the last seven days, newest first.
+struct RecentBills {
+    count: i64,
+    newest: Option<Notice>,
+}
+
+async fn recent_bills(pool: &sqlx::PgPool) -> RecentBills {
+    use sqlx::Row;
+    let row = sqlx::query(
+        "SELECT title, url, source_key, COALESCE(published_at, first_seen_at) AS at, COUNT(*) OVER () AS n
+         FROM news_items
+         WHERE source_key IN ('bills', 'bills_na') AND is_primary = TRUE
+           AND COALESCE(published_at, first_seen_at) > NOW() - INTERVAL '7 days'
+         ORDER BY at DESC LIMIT 1",
+    )
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    let Some(row) = row else { return RecentBills { count: 0, newest: None } };
+    let at: Option<DateTime<Utc>> = row.try_get("at").ok().flatten();
+    let house = if row.get::<String, _>("source_key") == "bills_na" { "National Assembly" } else { "House of Representatives" };
+    let date = at.and_then(|t| bs_label(t.with_timezone(&npt()).date_naive())).unwrap_or_default();
+    RecentBills {
+        count: row.get("n"),
+        newest: Some(Notice { title: row.get("title"), url: row.get("url"), ministry: house.to_string(), date }),
+    }
+}
+
 /// "१४ कात्तिक" for an AD date.
 pub(crate) fn bs_label(date: NaiveDate) -> Option<String> {
     let (_, m, d) = news_plugin::ad_to_bs(date)?;
@@ -384,6 +413,7 @@ pub async fn brief_fragment(State(state): State<AppState>, CurrentUser(user): Cu
 struct Values {
     news: i64,
     notices: i64,
+    bills: i64,
     index: Option<(f64, Option<f64>)>,
     portfolio_pct: Option<f64>,
 }
@@ -403,6 +433,11 @@ fn value_row(v: &Values, now: DateTime<FixedOffset>, money: bool) -> String {
         0 => "no new government notices",
         1 => "new government notice",
         _ => "new government notices",
+    };
+    let notice_note = match v.bills {
+        0 => notice_note.to_string(),
+        1 => format!("{notice_note} · 1 new bill"),
+        n => format!("{notice_note} · {n} new bills"),
     };
     let civic = format!(
         r#"<a class="g-value" data-area="civic" href="/gov-notices"><div class="g-value-label"><span lang="ne">सूचना</span> Notices</div><span class="g-fig">{}</span><div class="g-value-note">{notice_note}</div></a>"#,
@@ -477,18 +512,28 @@ async fn live_now(pool: &sqlx::PgPool) -> Option<(String, String)> {
     handlers::read_parliament_live(pool).await.and_then(|(live, vid, title)| live.then_some((vid, title)))
 }
 
-fn civic_section(notice: Option<&Notice>, live: &str) -> String {
+fn civic_section(notice: Option<&Notice>, bill: Option<&Notice>, live: &str) -> String {
+    let bill = bill
+        .map(|b| {
+            let meta = ["New bill".to_string(), esc(&b.ministry), esc(&b.date)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+            format!(
+                r#"<div class="g-civic-item"><p class="g-civic-t"><a href="/parliament?tab=bills">{}</a></p><p class="g-meta">{meta}</p></div>"#,
+                esc(&b.title)
+            )
+        })
+        .unwrap_or_default();
     let body = match notice {
         Some(n) => {
             let meta = [esc(&n.ministry), esc(&n.date)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
             format!(
-                r#"<p class="g-civic-t"><a href="{}" target="_blank" rel="noopener" data-notice-url>{}</a></p><p class="g-meta">{meta}</p>"#,
+                r#"<div class="g-civic-item"><p class="g-civic-t"><a href="{}" target="_blank" rel="noopener" data-notice-url>{}</a></p><p class="g-meta">{meta}</p></div>"#,
                 esc(&n.url),
                 esc(&n.title)
             )
         }
         None => r#"<p class="g-state empty">No government notices yet. <a href="/gov-notices">Open Notices</a></p>"#.into(),
     };
+    let body = bill + &body;
     format!(
         r#"<section class="g-section" id="gov-notices-widget" aria-labelledby="h-civic">{live}<h2 class="g-section-h" id="h-civic" data-area="civic">Civic <a href="/gov-notices">All notices</a></h2>{body}</section>"#
     )
@@ -662,16 +707,18 @@ pub async fn live_fragment(
     axum::extract::Query(q): axum::extract::Query<LiveQuery>,
 ) -> Html<String> {
     let pool = &state.database_pool;
-    let (ob, (news_count, notices, _), index, money_data, live) = tokio::join!(
+    let (ob, (news_count, notices, _), index, money_data, live, bills) = tokio::join!(
         onboarding::load(pool, user.id),
         handlers::glance_counts(pool, user.id),
         handlers::nepse_index_line(pool),
         money(&state, user.id),
         live_now(pool),
+        recent_bills(pool),
     );
     let values = Values {
         news: news_count,
         notices,
+        bills: bills.count,
         index: index.as_deref().and_then(parse_index),
         portfolio_pct: money_data.portfolio.and_then(|(_, p)| p),
     };
@@ -693,7 +740,7 @@ pub async fn live_fragment(
 /// The Today page for a signed-in user.
 pub async fn page(state: AppState, user: Identity, headers: &HeaderMap) -> Response {
     let pool = &state.database_pool;
-    let (ob, hidden, order, (news_count, notices, _), index, brief, stories, notice, money_data, live) = tokio::join!(
+    let (ob, hidden, order, (news_count, notices, _), index, brief, stories, notice, money_data, live, bills) = tokio::join!(
         onboarding::load(pool, user.id),
         dashboard_layout::hidden_widgets(&state, &user),
         crate::page_layout::saved_order(pool, user.id, "home"),
@@ -704,6 +751,7 @@ pub async fn page(state: AppState, user: Identity, headers: &HeaderMap) -> Respo
         newest_notice(pool),
         money(&state, user.id),
         live_now(pool),
+        recent_bills(pool),
     );
     let show_money = ob.follows_nepse;
     let admin = user.is_admin();
@@ -720,7 +768,7 @@ pub async fn page(state: AppState, user: Identity, headers: &HeaderMap) -> Respo
         match id {
             "brief-widget" => brief_section(&brief, admin, lang),
             "news-widget" => stories_section(&stories),
-            "gov-notices-widget" => civic_section(notice.as_ref(), &live_strip(live.as_ref())),
+            "gov-notices-widget" => civic_section(notice.as_ref(), bills.newest.as_ref(), &live_strip(live.as_ref())),
             "money-widget" => money_section(&money_data),
             _ => String::new(),
         }
@@ -732,6 +780,7 @@ pub async fn page(state: AppState, user: Identity, headers: &HeaderMap) -> Respo
     let values = Values {
         news: news_count,
         notices,
+        bills: bills.count,
         index: index.as_deref().and_then(parse_index),
         portfolio_pct: money_data.portfolio.and_then(|(_, p)| p),
     };
