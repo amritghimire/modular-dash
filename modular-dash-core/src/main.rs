@@ -64,6 +64,7 @@ mod diagnostics;
 mod extract;
 mod load_shed;
 mod situation;
+mod settings;
 mod work_admission;
 
 use config::AppConfig;
@@ -510,7 +511,7 @@ async fn main() -> Result<()> {
         .route("/", get(guest_home::home_handler))
         .route("/robots.txt", get(seo::robots_handler))
         .route("/sitemap.xml", get(seo::sitemap_handler))
-        .route("/settings", get(settings_handler))
+        .route("/settings", get(settings::page_handler))
         .route("/currency-analysis", get(currency_analysis_page_handler))
         .route("/gov-notices", get(civic::notices_page_handler))
         .route("/court-cases", get(court::page))

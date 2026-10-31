@@ -17,10 +17,11 @@ use sqlx::Row;
 use tracing::{error, info};
 
 use crate::auth::{self, AdminUser, Identity, MaybeUser};
-use crate::handlers::nav_bar;
 use crate::AppState;
 
 const MIN_PASSWORD: usize = 10;
+const REJECT: &str = r#" onsubmit="return confirm('Reject this request? The account is removed.')""#;
+const DELETE: &str = r#" onsubmit="return confirm('Delete this account and everything saved under it? This can\'t be undone.')""#;
 const GENERIC_LOGIN_ERROR: &str = "That email and password don't match an active account.";
 
 fn esc(value: &str) -> String {
@@ -32,61 +33,24 @@ fn esc(value: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-const STYLE: &str = r#"<style>
-*{margin:0;padding:0;box-sizing:border-box}
-body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#f3f4f6;color:#1f2937;min-height:100vh}
-.wrap{max-width:900px;margin:24px auto 48px;padding:0 20px}
-.narrow{max-width:420px;margin:10vh auto;padding:0 20px}
-h1{font-size:24px;font-weight:800;color:#111827;margin-bottom:6px}
-.sub{color:#6b7280;font-size:14px;margin-bottom:16px;line-height:1.5}
-.card{background:#fff;border:1px solid #eef0f3;border-radius:14px;padding:20px 22px;margin-bottom:16px;box-shadow:0 1px 3px rgba(0,0,0,.06)}
-.card h3{font-size:16px;color:#111827;margin-bottom:10px}
-label{display:block;margin:10px 0 6px;color:#4a5568;font-weight:600;font-size:13px}
-:is(.wrap,.narrow) input{width:100%;padding:10px 12px;border:1px solid #d1d5db;border-radius:8px;font:inherit;font-size:14px}
-:is(.wrap,.narrow) input:focus{outline:2px solid #c4b5fd;border-color:#7c3aed}
-:is(.wrap,.narrow) button,.btn{display:inline-block;margin-top:14px;padding:9px 16px;border-radius:8px;border:1px solid #6d28d9;background:#6d28d9;color:#fff;font-weight:650;font-size:14px;cursor:pointer;text-decoration:none}
-:is(.wrap,.narrow) button.plain,.btn.plain{background:#fff;color:#374151;border-color:#d1d5db}
-:is(.wrap,.narrow) button.danger{background:#b91c1c;border-color:#b91c1c}
-:is(.wrap,.narrow) button.small{margin:0;padding:5px 10px;font-size:12px}
-@media (max-width:640px){.wrap{margin-top:16px;padding:0 14px}.card{padding:16px}:is(.wrap,.narrow) button.small{padding:8px 12px;font-size:13px}.narrow{margin:6vh auto}}
-.msg{padding:10px 12px;border-radius:8px;font-size:13px;margin-bottom:12px;line-height:1.5}
-.msg.err{background:#fef2f2;color:#991b1b;border:1px solid #fecaca}
-.msg.ok{background:#f0fdf4;color:#166534;border:1px solid #bbf7d0}
-.msg.info{background:#eff6ff;color:#1e40af;border:1px solid #bfdbfe}
-.alt{margin-top:14px;font-size:13px;color:#6b7280}.alt a{color:#6d28d9}
-table{width:100%;border-collapse:collapse;font-size:13px}
-th,td{text-align:left;padding:8px 6px;border-bottom:1px solid #f1f5f9;vertical-align:middle}
-th{color:#6b7280;font-weight:650;font-size:12px}
-.pill{display:inline-block;padding:2px 8px;border-radius:99px;font-size:11px;font-weight:700}
-.pill.pending{background:#fef3c7;color:#92400e}.pill.active{background:#dcfce7;color:#166534}.pill.suspended{background:#fee2e2;color:#991b1b}.pill.admin{background:#ede9fe;color:#5b21b6}
-.actions{display:flex;gap:6px;flex-wrap:wrap}.actions form{display:inline}
-code{background:#f3f4f6;padding:2px 6px;border-radius:6px;font-size:13px}
-</style>"#;
-
+/// A page in the app shell for signed-in pages, or the calm centred frame (app icon,
+/// one form) for sign in, sign up and setup.
 fn page(title: &str, nav: Option<&str>, body: &str) -> Html<String> {
-    // Pages without the nav (sign in, sign up, setup) show the app icon instead, so the
-    // installed app doesn't open on an unbranded screen.
-    let body = if nav.is_some() {
-        body.to_string()
-    } else {
-        body.replacen(
-            r#"<div class="narrow">"#,
-            r#"<div class="narrow"><img src="/static/icons/icon-192.png" alt="Nepal Glance" width="56" height="56" style="border-radius:14px;margin-bottom:14px;display:block">"#,
-            1,
-        )
-    };
-    let nav = nav.map(nav_bar).unwrap_or_default();
-    Html(format!(
-        r#"<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>{} - Nepal Glance</title>{STYLE}</head><body>{nav}{body}</body></html>"#,
-        esc(title)
-    ))
+    match nav {
+        Some(key) => Html(crate::shell::page(title, key, "", body)),
+        None => Html(format!(
+            r#"<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{} · Nepal Glance</title></head><body><main id="main" class="g-auth"><a class="g-auth-brand" href="/"><img src="/static/icons/icon-192.png" alt="" width="48" height="48">Nepal Glance</a>{body}</main></body></html>"#,
+            esc(title)
+        )),
+    }
 }
 
 fn message(kind: &str, text: &str) -> String {
     if text.is_empty() {
         String::new()
     } else {
-        format!(r#"<div class="msg {kind}">{}</div>"#, esc(text))
+        let role = if kind == "err" { "alert" } else { "status" };
+        format!(r#"<p class="g-msg {kind}" role="{role}">{}</p>"#, esc(text))
     }
 }
 
@@ -114,13 +78,12 @@ fn login_page(error: &str, email: &str, next: &str) -> Html<String> {
         "Sign in",
         None,
         &format!(
-            r#"<div class="narrow"><h1>Sign in</h1><p class="sub">Nepal Glance: markets, news, parliament and government notices in one place.</p>
-<div class="card">{}<form method="post" action="/login">
+            r#"<h1>Sign in</h1><p class="g-auth-sub">Nepal's news, government notices and parliament every day, with markets alongside.</p>{}<form method="post" action="/login">
 <input type="hidden" name="next" value="{}">
-<label for="email">Email</label><input id="email" name="email" type="email" autocomplete="username" required value="{}">
-<label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required>
-<button type="submit">Sign in</button></form>
-<p class="alt">No account? <a href="/signup">Ask for one</a>. Forgot your password? Ask the admin to reset it.</p></div></div>"#,
+<div class="g-field"><label for="email">Email</label><input id="email" name="email" type="email" autocomplete="username" required value="{}"></div>
+<div class="g-field"><label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required></div>
+<button class="g-btn" type="submit">Sign in</button></form>
+<p class="g-auth-alt">No account? <a href="/signup">Request one</a>. Forgot your password? Ask the admin to reset it.</p>"#,
             message("err", error),
             esc(next),
             esc(email)
@@ -222,10 +185,10 @@ fn signup_page(error: &str, notice: &str, email: &str, name: &str) -> Html<Strin
     let form = if notice.is_empty() {
         format!(
             r#"<form method="post" action="/signup">
-<label for="name">Name</label><input id="name" name="display_name" autocomplete="name" maxlength="80" value="{}">
-<label for="email">Email</label><input id="email" name="email" type="email" autocomplete="username" required value="{}">
-<label for="password">Password</label><input id="password" name="password" type="password" autocomplete="new-password" minlength="{MIN_PASSWORD}" required>
-<button type="submit">Request account</button></form>"#,
+<div class="g-field"><label for="name">Name</label><input id="name" name="display_name" autocomplete="name" maxlength="80" value="{}"></div>
+<div class="g-field"><label for="email">Email</label><input id="email" name="email" type="email" autocomplete="username" required value="{}"></div>
+<div class="g-field"><label for="password">Password</label><input id="password" name="password" type="password" autocomplete="new-password" minlength="{MIN_PASSWORD}" required aria-describedby="pw-hint"><span class="g-meta" id="pw-hint">At least {MIN_PASSWORD} characters.</span></div>
+<button class="g-btn" type="submit">Request an account</button></form>"#,
             esc(name),
             esc(email)
         )
@@ -236,8 +199,7 @@ fn signup_page(error: &str, notice: &str, email: &str, name: &str) -> Html<Strin
         "Request an account",
         None,
         &format!(
-            r#"<div class="narrow"><h1>Request an account</h1><p class="sub">The admin reviews each request. You can sign in once it is approved.</p>
-<div class="card">{}{}{form}<p class="alt">Already have an account? <a href="/login">Sign in</a></p></div></div>"#,
+            r#"<h1>Request an account</h1><p class="g-auth-sub">Nepal Glance is shared with invited family and friends. The admin reviews each request; you can sign in once it is approved.</p>{}{}{form}<p class="g-auth-alt">Already have an account? <a href="/login">Sign in</a></p>"#,
             message("err", error),
             message("ok", notice),
         ),
@@ -378,34 +340,30 @@ pub async fn account_page_handler(
         _ => String::new(),
     };
     let admin = if user.is_admin() {
-        r#"<div class="card"><h3>Admin</h3><a class="btn plain" href="/admin/users">Manage users</a></div>"#
+        r#"<section class="g-acct-sec"><h2>Admin</h2><p class="g-meta">Approve sign-up requests, reset passwords and suspend accounts.</p><a class="g-btn ghost sm" href="/admin/users">Manage users</a></section>"#
     } else {
         ""
     };
     let data = if user.status == auth::Status::Active && !user.must_change_password {
-        r#"<div class="card"><h3>Your data</h3><p class="sub">Download your portfolio, watchlist, alerts and settings as a ZIP.</p><a class="btn plain" href="/api/backup/export">Export my data</a></div>"#
+        r#"<section class="g-acct-sec"><h2>Your data</h2><p class="g-meta">Download your portfolio, watchlist, alerts and settings as a ZIP file.</p><a class="g-btn ghost sm" href="/api/backup/export">Export my data</a></section>"#
     } else {
         ""
     };
+    let email = esc(&user.email);
+    let name = user.display_name.as_deref().map(|n| format!(" ({})", esc(n))).unwrap_or_default();
     let body = format!(
-        r#"<div class="wrap"><h1>Account</h1><p class="sub">Signed in as <strong>{email}</strong>{name}.</p>{status}{notice}
-<div class="card"><h3>Change password</h3><form method="post" action="/account/password">
-<label for="cur">Current password</label><input id="cur" name="current" type="password" autocomplete="current-password" required>
-<label for="new">New password</label><input id="new" name="new_password" type="password" autocomplete="new-password" minlength="{MIN_PASSWORD}" required>
-<button type="submit">Change password</button></form></div>
-<div class="card"><h3>Sessions</h3><p class="sub">You are signed in on {sessions} device(s).</p>
-<form method="post" action="/account/sessions/revoke" style="display:inline"><button class="plain" type="submit">Sign out other devices</button></form>
-<form method="post" action="/logout" style="display:inline;margin-left:6px"><button class="plain" type="submit">Sign out</button></form></div>
+        r#"{head}<div class="g-acct">{status}{notice}
+<section class="g-acct-sec"><h2>Sessions</h2><p class="g-meta">You're signed in on {devices}.</p><div class="g-actions"><form method="post" action="/logout"><button class="g-btn ghost sm" type="submit">Sign out</button></form><form method="post" action="/account/sessions/revoke"><button class="g-btn ghost sm" type="submit">Sign out other devices</button></form></div></section>
+<section class="g-acct-sec"><h2>Password</h2><form method="post" action="/account/password" class="g-acct-form">
+<div class="g-field"><label for="cur">Current password</label><input id="cur" name="current" type="password" autocomplete="current-password" required></div>
+<div class="g-field"><label for="new">New password</label><input id="new" name="new_password" type="password" autocomplete="new-password" minlength="{MIN_PASSWORD}" required aria-describedby="new-hint"><span class="g-meta" id="new-hint">At least {MIN_PASSWORD} characters. Your other devices are signed out.</span></div>
+<button class="g-btn" type="submit">Change password</button></form></section>
 {data}{admin}
-<div class="card"><h3>Delete account</h3><p class="sub">This removes your account and everything saved under it. It can't be undone.</p>
-<form method="post" action="/account/delete"><label for="del">Password</label><input id="del" name="password" type="password" autocomplete="current-password" required>
-<button class="danger" type="submit">Delete my account</button></form></div></div>"#,
-        email = esc(&user.email),
-        name = user
-            .display_name
-            .as_deref()
-            .map(|n| format!(" ({})", esc(n)))
-            .unwrap_or_default(),
+<section class="g-acct-sec"><h2>Delete account</h2><p class="g-meta">This removes your account and everything saved under it. It can't be undone.</p>
+<form method="post" action="/account/delete" class="g-acct-form"><div class="g-field"><label for="del">Type your password to confirm</label><input id="del" name="password" type="password" autocomplete="current-password" required></div>
+<button class="g-btn danger" type="submit">Delete my account</button></form></section></div>"#,
+        head = crate::shell::head("Account", &format!("Signed in as <strong>{email}</strong>{name}."), ""),
+        devices = if sessions == 1 { "1 device".to_string() } else { format!("{sessions} devices") },
         notice = account_notice(&q),
     );
     page("Account", (user.status == auth::Status::Active && !user.must_change_password).then_some("account"), &body).into_response()
@@ -581,7 +539,7 @@ async fn render_admin_users(
     };
     let button = |id: i32, action: &str, label: &str, class: &str| {
         format!(
-            r#"<form method="post" action="/admin/users/{id}/{action}"><button class="small {class}" type="submit">{label}</button></form>"#
+            r#"<form method="post" action="/admin/users/{id}/{action}"{class}><button class="g-btn ghost sm" type="submit">{label}</button></form>"#
         )
     };
 
@@ -602,24 +560,30 @@ async fn render_admin_users(
                 match status.as_str() {
                     "pending" => {
                         actions.push(button(id, "approve", "Approve", ""));
-                        actions.push(button(id, "delete", "Reject", "plain"));
+                        actions.push(button(id, "delete", "Reject", REJECT));
                     }
-                    "active" => actions.push(button(id, "suspend", "Suspend", "plain")),
-                    _ => actions.push(button(id, "activate", "Reactivate", "plain")),
+                    "active" => actions.push(button(id, "suspend", "Suspend", "")),
+                    _ => actions.push(button(id, "activate", "Reactivate", "")),
                 }
                 if status != "pending" {
-                    actions.push(button(id, "reset-password", "Reset password", "plain"));
+                    actions.push(button(id, "reset-password", "Reset password", ""));
                     if role == "admin" {
-                        actions.push(button(id, "demote", "Remove admin", "plain"));
+                        actions.push(button(id, "demote", "Remove admin", ""));
                     } else if status == "active" {
-                        actions.push(button(id, "promote", "Make admin", "plain"));
+                        actions.push(button(id, "promote", "Make admin", ""));
                     }
-                    actions.push(button(id, "delete", "Delete", "danger"));
+                    actions.push(button(id, "delete", "Delete", DELETE));
                 }
             }
-            let role_pill = if role == "admin" { r#" <span class="pill admin">admin</span>"# } else { "" };
+            let role_tag = if role == "admin" { r#"<span class="g-tag">Admin</span>"# } else { "" };
+            let status_label = match status.as_str() {
+                "pending" => "Waiting for approval",
+                "active" => "Active",
+                "suspended" => "Suspended",
+                other => other,
+            };
             format!(
-                r#"<tr><td><strong>{}</strong>{}<br><span style="color:#6b7280">{}</span></td><td><span class="pill {status}">{status}</span>{role_pill}</td><td>{}</td><td>{}</td><td><div class="actions">{}</div></td></tr>"#,
+                r#"<tr><td><span class="g-cell-t">{}</span>{}<br><span class="g-cell-s">{}</span></td><td><span class="g-tag">{status_label}</span>{role_tag}</td><td>{}</td><td>{}</td><td><div class="g-actions">{}</div></td></tr>"#,
                 esc(&email),
                 if id == admin.id { " (you)" } else { "" },
                 esc(&name),
@@ -632,7 +596,7 @@ async fn render_admin_users(
 
     let temp = match temp {
         Some((w, t)) => format!(
-            r#"<div class="msg ok">Temporary password for <strong>{}</strong>: <code>{}</code>. Send it to them privately. It is shown once, and they must change it after signing in.</div>"#,
+            r#"<p class="g-msg ok" role="status">Temporary password for <strong>{}</strong>: <code>{}</code>. Send it to them privately. It is shown once, and they must change it after signing in.</p>"#,
             esc(w),
             esc(t)
         ),
@@ -650,9 +614,14 @@ async fn render_admin_users(
         None => String::new(),
     };
     let body = format!(
-        r#"<div class="wrap"><h1>Users</h1><p class="sub">{pending} waiting for approval. Approved users get their own portfolio, watchlist and settings. Only admins can run AI jobs or refreshes.</p>{temp}{err}
-<div class="card"><h3>AI calls today</h3><p class="sub" style="margin:0">{usage}. Caps come from <code>LLM_DAILY_CALL_CAP</code> and <code>LLM_TRANSLATION_DAILY_CAP</code>, and reset at midnight Nepal time.</p></div>
-<div class="card" style="overflow-x:auto"><table><thead><tr><th>User</th><th>Status</th><th>Joined</th><th>Last sign-in</th><th></th></tr></thead><tbody>{body_rows}</tbody></table></div></div>"#
+        r#"{head}{temp}{err}
+<section class="g-section"><div class="g-scroll"><table class="g-table g-users"><thead><tr><th>User</th><th>Status</th><th>Joined</th><th>Last sign-in</th><th><span class="g-sr">Actions</span></th></tr></thead><tbody>{body_rows}</tbody></table></div></section>
+<section class="g-section"><h2 class="g-section-h">AI calls today</h2><p class="g-meta">{usage}. The caps come from <code>LLM_DAILY_CALL_CAP</code> and <code>LLM_TRANSLATION_DAILY_CAP</code> and reset at midnight Nepal time.</p></section>"#,
+        head = crate::shell::head(
+            "Users",
+            &format!("{} waiting for approval. Approved users get their own portfolio, watchlist and settings; only admins can run AI jobs or refreshes.", if pending == 0 { "Nobody".to_string() } else { pending.to_string() }),
+            "",
+        ),
     );
     page("Users", Some("admin"), &body).into_response()
 }
@@ -785,12 +754,11 @@ fn setup_page(token: &str, email: &str, error: &str) -> Html<String> {
         "Set up admin",
         None,
         &format!(
-            r#"<div class="narrow"><h1>Set up the admin account</h1><p class="sub">This account keeps the data already on this dashboard and can approve other users.</p>
-<div class="card">{}<form method="post" action="/setup">
+            r#"<h1>Set up the admin account</h1><p class="g-auth-sub">This account keeps the data already here and approves other people's requests.</p>{}<form method="post" action="/setup">
 <input type="hidden" name="token" value="{}">
-<label for="email">Email</label><input id="email" name="email" type="email" autocomplete="username" required value="{}">
-<label for="password">Password</label><input id="password" name="password" type="password" autocomplete="new-password" minlength="{MIN_PASSWORD}" required>
-<button type="submit">Save and sign in</button></form></div></div>"#,
+<div class="g-field"><label for="email">Email</label><input id="email" name="email" type="email" autocomplete="username" required value="{}"></div>
+<div class="g-field"><label for="password">Password</label><input id="password" name="password" type="password" autocomplete="new-password" minlength="{MIN_PASSWORD}" required aria-describedby="pw-hint"><span class="g-meta" id="pw-hint">At least {MIN_PASSWORD} characters.</span></div>
+<button class="g-btn" type="submit">Save and sign in</button></form>"#,
             message("err", error),
             esc(token),
             esc(email)
@@ -804,7 +772,7 @@ fn setup_link_invalid() -> Response {
         page(
             "Set up admin",
             None,
-            r#"<div class="narrow"><h1>Link expired</h1><div class="card"><p class="sub">This setup link is invalid, used or expired. Run <code>modular-dash admin-link</code> on the server for a new one.</p></div></div>"#,
+            r#"<h1>This link has expired</h1><p class="g-auth-sub">The setup link is wrong, already used or out of date. Run <code>modular-dash admin-link</code> on the server for a new one.</p>"#,
         ),
     )
         .into_response()

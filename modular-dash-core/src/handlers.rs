@@ -18,43 +18,6 @@ use tracing::{error, info, warn};
 use crate::auth::Uid;
 use crate::{database, AppState};
 
-/// Settings page handler
-pub async fn settings_handler(State(state): State<AppState>, Uid(uid): Uid,) -> impl IntoResponse {
-    // Get current user preferences
-    let user_prefs = state
-        .plugin_manager
-        .get_data_store()
-        .get_user_preferences(uid as u32)
-        .await;
-
-    let (gold_purchase_price, silver_purchase_price) = if let Some(prefs) = user_prefs {
-        let gold = prefs
-            .widget_layout
-            .get("gold_purchase_price")
-            .and_then(|v| v.as_str())
-            .unwrap_or("0")
-            .to_string();
-        let silver = prefs
-            .widget_layout
-            .get("silver_purchase_price")
-            .and_then(|v| v.as_str())
-            .unwrap_or("0")
-            .to_string();
-        (gold, silver)
-    } else {
-        ("0".to_string(), "0".to_string())
-    };
-
-    // Read and render template
-    let template_content = include_str!("../../templates/settings.html");
-    let rendered = template_content
-        .replace("{{gold_purchase_price}}", &gold_purchase_price)
-        .replace("{{silver_purchase_price}}", &silver_purchase_price)
-        .replace("<!--NAV-->", &nav_bar("settings"));
-
-    Html(rendered)
-}
-
 /// The latest USD sell rate from Nepal Rastra Bank, as the forex plugin last stored it.
 async fn current_usd_sell_rate(state: &AppState) -> Option<f64> {
     let rate = state.plugin_manager.get_data_store().get_forex_rate("USD", "NPR").await?;
@@ -3862,7 +3825,11 @@ pub async fn tv_untrack_handler(
 
 /// Full "TV Shows" page: add shows via search, then a grid of countdown cards.
 pub async fn tv_shows_page_handler() -> impl IntoResponse {
-    Html(TV_PAGE_HTML.replace("<!--NAV-->", &nav_bar("tv")))
+    let body = format!(
+        "{}{TV_PAGE_BODY}",
+        crate::shell::head("TV shows", "New episodes of the shows you follow, with a countdown to the next one.", "")
+    );
+    Html(crate::shell::page("TV shows", "tv", "", &body))
 }
 
 /// Compact dashboard widget: the soonest upcoming episodes across tracked shows,
@@ -4009,237 +3976,96 @@ pub async fn tv_shows_widget_handler(State(state): State<AppState>, Uid(uid): Ui
     ))
 }
 
-const TV_PAGE_HTML: &str = r##"
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>TV Shows</title>
-    <style>
-        * { box-sizing: border-box; margin: 0; padding: 0; }
-        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f3f4f6; color: #1f2937; }
-        .topbar { display: flex; align-items: center; justify-content: space-between; padding: 16px max(24px, calc((100% - 1200px) / 2 + 24px)); background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
-        .topbar h1 { font-size: 20px; font-weight: 700; }
-        .back-link { text-decoration: none; color: #374151; background: #f3f4f6; padding: 8px 14px; border-radius: 8px; font-weight: 500; font-size: 14px; }
-        .wrap { max-width: 1200px; margin: 20px auto; padding: 0 20px; }
-        .searchbox { position: relative; margin-bottom: 20px; }
-        .searchbox input { width: 100%; padding: 12px 14px; border: 1px solid #d1d5db; border-radius: 10px; font-size: 15px; background: #fff; }
-        .results { position: absolute; left: 0; right: 0; top: 52px; background: #fff; border: 1px solid #e5e7eb; border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,0.12); max-height: 420px; overflow-y: auto; z-index: 20; }
-        .results:empty { display: none; }
-        .res { display: flex; gap: 12px; align-items: center; padding: 10px 12px; border-bottom: 1px solid #f3f4f6; }
-        .res:hover { background: #f9fafb; }
-        .res img { width: 44px; height: 62px; object-fit: cover; border-radius: 4px; background: #e5e7eb; flex: none; }
-        .res .info { flex: 1; min-width: 0; }
-        .res .nm { font-weight: 600; font-size: 14px; }
-        .res .sub { font-size: 12px; color: #6b7280; }
-        .res button { padding: 7px 12px; background: #7c3aed; color: #fff; border: none; border-radius: 8px; font-weight: 600; font-size: 13px; cursor: pointer; white-space: nowrap; }
-        .res button:disabled { opacity: .6; cursor: default; }
-        .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; }
-        .card { background: #fff; border-radius: 12px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); overflow: hidden; display: flex; flex-direction: column; }
-        .card .top { display: flex; gap: 12px; padding: 14px; }
-        .card img { width: 70px; height: 100px; object-fit: cover; border-radius: 6px; background: #e5e7eb; flex: none; }
-        .card .meta { flex: 1; min-width: 0; }
-        .card .nm { font-weight: 700; font-size: 16px; line-height: 1.25; margin-bottom: 3px; }
-        .card .net { font-size: 12px; color: #6b7280; }
-        .badge { display: inline-block; font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 4px; margin-top: 6px; }
-        .b-run { background: #dcfce7; color: #166534; }
-        .b-end { background: #f3f4f6; color: #6b7280; }
-        .next { font-size: 13px; color: #374151; margin-top: 8px; }
-        .next b { color: #6d28d9; }
-        .cd { margin: 10px 14px 0; padding: 12px; border-radius: 10px; text-align: center; background: #f5f3ff; }
-        .cd .time { font-size: 22px; font-weight: 800; color: #6d28d9; font-variant-numeric: tabular-nums; letter-spacing: .5px; }
-        .cd .lbl { font-size: 11px; color: #7c3aed; text-transform: uppercase; letter-spacing: .06em; margin-top: 2px; }
-        .cd.ready { background: #ecfdf5; }
-        .cd.ready .time { font-size: 15px; color: #059669; }
-        .cd.done { background: #f9fafb; }
-        .cd.done .time { font-size: 15px; color: #6b7280; }
-        .actions { display: flex; gap: 8px; padding: 12px 14px; margin-top: auto; }
-        .actions button { flex: 1; padding: 9px; border: none; border-radius: 8px; font-weight: 600; font-size: 13px; cursor: pointer; }
-        .viewed { background: #7c3aed; color: #fff; }
-        .viewed:disabled { background: #ede9fe; color: #a78bda; cursor: default; }
-        .remove { background: #fef2f2; color: #b91c1c; flex: none !important; padding: 9px 12px; }
-        .remove:hover { background: #fee2e2; }
-        .state { text-align: center; padding: 48px; color: #6b7280; }
-        .caught { margin-top: 18px; }
-        .caught[hidden] { display: none; }
-        .caught > summary { cursor: pointer; list-style: none; background: #fff; border-radius: 10px; padding: 12px 16px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); font-size: 14px; font-weight: 600; color: #374151; }
-        .caught > summary::-webkit-details-marker { display: none; }
-        .caught > summary::before { content: '▸ '; color: #9ca3af; }
-        .caught[open] > summary::before { content: '▾ '; }
-        .caught > .grid { margin-top: 12px; }
-    </style>
-</head>
-<body>
-<!--NAV-->
-    <div class="topbar">
-        <h1>📺 TV Show Tracker</h1>
-        <a class="back-link" href="/">← Dashboard</a>
-    </div>
-    <div class="wrap">
-        <div class="searchbox">
-            <input id="q" type="search" placeholder="🔍 Add a show — search by name (e.g. Ted Lasso)…" autocomplete="off">
-            <div class="results" id="results"></div>
-        </div>
-        <div class="grid" id="grid"><div class="state">Loading your shows…</div></div>
-        <details class="caught" id="caught" hidden>
-            <summary id="caughtSummary"></summary>
-            <div class="grid" id="caughtGrid"></div>
-        </details>
-    </div>
-    <script>
-        const esc = s => (s || '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-        const FALLBACK = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="70" height="100"><rect width="70" height="100" fill="#e5e7eb"/><text x="35" y="54" font-size="28" text-anchor="middle" fill="#9ca3af">📺</text></svg>');
-        let SHOWS = [];
+const TV_PAGE_BODY: &str = r##"<div class="g-field g-tv-search"><label for="q">Follow a show</label><input id="q" type="search" placeholder="Search by name, such as Ted Lasso" autocomplete="off" aria-controls="results"><ul class="g-list g-tv-results" id="results" aria-live="polite"></ul></div>
+<section class="g-section" aria-labelledby="h-next"><h2 class="g-section-h" id="h-next">Coming up</h2><ul class="g-list" id="grid"><li class="g-state">Loading your shows…</li></ul></section>
+<details class="g-disclose" id="caught" hidden><summary><svg class="g-ico sm" aria-hidden="true"><use href="/static/icons.svg#chevron-down"></use></svg><span id="caughtSummary"></span></summary><ul class="g-list" id="caughtGrid"></ul></details>
+<script>
+(() => {
+    const esc = s => String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    const $ = id => document.getElementById(id);
+    let SHOWS = [], found = [], sTimer = null;
+    const ep = n => 'S' + String(n.season).padStart(2, '0') + 'E' + String(n.episode).padStart(2, '0');
+    const send = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const poster = s => s.image ? '<img class="g-tv-img" src="' + esc(s.image) + '" alt="Poster for ' + esc(s.name) + '" width="48" height="68" loading="lazy" onerror="this.remove()">' : '';
 
-        // ---- Search / add ----
-        const qEl = document.getElementById('q'), resEl = document.getElementById('results');
-        let sTimer = null;
-        qEl.addEventListener('input', () => { clearTimeout(sTimer); sTimer = setTimeout(runSearch, 300); });
-        document.addEventListener('click', e => { if (!e.target.closest('.searchbox')) resEl.innerHTML = ''; });
+    $('q').addEventListener('input', () => { clearTimeout(sTimer); sTimer = setTimeout(search, 300); });
+    async function search() {
+        const q = $('q').value.trim();
+        if (!q) { $('results').innerHTML = ''; return; }
+        try {
+            const d = await (await fetch('/api/shows/search?q=' + encodeURIComponent(q))).json();
+            found = (d.results || []).slice(0, 8);
+            $('results').innerHTML = found.length ? found.map((s, i) => {
+                const tracked = SHOWS.some(x => x.show_id === s.id);
+                const sub = [s.network, s.year, s.status].filter(Boolean).join(' · ');
+                return '<li class="g-tv-row">' + poster(s) + '<div><span class="g-set-t">' + esc(s.name) + '</span><span class="g-meta">' + esc(sub) + '</span></div>'
+                    + (tracked ? '<span class="g-meta">Following</span>' : '<button type="button" class="g-btn ghost sm" data-add="' + i + '" aria-label="Follow ' + esc(s.name) + '">Follow</button>') + '</li>';
+            }).join('') : '<li class="g-state">No shows match. Check the spelling.</li>';
+        } catch (_) { $('results').innerHTML = '<li class="g-state error">Search isn\'t working right now. Try again in a minute.</li>'; }
+    }
+    $('results').addEventListener('click', async e => {
+        const b = e.target.closest('[data-add]');
+        if (!b) return;
+        const s = found[b.dataset.add];
+        b.disabled = true;
+        await send('/api/shows/track', { show_id: s.id, name: s.name, permalink: s.permalink, image: s.image, network: s.network, status: s.status }).catch(() => {});
+        $('results').innerHTML = ''; $('q').value = '';
+        reload();
+    });
+    document.addEventListener('click', async e => {
+        const watched = e.target.closest('[data-watched]'), drop = e.target.closest('[data-drop]');
+        if (watched) { watched.disabled = true; await send('/api/shows/viewed', { show_id: Number(watched.dataset.watched) }).catch(() => {}); reload(); }
+        if (drop) {
+            const show = SHOWS.find(x => String(x.show_id) === drop.dataset.drop);
+            if (!confirm('Stop following ' + (show ? show.name : 'this show') + '?')) return;
+            await send('/api/shows/untrack', { show_id: Number(drop.dataset.drop) }).catch(() => {});
+            reload();
+        }
+    });
 
-        async function runSearch() {
-            const q = qEl.value.trim();
-            if (!q) { resEl.innerHTML = ''; return; }
-            try {
-                const r = await fetch('/api/shows/search?q=' + encodeURIComponent(q));
-                const d = await r.json();
-                const items = (d.results || []).slice(0, 12);
-                if (!items.length) { resEl.innerHTML = '<div class="res"><div class="info"><div class="sub">No matches.</div></div></div>'; return; }
-                resEl.innerHTML = items.map(s => {
-                    const tracked = SHOWS.some(x => x.show_id === s.id);
-                    const sub = [s.network, s.year, s.status].filter(Boolean).join(' · ');
-                    return '<div class="res">' +
-                        '<img src="' + esc(s.image || FALLBACK) + '" onerror="this.src=\'' + FALLBACK + '\'">' +
-                        '<div class="info"><div class="nm">' + esc(s.name) + '</div><div class="sub">' + esc(sub) + '</div></div>' +
-                        '<button data-id="' + s.id + "\" onclick='addShow(" + JSON.stringify(s).replace(/'/g, "&#39;") + ")' " + (tracked ? 'disabled' : '') + '>' + (tracked ? '✓ Added' : '＋ Track') + '</button>' +
-                        '</div>';
-                }).join('');
-            } catch (e) { resEl.innerHTML = '<div class="res"><div class="info"><div class="sub">Search failed.</div></div></div>'; }
+    function row(s) {
+        const n = s.next;
+        const seen = s.last_watched ? 'Watched to ' + ep(s.last_watched) : 'Not started';
+        const meta = [s.network, s.status, seen].filter(Boolean).map(esc).join(' · ');
+        let next = '', act = '';
+        if (n) {
+            next = '<div class="g-tv-next"><span class="g-tv-cd" data-air="' + esc(n.air || '') + '">–</span> ' + ep(n) + (n.name ? ' · ' + esc(n.name) : '') + '</div>';
+            act = '<button type="button" class="g-btn ghost sm" data-watched="' + s.show_id + '" aria-label="Mark ' + ep(n) + ' of ' + esc(s.name) + ' as watched">Mark watched</button>';
+        } else {
+            next = '<div class="g-meta">' + (s.caught_up ? (/(end|cancel)/i.test(s.status || '') ? 'The series has ended and you are caught up.' : 'Caught up. No new episode is scheduled yet.') : 'No episode dates yet.') + '</div>';
         }
-
-        async function addShow(s) {
-            try {
-                await fetch('/api/shows/track', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ show_id: s.id, name: s.name, permalink: s.permalink, image: s.image, network: s.network, status: s.status }) });
-                resEl.innerHTML = ''; qEl.value = '';
-                await reloadShows();
-            } catch (e) {}
-        }
-
-        async function markViewed(id) {
-            await fetch('/api/shows/viewed', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ show_id: id }) });
-            await reloadShows();
-        }
-        async function removeShow(id) {
-            if (!confirm('Stop tracking this show?')) return;
-            await fetch('/api/shows/untrack', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ show_id: id }) });
-            await reloadShows();
-        }
-
-        // ---- Render ----
-        function badge(status) {
-            if (!status) return '';
-            const running = /run|return|premier/i.test(status);
-            return '<span class="badge ' + (running ? 'b-run' : 'b-end') + '">' + esc(status) + '</span>';
-        }
-        function epLabel(n) {
-            const code = 'S' + String(n.season).padStart(2, '0') + 'E' + String(n.episode).padStart(2, '0');
-            return code + (n.name ? ' · ' + esc(n.name) : '');
-        }
-        function cardHtml(s) {
-            const n = s.next;
-            let cd, actions;
-            if (!n) {
-                const msg = s.caught_up ? (/(end|cancel)/i.test(s.status || '') ? '🏁 Series ended — all caught up' : '✅ All caught up — awaiting next episode') : '❔ No episode data';
-                cd = '<div class="cd done"><div class="time">' + msg + '</div></div>';
-                actions = '';
-            } else {
-                cd = '<div class="cd" data-air="' + esc(n.air || '') + '"><div class="time">—</div><div class="lbl">until ' + epLabel(n) + '</div></div>';
-                actions = '<button class="viewed" onclick="markViewed(' + s.show_id + ')">✓ Mark viewed</button>';
-            }
-            const lw = s.last_watched ? '<div class="next">Watched through <b>S' + String(s.last_watched.season).padStart(2,'0') + 'E' + String(s.last_watched.episode).padStart(2,'0') + '</b></div>' : '<div class="next">Not started yet</div>';
-            return '<div class="card" data-id="' + s.show_id + '">' +
-                '<div class="top"><img src="' + esc(s.image || FALLBACK) + '" onerror="this.src=\'' + FALLBACK + '\'">' +
-                '<div class="meta"><div class="nm">' + esc(s.name) + '</div><div class="net">' + esc(s.network || '') + '</div>' + badge(s.status) + lw + '</div></div>' +
-                cd +
-                '<div class="actions">' + actions + '<button class="remove" onclick="removeShow(' + s.show_id + ')">🗑</button></div>' +
-                '</div>';
-        }
-
-        async function loadShows(refresh = false) {
-            try {
-                const r = await fetch('/api/shows' + (refresh ? '?refresh=true' : ''));
-                const d = await r.json();
-                SHOWS = d.shows || [];
-            } catch (e) { document.getElementById('grid').innerHTML = '<div class="state">Failed to load.</div>'; return; }
-            // Shows with nothing scheduled are collapsed out of the way so the
-            // grid only carries what the user is actually waiting on.
-            const pending = SHOWS.filter(s => s.next);
-            const caught = SHOWS.filter(s => !s.next);
-            const grid = document.getElementById('grid');
-            if (SHOWS.length) {
-                grid.innerHTML = pending.length ? pending.map(cardHtml).join('')
-                    : '<div class="state">Nothing scheduled — every tracked show is caught up. 🎉</div>';
-            } else {
-                grid.innerHTML = '<div class="state">No shows tracked yet. Search above to add one. 📺</div>';
-            }
-            const cWrap = document.getElementById('caught');
-            cWrap.hidden = !caught.length;
-            if (caught.length) {
-                document.getElementById('caughtSummary').textContent =
-                    '✅ ' + caught.length + (caught.length === 1 ? ' show' : ' shows') + ' caught up — no episode scheduled';
-                document.getElementById('caughtGrid').innerHTML = caught.map(cardHtml).join('');
-            } else {
-                document.getElementById('caughtGrid').innerHTML = '';
-            }
-            tick();
-        }
-
-        // Paint the database snapshot first, then revalidate stale episode data
-        // without making the user wait on Episodate.
-        async function reloadShows() {
-            await loadShows(false);
-            loadShows(true);
-        }
-
-        // ---- Live countdown ----
-        function fmt(ms) {
-            const s = Math.floor(ms / 1000);
-            const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
-            if (d > 0) return d + 'd ' + h + 'h ' + m + 'm';
-            if (h > 0) return h + 'h ' + m + 'm ' + String(sec).padStart(2, '0') + 's';
-            return m + 'm ' + String(sec).padStart(2, '0') + 's';
-        }
-        function tick() {
-            const now = Date.now();
-            document.querySelectorAll('.cd[data-air]').forEach(cd => {
-                const air = cd.getAttribute('data-air');
-                if (!air) return;
-                const t = new Date(air).getTime();
-                const timeEl = cd.querySelector('.time');
-                if (isNaN(t)) { timeEl.textContent = 'TBA'; return; }
-                const diff = t - now;
-                if (diff > 0) { cd.classList.remove('ready'); timeEl.textContent = fmt(diff); }
-                else {
-                    if (!cd.classList.contains('ready')) {
-                        cd.classList.add('ready');
-                        const lbl = cd.querySelector('.lbl');
-                        timeEl.textContent = '▶ Available now!';
-                        if (lbl) lbl.textContent = lbl.textContent.replace('until ', '');
-                    }
-                }
-            });
-        }
-        setInterval(tick, 1000);
-        reloadShows();
-    </script>
-</body>
-</html>
-"##;
+        return '<li class="g-tv-row">' + poster(s) + '<div><span class="g-set-t">' + esc(s.name) + '</span><span class="g-meta">' + meta + '</span>' + next + '</div><div class="g-set-ctl">' + act
+            + '<button type="button" class="g-link" data-drop="' + s.show_id + '" aria-label="Stop following ' + esc(s.name) + '">Stop following</button></div></li>';
+    }
+    async function load(refresh) {
+        try { SHOWS = (await (await fetch('/api/shows' + (refresh ? '?refresh=true' : ''))).json()).shows || []; }
+        catch (_) { $('grid').innerHTML = '<li class="g-state error">Couldn\'t load your shows. Reload the page to try again.</li>'; return; }
+        const pending = SHOWS.filter(s => s.next), caught = SHOWS.filter(s => !s.next);
+        $('grid').innerHTML = !SHOWS.length ? '<li class="g-state">You don\'t follow any shows yet. Search above to add one.</li>'
+            : pending.length ? pending.map(row).join('') : '<li class="g-state">Nothing scheduled. Every show you follow is caught up.</li>';
+        $('caught').hidden = !caught.length;
+        $('caughtSummary').textContent = caught.length + (caught.length === 1 ? ' show' : ' shows') + ' with nothing scheduled';
+        $('caughtGrid').innerHTML = caught.map(row).join('');
+        tick();
+    }
+    async function reload() { await load(false); load(true); }
+    function fmt(ms) {
+        const s = Math.floor(ms / 1000), d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+        return d > 0 ? 'in ' + d + 'd ' + h + 'h' : h > 0 ? 'in ' + h + 'h ' + m + 'm' : 'in ' + m + 'm ' + String(s % 60).padStart(2, '0') + 's';
+    }
+    function tick() {
+        document.querySelectorAll('.g-tv-cd[data-air]').forEach(el => {
+            const t = new Date(el.dataset.air).getTime();
+            el.textContent = isNaN(t) ? 'Date to be announced' : t > Date.now() ? fmt(t - Date.now()) : 'Out now';
+        });
+    }
+    setInterval(tick, 1000);
+    reload();
+})();
+</script>"##;
 
 
-pub(crate) use crate::shell::nav_bar;
+
 
 /// Stored pulse time in Nepal (UTC+5:45) for price labels.
 fn npt_hhmm() -> String {
@@ -9973,6 +9799,10 @@ pub async fn static_file_handler(
         }
         "nepse-market.js" => {
             let js = include_str!("../../static/nepse-market.js");
+            ([("content-type", "application/javascript")], js).into_response()
+        }
+        "settings.js" => {
+            let js = include_str!("../../static/settings.js");
             ([("content-type", "application/javascript")], js).into_response()
         }
         "today.js" => {

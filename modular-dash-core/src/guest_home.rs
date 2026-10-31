@@ -123,10 +123,10 @@ fn render_stories(
 ) -> String {
     let items = match stories {
         Ok(items) if !items.is_empty() => items,
-        Ok(_) => return format!(r#"<p class="state">{empty_message}</p>"#),
-        Err(_) => return format!(r#"<p class="state">{error_message}</p>"#),
+        Ok(_) => return format!(r#"<p class="g-state">{empty_message}</p>"#),
+        Err(_) => return format!(r#"<p class="g-state">{error_message}</p>"#),
     };
-    let mut html = String::from("<ul class=\"story-list\">");
+    let mut html = String::from("<ul class=\"g-list\">");
     for story in items {
         let title = esc_html(&story.title);
         let source = esc_html(&story.source_name);
@@ -138,7 +138,7 @@ fn render_stories(
             None => format!("<span>{title}</span>"),
         };
         html.push_str(&format!(
-            r#"<li><div class="story-title">{title_html}</div><div class="story-meta"><span>{source}</span><span aria-hidden="true">·</span><time datetime="{}">{}</time></div></li>"#,
+            r#"<li class="g-guest-row"><div class="g-guest-t">{title_html}</div><div class="g-row-s">{source} · <time datetime="{}">{}</time></div></li>"#,
             story.dated.to_rfc3339(),
             formatted_date(&story.dated)
         ));
@@ -150,21 +150,31 @@ fn render_stories(
 fn render_nepse(index: &Result<Option<MarketIndex>, sqlx::Error>) -> String {
     match index {
         Ok(Some(index)) => format!(
-            r#"<div class="index-value">{:.2}</div><p class="index-caption">NEPSE Index · stored end of day report</p><p class="index-date">As of <time datetime="{}">{} NPT</time></p>"#,
+            r#"<p class="g-guest-t">NEPSE index {:.2} <span class="g-meta">at the close, as of <time datetime="{}">{} NPT</time></span></p>"#,
             index.value,
             index.dated.to_rfc3339(),
             formatted_date(&index.dated)
         ),
-        Ok(None) => "<p class=\"state\">No end of day index is available yet.</p>".to_string(),
+        Ok(None) => "<p class=\"g-state\">No end of day index is available yet.</p>".to_string(),
         Err(_) => {
-            "<p class=\"state\">The end of day index is temporarily unavailable.</p>".to_string()
+            "<p class=\"g-state\">The end of day index is temporarily unavailable.</p>".to_string()
         }
     }
+}
+
+/// Today's date in BS and AD, from the server clock: a small, true sample of what's inside.
+fn today_line(now: DateTime<Utc>) -> String {
+    let nepal = FixedOffset::east_opt(5 * 3600 + 45 * 60).expect("valid Nepal offset");
+    let date = now.with_timezone(&nepal).date_naive();
+    let bs = crate::today::bs_label(date).map(|d| format!(r#"<span lang="ne">{d}</span> · "#)).unwrap_or_default();
+    format!(r#"<p class="g-guest-date">Today is {bs}{}</p>"#, date.format("%A %-d %B %Y"))
 }
 
 fn render_guest_home(feeds: &GuestFeeds, origin: &str) -> String {
     GUEST_HOME_HTML
         .replace("__ORIGIN__", origin)
+        .replace("__ASSET__", crate::pwa::ASSET_VERSION)
+        .replace("<!-- GUEST_TODAY -->", &today_line(Utc::now()))
         .replace(
             "<!-- GUEST_NEWS -->",
             &render_stories(

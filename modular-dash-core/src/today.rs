@@ -137,7 +137,7 @@ async fn newest_notice(pool: &sqlx::PgPool) -> Option<Notice> {
 }
 
 /// "१४ कात्तिक" for an AD date.
-fn bs_label(date: NaiveDate) -> Option<String> {
+pub(crate) fn bs_label(date: NaiveDate) -> Option<String> {
     let (_, m, d) = news_plugin::ad_to_bs(date)?;
     Some(format!("{} {}", devanagari_digits(&d.to_string()), BS_MONTHS_NE.get(m as usize - 1)?))
 }
@@ -551,8 +551,19 @@ fn more_section(ids: &[&str]) -> String {
     )
 }
 
-fn edit_panel(groups: &[(&str, Vec<&'static str>)], hidden: &[String], ob: &Onboarding) -> String {
-    let lists: String = groups
+/// Today's sections in three groups (main column, side column, More), each in the
+/// user's saved order.
+pub fn section_groups(order: &[String]) -> Vec<(&'static str, Vec<&'static str>)> {
+    let in_place = |place: Place| -> Vec<&'static str> {
+        let ids: Vec<&str> = WIDGETS.iter().filter(|w| w.place == place).map(|w| w.id).collect();
+        dashboard_layout::apply_order(&ids, order)
+    };
+    vec![("Main column", in_place(Place::Main)), ("Side column", in_place(Place::Side)), ("More from today", in_place(Place::More))]
+}
+
+/// One fieldset per group: a show/hide box and move buttons for each section.
+pub fn section_lists(groups: &[(&str, Vec<&'static str>)], hidden: &[String]) -> String {
+    groups
         .iter()
         .map(|(legend, ids)| {
             let rows: String = ids
@@ -574,7 +585,11 @@ fn edit_panel(groups: &[(&str, Vec<&'static str>)], hidden: &[String], ob: &Onbo
                 .collect();
             format!(r#"<fieldset><legend>{legend}</legend><ol class="g-edit-list">{rows}</ol></fieldset>"#)
         })
-        .collect();
+        .collect()
+}
+
+fn edit_panel(groups: &[(&str, Vec<&'static str>)], hidden: &[String], ob: &Onboarding) -> String {
+    let lists = section_lists(groups, hidden);
     let money = if ob.follows_nepse { " checked" } else { "" };
     let langs: String = [("ne", "नेपाली"), ("en", "English"), ("both", "Both")]
         .iter()
@@ -631,11 +646,8 @@ pub async fn page(state: AppState, user: Identity, headers: &HeaderMap) -> Respo
     let admin = user.is_admin();
     let now = Utc::now().with_timezone(&npt());
 
-    let in_place = |place: Place| -> Vec<&'static str> {
-        let ids: Vec<&str> = WIDGETS.iter().filter(|w| w.place == place).map(|w| w.id).collect();
-        dashboard_layout::apply_order(&ids, &order)
-    };
-    let (main_ids, side_ids, more_ids) = (in_place(Place::Main), in_place(Place::Side), in_place(Place::More));
+    let groups = section_groups(&order);
+    let (main_ids, side_ids, more_ids) = (&groups[0].1, &groups[1].1, &groups[2].1);
     let keep = |id: &str| {
         !hidden.iter().any(|h| h == id) && (show_money || !(id == "money-widget" || more_source(id).is_some_and(|(_, _, m)| m)))
     };
@@ -666,7 +678,6 @@ pub async fn page(state: AppState, user: Identity, headers: &HeaderMap) -> Respo
     } else {
         String::new()
     };
-    let groups = [("Main column", main_ids.clone()), ("Side column", side_ids.clone()), ("More from today", more_ids.clone())];
     let body = format!(
         r#"{welcome}<h1 class="g-sr" id="today-title" tabindex="-1">Today</h1>{values}<div class="g-cols g-edition"><div class="g-col-main">{main}</div><div class="g-col-side">{side}</div></div>{more}<div class="g-today-tools"><button type="button" class="g-btn ghost sm" data-today-edit aria-controls="today-edit" aria-expanded="false">{pencil}Edit Today</button>{refresh}<span class="g-meta" role="status" data-tools-status></span></div>{edit}<script src="/static/today.js?v={ASSET_VERSION}" defer></script>"#,
         values = value_row(&values, now, show_money),
