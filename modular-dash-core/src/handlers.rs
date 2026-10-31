@@ -6418,7 +6418,7 @@ pub async fn bill_analyze_handler(
          **What it is** — the bill and which existing law it amends (1–2 lines).\n\
          **Key changes** — the substantive changes (a compact list or table).\n\
          **उद्देश्य / Objectives** — the stated rationale.\n\
-         **📈 NEPSE impact** — put this in a spotlight callout box: which sectors and listed \
+         **NEPSE impact** — put this in a spotlight callout box: which sectors and listed \
          companies are affected and how; if none clearly, say so plainly.\n\
          **Dates / next steps** — any dates in the text.\n\
          Be specific and grounded. This is information, not investment advice.\n\n\

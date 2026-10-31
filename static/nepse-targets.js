@@ -322,7 +322,7 @@
             const extra = get('buy-fees').value === ''
                 ? (costMode === 'raw' ? h.buyFees : 0) : number(get('buy-fees').value);
             out('buy-estimate', get('buy-fees').value !== '' ? 'Using your buying-fee override for this holding.'
-                : costMode === 'raw' ? 'Estimated buying fees: NPR ' + fmt(h.buyFees)
+                : costMode === 'raw' ? 'Estimated buying fees: Rs ' + fmt(h.buyFees)
                     : 'Buying fees are included in the stored cost.');
             error.textContent = '';
             breakdown.hidden = true;
@@ -346,7 +346,7 @@
             // The blank fourth cell now carries what the shares actually cost.
             out('buyprice', fmt(h.purchase_price));
             out('buyprice-note', h.buyFees > 0
-                ? 'stored cost/share · buy fees NPR ' + fmt(h.buyFees)
+                ? 'stored cost/share · buy fees Rs ' + fmt(h.buyFees)
                 : 'stored cost per share');
             out('ltp', ltp == null ? '—' : fmt(ltp));
             el.classList.remove('profit-above-target', 'profit-below-target');
@@ -358,7 +358,7 @@
                 if (!valid(extra) || extra < 0) throw new Error('Buying fees must be zero or more.');
                 const investment = money((h.purchase_price + extra / h.quantity) * quantity);
                 const args = { quantity, investment, taxPercent, ...timing };
-                out('buyprice-note', 'NPR ' + fmt(investment) + ' for ' + quantity +
+                out('buyprice-note', 'Rs ' + fmt(investment) + ' for ' + quantity +
                     (costMode === 'raw' ? ' incl. buy fees' : ''));
                 let needed = null;
                 if (investment > 0) {
@@ -388,11 +388,11 @@
                 out('percent', s.profitPercent == null ? '—' : fmt(s.profitPercent) + '%');
                 if (s.opportunityCost > 0) {
                     const box = el.querySelector('[data-out="vsbank"]');
-                    box.textContent = (s.excessProfit >= 0 ? '+' : '−') + 'NPR ' + fmt(Math.abs(s.excessProfit));
+                    box.textContent = (s.excessProfit >= 0 ? '+' : '−') + 'Rs ' + fmt(Math.abs(s.excessProfit));
                     box.className = s.excessProfit < 0 ? 'profit-loss' : 'profit-gain';
                     const annual = s.annualised != null && years >= 30 / 365
                         ? ' · ' + fmt(s.annualised) + '%/yr vs ' + fmt(matched.rate) + '%' : '';
-                    out('vsbank-note', 'after NPR ' + fmt(s.opportunityCost) + ' forgone interest' + annual);
+                    out('vsbank-note', 'after Rs ' + fmt(s.opportunityCost) + ' forgone interest' + annual);
                 }
                 el.querySelector('[data-out="profit"]').className = s.profit < 0 ? 'profit-loss' : 'profit-gain';
                 out('scenario', get('price').value === '' ? 'At the target sell price' : 'At your sell price');
@@ -415,7 +415,7 @@
                         ['Estimated buy DP charges (allocated)', money(h.estimatedFees.dp * quantity / h.quantity)]);
                 }
                 breakdown.innerHTML = lines.map(([label, value]) => '<div><dt>' + esc(label) +
-                    '</dt><dd>NPR ' + fmt(value) + '</dd></div>').join('');
+                    '</dt><dd>Rs ' + fmt(value) + '</dd></div>').join('');
                 breakdown.hidden = false;
             } catch (e) {
                 error.textContent = e.message;
@@ -437,7 +437,7 @@
                 el.className = 'profit-stock';
                 el.dataset.symbol = h.symbol;
                 el.innerHTML = '<div class="profit-stock-head"><h3>' + esc(h.symbol) + '</h3>' +
-                    '<span>' + esc(h.quantity) + ' shares · stored cost NPR ' + fmt(h.purchase_price) + '/share</span></div>' +
+                    '<span>' + esc(h.quantity) + ' shares · stored cost Rs ' + fmt(h.purchase_price) + '/share</span></div>' +
                     '<div class="profit-stock-grid">' +
                     '<label>Sell quantity<input data-field="quantity" aria-label="' + esc(h.symbol) + ' sell quantity" type="number" min="1" max="' + esc(h.quantity) + '" step="1" value="' + Math.floor(h.quantity) + '"></label>' +
                     '<div>Target sell price<strong data-out="target">—</strong><small>per share, after fees</small></div>' +

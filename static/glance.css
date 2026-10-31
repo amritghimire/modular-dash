@@ -529,8 +529,8 @@ body.md-overlay-open{overflow:hidden}
 .g-live{margin:0 0 var(--s5);border-top:1px solid var(--ink);padding-top:var(--s3)}
 .g-live-h{display:flex;align-items:center;gap:var(--s2);margin:0 0 var(--s3);min-width:0}
 .g-live-h b{color:var(--today);text-transform:none}
-.g-live-dot{width:10px;height:10px;border-radius:50%;background:var(--today);flex:none;animation:g-pulse 2s ease-in-out infinite}
-@keyframes g-pulse{50%{opacity:.35}}
+.g-live-dot{width:10px;height:10px;border-radius:50%;background:var(--today);flex:none;animation:g-live-pulse 2s ease-in-out infinite}
+@keyframes g-live-pulse{50%{opacity:.35}}
 .g-live-t{color:var(--ink-2);font-size:var(--t-small);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .g-live-frame{position:relative;aspect-ratio:16/9;max-width:880px;background:var(--wash);border-radius:var(--radius);overflow:hidden}
 .g-live-frame iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
@@ -814,8 +814,8 @@ body.md-overlay-open{overflow:hidden}
 .profit-stock-head span,.profit-stock-grid small{color:var(--ink-2);font-size:var(--t-cap)}
 .profit-stock-grid{display:grid;grid-template-columns:1fr 1.2fr 1fr 1.2fr;gap:var(--s4);align-items:start;font-size:var(--t-small);color:var(--ink-2)}
 .profit-stock-grid strong{display:block;margin:var(--s1) 0;color:var(--ink);font-family:var(--font-head);font-size:var(--t-h3)}
-.profit-stock-grid .profit-gain,.profit-vs-bank strong.profit-gain{color:var(--gain)}
-.profit-stock-grid .profit-loss,.profit-vs-bank strong.profit-loss,.profit-error{color:var(--loss)}
+.profit-stock-grid .profit-gain,.profit-vs-bank strong.profit-gain,.profit-stock-grid .profit-loss,.profit-vs-bank strong.profit-loss{color:var(--money)}
+.profit-error{color:var(--loss)}
 .profit-error:empty{display:none}
 .profit-stock.profit-above-target .profit-stock-head h3::after{content:" · above target";color:var(--gain);font-size:var(--t-cap);font-family:var(--font-text)}
 .profit-stock.profit-below-target .profit-stock-head h3::after{content:" · below downside level";color:var(--loss);font-size:var(--t-cap);font-family:var(--font-text)}

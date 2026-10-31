@@ -1,0 +1,581 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-10-31T11:18:30+00:00",
+  "title": "Design System: Nepal Glance",
+  "extensions": {
+    "colorMeta": {
+      "ink": {
+        "role": "neutral",
+        "displayName": "Print Ink",
+        "canonical": "oklch(21.8% 0.000 90)",
+        "cssVar": "--ink",
+        "tonalRamp": [
+          "#0B0B0B",
+          "#222222",
+          "#3A3A3A",
+          "#555555",
+          "#7A7A7A",
+          "#A4A4A4",
+          "#CECECE",
+          "#EEEEEE"
+        ]
+      },
+      "ink-2": {
+        "role": "neutral",
+        "displayName": "Second Ink",
+        "canonical": "oklch(42.0% 0.000 90)",
+        "cssVar": "--ink-2",
+        "tonalRamp": [
+          "#0B0B0B",
+          "#222222",
+          "#3A3A3A",
+          "#555555",
+          "#7A7A7A",
+          "#A4A4A4",
+          "#CECECE",
+          "#EEEEEE"
+        ]
+      },
+      "ground": {
+        "role": "neutral",
+        "displayName": "Paper",
+        "canonical": "oklch(100.0% 0.000 90)",
+        "cssVar": "--ground",
+        "tonalRamp": [
+          "#0B0B0B",
+          "#222222",
+          "#3A3A3A",
+          "#555555",
+          "#7A7A7A",
+          "#A4A4A4",
+          "#CECECE",
+          "#EEEEEE"
+        ]
+      },
+      "wash": {
+        "role": "neutral",
+        "displayName": "Wash",
+        "canonical": "oklch(97.3% 0.003 106)",
+        "cssVar": "--wash",
+        "tonalRamp": [
+          "#0B0B0B",
+          "#222221",
+          "#3B3B39",
+          "#555554",
+          "#7A7A79",
+          "#A5A5A3",
+          "#CECECD",
+          "#EEEEEE"
+        ]
+      },
+      "rule": {
+        "role": "neutral",
+        "displayName": "Hairline",
+        "canonical": "oklch(92.5% 0.000 90)",
+        "cssVar": "--rule",
+        "tonalRamp": [
+          "#0B0B0B",
+          "#222222",
+          "#3A3A3A",
+          "#555555",
+          "#7A7A7A",
+          "#A4A4A4",
+          "#CECECE",
+          "#EEEEEE"
+        ]
+      },
+      "rule-strong": {
+        "role": "neutral",
+        "displayName": "Strong Hairline",
+        "canonical": "oklch(83.5% 0.004 106)",
+        "cssVar": "--rule-strong",
+        "tonalRamp": [
+          "#0B0B0A",
+          "#222220",
+          "#3B3B39",
+          "#555553",
+          "#7A7A78",
+          "#A5A5A3",
+          "#CECECC",
+          "#EEEEEE"
+        ]
+      },
+      "today-vermilion": {
+        "role": "primary",
+        "displayName": "Stamp Vermilion",
+        "canonical": "oklch(52.1% 0.174 31)",
+        "cssVar": "--today",
+        "tonalRamp": [
+          "#230000",
+          "#470000",
+          "#700E02",
+          "#9A2110",
+          "#C4503E",
+          "#E28979",
+          "#FCBCAF",
+          "#FFE3DB"
+        ]
+      },
+      "news-prussian": {
+        "role": "secondary",
+        "displayName": "Prussian Blue",
+        "canonical": "oklch(42.3% 0.111 255)",
+        "cssVar": "--news",
+        "tonalRamp": [
+          "#000B1F",
+          "#082241",
+          "#183B65",
+          "#2A568D",
+          "#527CB3",
+          "#86A7D2",
+          "#B9D0EE",
+          "#E1F0FF"
+        ]
+      },
+      "civic-bottle": {
+        "role": "secondary",
+        "displayName": "Bottle Green",
+        "canonical": "oklch(47.5% 0.095 150)",
+        "cssVar": "--civic",
+        "tonalRamp": [
+          "#001003",
+          "#082912",
+          "#194526",
+          "#2C633B",
+          "#558860",
+          "#89B091",
+          "#BBD6C0",
+          "#E3F4E5"
+        ]
+      },
+      "money-sepia": {
+        "role": "secondary",
+        "displayName": "Sepia",
+        "canonical": "oklch(45.7% 0.086 59)",
+        "cssVar": "--money",
+        "tonalRamp": [
+          "#160700",
+          "#331B05",
+          "#533114",
+          "#754A25",
+          "#9C6F4D",
+          "#C09D83",
+          "#E1C8B6",
+          "#FBEBDF"
+        ]
+      },
+      "today-wash": {
+        "role": "tertiary",
+        "displayName": "Vermilion Wash",
+        "canonical": "oklch(95.6% 0.016 32)",
+        "cssVar": "--today-wash",
+        "tonalRamp": [
+          "#0E0A09",
+          "#26201F",
+          "#413837",
+          "#5D5250",
+          "#827875",
+          "#ABA2A1",
+          "#D2CCCB",
+          "#F1EDED"
+        ]
+      },
+      "news-wash": {
+        "role": "tertiary",
+        "displayName": "Prussian Wash",
+        "canonical": "oklch(95.3% 0.013 256)",
+        "cssVar": "--news-wash",
+        "tonalRamp": [
+          "#0A0B0D",
+          "#1F2225",
+          "#373B40",
+          "#51565C",
+          "#767B81",
+          "#A1A5AA",
+          "#CBCED1",
+          "#EDEFF1"
+        ]
+      },
+      "civic-wash": {
+        "role": "tertiary",
+        "displayName": "Green Wash",
+        "canonical": "oklch(95.5% 0.013 153)",
+        "cssVar": "--civic-wash",
+        "tonalRamp": [
+          "#090C0A",
+          "#1F2320",
+          "#373C38",
+          "#505752",
+          "#757C77",
+          "#A1A6A2",
+          "#CBCFCC",
+          "#EDEFED"
+        ]
+      },
+      "money-wash": {
+        "role": "tertiary",
+        "displayName": "Sepia Wash",
+        "canonical": "oklch(95.3% 0.012 68)",
+        "cssVar": "--money-wash",
+        "tonalRamp": [
+          "#0D0B09",
+          "#24211E",
+          "#3E3A36",
+          "#5A544F",
+          "#7F7974",
+          "#A8A49F",
+          "#D0CDCA",
+          "#F0EEEC"
+        ]
+      },
+      "gain": {
+        "role": "tertiary",
+        "displayName": "Gain (delta text only)",
+        "canonical": "oklch(47.5% 0.095 150)",
+        "cssVar": "--gain",
+        "tonalRamp": [
+          "#001003",
+          "#082912",
+          "#194526",
+          "#2C633B",
+          "#558860",
+          "#89B091",
+          "#BBD6C0",
+          "#E3F4E5"
+        ]
+      },
+      "loss": {
+        "role": "tertiary",
+        "displayName": "Loss (delta text only)",
+        "canonical": "oklch(52.1% 0.174 31)",
+        "cssVar": "--loss",
+        "tonalRamp": [
+          "#230000",
+          "#470000",
+          "#700E02",
+          "#9A2110",
+          "#C4503E",
+          "#E28979",
+          "#FCBCAF",
+          "#FFE3DB"
+        ]
+      },
+      "warn": {
+        "role": "tertiary",
+        "displayName": "Warn Ochre",
+        "canonical": "oklch(50.8% 0.108 73)",
+        "cssVar": "--warn",
+        "tonalRamp": [
+          "#170700",
+          "#341B00",
+          "#543200",
+          "#764B00",
+          "#9C7135",
+          "#C09E73",
+          "#E1CAAC",
+          "#FBECD9"
+        ]
+      },
+      "warn-wash": {
+        "role": "tertiary",
+        "displayName": "Warn Wash",
+        "canonical": "oklch(97.2% 0.032 87)",
+        "cssVar": "--warn-wash",
+        "tonalRamp": [
+          "#0E0B05",
+          "#262117",
+          "#403A2C",
+          "#5C5543",
+          "#817A68",
+          "#AAA496",
+          "#D2CDC4",
+          "#F1EEE8"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "Value-row figures only, in the area ink; 30px under 1000px, 28px under 420px. CSS var --t-fig."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Page and reader titles. --t-h1."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Section headings. --t-h2."
+      },
+      "title-sm": {
+        "displayName": "Title small",
+        "purpose": "Side-column heads, sub-sections, dialog titles. --t-h3."
+      },
+      "row": {
+        "displayName": "Row",
+        "purpose": "Every story, notice, bill and list-row title; one size, no importance scaling. --t-row."
+      },
+      "lead": {
+        "displayName": "Lead",
+        "purpose": "Daily Brief points, guest lead, reader body. --t-lead."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Running text, buttons, inputs; tabular numerals. --t-body."
+      },
+      "small": {
+        "displayName": "Small",
+        "purpose": "Meta lines, labels, table cells, section links. --t-small."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Counts, tags, key hints; sentence case. --t-cap."
+      }
+    },
+    "areaInks": {
+      "note": "body[data-area] sets --area and --area-wash; You uses ink and wash.",
+      "today": "today-vermilion",
+      "news": "news-prussian",
+      "civic": "civic-bottle",
+      "money": "money-sepia",
+      "you": "ink"
+    },
+    "shadows": [
+      {
+        "name": "dialog",
+        "value": "0 16px 48px rgba(0,0,0,.24)",
+        "purpose": "Ask and notifications dialogs and the layout panel, over a rgba(26,26,26,.45) scrim. Overlays only."
+      },
+      {
+        "name": "mini-player",
+        "value": "0 8px 24px rgba(0,0,0,.2)",
+        "purpose": "The floating listening bar. Overlays only."
+      },
+      {
+        "name": "popover",
+        "value": "0 8px 24px rgba(0,0,0,.16)",
+        "purpose": "Filters panel and per-story menus. Overlays only."
+      }
+    ],
+    "motion": [
+      {
+        "name": "skeleton-pulse",
+        "value": "opacity alternate, ease-in-out, 1.6s",
+        "purpose": "Loading skeletons; disabled under reduced motion."
+      },
+      {
+        "name": "live-pulse",
+        "value": "opacity 50% .35, ease-in-out, 2s infinite",
+        "purpose": "The vermilion live dot on Parliament."
+      },
+      {
+        "name": "disclosure-rotate",
+        "value": "transform: rotate(180deg), no transition",
+        "purpose": "Chevron state on open disclosures."
+      },
+      {
+        "name": "reduced-motion",
+        "value": "animation and transition durations .01ms",
+        "purpose": "Global prefers-reduced-motion override."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "tiny",
+        "value": "420px"
+      },
+      {
+        "name": "phone-short-labels",
+        "value": "480px"
+      },
+      {
+        "name": "phone",
+        "value": "640px"
+      },
+      {
+        "name": "tabbar",
+        "value": "760px"
+      },
+      {
+        "name": "one-column",
+        "value": "1000px"
+      },
+      {
+        "name": "page-max",
+        "value": "1280px"
+      }
+    ],
+    "layoutTokens": {
+      "measure": "70ch",
+      "shell-h": "60px",
+      "tabbar-h": "64px",
+      "page-max": "1280px",
+      "side-column": "360px",
+      "column-gap": "48px"
+    },
+    "focus": {
+      "value": "outline:2px solid var(--area);outline-offset:2px",
+      "purpose": "Every focusable element; fields use offset 0 and an area-ink border."
+    },
+    "icons": {
+      "source": "static/icons.svg (Lucide, ISC)",
+      "size": "20px, 16px small",
+      "stroke": "2, round caps and joins, currentColor",
+      "appIcon": "static/icons/icon.svg: flat single-ink ridge line and base rule with one vermilion point"
+    },
+    "formats": {
+      "currency": "Rs with Indian grouping (Rs 2,80,300; Rs 35.09L; Rs 1.20Cr)",
+      "dates": "BS in Devanagari numerals beside AD"
+    }
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Ink-filled action, used once or twice per view (Listen, Save).",
+      "html": "<button class=\"ds-btn\"><svg class=\"ds-ico\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3\"/></svg>Listen to unread news</button>",
+      "css": ".ds-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:40px;padding:0 16px;border-radius:4px;border:1px solid var(--ink,#1A1A1A);background:var(--ink,#1A1A1A);color:#fff;font-family:var(--font-text,Mukta,\"Noto Sans Devanagari\",system-ui,sans-serif);font-weight:700;font-size:16px;cursor:pointer}.ds-btn:hover{background:#000}.ds-btn:focus-visible{outline:2px solid var(--area,#B8321F);outline-offset:2px}.ds-ico{width:20px;height:20px;flex:none;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}"
+    },
+    {
+      "name": "Ghost Button",
+      "kind": "button",
+      "refersTo": "button-ghost",
+      "description": "Secondary action: strong hairline border, ink text, wash on hover.",
+      "html": "<button class=\"ds-btn-ghost\">Write it now</button>",
+      "css": ".ds-btn-ghost{display:inline-flex;align-items:center;gap:8px;min-height:40px;padding:0 16px;border-radius:4px;border:1px solid var(--rule-strong,#C9C9C6);background:transparent;color:var(--ink,#1A1A1A);font-family:var(--font-text,Mukta,\"Noto Sans Devanagari\",system-ui,sans-serif);font-weight:700;font-size:16px;cursor:pointer}.ds-btn-ghost:hover{border-color:var(--ink,#1A1A1A);background:var(--wash,#F6F6F4)}.ds-btn-ghost:focus-visible{outline:2px solid var(--area,#B8321F);outline-offset:2px}"
+    },
+    {
+      "name": "Value Row",
+      "kind": "custom",
+      "refersTo": "value-figure",
+      "description": "The signature: bilingual label, big figure in its area ink, small note; deltas alone take gain/loss.",
+      "html": "<div class=\"ds-values\"><div class=\"ds-value\" style=\"--v:#B8321F\"><div class=\"ds-vl\"><span lang=\"ne\">आज</span> Today</div><span class=\"ds-fig\" lang=\"ne\">१४ कात्तिक</span><div class=\"ds-vn\">Saturday 31 Oct 2026</div></div><a class=\"ds-value\" href=\"#\" style=\"--v:#1D4E89\"><div class=\"ds-vl\"><span lang=\"ne\">समाचार</span> News</div><span class=\"ds-fig\">15</span><div class=\"ds-vn\">new since your last visit</div></a><a class=\"ds-value\" href=\"#\" style=\"--v:#7A4A21\"><div class=\"ds-vl\"><span lang=\"ne\">नेप्से</span> NEPSE</div><span class=\"ds-fig\">2,690</span><div class=\"ds-vn\"><b class=\"ds-down\">−0.20%</b> today</div></a></div>",
+      "css": ".ds-values{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:16px;padding:0 0 16px;border-bottom:1px solid var(--rule,#E6E6E6);font-family:var(--font-text,Mukta,\"Noto Sans Devanagari\",system-ui,sans-serif)}.ds-value{color:inherit;text-decoration:none;display:block;min-width:0}a.ds-value:hover .ds-fig{text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:6px}.ds-value:focus-visible{outline:2px solid var(--v);outline-offset:2px}.ds-vl{font-size:14px;color:var(--ink-2,#4D4D4D);display:flex;gap:8px;align-items:baseline}.ds-vl [lang=ne]{font-family:var(--font-head,Martel,\"Noto Serif Devanagari\",Georgia,serif);font-weight:700;color:var(--ink,#1A1A1A)}.ds-fig{display:block;font-family:var(--font-head,Martel,\"Noto Serif Devanagari\",Georgia,serif);font-weight:800;font-size:36px;line-height:1.05;margin-top:4px;color:var(--v);letter-spacing:-.02em;white-space:nowrap}.ds-vn{font-size:14px;color:var(--ink-2,#4D4D4D);margin-top:4px}.ds-down{color:var(--loss,#B8321F);font-weight:700}"
+    },
+    {
+      "name": "Story Row",
+      "kind": "custom",
+      "refersTo": "list-row",
+      "description": "One title size (18px/500), meta line in second ink, outlet count in the area ink, hairline above.",
+      "html": "<ul class=\"ds-list\"><li class=\"ds-row\"><div><a class=\"ds-row-t\" href=\"#\">US approves sale of 500 Patriot missiles to Ukraine</a><div class=\"ds-row-s\">BBC World · 6:25 AM</div></div><span class=\"ds-row-n\">8 outlets</span></li><li class=\"ds-row\"><div><a class=\"ds-row-t\" href=\"#\" lang=\"ne\">अपराह्नपछि होला मौसममा सुधार ?</a><div class=\"ds-row-s\">Sidhakura · 11:20 AM</div></div><span class=\"ds-row-n\">9 outlets</span></li></ul>",
+      "css": ".ds-list{list-style:none;margin:0;padding:0;font-family:var(--font-text,Mukta,\"Noto Sans Devanagari\",system-ui,sans-serif)}.ds-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px;align-items:baseline;padding:12px 0;border-top:1px solid var(--rule,#E6E6E6)}.ds-row:last-child{border-bottom:1px solid var(--rule,#E6E6E6)}.ds-row-t{font-size:18px;font-weight:500;line-height:1.35;color:var(--ink,#1A1A1A);text-decoration:none}.ds-row-t:hover{text-decoration:underline}.ds-row-t:focus-visible{outline:2px solid var(--news,#1D4E89);outline-offset:2px}.ds-row-s{font-size:14px;color:var(--ink-2,#4D4D4D);margin-top:2px}.ds-row-n{font-size:14px;font-weight:700;color:var(--news,#1D4E89);white-space:nowrap}"
+    },
+    {
+      "name": "Top Navigation",
+      "kind": "nav",
+      "refersTo": "nav",
+      "description": "Brand, area links with a 3px area-ink underline on the current one, tools on the right.",
+      "html": "<nav class=\"ds-nav\"><a class=\"ds-brand\" href=\"#\">Nepal Glance</a><a href=\"#\" aria-current=\"page\">Today</a><a href=\"#\">News</a><a href=\"#\">Civic</a><a href=\"#\">Money</a><span class=\"ds-gap\"></span><button class=\"ds-tool\"><svg class=\"ds-ico\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"11\" cy=\"11\" r=\"8\"/><path d=\"m21 21-4.3-4.3\"/></svg>Ask</button></nav>",
+      "css": ".ds-nav{display:flex;align-items:stretch;gap:24px;height:60px;padding:0 24px;border-bottom:1px solid var(--rule,#E6E6E6);background:var(--ground,#FFFFFF);font-family:var(--font-text,Mukta,\"Noto Sans Devanagari\",system-ui,sans-serif)}.ds-nav>a{display:flex;align-items:center;color:var(--ink-2,#4D4D4D);text-decoration:none;font-weight:500;border-bottom:3px solid transparent;padding-top:3px}.ds-nav>a:hover{color:var(--ink,#1A1A1A)}.ds-nav>a[aria-current=page]{color:var(--ink,#1A1A1A);font-weight:700;border-bottom-color:var(--today,#B8321F)}.ds-nav>a.ds-brand{font-family:var(--font-head,Martel,\"Noto Serif Devanagari\",Georgia,serif);font-weight:800;font-size:20px;color:var(--ink,#1A1A1A);border:0;padding:0;margin-right:8px}.ds-gap{flex:1}.ds-tool{align-self:center;display:inline-flex;align-items:center;gap:8px;height:40px;padding:0 12px;border:0;background:transparent;color:var(--ink,#1A1A1A);border-radius:4px;font:inherit;font-weight:500;cursor:pointer}.ds-tool:hover{background:var(--wash,#F6F6F4)}.ds-tool:focus-visible,.ds-nav>a:focus-visible{outline:2px solid var(--area,#B8321F);outline-offset:2px}.ds-ico{width:20px;height:20px;flex:none;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}"
+    },
+    {
+      "name": "Chip",
+      "kind": "chip",
+      "refersTo": "chip",
+      "description": "Small sets of choices only; pressed flips to ink.",
+      "html": "<div class=\"ds-chips\"><button class=\"ds-chip\" aria-pressed=\"true\" lang=\"ne\">नेपाली</button><button class=\"ds-chip\" aria-pressed=\"false\">English</button><button class=\"ds-chip\" aria-pressed=\"false\">Both</button></div>",
+      "css": ".ds-chips{display:flex;gap:8px;font-family:var(--font-text,Mukta,\"Noto Sans Devanagari\",system-ui,sans-serif)}.ds-chip{display:inline-flex;align-items:center;height:28px;padding:0 12px;border-radius:14px;border:1px solid var(--rule-strong,#C9C9C6);background:var(--ground,#FFFFFF);color:var(--ink,#1A1A1A);font:inherit;font-size:14px;font-weight:500;cursor:pointer}.ds-chip:hover{border-color:var(--ink,#1A1A1A)}.ds-chip[aria-pressed=true]{background:var(--ink,#1A1A1A);color:#fff;border-color:var(--ink,#1A1A1A)}.ds-chip:focus-visible{outline:2px solid var(--area,#B8321F);outline-offset:2px}"
+    },
+    {
+      "name": "Search Field",
+      "kind": "input",
+      "refersTo": "search-box",
+      "description": "48px search with a leading Lucide icon; focus turns border and outline the area ink.",
+      "html": "<label class=\"ds-search\"><svg class=\"ds-ico\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"11\" cy=\"11\" r=\"8\"/><path d=\"m21 21-4.3-4.3\"/></svg><input type=\"search\" placeholder=\"Search news or ask a question\"></label>",
+      "css": ".ds-search{display:flex;align-items:center;gap:8px;min-height:48px;max-width:560px;padding:0 4px 0 12px;border:1px solid var(--rule-strong,#C9C9C6);border-radius:4px;background:var(--ground,#FFFFFF);color:var(--ink-2,#4D4D4D);font-family:var(--font-text,Mukta,\"Noto Sans Devanagari\",system-ui,sans-serif)}.ds-search:focus-within{border-color:var(--news,#1D4E89);outline:2px solid var(--news,#1D4E89);outline-offset:-1px}.ds-search input{flex:1;min-width:0;border:0;background:none;font:inherit;font-size:16px;color:var(--ink,#1A1A1A);outline:none}.ds-search input::placeholder{color:var(--ink-2,#4D4D4D)}.ds-ico{width:20px;height:20px;flex:none;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}"
+    },
+    {
+      "name": "Note",
+      "kind": "card",
+      "refersTo": "note",
+      "description": "Informational band (AI offline, unofficial data); warn-wash, no border, no shadow.",
+      "html": "<p class=\"ds-note\">The brief needs Ollama, which is not running. <a href=\"#\">Write it later</a>.</p>",
+      "css": ".ds-note{margin:0;max-width:70ch;background:var(--warn-wash,#FFF5DE);color:var(--ink,#1A1A1A);padding:12px 16px;border-radius:4px;font-family:var(--font-text,Mukta,\"Noto Sans Devanagari\",system-ui,sans-serif);font-size:14px}.ds-note a{color:var(--news,#1D4E89);font-weight:700}"
+    },
+    {
+      "name": "Mini-player",
+      "kind": "custom",
+      "refersTo": "mini-player",
+      "description": "Floating listening bar: one of the three overlay surfaces allowed a soft shadow.",
+      "html": "<div class=\"ds-player\"><div class=\"ds-player-t\"><b>Listening</b>डोल्पा कारागारबाट ८ जना कैदी फरार</div><button aria-label=\"Play\"><svg class=\"ds-ico\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><polygon points=\"6 3 20 12 6 21 6 3\"/></svg></button><button aria-label=\"Close\"><svg class=\"ds-ico\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M18 6 6 18\"/><path d=\"m6 6 12 12\"/></svg></button></div>",
+      "css": ".ds-player{display:flex;align-items:center;gap:12px;width:min(560px,100%);padding:8px 8px 8px 16px;background:var(--ink,#1A1A1A);color:#fff;border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.2);font-family:var(--font-text,Mukta,\"Noto Sans Devanagari\",system-ui,sans-serif)}.ds-player-t{flex:1;min-width:0;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ds-player-t b{display:block;font-size:16px}.ds-player button{display:inline-grid;place-items:center;width:40px;height:40px;border:0;border-radius:4px;background:transparent;color:#fff;cursor:pointer}.ds-player button:hover{background:rgba(255,255,255,.12)}.ds-player button:focus-visible{outline:2px solid #fff;outline-offset:2px}.ds-ico{width:20px;height:20px;flex:none;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Stamp Set",
+    "overview": "**Creative North Star: \"The Stamp Set\"**\n\nNepal Glance prints each of its areas in one ink, the way a Nepal Post stamp is printed, and lets one key figure lead the way a stamp's face value does. The ground is plain white paper. Everything structural is ink #1A1A1A or a second, softer ink, divided by hairline rules. Colour is not decoration: four area inks (vermilion for Today and for attention, prussian blue for News, bottle green for Civic, sepia for Money) appear only on that area's figure, its heading and its active state. A page tells you where you are by the ink it is printed in.\n\nThe system is dense and calm. It is built for a phone glance and an evening read, so rows are compact, titles share one size, sections sit 24px apart, and nothing competes for attention by being louder than its neighbour. Type is bilingual by construction: Martel for headings and figures and Mukta for text, both of which cover Latin and Devanagari, so Nepali and English sit side by side at the same weight and size. Dates print in BS with Devanagari numerals beside AD; money prints as \"Rs \".\n\nWhat it rejects is a grid of equal white cards with a violet accent and emoji icons. Content has no shadows, no gradients, no nested cards and no faint grey text. Structure comes from rules and whitespace, not boxes.",
+    "keyCharacteristics": [
+      "One ink per area, used only for that area's figure, heading and active state.",
+      "The value row: bilingual label, big figure in its area ink, small note, repeated as the header of every area page.",
+      "Hairline rules (1px) separate rows; a full-ink rule (1px ink) opens a major block.",
+      "Small, consistent corners (4px); overlays alone get 8px and a soft shadow.",
+      "Drawn Lucide stroke icons only."
+    ],
+    "rules": [
+      {
+        "name": "The One Ink Rule",
+        "body": "An area ink appears only on that area's figure, its section heading and its active state (nav underline, active tab, focus ring). The page's `--area` is set by `body[data-area]`; You prints in plain ink.",
+        "section": "colors"
+      },
+      {
+        "name": "The Face Value Rule",
+        "body": "Figures always print in their area ink, and the sign carries direction. Gain and loss colour only the small delta text beside a figure, never the figure itself.",
+        "section": "colors"
+      },
+      {
+        "name": "The No Faint Grey Rule",
+        "body": "Text is ink or second ink. There is no third, lighter text colour.",
+        "section": "colors"
+      },
+      {
+        "name": "The One Title Size Rule",
+        "body": "Row and story titles all use the row size (18px) at weight 500. Importance is shown by order and outlet count, never by scaling a title up.",
+        "section": "typography"
+      },
+      {
+        "name": "The Bilingual Label Rule",
+        "body": "A value label pairs the Nepali word (Martel 700, ink) with the English word (Mukta, second ink), Nepali first.",
+        "section": "typography"
+      },
+      {
+        "name": "The Sentence Case Rule",
+        "body": "No uppercase labels and no tracked-out small caps; the only uppercase is in ticker-symbol inputs.",
+        "section": "typography"
+      },
+      {
+        "name": "The Rules Not Boxes Rule",
+        "body": "Lists are separated by 1px hairlines, not wrapped in cards. A major block (More from today, Edit Today, day groups, topic groups, the reader's \"next\") opens with a 1px full-ink rule instead.",
+        "section": "layout"
+      },
+      {
+        "name": "The No Chip Walls Rule",
+        "body": "Filters live behind one Filters popover or a select; chips appear only as small sets of choices (onboarding answers, court filters, interests), never as a wall.",
+        "section": "layout"
+      },
+      {
+        "name": "The Only Overlays Float Rule",
+        "body": "A shadow means \"this floats above the page\": dialogs, the mini-player and popover menus. Cards, rows, panels, toasts and buttons are flat; toasts and the save indicator use a strong hairline border instead.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "**Do** print each area's key figure in its own ink (vermilion, prussian, bottle green, sepia) and let the sign (+ or −) carry direction.",
+      "**Do** keep every row and story title at the row size (18px, 500).",
+      "**Do** separate sections by 24px and rows by hairlines; open a major block with a 1px ink rule.",
+      "**Do** pair Nepali and English labels, Nepali first, and print BS dates in Devanagari numerals beside AD.",
+      "**Do** write money as \"Rs \" with Indian grouping (Rs 2,80,300; Rs 35.09L; Rs 1.20Cr).",
+      "**Do** use drawn Lucide stroke icons at 20px or 16px.",
+      "**Do** give overlays (dialogs, mini-player, popover menus) one soft shadow and no border."
+    ],
+    "donts": [
+      "**Don't** colour a figure green or red; gain and loss colour only small delta text.",
+      "**Don't** put shadows, gradients or borders-plus-shadows on content, and don't nest cards or build grids of equal white cards.",
+      "**Don't** use emoji or unicode glyphs as icons.",
+      "**Don't** add text lighter than the second ink (#4D4D4D).",
+      "**Don't** scale titles up to signal importance or set figures larger than the display size.",
+      "**Don't** build walls of filter chips; put filters behind one Filters menu.",
+      "**Don't** use uppercase or tracked-out labels.",
+      "**Don't** use an area ink outside its own figure, heading and active state."
+    ]
+  }
+}
