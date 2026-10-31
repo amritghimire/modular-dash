@@ -321,7 +321,7 @@ impl GoldSilverPlugin {
                     r#"
                     <div class="price-item {}" data-asset="{}">
                         <div class="price-label">{}</div>
-                        <div class="price-value">₨{}<span class="price-unit">per tola</span></div>
+                        <div class="price-value">Rs {}<span class="price-unit">per tola</span></div>
                         {}
                     </div>
                     "#,
@@ -921,11 +921,11 @@ fn render_metal_progression_row(metal: &str, history: &[(&str, Decimal)]) -> Str
     // Every reading stays available on hover, so nothing is lost by not printing them.
     let tip = history
         .iter()
-        .map(|(date, price)| format!("{date}  ₨{}", format_price_clean(*price)))
+        .map(|(date, price)| format!("{date}  Rs {}", format_price_clean(*price)))
         .collect::<Vec<_>>()
         .join("\n");
     format!(
-        r#"<div class="mp-row g-kv" title="{tip}"><span class="mp-name">{metal}, this week</span><span><span class="{class}">{sign}{pct:.2}%</span> <span class="g-meta mp-range">₨{lo} – ₨{hi}</span></span></div>"#,
+        r#"<div class="mp-row g-kv" title="{tip}"><span class="mp-name">{metal}, this week</span><span><span class="{class}">{sign}{pct:.2}%</span> <span class="g-meta mp-range">Rs {lo} – Rs {hi}</span></span></div>"#,
         tip = html_escape(&tip),
         pct = change.abs(),
         lo = format_price_clean(Decimal::from_f64_retain(min).unwrap_or_default().round()),
@@ -1007,14 +1007,14 @@ mod tests {
 
         assert!(!html.contains("📈"), "no emoji icons");
         // One row per metal: the week's change with its sign, then the range.
-        assert!(html.contains("₨300,000 – ₨304,300"), "gold range");
-        assert!(html.contains("₨4,725 – ₨4,800"), "silver range");
+        assert!(html.contains("Rs 300,000 – Rs 304,300"), "gold range");
+        assert!(html.contains("Rs 4,725 – Rs 4,800"), "silver range");
         assert!(!html.contains("<polyline"), "no sparklines");
         assert_eq!(html.matches(r#"class="mp-row g-kv""#).count(), 2);
         assert!(html.contains(r#"<span class="g-up">+1.43%</span>"#), "gold rose: {html}");
         assert!(html.contains(r#"<span class="g-down">−1.56%</span>"#), "silver fell: {html}");
         // Every reading is still reachable on hover.
-        assert!(html.contains("09/07  ₨304,300"), "hover keeps the detail");
+        assert!(html.contains("09/07  Rs 304,300"), "hover keeps the detail");
         // The old chip markup is gone.
         assert!(!html.contains("metal-progression-day"));
     }

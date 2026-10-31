@@ -561,7 +561,7 @@ impl ForexPlugin {
             .iter()
             .map(|(date, buy, sell)| {
                 format!(
-                    "{date}  buy ₨{} / sell ₨{}",
+                    "{date}  buy Rs {} / sell Rs {}",
                     format_rate_clean(*buy),
                     format_rate_clean(*sell)
                 )
@@ -569,7 +569,7 @@ impl ForexPlugin {
             .collect::<Vec<_>>()
             .join("&#10;");
         format!(
-            r#"<div class="weekly-progression g-kv" title="{tip}"><span class="progression-title">Buy rate, this week</span><span><span class="{class}">{sign}{pct:.2}%</span> <span class="g-meta progression-range">₨{min_rate:.2} – ₨{max_rate:.2}</span></span></div>"#,
+            r#"<div class="weekly-progression g-kv" title="{tip}"><span class="progression-title">Buy rate, this week</span><span><span class="{class}">{sign}{pct:.2}%</span> <span class="g-meta progression-range">Rs {min_rate:.2} – Rs {max_rate:.2}</span></span></div>"#,
             pct = change.abs(),
         )
     }
@@ -596,11 +596,11 @@ impl ForexPlugin {
                     <div class="forex-rates">
                         <div class="rate">
                             <div class="rate-label">Buy</div>
-                            <div class="rate-value">₨{}</div>
+                            <div class="rate-value">Rs {}</div>
                         </div>
                         <div class="rate">
                             <div class="rate-label">Sell</div>
-                            <div class="rate-value">₨{}</div>
+                            <div class="rate-value">Rs {}</div>
                         </div>
                     </div>
                 </div>
