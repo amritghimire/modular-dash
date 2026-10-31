@@ -512,6 +512,20 @@ async fn live_now(pool: &sqlx::PgPool) -> Option<(String, String)> {
     handlers::read_parliament_live(pool).await.and_then(|(live, vid, title)| live.then_some((vid, title)))
 }
 
+/// "Next episode": only shown when a followed show has something out now or airing within a day.
+fn tv_section(lines: &[(String, String)]) -> String {
+    if lines.is_empty() {
+        return String::new();
+    }
+    let rows: String = lines
+        .iter()
+        .map(|(name, text)| format!(r#"<div class="g-kv"><span>{}</span><span>{}</span></div>"#, esc(name), esc(text)))
+        .collect();
+    format!(
+        r#"<section class="g-section" id="tv-next" aria-labelledby="h-tv"><h2 class="g-section-h" id="h-tv">Next episode <a href="/shows">TV shows</a></h2>{rows}</section>"#
+    )
+}
+
 fn civic_section(notice: Option<&Notice>, bill: Option<&Notice>, live: &str) -> String {
     let bill = bill
         .map(|b| {
@@ -740,7 +754,7 @@ pub async fn live_fragment(
 /// The Today page for a signed-in user.
 pub async fn page(state: AppState, user: Identity, headers: &HeaderMap) -> Response {
     let pool = &state.database_pool;
-    let (ob, hidden, order, (news_count, notices, _), index, brief, stories, notice, money_data, live, bills) = tokio::join!(
+    let (ob, hidden, order, (news_count, notices, _), index, brief, stories, notice, money_data, live, bills, tv) = tokio::join!(
         onboarding::load(pool, user.id),
         dashboard_layout::hidden_widgets(&state, &user),
         crate::page_layout::saved_order(pool, user.id, "home"),
@@ -752,6 +766,7 @@ pub async fn page(state: AppState, user: Identity, headers: &HeaderMap) -> Respo
         money(&state, user.id),
         live_now(pool),
         recent_bills(pool),
+        handlers::tv_today_lines(pool, user.id),
     );
     let show_money = ob.follows_nepse;
     let admin = user.is_admin();
@@ -774,7 +789,7 @@ pub async fn page(state: AppState, user: Identity, headers: &HeaderMap) -> Respo
         }
     };
     let main: String = main_ids.iter().filter(|id| keep(id)).map(|id| render(id)).collect();
-    let side: String = side_ids.iter().filter(|id| keep(id)).map(|id| render(id)).collect();
+    let side: String = side_ids.iter().filter(|id| keep(id)).map(|id| render(id)).collect::<String>() + &tv_section(&tv);
     let more_visible: Vec<&str> = more_ids.iter().filter(|id| keep(id)).copied().collect();
 
     let values = Values {

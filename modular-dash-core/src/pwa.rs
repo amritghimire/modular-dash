@@ -14,8 +14,9 @@ use axum::{
 
 pub const THEME_COLOR: &str = "#ffffff";
 
-/// Bump when glance.css, the fonts, the icons or the service worker change, so browsers refetch them.
-pub const ASSET_VERSION: &str = "20261031-stamp-ink-8";
+/// Changes whenever any file under `static/` changes (see build.rs), so browsers and the
+/// service worker never keep an old copy of a file under a new build.
+pub const ASSET_VERSION: &str = env!("NG_ASSET_VERSION");
 
 const HEAD_TAGS: &str = concat!(
     r#"<link rel="manifest" href="/manifest.webmanifest">"#,

@@ -3561,6 +3561,49 @@ pub async fn notify_new_tv_episodes(pool: &sqlx::PgPool) {
     }
 }
 
+/// Lines for Today's side column: a show with an unwatched episode that aired in the last
+/// three days ("out now"), or whose next episode airs within a day. Nothing otherwise.
+pub(crate) async fn tv_today_lines(pool: &sqlx::PgPool, uid: i32) -> Vec<(String, String)> {
+    use sqlx::Row;
+    let rows = sqlx::query(
+        "SELECT name, last_watched_season, last_watched_episode, episodes_json FROM tv_tracked_shows WHERE user_id = $1",
+    )
+    .bind(uid)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let now = chrono::Utc::now();
+    let npt = chrono::FixedOffset::east_opt(5 * 3600 + 45 * 60).expect("NPT offset");
+    let mut lines: Vec<(chrono::DateTime<chrono::Utc>, String, String)> = Vec::new();
+    for row in rows {
+        let name: String = row.get("name");
+        let (lws, lwe): (Option<i32>, Option<i32>) = (row.get("last_watched_season"), row.get("last_watched_episode"));
+        let episodes: Vec<EpisodateEpisode> = row
+            .get::<Option<serde_json::Value>, _>("episodes_json")
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        if let Some(ep) = newest_unwatched_episode(&episodes, lws, lwe, now, chrono::Duration::days(3)) {
+            let air = parse_air(&ep.air_date).unwrap_or(now);
+            lines.push((air, name, format!("S{}E{} is out", ep.season, ep.episode)));
+            continue;
+        }
+        let watched = lws.zip(lwe);
+        let next = episodes
+            .iter()
+            .filter(|e| watched.is_none_or(|w| (e.season, e.episode) > w))
+            .filter_map(|e| parse_air(&e.air_date).map(|air| (air, e)))
+            .filter(|(air, _)| *air > now && *air - now <= chrono::Duration::hours(24))
+            .min_by_key(|(air, _)| *air);
+        if let Some((air, ep)) = next {
+            let local = air.with_timezone(&npt);
+            let day = if local.date_naive() == now.with_timezone(&npt).date_naive() { "today" } else { "tomorrow" };
+            lines.push((air, name, format!("S{}E{} airs {day} at {}", ep.season, ep.episode, local.format("%-I:%M %p"))));
+        }
+    }
+    lines.sort_by_key(|(air, _, _)| *air);
+    lines.into_iter().map(|(_, name, text)| (name, text)).collect()
+}
+
 #[cfg(test)]
 mod tv_notify_tests {
     use super::*;
