@@ -283,7 +283,7 @@ body.md-overlay-open{overflow:hidden}
 .g-edit-list li{display:flex;align-items:center;justify-content:space-between;gap:var(--s3);padding:var(--s1) 0;border-top:1px solid var(--rule)}
 .g-edit-list li:last-child{border-bottom:1px solid var(--rule)}
 .g-edit-list label{display:flex;align-items:center;gap:var(--s2);min-height:40px;flex:1;cursor:pointer}
-.g-edit-list li:first-child [data-move="-1"],.g-edit-list li:last-child [data-move="1"]{visibility:hidden}
+.g-edit-list li:first-child [data-move="-1"],.g-edit-list li:last-child [data-move="1"]{opacity:.3;pointer-events:none}
 .g-edit-move{display:flex;gap:var(--s1)}
 .g-edit-move .g-btn{width:40px;padding:0}
 .g-edit-actions{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s3);margin:var(--s5) 0 var(--s2)}

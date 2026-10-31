@@ -326,7 +326,7 @@ function initializeSharedShell() {
     openResearchLink();
     if (research) document.querySelectorAll('[data-md-assistant-open]').forEach(button => button.addEventListener('click', refreshResearch));
     document.addEventListener('keydown', event => { if (research && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') refreshResearch(); });
-    window.ngPoll(loadNotifications, 30000);
+    (window.ngPoll || setInterval)(loadNotifications, 30000);
     loadNotifications();
 }
 
