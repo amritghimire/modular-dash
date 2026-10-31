@@ -142,6 +142,39 @@ pub async fn bank_rates_selection_handler(
     .into_response()
 }
 
-pub async fn bank_rates_page_handler() -> impl IntoResponse {
-    Html(include_str!("../../templates/bank-rates.html").replace("<!--NAV-->", &crate::handlers::nav_bar("bank")))
+/// Bank rates: the best fixed deposit rate and the banks you follow lead; choosing banks
+/// and savings accounts sits in one searchable list with one Save.
+pub async fn bank_rates_page_handler(State(state): State<AppState>, Uid(uid): Uid) -> impl IntoResponse {
+    let pool = &state.database_pool;
+    let (fd, banks, accounts) = tokio::join!(
+        store::latest(pool, Category::FixedDeposit),
+        selection::selected_banks(pool, uid),
+        read_savings_accounts(pool, uid),
+    );
+    let best = fd
+        .ok()
+        .flatten()
+        .and_then(|s| s.snapshot.products.into_iter().max_by(|a, b| a.interest.total_cmp(&b.interest)));
+    let value = |ne: &str, en: &str, fig: &str, note: &str| crate::money::value(ne, en, fig, "", note);
+    let mut figures = String::new();
+    if let Some(p) = &best {
+        figures.push_str(&value("उच्चतम", "Best fixed deposit", &format!("{:.2}%", p.interest), &crate::shell::esc(&format!("{}, {}", p.bank, p.name))));
+    }
+    figures.push_str(&value(
+        "बैंक",
+        "Banks you follow",
+        &banks.len().to_string(),
+        if banks.is_empty() { "choose them below" } else { "their rates below" },
+    ));
+    if !accounts.is_empty() {
+        figures.push_str(&value("बचत", "Savings accounts", &accounts.len().to_string(), "that you hold"));
+    }
+    let n = figures.matches("g-value\"").count();
+    let body = format!(
+        r#"{head}<div class="g-values n{n}">{figures}</div>{content}<script src="/static/bank-rates.js?v={v}" defer></script>"#,
+        head = crate::shell::head("Bank rates", "Deposit rates from Nepal's commercial banks, with the banks you use first.", ""),
+        content = include_str!("../../templates/bank-rates.html"),
+        v = crate::pwa::ASSET_VERSION,
+    );
+    Html(crate::shell::page("Bank rates", "bank", "", &body))
 }

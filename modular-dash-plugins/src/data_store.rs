@@ -172,10 +172,14 @@ impl SharedDataStore {
         Ok(())
     }
 
+    /// The rate for a currency pair, whatever key it was stored under. The forex plugin
+    /// stores `USD_NPR`; matching on the pair itself keeps callers from silently missing it.
     pub async fn get_forex_rate(&self, from: &str, to: &str) -> Option<ForexRate> {
         let rates = self.forex_rates.read().await;
-        let key = format!("{}-{}", from, to);
-        rates.get(&key).cloned()
+        rates
+            .values()
+            .find(|r| r.from_currency.eq_ignore_ascii_case(from) && r.to_currency.eq_ignore_ascii_case(to))
+            .cloned()
     }
 
     pub async fn get_all_forex_rates(&self) -> HashMap<String, ForexRate> {
@@ -531,6 +535,23 @@ mod tests {
             user_id,
             ..UserPreferences::default()
         }
+    }
+
+    #[tokio::test]
+    async fn forex_rate_is_found_under_the_key_the_forex_plugin_uses() {
+        let store = SharedDataStore::new();
+        let rate = ForexRate {
+            from_currency: "USD".into(),
+            to_currency: "NPR".into(),
+            buy_rate: Decimal::new(15270, 2),
+            sell_rate: Decimal::new(15330, 2),
+            last_updated: Utc::now(),
+            source: "Nepal Rastra Bank".into(),
+        };
+        store.set_forex_rate("USD_NPR".into(), rate).await.unwrap();
+        let found = store.get_forex_rate("USD", "NPR").await.expect("USD/NPR rate");
+        assert_eq!(found.sell_rate, Decimal::new(15330, 2));
+        assert!(store.get_forex_rate("EUR", "NPR").await.is_none());
     }
 
     #[tokio::test]

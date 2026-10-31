@@ -1,6 +1,6 @@
-<details class="np-block" id="profit-calculator" aria-labelledby="profit-title">
-  <summary class="profit-toggle"><h2 id="profit-title">Target price &amp; sale profit</h2><span class="profit-toggle-hint" aria-hidden="true"></span></summary>
-  <p class="np-note">Choose the profit you want after costs and tax. Try a sell price on any scrip to see the net profit in NPR and percent, including partial sales.</p>
+<details class="np-targets" id="profit-calculator" aria-labelledby="profit-title">
+  <summary class="profit-toggle"><h3 id="profit-title">Target price and sale profit</h3></summary>
+  <p class="g-meta np-tnote">Choose the profit you want after costs and tax. Try a sell price on any scrip to see the net profit in NPR and percent, including partial sales.</p>
   <div class="profit-controls">
     <label>Target net profit (%)<input id="profit-target" type="number" value="10" min="0" max="10000" step="any"></label>
     <label>Purchase prices<select id="profit-basis"><option value="raw">Raw prices: add buying fees</option><option value="included">Buying fees already included (WACC)</option></select></label>
@@ -11,7 +11,7 @@
     </select></label>
     <label class="profit-check"><input id="profit-autocgt" type="checkbox" checked> Set CGT from holding period<small>10% up to 365 days, 7.5% after</small></label>
   </div>
-  <p class="np-note">CGT means capital gains tax. FY 2083/84: individuals pay 10% for holdings of 365 days or less, 7.5% for longer holdings. You can adjust each stock below. Settings are saved in this browser.</p>
+  <p class="g-meta np-tnote">CGT means capital gains tax. FY 2083/84: individuals pay 10% for holdings of 365 days or less, 7.5% for longer holdings. You can adjust each stock below. Settings are saved in this browser.</p>
   <details class="profit-rules">
     <summary>Calculation rules and fee rates</summary>
     <p>Profit % = net profit ÷ the cost of the shares sold, including buying fees. Net profit = sale value − selling fees − tax − that cost. Tax applies only to positive gains after costs and selling fees.</p>
@@ -20,69 +20,11 @@
     <p>Check buying fees against your contract notes, especially for older imports, IPO application charges, or loans. Enter any additional costs in the stock’s buying-fee field. Each estimate assumes one sale of the selected quantity. Target prices round up to a NPR 0.10 price step. Calculating a sale does not record a transaction.</p>
     <p>Rates checked 15 Sep 2026: <a href="https://himalayanbroker.com/services/brokerage-service" target="_blank" rel="noopener">brokerage fees</a> · <a href="https://www.sunsecurities.com/fees" target="_blank" rel="noopener">CGT rates</a>.</p>
   </details>
-  <p class="np-note" id="profit-rate-note"></p>
+  <p class="g-meta np-tnote" id="profit-rate-note"></p>
   <label class="profit-search">Find a scrip<input id="profit-filter" type="search" placeholder="e.g. NABIL"></label>
-  <p id="profit-market-status" class="np-note" role="status">Market facts load when this section opens. <button id="profit-market-retry" type="button" hidden>Retry market facts</button></p>
-  <p id="profit-status" class="np-note" role="status">Loading your holdings…</p>
+  <p id="profit-market-status" class="g-meta np-tnote" role="status">Market facts load when this section opens. <button id="profit-market-retry" type="button" hidden>Retry market facts</button></p>
+  <p id="profit-status" class="g-meta np-tnote" role="status">Loading your holdings…</p>
   <div id="profit-results"></div>
   <noscript>Enable JavaScript to calculate target prices and sale profit.</noscript>
 </details>
-<style>
-  #profit-calculator { border-top:3px solid #7c3aed; }
-  #profit-calculator > .profit-toggle { display:flex; align-items:center; gap:10px; list-style:none; }
-  #profit-calculator > .profit-toggle::-webkit-details-marker { display:none; }
-  #profit-calculator > .profit-toggle::before { content:'▸'; }
-  #profit-calculator[open] > .profit-toggle::before { content:'▾'; }
-  #profit-calculator > .profit-toggle h2 { margin:0; font-size:16px; }
-  .profit-toggle-hint { margin-left:auto; font-size:12px; }
-  .profit-toggle-hint::after { content:'Open'; }
-  #profit-calculator[open] > .profit-toggle .profit-toggle-hint::after { content:'Hide'; }
-  #profit-calculator label { display:flex; flex-direction:column; gap:6px; font-size:12px; color:#4b5563; }
-  #profit-calculator input, #profit-calculator select { box-sizing:border-box; width:100%; min-width:0; border:1px solid #d1d5db; border-radius:7px; padding:9px; background:white; color:#111827; font:inherit; font-size:14px; }
-  #profit-calculator input:focus, #profit-calculator select:focus { outline:2px solid #7c3aed; outline-offset:2px; }
-  #profit-calculator .profit-check { flex-direction:row; align-items:center; gap:7px; flex-wrap:wrap; }
-  #profit-calculator .profit-check input { width:15px; height:15px; flex:none; accent-color:#7c3aed; }
-  #profit-calculator .profit-check small { flex-basis:100%; color:#9ca3af; }
-  .profit-vs-bank { color:#6b7280; }
-  .profit-vs-bank strong.profit-gain { color:#047857; }
-  .profit-vs-bank strong.profit-loss { color:#b91c1c; }
-  #profit-rate-note a { color:#7c3aed; }
-  .profit-controls { display:grid; grid-template-columns:1fr 2fr 1fr; gap:12px; margin:14px 0 10px; }
-  .profit-rules { color:#4b5563; line-height:1.5; margin:10px 0 14px; }
-  #profit-calculator summary { cursor:pointer; color:#6d28d9; }
-  .profit-search { max-width:280px; margin:14px 0; }
-  .profit-stock { border:1px solid #e5e7eb; border-radius:9px; padding:14px; margin:10px 0; }
-  .profit-stock-head { display:flex; align-items:baseline; flex-wrap:wrap; gap:10px; margin-bottom:12px; }
-  .profit-stock-head h3 { margin:0; font-size:15px; }
-  .profit-stock-head span, .profit-stock-grid small { color:#6b7280; font-size:11px; }
-  .profit-market { margin-top:12px; padding:10px; border-radius:7px; background:#f8fafc; font-size:12px; }
-  .profit-market-range { font-weight:600; }
-  .profit-depth-grid { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:8px; }
-  .profit-depth-grid table { width:100%; border-collapse:collapse; }
-  .profit-depth-grid th, .profit-depth-grid td { padding:3px; text-align:right; border-bottom:1px solid #e5e7eb; }
-  .profit-depth-grid th:first-child, .profit-depth-grid td:first-child { text-align:left; }
-  .profit-stock-grid { display:grid; grid-template-columns:1fr 1.2fr 1fr 1.2fr; gap:16px; align-items:start; font-size:12px; color:#4b5563; }
-  .profit-stock-grid strong { display:block; margin:10px 0 4px; color:#111827; font-size:19px; font-variant-numeric:tabular-nums; }
-  .profit-stock-grid [data-cell="breakeven"] { cursor:help; }
-  .profit-stock-grid .profit-gain { color:#15803d; }
-  .profit-stock-grid .profit-loss, .profit-error { color:#b91c1c; }
-  .profit-stock.profit-above-target { border-color:#86efac; background:#f0fdf4; }
-  .profit-stock.profit-below-target { border-color:#fca5a5; background:#fef2f2; }
-  .profit-stock.profit-above-target .profit-stock-head h3::after { content:' · above target'; color:#15803d; font-size:11px; font-weight:500; }
-  .profit-stock.profit-below-target .profit-stock-head h3::after { content:' · below downside level'; color:#b91c1c; font-size:11px; font-weight:500; }
-  .profit-ltp strong { color:#374151; }
-  .profit-stock details { margin-top:12px; font-size:12px; }
-  .profit-row-settings { display:grid; grid-template-columns:1.5fr 1fr 1.5fr; gap:12px; margin:12px 0; }
-  .profit-breakdown { margin:12px 0 0; }
-  .profit-breakdown div { display:flex; justify-content:space-between; gap:12px; padding:6px 0; border-top:1px solid #f3f4f6; }
-  .profit-breakdown dd { margin:0; white-space:nowrap; font-variant-numeric:tabular-nums; }
-  .profit-error:empty { display:none; }
-  @media(max-width:640px) {
-    .profit-controls, .profit-row-settings { grid-template-columns:1fr; }
-    .profit-stock-grid { grid-template-columns:1fr 1fr; gap:16px 12px; }
-    .profit-stock { padding:12px; }
-    .profit-depth-grid { grid-template-columns:1fr; }
-    .profit-stock-grid strong { font-size:17px; overflow-wrap:anywhere; }
-  }
-</style>
 <script src="/static/nepse-targets.js" defer></script>

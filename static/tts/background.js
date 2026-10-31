@@ -27,19 +27,23 @@ export class BackgroundTrack {
         this.onState = onState;
         this.root = document.createElement('section');
         this.root.dataset.backgroundPlayer = '';
+        this.root.className = 'g-bgtrack';
         this.root.setAttribute('aria-label', 'Background news audio');
-        this.root.style.cssText = 'position:fixed;bottom:calc(12px + env(safe-area-inset-bottom));left:12px;right:12px;z-index:9100;padding:12px;background:#f5f3ff;color:#1f2937;border:1px solid #a78bfa;border-radius:12px;font:14px system-ui;box-shadow:0 2px 12px #0003';
         const label = this.label = document.createElement('p');
-        label.textContent = 'अडियो तयार छ। Play थिचेर फोन लक गर्नुहोस्। / Ready: tap Play, then lock your phone.';
-        label.style.margin = '0 0 8px';
+        this.message = 'अडियो तयार छ। Play थिचेर फोन लक गर्नुहोस्। / Ready: tap Play, then lock your phone.';
+        label.textContent = this.message;
         this.audio = document.createElement('audio');
-        this.audio.controls = true; this.audio.preload = 'auto'; this.audio.style.cssText = 'width:min(100%,600px);vertical-align:middle';
+        this.audio.preload = 'auto';
         this.load(parts, bytes, speed);
         this.audio.onplay = () => this.state('playing');
         this.audio.onpause = () => { if (!this.audio.ended) this.state('paused'); };
         this.audio.onended = onStop;
         this.audio.onerror = () => onState('error', 'अडियो बजेन। / Could not play the prepared audio.');
-        const stop = document.createElement('button'); stop.textContent = '■ Stop'; stop.onclick = onStop;
+        // Pages with the shell's mini-player show the audio there; the panel is the fallback.
+        const shellPlayer = document.querySelector('[data-g-player]');
+        const stop = document.createElement('button'); stop.type = 'button'; stop.textContent = 'Stop'; stop.onclick = onStop;
+        this.audio.controls = !shellPlayer;
+        this.root.hidden = Boolean(shellPlayer);
         this.root.append(label, this.audio, stop); document.body.appendChild(this.root);
         try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (_) {}
         const session = navigator.mediaSession;
@@ -58,7 +62,7 @@ export class BackgroundTrack {
         this.audio.src = this.url; this.audio.playbackRate = speed;
         if (previous) URL.revokeObjectURL(previous);
     }
-    setMessage(message) { this.label.textContent = message; }
+    setMessage(message) { this.message = message; this.label.textContent = message; }
     state(state) {
         try { if (navigator.mediaSession) navigator.mediaSession.playbackState = state; } catch (_) {}
         this.onState(state);
@@ -135,6 +139,7 @@ export class BatchPlaylist {
             }
             this.index++;
             this.track.load(result.data.parts, result.data.bytes, this.track.audio.playbackRate);
+            this.track.marks = result.data.marks;
             this.next = null; this.waiting = false;
             this.prefetch();
             shouldPlay = true;

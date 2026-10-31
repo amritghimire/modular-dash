@@ -590,7 +590,7 @@
                     ltp: Number.isFinite(Number(quotes[h.symbol]?.ltp)) ? Number(quotes[h.symbol].ltp) : null,
                 })));
             } catch (_) {
-                status.innerHTML = 'Could not load holdings. <button type="button" class="np-aibtn">Retry</button>';
+                status.innerHTML = 'Couldn’t load your holdings. <button type="button" class="g-link">Try again</button>';
                 status.querySelector('button').addEventListener('click', load);
             }
         }

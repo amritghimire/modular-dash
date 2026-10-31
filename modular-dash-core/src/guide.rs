@@ -160,13 +160,29 @@ fn run_widget(spec: &str) -> String {
     format!(
         "<div class=\"grun\" data-kind=\"{kind}\" data-arg=\"{arg}\" data-deep=\"{deep}\" \
 data-noloss=\"{noloss}\"><div class=\"grun-head\">{stock_picker}\
-<button type=\"button\" class=\"grun-btn\">&#9654; {label}</button>{note_html}</div>\
+<button type=\"button\" class=\"grun-btn\"><svg class=\"g-ico sm\" aria-hidden=\"true\"><use href=\"/static/icons.svg#play\"></use></svg>{label}</button>{note_html}</div>\
 <div class=\"grun-out\"></div></div>",
         kind = esc(&kind),
         arg = esc(&arg),
         label = esc(&label),
         stock_picker = stock_picker,
     )
+}
+
+fn is_list_item(t: &str) -> bool {
+    t.starts_with("- ") || t.starts_with("* ")
+}
+
+/// A line that carries on a paragraph rather than starting a block of its own.
+fn is_plain(t: &str) -> bool {
+    !t.is_empty()
+        && !t.starts_with('#')
+        && !t.starts_with('>')
+        && !t.starts_with('|')
+        && !t.starts_with("```")
+        && t != "---"
+        && !is_list_item(t)
+        && !t.split_once(". ").is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
 }
 
 pub fn render(markdown: &str) -> String {
@@ -249,19 +265,40 @@ pub fn render(markdown: &str) -> String {
             close_list(&mut out, &mut in_list);
             out.push_str("<hr>");
         } else if let Some(rest) = trimmed.strip_prefix("> ") {
+            // A quote runs over every following "> " line, as one block.
             close_list(&mut out, &mut in_list);
-            out.push_str(&format!("<blockquote>{}</blockquote>", inline(rest)));
+            let mut text = rest.to_string();
+            while let Some(next) = lines.get(i + 1).and_then(|l| l.trim().strip_prefix('>')) {
+                text.push(' ');
+                text.push_str(next.trim());
+                i += 1;
+            }
+            out.push_str(&format!("<blockquote>{}</blockquote>", inline(&text)));
         } else if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
             if !in_list {
                 out.push_str("<ul>");
                 in_list = true;
             }
-            out.push_str(&format!("<li>{}</li>", inline(&trimmed[2..])));
+            // Indented lines that follow continue the same item.
+            let mut text = trimmed[2..].to_string();
+            while let Some(next) = lines.get(i + 1).filter(|l| l.starts_with(' ') && !l.trim().is_empty() && !is_list_item(l.trim())) {
+                text.push(' ');
+                text.push_str(next.trim());
+                i += 1;
+            }
+            out.push_str(&format!("<li>{}</li>", inline(&text)));
         } else if trimmed.is_empty() {
             close_list(&mut out, &mut in_list);
         } else {
+            // A paragraph is every plain line up to the next blank line or block.
             close_list(&mut out, &mut in_list);
-            out.push_str(&format!("<p>{}</p>", inline(trimmed)));
+            let mut text = trimmed.to_string();
+            while let Some(next) = lines.get(i + 1).map(|l| l.trim()).filter(|t| is_plain(t)) {
+                text.push(' ');
+                text.push_str(next);
+                i += 1;
+            }
+            out.push_str(&format!("<p>{}</p>", inline(&text)));
         }
         i += 1;
     }
@@ -299,68 +336,11 @@ pub async fn page_handler() -> impl IntoResponse {
         .map(|(id, title)| format!(r##"<a href="#{id}">{}</a>"##, esc(title)))
         .collect();
 
-    Html(format!(
-        r##"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>NEPSE guide — Nepal Glance</title>
-<style>
-body{{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;margin:0;background:#f4f5f7;color:#1f2937;}}
-.wrap{{max-width:1040px;margin:0 auto;padding:18px 20px 80px;}}
-.toc{{background:#fff;border-radius:12px;padding:14px 16px;margin:14px 0 20px;box-shadow:0 1px 3px rgba(0,0,0,.07);
-     display:flex;flex-wrap:wrap;gap:6px 14px;}}
-.toc a{{color:#6d28d9;text-decoration:none;font-size:12.5px;font-weight:600;}}
-.toc a:hover{{text-decoration:underline;}}
-.doc{{background:#fff;border-radius:12px;padding:6px 26px 26px;box-shadow:0 1px 3px rgba(0,0,0,.07);}}
-.doc h1{{font-size:24px;margin:20px 0 6px;}}
-.doc h2{{font-size:18px;margin:30px 0 8px;padding-top:10px;border-top:1px solid #f1f2f4;scroll-margin-top:14px;}}
-.doc h3{{font-size:15px;margin:20px 0 6px;color:#374151;}}
-.doc h4{{font-size:13.5px;margin:16px 0 4px;color:#4b5563;}}
-.doc p{{line-height:1.62;margin:9px 0;font-size:14px;}}
-.doc li{{line-height:1.6;margin:4px 0;font-size:14px;}}
-.doc ul{{margin:8px 0;padding-left:22px;}}
-.doc hr{{border:none;border-top:1px solid #eef0f3;margin:22px 0;}}
-.doc blockquote{{margin:10px 0;padding:8px 14px;border-left:3px solid #ddd6fe;background:#faf5ff;
-                 color:#4b5563;font-size:13.5px;}}
-.doc code{{background:#f3f4f6;padding:1px 5px;border-radius:4px;font-size:12.5px;color:#6d28d9;}}
-.doc pre{{background:#0f172a;color:#e2e8f0;border-radius:10px;padding:13px 15px;overflow-x:auto;margin:11px 0;}}
-.doc pre code{{background:none;color:inherit;padding:0;font-size:12.5px;line-height:1.55;}}
-.tw{{overflow-x:auto;margin:12px 0;}}
-.doc table{{width:100%;border-collapse:collapse;font-size:13px;}}
-.doc th{{text-align:left;color:#6b7280;font-size:11px;text-transform:uppercase;letter-spacing:.04em;
-        padding:8px 9px;border-bottom:1px solid #e5e7eb;white-space:nowrap;}}
-.doc td{{padding:8px 9px;border-bottom:1px solid #f1f5f9;vertical-align:top;}}
-.grun{{margin:14px 0;border:1px solid #ddd6fe;background:#faf8ff;border-radius:10px;padding:10px 12px;}}
-.grun-head{{display:flex;align-items:center;gap:10px;flex-wrap:wrap;}}
-.grun-btn{{background:#6d28d9;color:#fff;border:0;border-radius:7px;padding:7px 13px;font-size:13px;
-          font-weight:600;cursor:pointer;font-family:inherit;}}
-.grun-btn:hover{{background:#5b21b6;}}
-.grun-btn:disabled{{background:#c4b5fd;cursor:default;}}
-.grun-note{{color:#6b7280;font-size:12px;}}
-.grun-out{{margin-top:10px;}}
-.grun-out:empty{{margin-top:0;}}
-.grun-frame{{background:#fff;border:1px solid #e5e7eb;border-radius:8px;padding:12px 14px;
-            max-height:560px;overflow:auto;font-size:13px;line-height:1.5;}}
-.grun-frame table{{width:100%;border-collapse:collapse;font-size:12px;}}
-.grun-frame td,.grun-frame th{{padding:5px 7px;border-bottom:1px solid #f1f5f9;text-align:left;}}
-.grun-frame h2,.grun-frame h4{{font-size:14px;margin:8px 0 6px;}}
-.grun-frame .r{{text-align:right;}}
-.grun-err{{color:#b91c1c;font-size:12px;}}
-.grun-bad{{color:#b91c1c;font-size:12px;}}
-.grun-stock-input{{border:1px solid #d8d0f4;border-radius:7px;padding:7px 9px;min-width:150px;font:inherit;font-size:13px;}}
-.grun-prog{{height:5px;background:#ede9fe;border-radius:3px;overflow:hidden;margin:8px 0 4px;}}
-.grun-prog i{{display:block;height:100%;background:#6d28d9;transition:width .4s;}}
-@media (max-width:640px){{.wrap{{padding:14px 12px 60px;}}.doc{{padding:4px 15px 18px;}}}}
-/* The report markup rendered by a Run button is the page's, so it needs the page's styles —
-   scoped to the result frame so it cannot restyle the guide around it. */
-{nepse_css}
-.grun-frame .np-block{{box-shadow:none;padding:0;margin:0;}}
-.grun-frame .np-wrap{{font-size:13px;}}
-.grun-frame .np-badge{{min-width:96px;}}
-</style></head><body>{nav}
-<div class="wrap">
-  <p style="margin:14px 0 0;font-size:13px"><a href="/nepse" style="color:#6d28d9;text-decoration:none;font-weight:600">&#8249; Back to NEPSE</a></p>
-  <div class="toc">{toc}</div>
-  <div class="doc">{body}</div>
+    let body = format!(
+        r##"{head}
+<div class="gd">
+  <nav class="gd-toc" aria-label="Guide sections"><p class="gd-toc-h">On this page</p>{toc}</nav>
+  <article class="gd-doc">{body}</article>
 </div>
 <script>
 // Every ``run`` block drives the same job API the NEPSE page uses, so the guide shows the
@@ -391,9 +371,7 @@ document.querySelectorAll('.grun').forEach(function (box) {{
     var t0 = Date.now();
     var tick = setInterval(function () {{
       var el = (Date.now() - t0) / 1000;
-      var pct = Math.min(96, (el / estimate) * 100);
-      out.innerHTML = '<div class="grun-prog"><i style="width:' + pct.toFixed(0) + '%"></i></div>'
-        + '<div class="grun-note">Running mih… ' + el.toFixed(0) + 's</div>';
+      out.innerHTML = '<p class="grun-note">Working… ' + el.toFixed(0) + ' s</p>';
     }}, 400);
     var stop = function (html) {{ clearInterval(tick); out.innerHTML = html; btn.disabled = false; btn.innerHTML = label; }};
     try {{
@@ -415,9 +393,9 @@ document.querySelectorAll('.grun').forEach(function (box) {{
           }}
           if (d.done) {{ clearInterval(poll); stop('<div class="grun-frame">' + (d.html || 'No result.') + '</div>'); return; }}
         }} catch (e) {{ /* keep polling */ }}
-        if (tries >= cap) {{ clearInterval(poll); stop('<div class="grun-err">Timed out after ' + tries + 's.</div>'); }}
+        if (tries >= cap) {{ clearInterval(poll); stop('<div class="grun-err">No result after ' + tries + ' seconds. Try again later.</div>'); }}
       }}, 1000);
-    }} catch (e) {{ stop('<div class="grun-err">Could not start — is the app reachable?</div>'); }}
+    }} catch (e) {{ stop('<div class="grun-err">Couldn\u2019t start. Check your connection and try again.</div>'); }}
   }});
 }});
 
@@ -442,13 +420,12 @@ document.addEventListener('click', function (event) {{
   try {{ symbol = sessionStorage.getItem('npSelectedStock') || ''; }} catch (e) {{}}
   if (symbol) document.querySelectorAll('.grun-stock-input').forEach(function (input) {{ input.value = symbol; }});
 }})();
-</script>
-</body></html>"##,
-        nav = crate::handlers::nav_bar("nepse"),
-        nepse_css = crate::handlers::NEPSE_CSS,
+</script>"##,
+        head = crate::shell::head("NEPSE guide", r#"How to read the market page and use each research tool. The Run buttons use your own data."#, r#"<a class="g-btn ghost sm" href="/nepse">Back to NEPSE</a>"#),
         toc = toc,
         body = render(GUIDE_MD),
-    ))
+    );
+    Html(crate::shell::page("NEPSE guide", "guide", "", &body))
 }
 
 #[cfg(test)]
@@ -484,6 +461,14 @@ mod tests {
         assert_eq!(html.matches("<ul>").count(), html.matches("</ul>").count());
         assert!(html.contains("<li>one</li>"));
         assert!(html.contains("<hr>"));
+    }
+
+    #[test]
+    fn wrapped_lines_stay_one_paragraph() {
+        let html = render("one line\nand the next\n\n> quote\n> goes on\n\n- item\n  continued");
+        assert!(html.contains("<p>one line and the next</p>"), "{html}");
+        assert!(html.contains("<blockquote>quote goes on</blockquote>"), "{html}");
+        assert!(html.contains("<li>item continued</li>"), "{html}");
     }
 
     #[test]
@@ -615,7 +600,8 @@ mod user_facing_tests {
 
 #[cfg(test)]
 mod report_style_tests {
-    use crate::handlers::NEPSE_CSS;
+    /// The report markup is styled by the shared stylesheet, which the guide loads too.
+    const NEPSE_CSS: &str = include_str!("../../static/glance.css");
 
     /// Classes the rendered report markup relies on. Four of these (`np-table`, `np-sub`,
     /// `np-qalist`, `np-qgroup`) were used for a long time with no rule defining them

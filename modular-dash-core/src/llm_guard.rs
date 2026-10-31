@@ -71,9 +71,33 @@ pub fn sanitize_html(html: &str) -> String {
         .to_string()
 }
 
+/// Model HTML reduced to structure and links, with no inline styles or classes, so the
+/// page's own typography applies. Used where the app shows a brief in its own design.
+pub fn plain_html(html: &str) -> String {
+    let tags: HashSet<&str> = TAGS.iter().copied().filter(|t| !matches!(*t, "div" | "span")).collect();
+    let mut tag_attrs: HashMap<&str, HashSet<&str>> = HashMap::new();
+    tag_attrs.insert("a", ["href"].into_iter().collect());
+    tag_attrs.insert("td", ["colspan", "rowspan"].into_iter().collect());
+    tag_attrs.insert("th", ["colspan", "rowspan"].into_iter().collect());
+    ammonia::Builder::default()
+        .tags(tags)
+        .generic_attributes(HashSet::new())
+        .tag_attributes(tag_attrs)
+        .url_schemes(["http", "https"].into_iter().collect())
+        .link_rel(Some("noopener noreferrer nofollow"))
+        .clean(html)
+        .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_html_keeps_structure_without_styles() {
+        let out = plain_html(r#"<div style="border-left:4px solid red"><h4 style="color:red">Law</h4><p class="x">Hi <a href="https://e.com/a" style="color:#7c3aed">E</a></p><script>1</script></div>"#);
+        assert_eq!(out, r#"<h4>Law</h4><p>Hi <a href="https://e.com/a" rel="noopener noreferrer nofollow">E</a></p>"#);
+    }
 
     #[test]
     fn strips_scripts_and_handlers() {

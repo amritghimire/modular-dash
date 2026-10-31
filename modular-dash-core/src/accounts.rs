@@ -63,10 +63,10 @@ th{color:#6b7280;font-weight:650;font-size:12px}
 code{background:#f3f4f6;padding:2px 6px;border-radius:6px;font-size:13px}
 </style>"#;
 
-fn page(title: &str, nav: bool, body: &str) -> Html<String> {
+fn page(title: &str, nav: Option<&str>, body: &str) -> Html<String> {
     // Pages without the nav (sign in, sign up, setup) show the app icon instead, so the
     // installed app doesn't open on an unbranded screen.
-    let body = if nav {
+    let body = if nav.is_some() {
         body.to_string()
     } else {
         body.replacen(
@@ -75,7 +75,7 @@ fn page(title: &str, nav: bool, body: &str) -> Html<String> {
             1,
         )
     };
-    let nav = if nav { nav_bar("account") } else { String::new() };
+    let nav = nav.map(nav_bar).unwrap_or_default();
     Html(format!(
         r#"<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>{} - Nepal Glance</title>{STYLE}</head><body>{nav}{body}</body></html>"#,
         esc(title)
@@ -112,7 +112,7 @@ pub struct NextQuery {
 fn login_page(error: &str, email: &str, next: &str) -> Html<String> {
     page(
         "Sign in",
-        false,
+        None,
         &format!(
             r#"<div class="narrow"><h1>Sign in</h1><p class="sub">Nepal Glance: markets, news, parliament and government notices in one place.</p>
 <div class="card">{}<form method="post" action="/login">
@@ -234,7 +234,7 @@ fn signup_page(error: &str, notice: &str, email: &str, name: &str) -> Html<Strin
     };
     page(
         "Request an account",
-        false,
+        None,
         &format!(
             r#"<div class="narrow"><h1>Request an account</h1><p class="sub">The admin reviews each request. You can sign in once it is approved.</p>
 <div class="card">{}{}{form}<p class="alt">Already have an account? <a href="/login">Sign in</a></p></div></div>"#,
@@ -408,7 +408,7 @@ pub async fn account_page_handler(
             .unwrap_or_default(),
         notice = account_notice(&q),
     );
-    page("Account", user.status == auth::Status::Active && !user.must_change_password, &body).into_response()
+    page("Account", (user.status == auth::Status::Active && !user.must_change_password).then_some("account"), &body).into_response()
 }
 
 async fn password_matches(state: &AppState, user_id: i32, password: String) -> bool {
@@ -654,7 +654,7 @@ async fn render_admin_users(
 <div class="card"><h3>AI calls today</h3><p class="sub" style="margin:0">{usage}. Caps come from <code>LLM_DAILY_CALL_CAP</code> and <code>LLM_TRANSLATION_DAILY_CAP</code>, and reset at midnight Nepal time.</p></div>
 <div class="card" style="overflow-x:auto"><table><thead><tr><th>User</th><th>Status</th><th>Joined</th><th>Last sign-in</th><th></th></tr></thead><tbody>{body_rows}</tbody></table></div></div>"#
     );
-    page("Users", true, &body).into_response()
+    page("Users", Some("admin"), &body).into_response()
 }
 
 /// A new account would otherwise see the whole archive as unread and "new". Start its
@@ -783,7 +783,7 @@ pub struct SetupQuery {
 fn setup_page(token: &str, email: &str, error: &str) -> Html<String> {
     page(
         "Set up admin",
-        false,
+        None,
         &format!(
             r#"<div class="narrow"><h1>Set up the admin account</h1><p class="sub">This account keeps the data already on this dashboard and can approve other users.</p>
 <div class="card">{}<form method="post" action="/setup">
@@ -803,7 +803,7 @@ fn setup_link_invalid() -> Response {
         StatusCode::NOT_FOUND,
         page(
             "Set up admin",
-            false,
+            None,
             r#"<div class="narrow"><h1>Link expired</h1><div class="card"><p class="sub">This setup link is invalid, used or expired. Run <code>modular-dash admin-link</code> on the server for a new one.</p></div></div>"#,
         ),
     )

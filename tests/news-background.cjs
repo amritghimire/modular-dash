@@ -39,6 +39,7 @@ const moduleUrl = name => pathToFileURL(path.resolve(__dirname,'../static/tts/'+
     assert.deepEqual(batches.map(batch=>[batch.start,batch.end]),[[1,20],[21,40],[41,45]]);
     assert.deepEqual(batches.flatMap(batch=>batch.entries.filter(entry=>entry.storyId!=null).map(entry=>entry.storyId)),Array.from({length:45},(_,id)=>id));
     assert.ok(batches.every(batch=>batch.entries[0].kind==='section'));
+    assert.deepEqual(storyBatches(entries,20,[3,6,12]).map(batch=>[batch.start,batch.end]),[[1,3],[4,9],[10,21],[22,41],[42,45]]);
     const packed = packedChunks([{text:'First. Second. Third.',language:'en'},{text:'नेपालको समाचार।',language:'ne'}],480);
     assert.equal(packed.length,2);assert.equal(packed[0].text,'First. Second. Third.');
     const {BatchPlaylist} = await import(moduleUrl('background.js'));

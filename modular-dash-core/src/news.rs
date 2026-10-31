@@ -40,6 +40,8 @@ pub struct NewsQuery {
     sort: Option<String>,
     metadata: Option<bool>,
     window: Option<String>,
+    /// Only stories published after this time (RFC 3339); the listening queue's "recent".
+    from: Option<String>,
 }
 
 struct Filter {
@@ -50,6 +52,7 @@ struct Filter {
     status: String,
     since: DateTime<Utc>,
     recent_after: Option<DateTime<Utc>>,
+    from: Option<DateTime<Utc>>,
 }
 
 impl Filter {
@@ -102,6 +105,11 @@ impl Filter {
             status: status.into(),
             since,
             recent_after,
+            from: q
+                .from
+                .as_deref()
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                .map(|s| s.with_timezone(&Utc)),
         })
     }
 
@@ -125,6 +133,9 @@ impl Filter {
             sql.push(" AND COALESCE(published_at, first_seen_at) > ").push_bind(after)
                 .push(" AND COALESCE(published_at, first_seen_at) <= ")
                 .push_bind(after + chrono::Duration::days(30));
+        }
+        if let Some(from) = self.from {
+            sql.push(" AND COALESCE(published_at, first_seen_at) > ").push_bind(from);
         }
     }
 
@@ -506,6 +517,46 @@ async fn briefing_rows(pool: &PgPool, uid: i32, now: DateTime<Utc>) -> Result<Ve
         .push(" AND COALESCE(published_at, first_seen_at) <= ").push_bind(now)
         .push(order(Some("top"), false, uid)).push(" LIMIT 10");
     sql.build().fetch_all(pool).await
+}
+
+/// A story on Today: the primary report and how many outlets carry it.
+pub struct TopStory {
+    pub id: i32,
+    pub title: String,
+    pub source: String,
+    pub outlets: usize,
+    pub at: DateTime<Utc>,
+}
+
+/// The day's top stories for Today: the briefing's ranking, then most outlets first.
+pub async fn top_stories(pool: &PgPool, uid: i32, n: usize) -> Vec<TopStory> {
+    let rows = briefing_rows(pool, uid, Utc::now()).await.unwrap_or_default();
+    let mut stories: Vec<TopStory> = rows
+        .iter()
+        .map(|row| {
+            let also: Option<Value> = row.get("also_sources");
+            let mut names: Vec<String> = also
+                .as_ref()
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(|x| x.get("name")?.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
+            let source: String = row.get("source_name");
+            names.push(source.clone());
+            names.sort();
+            names.dedup();
+            let published: Option<DateTime<Utc>> = row.get("published_at");
+            TopStory {
+                id: row.get("id"),
+                title: row.get("title"),
+                source,
+                outlets: names.len(),
+                at: published.unwrap_or_else(|| row.get("first_seen_at")),
+            }
+        })
+        .collect();
+    stories.sort_by(|a, b| b.outlets.cmp(&a.outlets));
+    stories.truncate(n);
+    stories
 }
 
 pub async fn news_topics_handler(
@@ -1024,5 +1075,69 @@ mod tests {
             1
         )
         .is_err());
+    }
+}
+
+const LAST_LISTEN_KEY: &str = "news_last_listen";
+
+/// When the reader last started the listening queue; `null` before the first time.
+pub async fn last_listen_handler(State(state): State<AppState>, Uid(uid): Uid) -> Response {
+    let at = crate::handlers::read_preference_value(&state.database_pool, uid, LAST_LISTEN_KEY).await;
+    Json(json!({ "success": true, "last_listen": at.filter(Value::is_string) })).into_response()
+}
+
+pub async fn save_last_listen_handler(State(state): State<AppState>, Uid(uid): Uid) -> Response {
+    let now = Utc::now().to_rfc3339();
+    crate::handlers::save_preference_value(&state.database_pool, uid, LAST_LISTEN_KEY, json!(now)).await;
+    Json(json!({ "success": true, "last_listen": now })).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct ReadOlderBody {
+    pub days: Option<i64>,
+}
+
+/// The read cutoff after marking everything older than `days` as read. It only moves
+/// forward, so an earlier "Mark all read" is never undone.
+pub fn older_cutoff(current: Option<DateTime<Utc>>, now: DateTime<Utc>, days: i64) -> DateTime<Utc> {
+    let cutoff = now - chrono::Duration::days(days.clamp(1, 365));
+    current.map_or(cutoff, |c| c.max(cutoff))
+}
+
+/// Mark every story first seen more than `days` (default 7) ago as read, in one step.
+pub async fn read_older_handler(State(state): State<AppState>, Uid(uid): Uid, Json(body): Json<ReadOlderBody>) -> Response {
+    let pool = &state.database_pool;
+    let current = crate::handlers::read_preference_value(pool, uid, crate::handlers::NEWS_READ_BEFORE_KEY)
+        .await
+        .and_then(|v| v.as_str().and_then(|s| DateTime::parse_from_rfc3339(s).ok()))
+        .map(|d| d.with_timezone(&Utc));
+    let cutoff = older_cutoff(current, Utc::now(), body.days.unwrap_or(7));
+    crate::handlers::save_preference_value(pool, uid, crate::handlers::NEWS_READ_BEFORE_KEY, json!(cutoff.to_rfc3339())).await;
+    // Rows at or before the cutoff are now covered by it.
+    let _ = sqlx::query(
+        "DELETE FROM news_item_reads r USING news_items n
+         WHERE r.user_id = $1 AND n.id = r.news_item_id AND n.first_seen_at <= $2",
+    )
+    .bind(uid)
+    .bind(cutoff)
+    .execute(pool)
+    .await;
+    Json(json!({ "success": true, "read_before": cutoff.to_rfc3339() })).into_response()
+}
+
+#[cfg(test)]
+mod read_older_tests {
+    use super::*;
+
+    #[test]
+    fn marking_older_stories_read_only_moves_the_cutoff_forward() {
+        let now = DateTime::parse_from_rfc3339("2026-10-31T12:00:00Z").unwrap().with_timezone(&Utc);
+        let week = DateTime::parse_from_rfc3339("2026-10-24T12:00:00Z").unwrap().with_timezone(&Utc);
+        assert_eq!(older_cutoff(None, now, 7), week);
+        let older = now - chrono::Duration::days(20);
+        assert_eq!(older_cutoff(Some(older), now, 7), week);
+        let newer = now - chrono::Duration::hours(1);
+        assert_eq!(older_cutoff(Some(newer), now, 7), newer, "an earlier Mark all read stays");
+        assert_eq!(older_cutoff(None, now, 0), now - chrono::Duration::days(1));
     }
 }

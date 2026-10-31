@@ -9,8 +9,8 @@ use serde_json::Value;
 use sqlx::PgPool;
 
 use crate::{
-    auth::{CurrentUser, Identity, MaybeUser, Status},
-    handlers::{dashboard_handler, esc_html, extract_index_value},
+    auth::{Identity, MaybeUser, Status},
+    handlers::{esc_html, extract_index_value},
     AppState,
 };
 
@@ -212,9 +212,7 @@ pub async fn home_handler(
             Html(render_guest_home(&feeds, &crate::seo::origin(&headers))).into_response()
         }
         HomeDestination::Dashboard => {
-            dashboard_handler(State(state), CurrentUser(user.expect("active user")))
-                .await
-                .into_response()
+            crate::today::page(state, user.expect("active user"), &headers).await
         }
         HomeDestination::Account => Redirect::to("/account").into_response(),
     };

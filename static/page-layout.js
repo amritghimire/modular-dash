@@ -1,34 +1,4 @@
 (() => {
-  const CSS = `
-.lay-toggle { float:right; flex:0 0 auto; margin-left:8px; width:28px; height:28px; padding:0; border:1px solid #e5e7eb; border-radius:8px; background:#fff; color:#6b7280; font-size:14px; line-height:1; cursor:pointer; }
-.lay-toggle:hover, .lay-toggle:focus-visible { background:#f3f4f6; color:#6d28d9; }
-[data-block] { position:relative; }
-.widget > h2 > :first-child, .np-card-head > :first-child { margin-right:auto; }
-.lay-toggle.lay-corner { position:absolute; top:10px; right:10px; z-index:2; float:none; }
-.lay-collapsed > :not(h2):not(.np-card-head):not(.lay-toggle):not(.lay-headwrap) { display:none !important; }
-.lay-collapsed .lay-headwrap > * > :not(h2) { display:none !important; }
-.lay-headwrap h2 { padding-right:36px; }
-.lay-collapsed .np-card-head p { display:none; }
-.lay-collapsed h2 { margin-bottom:0 !important; padding-bottom:0 !important; border-bottom:0 !important; }
-.lay-custom > .np-section-label { display:none; }
-.lay-overlay { position:fixed; inset:0; z-index:1000; display:flex; align-items:center; justify-content:center; padding:16px; background:rgba(15,23,42,.45); }
-.lay-panel { display:flex; flex-direction:column; width:min(440px,100%); max-height:calc(100vh - 32px); box-sizing:border-box; padding:16px; border-radius:14px; background:#fff; color:#111827; box-shadow:0 20px 50px rgba(0,0,0,.25); }
-.lay-panel h3 { margin:0 0 4px; font-size:17px; }
-.lay-hint { margin:0 0 10px; color:#6b7280; font-size:12px; line-height:1.45; }
-.lay-list { flex:1; overflow:auto; margin:0; padding:0; list-style:none; }
-.lay-list li { display:flex; align-items:center; gap:8px; margin-bottom:4px; padding:6px 8px; border:1px solid #e5e7eb; border-radius:8px; background:#f9fafb; font-size:14px; cursor:grab; user-select:none; }
-.lay-list li:focus-visible { outline:2px solid #7c3aed; outline-offset:1px; }
-.lay-list li.lay-grabbed, .lay-list li.lay-dragging { border-color:#7c3aed; background:#ede9fe; }
-.lay-grip { color:#9ca3af; touch-action:none; padding:2px 4px; }
-.lay-name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.lay-name small { color:#9ca3af; }
-.lay-list li button { padding:2px 8px; border:1px solid #e5e7eb; border-radius:6px; background:#fff; color:#374151; cursor:pointer; }
-.lay-actions { display:flex; gap:8px; margin-top:12px; }
-.lay-actions span { flex:1; }
-.lay-actions button { padding:7px 12px; border:1px solid #d1d5db; border-radius:8px; background:#fff; color:#374151; font-size:13px; font-weight:600; cursor:pointer; }
-.lay-actions .lay-primary { border-color:#7c3aed; background:#7c3aed; color:#fff; }
-.lay-sr { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); }
-`;
 
   function readState(box) {
     try {
@@ -53,12 +23,6 @@
     const collapsed = state.collapsed && typeof state.collapsed === 'object' ? state.collapsed : {};
     let order = Array.isArray(state.order) ? state.order : null;
 
-    if (!document.getElementById('lay-style')) {
-      const style = document.createElement('style');
-      style.id = 'lay-style';
-      style.textContent = CSS;
-      document.head.appendChild(style);
-    }
 
     const pristine = Array.from(box.children);
     pristine.forEach(el => {
@@ -104,7 +68,6 @@
       block.classList.toggle('lay-collapsed', value);
       const toggle = block.querySelector('.lay-toggle');
       if (!toggle) return;
-      toggle.textContent = value ? '▸' : '▾';
       toggle.setAttribute('aria-expanded', String(!value));
       toggle.title = value ? 'Expand' : 'Collapse';
       toggle.setAttribute('aria-label', `${value ? 'Expand' : 'Collapse'} ${titleOf(block)}`);
@@ -112,7 +75,7 @@
 
     blocks().forEach(block => {
       if (block.matches('details')) return;
-      const head = block.querySelector(':scope > h2, :scope > .np-card-head');
+      const head = block.querySelector(':scope > h2');
       if (!head && !block.querySelector('.lay-headwrap')) return;
       const toggle = document.createElement('button');
       toggle.type = 'button';
@@ -155,7 +118,7 @@
       overlay.className = 'lay-overlay';
       overlay.innerHTML = `<div class="lay-panel" role="dialog" aria-modal="true" aria-labelledby="lay-title">
         <h3 id="lay-title">Reorder sections</h3>
-        <p class="lay-hint">Drag a row, or use its ↑ ↓ buttons. With the keyboard: ↑ ↓ to pick a row, Space to lift it, ↑ ↓ to move it, Space to drop. Alt+↑ ↓ moves straight away.</p>
+        <p class="lay-hint">Drag a row, or use its Up and Down buttons. With the keyboard, use the arrow keys to pick a row, Space to lift it, the arrow keys to move it and Space to drop it.</p>
         <ol class="lay-list"></ol>
         <p class="lay-sr" aria-live="polite"></p>
         <div class="lay-actions"><button type="button" data-act="reset">Reset</button><span></span><button type="button" data-act="cancel">Cancel</button><button type="button" data-act="done" class="lay-primary">Done</button></div>
@@ -169,16 +132,16 @@
         const grip = document.createElement('span');
         grip.className = 'lay-grip';
         grip.setAttribute('aria-hidden', 'true');
-        grip.textContent = '⠿';
+        
         const name = document.createElement('span');
         name.className = 'lay-name';
         name.textContent = titleOf(block);
         if (block.style.display === 'none') name.insertAdjacentHTML('beforeend', ' <small>(shown when needed)</small>');
         row.setAttribute('aria-label', name.textContent);
         const up = document.createElement('button');
-        up.type = 'button'; up.tabIndex = -1; up.dataset.move = '-1'; up.textContent = '↑'; up.setAttribute('aria-label', 'Move up');
+        up.type = 'button'; up.tabIndex = -1; up.dataset.move = '-1'; up.textContent = 'Up'; up.setAttribute('aria-label', 'Move up');
         const down = document.createElement('button');
-        down.type = 'button'; down.tabIndex = -1; down.dataset.move = '1'; down.textContent = '↓'; down.setAttribute('aria-label', 'Move down');
+        down.type = 'button'; down.tabIndex = -1; down.dataset.move = '1'; down.textContent = 'Down'; down.setAttribute('aria-label', 'Move down');
         row.append(grip, name, up, down);
         list.append(row);
       });

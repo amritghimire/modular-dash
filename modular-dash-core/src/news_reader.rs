@@ -230,9 +230,20 @@ pub async fn content_handler(
                 .ok()
                 .flatten()
                 .map(|row| row.get::<String, _>("folder"));
+            // The reader's source line: outlet and when it was published.
+            let origin = sqlx::query("SELECT source_name, COALESCE(published_at, first_seen_at) AS at FROM news_items WHERE id=$1")
+                .bind(id)
+                .fetch_optional(&state.database_pool)
+                .await
+                .ok()
+                .flatten();
             if let Some(object) = value.as_object_mut() {
                 object.insert("saved".into(), json!(saved.is_some()));
                 object.insert("folder".into(), json!(saved));
+                if let Some(row) = origin {
+                    object.insert("source_name".into(), json!(row.get::<String, _>("source_name")));
+                    object.insert("published_at".into(), json!(row.get::<chrono::DateTime<chrono::Utc>, _>("at")));
+                }
             }
             Json(value).into_response()
         }

@@ -1,7 +1,8 @@
-//! Which widgets each user sees on the dashboard.
+//! Which sections each user sees on Today.
 //!
-//! Hidden widgets are cut out of the page on the server, so they don't load their data
-//! either. The choice is asked once on the dashboard and can be changed in Settings.
+//! Today is a fixed edition (Brief, stories, Civic, Money) plus "More from today", which
+//! holds every other section. Hidden sections are left out on the server, so they don't
+//! load their data either. Personal tools live on /you/personal and never show on Today.
 
 use axum::{extract::State, http::StatusCode, response::IntoResponse, Json};
 use serde::Deserialize;
@@ -13,25 +14,54 @@ use crate::AppState;
 
 const PREF_KEY: &str = "dashboard_hidden_widgets";
 
-/// Element id, name, and what it shows.
-pub const WIDGETS: &[(&str, &str, &str)] = &[
-    ("today-digest-widget", "What changed today", "a short digest of the day's news and markets"),
-    ("patro-widget", "Today in Nepal", "the Nepali date and festivals"),
-    ("weather-widget", "Weather and air", "weather and air quality"),
-    ("tv-widget", "Upcoming episodes", "shows you follow"),
-    ("nepse-widget", "NEPSE market pulse", "the index, movers and signals"),
-    ("nepse-metrics-widget", "Portfolio performance", "your holdings' value and profit"),
-    ("news-widget", "News at a glance", "the latest stories"),
-    ("situation-widget", "Nepal situation", "the country situation room"),
-    ("bank-rates-widget", "Bank rates", "deposit rates of banks you follow"),
-    ("gov-notices-widget", "Government notices", "new notices from ministries"),
-    ("github-widget", "GitHub", "pull requests (admin, needs a token)"),
-    ("ird-widget", "IRD bill prizes", "the latest bill lottery draws"),
-    ("gold-silver-widget", "Precious metals", "gold and silver prices"),
-    ("forex-widget", "USD exchange rate", "the NRB dollar rate"),
-    ("currency-analysis-widget", "Currency analysis", "your currency entries and trends"),
-    ("brief-widget", "Daily brief", "the AI-written evening brief"),
+/// Where a section sits on Today.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// The edition's main column.
+    Main,
+    /// The edition's side column (below the main column on phones).
+    Side,
+    /// Inside "More from today".
+    More,
+    /// Not on Today: under You → Personal.
+    Personal,
+}
+
+pub struct Widget {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub hint: &'static str,
+    pub place: Place,
+}
+
+const fn w(id: &'static str, name: &'static str, hint: &'static str, place: Place) -> Widget {
+    Widget { id, name, hint, place }
+}
+
+/// Every section, in its default order within its place.
+pub const WIDGETS: &[Widget] = &[
+    w("brief-widget", "Daily Brief", "the AI-written evening brief", Place::Main),
+    w("news-widget", "Top stories", "the stories most outlets are covering", Place::Main),
+    w("gov-notices-widget", "Civic", "the newest government notice", Place::Side),
+    w("money-widget", "Money", "your portfolio, gold and the dollar", Place::Side),
+    w("today-digest-widget", "What changed today", "a short digest of the day's news", Place::More),
+    w("patro-widget", "Nepali calendar", "the Nepali date and coming festivals", Place::More),
+    w("weather-widget", "Weather and air", "weather and air quality", Place::More),
+    w("nepse-widget", "NEPSE market pulse", "the index, movers and signals", Place::More),
+    w("nepse-metrics-widget", "Portfolio performance", "your holdings' value and profit", Place::More),
+    w("gold-silver-widget", "Gold and silver", "gold and silver prices", Place::More),
+    w("forex-widget", "US dollar rate", "the NRB dollar rate", Place::More),
+    w("bank-rates-widget", "Bank rates", "deposit rates of banks you follow", Place::More),
+    w("situation-widget", "Nepal situation", "the country situation room", Place::More),
+    w("ird-widget", "IRD bill prizes", "the latest bill lottery draws", Place::More),
+    w("tv-widget", "Upcoming episodes", "shows you follow", Place::Personal),
+    w("currency-analysis-widget", "Currency analysis", "your currency entries and trends", Place::Personal),
+    w("github-widget", "GitHub", "pull requests (admin, needs a token)", Place::Personal),
 ];
+
+pub fn widget(id: &str) -> Option<&'static Widget> {
+    WIDGETS.iter().find(|w| w.id == id)
+}
 
 /// Widgets this user can't use, whatever they chose.
 async fn unavailable(state: &AppState, user: &Identity) -> Vec<&'static str> {
@@ -47,76 +77,26 @@ async fn chosen(state: &AppState, uid: i32) -> Option<Vec<String>> {
     serde_json::from_value(value).ok()
 }
 
-/// Everything to leave off this user's dashboard, and whether they have chosen yet.
-pub async fn hidden_widgets(state: &AppState, user: &Identity) -> (Vec<String>, bool) {
-    let choice = chosen(state, user.id).await;
-    let has_chosen = choice.is_some();
-    let mut hidden = choice.unwrap_or_default();
-    hidden.extend(unavailable(state, user).await.into_iter().map(str::to_string));
-    (hidden, has_chosen)
+/// The sections this user hid from Today.
+pub async fn hidden_widgets(state: &AppState, user: &Identity) -> Vec<String> {
+    chosen(state, user.id).await.unwrap_or_default()
 }
 
-/// Remove the `<div …id="{id}"…>…</div>` element from the page.
-pub fn strip_element(html: &str, id: &str) -> String {
-    let needle = format!("id=\"{id}\"");
-    let Some(at) = html.find(&needle) else { return html.to_string() };
-    let Some(start) = html[..at].rfind("<div") else { return html.to_string() };
-    let mut depth = 0usize;
-    let mut i = start;
-    while i < html.len() {
-        let rest = &html[i..];
-        if rest.starts_with("<div") {
-            depth += 1;
-            i += 4;
-        } else if rest.starts_with("</div>") {
-            depth -= 1;
-            i += 6;
-            if depth == 0 {
-                return format!("{}{}", &html[..start], &html[i..]);
-            }
-        } else {
-            i += rest.chars().next().map_or(1, char::len_utf8);
+/// `ids` (the default order) rearranged by a saved order. Ids the saved order doesn't
+/// mention keep their default position, so new sections still appear.
+pub fn apply_order<'a>(ids: &[&'a str], saved: &[String]) -> Vec<&'a str> {
+    let mut out: Vec<&'a str> = Vec::new();
+    for id in saved.iter().filter_map(|s| ids.iter().find(|id| **id == s.as_str())) {
+        if !out.contains(id) {
+            out.push(id);
         }
     }
-    html.to_string()
-}
-
-/// The one-time "choose your dashboard" card, for a user who hasn't chosen yet.
-pub fn chooser_card(unavailable: &[String]) -> String {
-    let boxes: String = WIDGETS
-        .iter()
-        .filter(|(id, _, _)| !unavailable.iter().any(|u| u == id))
-        .map(|(id, label, hint)| {
-            format!(r#"<label class="lc-item"><input type="checkbox" value="{id}" checked> <b>{label}</b> <span>{hint}</span></label>"#)
-        })
-        .collect();
-    format!(
-        r#"<div id="layout-chooser" class="widget full-width" data-layout-fixed>
-    <h2><span class="title-content">🧩 Choose what's on your dashboard</span></h2>
-    <p style="color:#6b7280;font-size:13px;margin:0 0 10px">Untick what you don't need. You can change this any time in <a href="/settings#dashboard-layout" style="color:#6d28d9">Settings → Dashboard</a>.</p>
-    <div class="lc-grid">{boxes}</div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
-        <button type="button" class="settings-button lc-save" style="background:#7c3aed;color:#fff;border-color:#7c3aed">Save my dashboard</button>
-        <button type="button" class="settings-button lc-all" style="color:#374151;border-color:#e5e7eb;background:#f3f4f6">Keep everything</button>
-    </div>
-</div>
-<style>
-    .lc-grid {{ display:grid; grid-template-columns:repeat(auto-fill,minmax(240px,1fr)); gap:6px 16px; }}
-    .lc-item {{ display:grid; grid-template-columns:auto 1fr; column-gap:8px; align-items:baseline; font-size:14px; color:#1f2937; cursor:pointer; }}
-    .lc-item span {{ grid-column:2; color:#6b7280; font-size:12px; }}
-</style>
-<script>
-(function () {{
-    const card = document.getElementById('layout-chooser');
-    async function save(hidden) {{
-        const r = await fetch('/api/dashboard/widgets', {{ method: 'PUT', headers: {{ 'Content-Type': 'application/json' }}, body: JSON.stringify({{ hidden }}) }});
-        if (r.ok) location.reload();
-    }}
-    card.querySelector('.lc-save').addEventListener('click', () => save([...card.querySelectorAll('input:not(:checked)')].map(i => i.value)));
-    card.querySelector('.lc-all').addEventListener('click', () => save([]));
-}})();
-</script>"#
-    )
+    for (i, id) in ids.iter().enumerate() {
+        if !out.contains(id) {
+            out.insert(i.min(out.len()), id);
+        }
+    }
+    out
 }
 
 pub async fn widgets_handler(State(state): State<AppState>, CurrentUser(user): CurrentUser) -> impl IntoResponse {
@@ -124,10 +104,10 @@ pub async fn widgets_handler(State(state): State<AppState>, CurrentUser(user): C
     let choice = chosen(&state, user.id).await;
     let widgets: Vec<_> = WIDGETS
         .iter()
-        .filter(|(id, _, _)| !off.contains(id))
-        .map(|(id, label, hint)| {
-            let visible = !choice.as_ref().is_some_and(|c| c.iter().any(|h| h == id));
-            json!({ "id": id, "label": label, "hint": hint, "visible": visible })
+        .filter(|w| w.place != Place::Personal && !off.contains(&w.id))
+        .map(|w| {
+            let visible = !choice.as_ref().is_some_and(|c| c.iter().any(|h| h == w.id));
+            json!({ "id": w.id, "label": w.name, "hint": w.hint, "visible": visible })
         })
         .collect();
     Json(json!({ "chosen": choice.is_some(), "widgets": widgets }))
@@ -145,7 +125,7 @@ pub async fn set_widgets_handler(
 ) -> impl IntoResponse {
     let hidden: Vec<&str> = WIDGETS
         .iter()
-        .map(|(id, _, _)| *id)
+        .map(|w| w.id)
         .filter(|id| body.hidden.iter().any(|h| h == id))
         .collect();
     save_preference_value(&state.database_pool, user.id, PREF_KEY, json!(hidden)).await;
@@ -157,10 +137,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn strips_only_the_named_widget_with_its_nested_markup() {
-        let page = r#"<main><div class="widget" id="a"><h2>A</h2><div hx-get="/a"><div class="loading">…</div></div></div><div class="widget" id="b">B</div></main>"#;
-        assert_eq!(strip_element(page, "a"), r#"<main><div class="widget" id="b">B</div></main>"#);
-        assert_eq!(strip_element(page, "b"), r#"<main><div class="widget" id="a"><h2>A</h2><div hx-get="/a"><div class="loading">…</div></div></div></main>"#);
-        assert_eq!(strip_element(page, "missing"), page);
+    fn saved_order_wins_and_new_sections_keep_their_place() {
+        let ids = ["a", "b", "c", "d"];
+        let saved: Vec<String> = ["c", "x", "a", "c"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(apply_order(&ids, &saved), ["c", "b", "a", "d"]);
+        assert_eq!(apply_order(&ids, &[]), ids);
+    }
+
+    #[test]
+    fn every_place_has_sections_and_ids_are_unique() {
+        for place in [Place::Main, Place::Side, Place::More, Place::Personal] {
+            assert!(WIDGETS.iter().any(|w| w.place == place), "{place:?}");
+        }
+        let mut ids: Vec<_> = WIDGETS.iter().map(|w| w.id).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), WIDGETS.len());
+        assert_eq!(widget("github-widget").map(|w| w.place), Some(Place::Personal));
     }
 }

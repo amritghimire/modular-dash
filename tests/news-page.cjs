@@ -36,6 +36,13 @@ async function newPage(browser, options = {}) {
 const startInSections = page => page.addInitScript(() => {
     if (!localStorage.getItem('mdNewsView')) localStorage.setItem('mdNewsView', 'topics');
 });
+// Sort, grouping and Unread live in the one Filters menu.
+const filter = async (page, selector, checked = true) => {
+    const menu = page.locator('[data-news-filters]');
+    if (!await menu.evaluate(d => d.open)) await menu.locator('summary').click();
+    await (checked ? page.locator(selector).check() : page.locator(selector).uncheck());
+    await page.keyboard.press('Escape');
+};
 
 (async () => {
     const browser = await chromium.launch({ headless: true, executablePath: process.env.NEWS_BROWSER_EXECUTABLE });
@@ -74,18 +81,18 @@ const startInSections = page => page.addInitScript(() => {
             return send({});
         });
 
-        await page.goto(origin + '/news');
-        await page.locator('#section-sports .story').waitFor();
-        await page.locator('[data-sort="latest"]').click();
-        await page.locator('#section-sports .story').waitFor();
-        assert.equal(await page.locator('.section-nav button').count(), 2);
-        assert.equal(await page.locator('#section-sports .topic-title').textContent(), 'Sports');
+        await page.goto(origin + '/news?tab=all');
+        await page.locator('#section-sports .g-story').waitFor();
+        await filter(page, '[data-sort="latest"]');
+        await page.locator('#section-sports .g-story').waitFor();
+        assert.equal(await page.locator('.g-topic').count(), 2);
+        assert.equal(await page.locator('#section-sports .g-topic-t').textContent(), 'Sports');
         await page.locator('[data-section-more="sports"]').click();
-        await page.waitForFunction(() => document.querySelectorAll('#section-sports .story').length === 3);
-        assert.equal(await page.locator('#section-sports .section-day').count(), 2);
+        await page.waitForFunction(() => document.querySelectorAll('#section-sports .g-story').length === 3);
+        assert.equal(await page.locator('#section-sports .g-day').count(), 2);
         assert.equal(await page.locator('#section-sports [data-section-more]').count(), 0);
-        await page.locator('#section-sports .topic-read').click();
-        await page.waitForFunction(() => document.querySelectorAll('#section-sports .story').length === 1);
+        await page.locator('#section-sports [data-topic-ids]').click();
+        await page.waitForFunction(() => document.querySelectorAll('#section-sports .g-story').length === 1);
         const marked = writes.find(write => write.path === '/api/news/read-topic');
         assert.deepEqual(marked.body.ids, [301, 302, 303]);
 
@@ -97,28 +104,30 @@ const startInSections = page => page.addInitScript(() => {
         assert.ok(delayedResponse);
         await delayedResponse();
         await page.getByText('No news matching “no results”.', { exact: true }).waitFor();
-        assert.equal(await page.locator('.topicgroup').count(), 0);
+        assert.equal(await page.locator('.g-topic').count(), 0);
         await page.locator('#news-search').fill('');
-        await page.locator('#section-sports .story').waitFor();
-        await page.locator('[data-view="timeline"]').click();
-        await page.locator('.daygroup').first().waitFor();
-        assert.equal(await page.locator('.topicgroup').count(), 0);
-        assert.equal(await page.locator('.daygroup').count(), 2);
-        assert.equal(await page.locator('.daygroup').first().locator('.day-section').count(), 2);
-        assert.equal(await page.locator('.daygroup').first().locator('[data-url="https://example.com/303"]').count(), 0);
-        await page.locator('[data-sort="top"]').click();
-        await page.waitForFunction(() => document.querySelector('[data-sort="top"].active') && document.querySelector('.story') && !document.querySelector('.day-section'));
+        await page.locator('#section-sports .g-story').waitFor();
+        await filter(page, '[data-view="timeline"]');
+        await page.locator('.g-daygroup').first().waitFor();
+        assert.equal(await page.locator('.g-topic').count(), 0);
+        assert.equal(await page.locator('.g-daygroup').count(), 2);
+        assert.equal(await page.locator('.g-daygroup').first().locator('.g-day-section').count(), 2);
+        assert.equal(await page.locator('.g-daygroup').first().locator('[data-url="https://example.com/303"]').count(), 0);
+        await filter(page, '[data-sort="top"]');
+        await page.waitForFunction(() => document.querySelector('[data-sort="top"]:checked') && document.querySelector('.g-story') && !document.querySelector('.g-day-section'));
         // Top keeps the day groups but ranks each day as one list, without section headings.
-        assert.equal(await page.locator('.daygroup').count(), 2);
-        assert.equal(await page.locator('.day-section').count(), 0);
-        assert.equal(await page.locator('.story').first().getAttribute('data-url'), 'https://example.com/1');
+        assert.equal(await page.locator('.g-daygroup').count(), 2);
+        assert.equal(await page.locator('.g-day-section').count(), 0);
+        assert.equal(await page.locator('.g-story').first().getAttribute('data-url'), 'https://example.com/1');
         await page.reload();
-        await page.locator('.story').first().waitFor();
-        assert.equal(await page.locator('[data-sort="top"].active').count(), 1);
-        await page.locator('[data-view="topics"]').click();
-        await page.locator('#section-sports .story').waitFor();
+        await page.locator('.g-story').first().waitFor();
+        assert.equal(await page.locator('[data-sort="top"]:checked').count(), 1);
+        await filter(page, '[data-view="topics"]');
+        await page.locator('#section-sports .g-story').waitFor();
         await page.setViewportSize({ width: 390, height: 844 });
-        await page.locator('[data-section-jump="sports"]').click();
+        // Sections are disclosures; a closed one opens from its heading.
+        await page.locator('#section-sports').evaluate(d => { d.open = false; });
+        await page.locator('#section-sports > summary').click();
         assert.equal(await page.locator('#section-sports').getAttribute('open'), '');
         assert.deepEqual(errors, []);
         await page.close();
@@ -130,21 +139,21 @@ const startInSections = page => page.addInitScript(() => {
         // Opening the page normally advances last-seen. Keep live read state unchanged.
         await live.route('**/api/**', route => route.request().method() === 'GET'
             ? route.continue() : route.fulfill({ json: { success: true } }));
-        await live.goto(origin + '/news');
-        await live.locator('.newsfilter').waitFor();
+        await live.goto(origin + '/news?tab=all');
+        await live.locator('.g-listhead').waitFor();
         await Promise.all([
             live.waitForResponse(response => response.url().includes('/api/news/topics?status=all')),
-            live.locator('[data-f="all"]').click(),
+            filter(live, '#news-unread', false),
         ]);
-        await live.locator('.section-nav').waitFor();
-        const labels = await live.locator('.topic-title').allTextContents();
+        await live.locator('.g-topic').first().waitFor();
+        const labels = await live.locator('.g-topic-t').allTextContents();
         assert.ok(labels.includes('Sports'));
         assert.ok(labels.includes('Technology and AI'));
         assert.ok(labels.every(label => !label.startsWith('More ')));
-        await live.locator('[data-section-jump="technology"]').click();
-        const before = await live.locator('#section-technology .story').count();
+        await live.locator('#section-technology').evaluate(d => { d.open = true; d.scrollIntoView(); });
+        const before = await live.locator('#section-technology .g-story').count();
         await live.locator('[data-section-more="technology"]').click();
-        await live.waitForFunction(n => document.querySelectorAll('#section-technology .story').length > n, before);
+        await live.waitForFunction(n => document.querySelectorAll('#section-technology .g-story').length > n, before);
         if (process.env.NEWS_SCREENSHOT_PATH) await live.screenshot({ path: process.env.NEWS_SCREENSHOT_PATH, fullPage: true });
         assert.deepEqual(errors, []);
         console.log(`Live page checks passed: ${labels.length} sections; technology pagination loads more stories.`);

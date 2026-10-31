@@ -1,6 +1,6 @@
 import {preferences, savePreferences, SPEAKERS, SPEEDS} from './preferences.js';
-import {textChunks, packedChunks, storyBatches} from './text.js';
-import {BackgroundTrack, BatchPlaylist, pcm16, MAX_BACKGROUND_BYTES} from './background.js';
+import {textChunks, storyChunks, storyBatches} from './text.js';
+import {BackgroundTrack, BatchPlaylist, pcm16, MAX_BACKGROUND_BYTES, BACKGROUND_RATE} from './background.js';
 import {handleCacheRequest, requestPersistentStorage} from './storage.js';
 
 export function supported() {
@@ -92,32 +92,55 @@ export class NewsPlayer {
         if (this.backgroundTrack) this.backgroundTrack.audio.playbackRate = this.speed;
     }
     async prepareBackground(input, token, options) {
-        const batches = storyBatches(input, options.batchSize || 20);
+        const batches = storyBatches(input, options.batchSize || 20, options.ramp || []);
         const speaker = preferences().speaker;
         const render = async (batch, index) => {
-            const chunks = packedChunks(batch.entries, 480);
-            const parts = []; let bytes = 0;
+            const stories = storyChunks(batch.entries, 480);
+            const chunks = stories.flatMap((list, story) => list.map(chunk => ({...chunk, story})));
+            const parts = [], marks = []; let bytes = 0;
             for (let i = 0; i < chunks.length; i++) {
+                if (marks[chunks[i].story] == null) marks[chunks[i].story] = bytes / 2 / BACKGROUND_RATE;
                 if (token !== this.generation) throw new DOMException('Stopped', 'AbortError');
                 const message = 'Preparing stories ' + batch.start + '–' + batch.end + ': ' + Math.round(i / chunks.length * 100) + '%';
                 if (!this.backgroundTrack || this.backgroundTrack.audio.ended) this.emit('loading', message);
                 else this.backgroundTrack.setMessage('Playing or ready · ' + message + ' next. Keep app open to prepare.');
-                const audio = await this.generate(chunks[i], speaker);
+                const audio = await this.generate({text:chunks[i].text, language:chunks[i].language}, speaker);
                 if (token !== this.generation) throw new DOMException('Stopped', 'AbortError');
                 const part = pcm16(audio.samples, audio.sampleRate);
                 bytes += part.byteLength;
                 if (bytes > MAX_BACKGROUND_BYTES / 2) throw new Error('background_too_large');
                 parts.push(part);
             }
-            return {parts, bytes};
+            return {parts, bytes, marks: marks.filter(mark => mark != null)};
         };
         this.playlist = new BatchPlaylist(batches, render, data => {
             this.backgroundTrack = new BackgroundTrack(data.parts, data.bytes, this.speed,
                 (state, message = '') => this.emit(state, message), () => this.stop(true));
+            this.backgroundTrack.marks = data.marks;
             return this.backgroundTrack;
         }, (state, message) => this.emit(state, message), () => this.stop(true), () => token === this.generation);
         await this.playlist.start();
         if (options.autoPlay && token === this.generation) await this.backgroundTrack?.play();
+    }
+    // Where the prepared queue is: story n of m, counted across batches.
+    progress() {
+        const playlist = this.playlist, track = this.backgroundTrack;
+        if (!playlist || !track) return null;
+        const batch = playlist.batches[playlist.index], marks = track.marks || [0];
+        const time = track.audio.currentTime || 0;
+        let index = 0;
+        marks.forEach((mark, i) => { if (mark <= time + 0.05) index = i; });
+        return {story: batch.start + index, total: playlist.batches[playlist.batches.length - 1].end,
+            batch: playlist.index, batches: playlist.batches.length, time, message: track.message || ''};
+    }
+    // Skip to the next story: seek within the prepared batch, or move to the next batch.
+    async nextStory() {
+        const playlist = this.playlist, track = this.backgroundTrack;
+        if (!playlist || !track) return;
+        const time = track.audio.currentTime || 0;
+        const next = (track.marks || []).find(mark => mark > time + 0.5);
+        if (next != null) { track.seek(next); if (track.audio.paused) await track.play(); return; }
+        await playlist.advance();
     }
     async toggle(target, text, options = {}) {
         if (target === this.target && this.backgroundTrack && (!options.background || this.state === 'ready')) {
@@ -192,7 +215,7 @@ export function mountArticleControls(overlay, player) {
     const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = '/static/tts/player.css'; document.head.appendChild(link);
     controls = document.createElement('section'); controls.dataset.ttsControls = '';
     controls.className = 'news-audio'; controls.setAttribute('aria-label', 'समाचार अडियो / News audio');
-    controls.innerHTML = '<button type="button" data-tts-toggle>▶ Play/Pause</button><button type="button" data-tts-stop>■ रोक्नुहोस् / Stop</button><label>गति / Speed <select data-tts-speed></select></label><label>नेपाली आवाज / Nepali voice <select data-tts-speaker></select></label><p role="status" aria-live="polite" data-tts-status></p>';
+    controls.innerHTML = '<button type="button" data-tts-toggle>Play / Pause</button><button type="button" data-tts-stop>रोक्नुहोस् / Stop</button><label>गति / Speed <select data-tts-speed></select></label><label>नेपाली आवाज / Nepali voice <select data-tts-speaker></select></label><p role="status" aria-live="polite" data-tts-status></p>';
     overlay.querySelector('[data-reader-content]').before(controls);
     const speed = controls.querySelector('[data-tts-speed]'), speaker = controls.querySelector('[data-tts-speaker]');
     SPEEDS.forEach(value => speed.add(new Option(value + '×', value)));

@@ -2,14 +2,15 @@
   function init() {
     const root = document.getElementById('market-explorer');
     const table = root?.querySelector('#market-table');
-    if (!table) return;
+    if (!table || root.dataset.ready) return;
+    root.dataset.ready = '1';
     const body = table.tBodies[0];
     const rows = Array.from(body.rows);
     const search = root.querySelector('#market-search');
     const sector = root.querySelector('#market-sector');
     const count = root.querySelector('#market-count');
     const empty = root.querySelector('#market-empty');
-    const tiles = Array.from(root.querySelectorAll('[data-sector]'));
+    const tiles = Array.from(root.querySelectorAll('button[data-sector]'));
     const keys = ['symbol', 'name', 'sector', 'price', 'change', 'volume', 'turnover'];
     let sortKey = 'symbol';
     let direction = 1;
@@ -54,4 +55,6 @@
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
+  // "All stocks" arrives later through htmx.
+  document.addEventListener('htmx:afterSettle', init);
 })();
