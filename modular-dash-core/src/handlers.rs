@@ -134,9 +134,10 @@ pub async fn currency_analysis_page_handler(State(_state): State<AppState>) -> i
     };
     let body = format!(
         r#"{head}<div class="g-values n3">{balance}{rate}{worth}</div>
+<form class="g-section cur-form" data-cur-form hidden aria-labelledby="h-cur-form"><h2 class="g-section-h" id="h-cur-form" data-cur-form-title>Add entry</h2><input type="hidden" name="id"><div class="cur-grid"><div class="g-field"><label for="cur-type">Type</label><select id="cur-type" name="type"><option value="income">USD income</option><option value="conversion">Converted to NPR</option></select></div><div class="g-field"><label for="cur-date">Date</label><input id="cur-date" name="date" type="date" required></div><div class="g-field"><label for="cur-usd">USD</label><input id="cur-usd" name="usd" type="number" inputmode="decimal" step="0.01" min="0.01" required></div><div class="g-field" data-conv><label for="cur-npr">NPR received</label><input id="cur-npr" name="npr" type="number" inputmode="decimal" step="0.01" min="0"></div><div class="g-field" data-conv><label for="cur-rate">Rate (NPR per USD)</label><input id="cur-rate" name="rate" type="number" inputmode="decimal" step="0.0001" min="0"></div><div class="g-field cur-note"><label for="cur-desc">Note</label><input id="cur-desc" name="desc" type="text" maxlength="200" placeholder="e.g. September salary"></div></div><div class="cur-actions"><button type="submit" class="g-btn">Save</button><button type="button" class="g-btn ghost" data-cur-cancel>Cancel</button><p class="g-meta" data-cur-status role="status"></p></div></form>
 <section class="g-section" aria-labelledby="h-entries"><h2 class="g-section-h" id="h-entries">Entries <span class="g-meta" data-cur-count></span></h2><div id="content"><p class="g-state">Loading entries…</p></div></section>
 <script src="/static/currency.js?v={v}" defer></script>"#,
-        head = crate::shell::head("Currency analysis", "Your USD income, what you converted, and what the rest is worth at today's Nepal Rastra Bank rate.", ""),
+        head = crate::shell::head("Currency analysis", "Your USD income, what you converted, and what the rest is worth at today's Nepal Rastra Bank rate.", r#"<button type="button" class="g-btn" data-cur-new>Add entry</button>"#),
         balance = value("balance", "डलर", "USD held"),
         rate = value("rate", "दर", "USD/NPR sell"),
         worth = value("worth", "मूल्य", "Worth today"),
@@ -3473,6 +3474,116 @@ fn compute_next(
             )
         }
         None => (None, !episodes.is_empty()),
+    }
+}
+
+/// The newest episode that has aired, comes after what the user marked watched, and aired
+/// within `window` of `now`. Older backlog is left alone, so a first run never floods the bell.
+fn newest_unwatched_episode<'a>(
+    episodes: &'a [EpisodateEpisode],
+    lws: Option<i32>,
+    lwe: Option<i32>,
+    now: chrono::DateTime<chrono::Utc>,
+    window: chrono::Duration,
+) -> Option<&'a EpisodateEpisode> {
+    let watched = lws.zip(lwe);
+    episodes
+        .iter()
+        .filter(|e| watched.is_none_or(|w| (e.season, e.episode) > w))
+        .filter(|e| parse_air(&e.air_date).is_some_and(|air| air <= now && now - air <= window))
+        .max_by_key(|e| (e.season, e.episode))
+}
+
+/// Raise one bell notification per new episode (or new season) of each followed show. The
+/// notification key names the exact episode, so each one is announced once and never again.
+pub async fn notify_new_tv_episodes(pool: &sqlx::PgPool) {
+    use sqlx::Row;
+    let rows = match sqlx::query(
+        "SELECT user_id, show_id, name, last_watched_season, last_watched_episode, episodes_json, refreshed_at FROM tv_tracked_shows",
+    )
+    .fetch_all(pool)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(e) => {
+            warn!("tv episode check failed: {}", e);
+            return;
+        }
+    };
+    let now = chrono::Utc::now();
+    for row in rows {
+        let uid: i32 = row.get("user_id");
+        let show_id: i32 = row.get("show_id");
+        let name: String = row.get("name");
+        let refreshed_at: Option<chrono::DateTime<chrono::Utc>> = row.get("refreshed_at");
+        let mut episodes: Vec<EpisodateEpisode> = row
+            .get::<Option<serde_json::Value>, _>("episodes_json")
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        if refreshed_at.is_none_or(|t| now - t > chrono::Duration::hours(6)) {
+            if let Ok(show) = episodate_details(show_id).await {
+                let _ = sqlx::query(
+                    "UPDATE tv_tracked_shows SET episodes_json = $3, status = COALESCE($4, status), refreshed_at = NOW() WHERE user_id = $1 AND show_id = $2",
+                )
+                .bind(uid)
+                .bind(show_id)
+                .bind(serde_json::to_value(&show.episodes).unwrap_or_else(|_| json!([])))
+                .bind(&show.status)
+                .execute(pool)
+                .await;
+                episodes = show.episodes;
+            }
+        }
+        let Some(ep) = newest_unwatched_episode(
+            &episodes,
+            row.get("last_watched_season"),
+            row.get("last_watched_episode"),
+            now,
+            chrono::Duration::days(7),
+        ) else {
+            continue;
+        };
+        let (title, body) = if ep.episode == 1 {
+            (format!("New season of {name}"), format!("Season {} has started.", ep.season))
+        } else {
+            (format!("New episode of {name}"), format!("Season {}, episode {} is out.", ep.season, ep.episode))
+        };
+        let body = if ep.name.trim().is_empty() { body } else { format!("{body} “{}”", ep.name.trim()) };
+        let _ = sqlx::query(
+            "INSERT INTO notifications(user_id,stable_key,kind,severity,title,body,target_url) VALUES($1,$2,'tv_episode','info',$3,$4,'/shows') ON CONFLICT(user_id,stable_key) DO NOTHING",
+        )
+        .bind(uid)
+        .bind(format!("tv:{show_id}:s{}e{}", ep.season, ep.episode))
+        .bind(title)
+        .bind(body)
+        .execute(pool)
+        .await;
+    }
+}
+
+#[cfg(test)]
+mod tv_notify_tests {
+    use super::*;
+
+    fn ep(season: i32, episode: i32, air: &str) -> EpisodateEpisode {
+        EpisodateEpisode { season, episode, name: String::new(), air_date: air.to_string() }
+    }
+
+    #[test]
+    fn picks_newest_recent_unwatched_episode() {
+        let now = parse_air("2026-10-31 12:00:00").unwrap();
+        let eps = vec![
+            ep(2, 1, "2026-10-01 00:00:00"),
+            ep(2, 2, "2026-10-26 00:00:00"),
+            ep(2, 3, "2026-10-30 00:00:00"),
+            ep(2, 4, "2026-11-06 00:00:00"),
+        ];
+        let week = chrono::Duration::days(7);
+        let got = newest_unwatched_episode(&eps, Some(2), Some(1), now, week).unwrap();
+        assert_eq!((got.season, got.episode), (2, 3));
+        assert!(newest_unwatched_episode(&eps, Some(2), Some(3), now, week).is_none(), "future episodes wait");
+        let old = vec![ep(1, 5, "2026-09-01 00:00:00")];
+        assert!(newest_unwatched_episode(&old, None, None, now, week).is_none(), "old backlog stays quiet");
     }
 }
 

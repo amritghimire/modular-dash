@@ -11,11 +11,10 @@ use crate::shell::{esc, head, icon, page};
 use crate::today::{indian, rupees_short, signed_pct};
 use crate::AppState;
 
-/// One figure in a Money value row. `tone` colours a change figure as a gain or a loss.
-pub fn value(ne: &str, en: &str, fig: &str, tone: &str, note: &str) -> String {
-    let cls = if tone.is_empty() { String::new() } else { format!(" {tone}") };
+/// One figure in a Money value row. Figures stay in the Money ink; the sign carries the direction.
+pub fn value(ne: &str, en: &str, fig: &str, note: &str) -> String {
     format!(
-        r#"<div class="g-value" data-area="money"><div class="g-value-label"><span lang="ne">{ne}</span> {en}</div><span class="g-fig{cls}">{fig}</span><div class="g-value-note">{note}</div></div>"#
+        r#"<div class="g-value" data-area="money"><div class="g-value-label"><span lang="ne">{ne}</span> {en}</div><span class="g-fig">{fig}</span><div class="g-value-note">{note}</div></div>"#
     )
 }
 
@@ -68,9 +67,9 @@ fn value_row(m: Option<&nepse_plugin::MarketHeadline>, pf: Option<&serde_json::V
             let when = if m.market_open == Some(true) { "live" } else { "at the close" };
             let whole = indian(m.index.trunc() as i64);
             let fig = format!("{whole}.{:02}", ((m.index.fract()) * 100.0).round() as i64 % 100);
-            value("नेप्से", "NEPSE index", &fig, "", &format!("{change} {when}"))
+            value("नेप्से", "NEPSE index", &fig, &format!("{change} {when}"))
         }
-        None => value("नेप्से", "NEPSE index", "—", "", "Waiting for the first market read"),
+        None => value("नेप्से", "NEPSE index", "—", "Waiting for the first market read"),
     };
     let f = |k: &str| pf.and_then(|v| v.get(k)).and_then(|x| x.as_f64());
     let holdings = pf.and_then(|v| v.get("count")).and_then(|c| c.as_i64()).unwrap_or(1) > 0;
@@ -86,13 +85,12 @@ fn value_row(m: Option<&nepse_plugin::MarketHeadline>, pf: Option<&serde_json::V
                 "पोर्टफोलियो",
                 "Your portfolio",
                 &rupees_short(worth),
-                "",
                 &format!(r#"<span class="{}">{pl_text}</span> on what you paid"#, tone(pl)),
             ));
-            row.push_str(&value("आज", "Today", &signed_rupees(daily), tone(daily), &format!("{daily_pct} since yesterday")));
+            row.push_str(&value("आज", "Today", &signed_rupees(daily), &format!("{daily_pct} since yesterday")));
             if let Some(x) = f("xirr") {
                 let (t, _) = signed_pct(x * 100.0);
-                row.push_str(&value("वार्षिक", "XIRR", &t, tone(x), "a year, counting when you bought and sold"));
+                row.push_str(&value("वार्षिक", "XIRR", &t, "a year, counting when you bought and sold"));
             }
             let n = if f("xirr").is_some() { "" } else { " n3" };
             format!(r#"<div class="g-values{n}">{row}</div>"#)
@@ -104,11 +102,10 @@ fn value_row(m: Option<&nepse_plugin::MarketHeadline>, pf: Option<&serde_json::V
                     "बजार",
                     "Breadth",
                     &format!("{}/{}", m.advancers, m.decliners),
-                    "",
                     "companies up / down",
                 ));
                 if let Some(t) = m.turnover {
-                    row.push_str(&value("कारोबार", "Turnover", &format!("Rs {:.2}B", t / 1e9), "", "traded this session"));
+                    row.push_str(&value("कारोबार", "Turnover", &format!("Rs {:.2}B", t / 1e9), "traded this session"));
                 }
             }
             format!(r#"<div class="g-values n3">{row}</div>"#)
@@ -370,15 +367,15 @@ pub async fn ird_prizes_page_handler(State(state): State<AppState>) -> Html<Stri
     let values = match latest {
         Some(at) => {
             let coupons = if coupons > 0 {
-                value("कुपन", "Winning coupons", &crate::today::cap_count(coupons), "", "in the listed draws")
+                value("कुपन", "Winning coupons", &crate::today::cap_count(coupons), "in the listed draws")
             } else {
                 String::new()
             };
             let n = if coupons.is_empty() { "n2" } else { "n3" };
             format!(
                 r#"<div class="g-values {n}">{}{}{coupons}</div>"#,
-                value("पछिल्लो", "Latest draw", &short_date(at), "", "published"),
-                value("दाबी", "Open to claim", &crate::today::cap_count(open), "", &next.map(|d| format!("next deadline {}", short_date(d))).unwrap_or_else(|| "no claim window open".into())),
+                value("पछिल्लो", "Latest draw", &short_date(at), "published"),
+                value("दाबी", "Open to claim", &crate::today::cap_count(open), &next.map(|d| format!("next deadline {}", short_date(d))).unwrap_or_else(|| "no claim window open".into())),
             )
         }
         None => String::new(),
@@ -437,7 +434,7 @@ mod tests {
         let pf = serde_json::json!({"count": 3, "value": 480000.0, "pl": 20000.0, "pl_pct": 4.3, "daily_gain": -3200.0, "daily_pct": -0.7, "xirr": 0.142});
         let html = value_row(Some(&headline()), Some(&pf));
         assert!(html.contains("Rs 4.80L"));
-        assert!(html.contains(r#"g-fig g-down">−Rs 3,200"#), "{html}");
+        assert!(html.contains(r#"<span class="g-fig">−Rs 3,200"#), "{html}");
         assert!(html.contains("+14.20%"));
         assert!(!html.contains("Breadth"));
     }

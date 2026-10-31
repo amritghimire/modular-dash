@@ -549,7 +549,7 @@ fn more_section(ids: &[&str]) -> String {
             };
             let area = if money { r#" data-area-link="money""# } else { "" };
             Some(format!(
-                r#"<section class="g-more-item" id="{id}"{area}><h3>{title}</h3><div hx-get="{url}" hx-trigger="intersect once, refresh"><p class="g-state">Loading {}…</p></div></section>"#,
+                r#"<section class="g-more-item" id="{id}"{area}><h3>{title}</h3><div hx-get="{url}" hx-trigger="intersect once, refresh"><span class="g-skeleton g-more-skel"></span><span class="g-sr" role="status">Loading {}…</span></div></section>"#,
                 w.hint
             ))
         })

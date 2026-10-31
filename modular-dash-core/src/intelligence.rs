@@ -43,7 +43,7 @@ pub async fn set_interest(State(state):State<AppState>, Uid(uid): Uid,Json(body)
         return (StatusCode::BAD_REQUEST,Json(json!({"success":false,"error":"Use a valid topic, sector, or company."}))).into_response();
     }
     let result=if body.followed {
-        sqlx::query("INSERT INTO news_interests(user_id,kind,value,followed) VALUES($1,$2,$3,true) ON CONFLICT(user_id,kind,value) DO UPDATE SET followed=true,updated_at=NOW()").bind(uid).bind(kind).bind(value).execute(&state.database_pool).await
+        sqlx::query("INSERT INTO news_interests(user_id,kind,value,followed) VALUES($1,$2,$3,true) ON CONFLICT(user_id,kind,value) DO UPDATE SET followed=true").bind(uid).bind(kind).bind(value).execute(&state.database_pool).await
     } else {
         sqlx::query("DELETE FROM news_interests WHERE user_id=$1 AND kind=$2 AND value=$3").bind(uid).bind(kind).bind(value).execute(&state.database_pool).await
     };

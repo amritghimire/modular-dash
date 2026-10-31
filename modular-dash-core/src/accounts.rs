@@ -583,7 +583,7 @@ async fn render_admin_users(
                 other => other,
             };
             format!(
-                r#"<tr><td><span class="g-cell-t">{}</span>{}<br><span class="g-cell-s">{}</span></td><td><span class="g-tag">{status_label}</span>{role_tag}</td><td>{}</td><td>{}</td><td><div class="g-actions">{}</div></td></tr>"#,
+                r#"<tr><td><span class="g-cell-t">{}</span>{}<br><span class="g-cell-s">{}</span></td><td><span class="g-tag">{status_label}</span>{role_tag}</td><td data-label="Joined">{}</td><td data-label="Last sign-in">{}</td><td><div class="g-actions">{}</div></td></tr>"#,
                 esc(&email),
                 if id == admin.id { " (you)" } else { "" },
                 esc(&name),

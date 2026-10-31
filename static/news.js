@@ -89,13 +89,15 @@
         ];
         if (others.length) meta.push('<button type="button" class="g-link" data-outlets aria-expanded="false">' + cap(names.length) + ' outlets</button>');
         if (note) meta.push('<span>' + esc(note) + '</span>');
-        if (hasTranslation) meta.push('<button type="button" class="g-link" data-translation-toggle aria-expanded="' + hit + '">' + icon('languages') + 'English</button>');
-        else if (n.language === 'nepali') meta.push('<span title="The translator has not reached this story yet">No English yet</span>');
         if (n.comments && n.comments !== n.url) meta.push('<a href="' + esc(n.comments) + '" target="_blank" rel="noopener">Comments</a>');
         if (n.source_key === 'bills') meta.push('<a href="/parliament">Open in Parliament, Bills</a>');
         const svid = n.source_key === 'parliament' ? ((n.url || '').match(/(?:v=|youtu\.be\/|\/live\/)([\w-]{11})/) || [])[1] : null;
         if (svid) meta.push('<a href="/parliament?session=' + svid + '">Analyse this session</a>');
-        if (n.section === 'uncategorized') meta.push('<button type="button" class="g-link" data-classify-id="' + n.id + '">Classify</button>');
+        const actions = [];
+        if (hasTranslation) actions.push('<button type="button" data-translation-toggle aria-expanded="' + hit + '">' + icon('languages') + 'Show English</button>');
+        else if (n.language === 'nepali') actions.push('<span class="g-menu-note">No English yet</span>');
+        if (n.section === 'uncategorized') actions.push('<button type="button" data-classify-id="' + n.id + '">Classify</button>');
+        if (actions.length) meta.push('<details class="g-pop g-more"><summary aria-label="More actions">' + icon('ellipsis') + '</summary><div class="g-pop-panel g-menu">' + actions.join('') + '</div></details>');
         const reports = others.length
             ? '<ul class="g-outlets" hidden>' + others.map(a => '<li><a href="' + esc(a.url) + '" target="_blank" rel="noopener">' + esc(a.name || 'Source') + '</a>' + (a.title ? ' <span>' + esc(plain(a.title)) + '</span>' : '') + '</li>').join('') + '</ul>'
             : '';
@@ -104,7 +106,7 @@
             '<span class="g-unread"' + (unread ? ' title="Unread"' : ' hidden') + '><span class="g-sr">Unread</span></span>' +
             '<div class="g-story-b"><h3 class="g-story-t"><a href="' + esc(n.url) + '" data-open-story="' + n.id + '">' + hl(title) + '</a></h3>' +
             (n.excerpt ? '<p class="g-story-x">' + hl(n.excerpt) + '</p>' : '') + translation +
-            '<p class="g-story-m">' + meta.join('') + '</p>' + reports + '</div></article>';
+            '<div class="g-story-m">' + meta.join('') + '</div>' + reports + '</div></article>';
     }
     function storiesHtml(items, note) {
         if (!items.length) return '';
@@ -338,7 +340,7 @@
         editor.innerHTML = '<select class="g-input" aria-label="Choose an existing category"><option value="">Choose a category…</option></select>' +
             '<input class="g-input" type="text" maxlength="60" placeholder="Or name a new one" aria-label="New category">' +
             '<button type="button" class="g-btn sm">Save</button>';
-        button.closest('.g-story-m').after(editor);
+        $('.g-story-m', button.closest('.g-story')).after(editor);
         const select = $('select', editor), input = $('input', editor), save = $('button', editor);
         (await classificationSuggestions()).forEach(s => {
             const option = new Option(s.label + (s.count ? ' (' + cap(s.count) + ')' : ''), s.key || '');
@@ -576,11 +578,16 @@
         active = 'all'; newsWindow = '30d'; readFilter = 'unread';
         fetchPage(true, true);
     });
+    const closeMenu = el => { const menu = el.closest('.g-more'); if (menu) menu.open = false; };
     document.addEventListener('click', event => {
         if (filters.open && !filters.contains(event.target)) filters.open = false;
+        $$('.g-more[open]', panel).forEach(menu => { if (!menu.contains(event.target)) menu.open = false; });
     });
     document.addEventListener('keydown', event => {
-        if (event.key === 'Escape' && filters.open) { filters.open = false; $('summary', filters).focus(); }
+        if (event.key !== 'Escape') return;
+        if (filters.open) { filters.open = false; $('summary', filters).focus(); }
+        const menu = $('.g-more[open]', panel);
+        if (menu) { menu.open = false; $('summary', menu).focus(); }
     });
 
     panel.addEventListener('click', async event => {
@@ -612,10 +619,12 @@
             if (!box) return;
             box.hidden = !box.hidden;
             translate.setAttribute('aria-expanded', String(!box.hidden));
+            translate.lastChild.textContent = box.hidden ? 'Show English' : 'Hide English';
+            closeMenu(translate);
             return;
         }
         const classify = t.closest('[data-classify-id]');
-        if (classify) { await openClassificationEditor(classify); return; }
+        if (classify) { closeMenu(classify); await openClassificationEditor(classify); return; }
         const topicRead = t.closest('[data-topic-ids]');
         if (topicRead) { markTopicRead((topicRead.dataset.topicIds || '').split(',').map(Number).filter(Boolean), topicRead); return; }
         const more = t.closest('[data-section-more]');

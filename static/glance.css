@@ -161,8 +161,9 @@ input[type=checkbox],input[type=radio]{accent-color:var(--ink);width:18px;height
 .g-state.error{color:var(--ink)}
 .g-state.error::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--loss);margin-right:var(--s2);vertical-align:2px}
 .g-note{background:var(--warn-wash);color:var(--ink);padding:var(--s3) var(--s4);border-radius:var(--radius);font-size:var(--t-small)}
-.g-skeleton{display:block;height:1em;background:linear-gradient(90deg,var(--wash),#EFEFEC,var(--wash));background-size:200% 100%;animation:g-shimmer 1.4s ease-in-out infinite;border-radius:2px}
-@keyframes g-shimmer{from{background-position:100% 0}to{background-position:-100% 0}}
+.g-skeleton{display:block;height:1em;background:var(--wash);animation:g-pulse 1.6s ease-in-out infinite alternate;border-radius:2px}
+@keyframes g-pulse{from{opacity:1}to{opacity:.45}}
+@media (prefers-reduced-motion:reduce){.g-skeleton{animation:none}}
 .g-stale{opacity:.62}
 .g-ai{font-size:var(--t-small);color:var(--ink-2)}
 
@@ -265,12 +266,13 @@ body.md-overlay-open{overflow:hidden}
 .g-today-more summary h2{margin:0;font-size:var(--t-h2)}
 .g-today-more summary .g-meta{display:block;margin-top:var(--s1)}
 .g-today-more details[open]>summary>.g-ico{transform:rotate(180deg)}
-.g-more-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:0 var(--s5);padding-bottom:var(--s3)}
-.g-more-item{border-top:1px solid var(--rule);padding:var(--s3) 0 var(--s4);min-width:0;overflow-wrap:break-word}
+.g-more-grid{columns:3 320px;column-gap:var(--s5);padding-bottom:var(--s3)}
+.g-more-item{border-top:1px solid var(--rule);padding:var(--s3) 0 var(--s4);min-width:0;overflow-wrap:break-word;break-inside:avoid}
+.g-more-skel{width:60%;margin:var(--s1) 0}
 .g-more-item>h3{margin:0 0 var(--s3);font-size:var(--t-h3)}
 .g-more-item>h3 a{color:var(--ink);text-decoration:none;display:inline-flex;align-items:center;gap:var(--s1)}
 .g-more-item>h3 a:hover{text-decoration:underline}
-@media (max-width:760px){.g-more-grid{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:760px){.g-more-grid{columns:1}}
 
 /* Today: tools and Edit Today */
 .g-today-tools{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s3);margin:0 0 var(--s5)}
@@ -618,7 +620,6 @@ body.md-overlay-open{overflow:hidden}
 @media (max-width:760px){.g-listen-head{align-items:flex-start}}
 
 /* Money: NEPSE page */
-.g-value[data-area="money"] .g-fig.g-up{color:var(--gain)}.g-value[data-area="money"] .g-fig.g-down{color:var(--loss)}
 .g-value-note .g-up,.g-value-note .g-down{font-weight:700}
 .np-page>.g-section,.np-page>.np-sec-block{margin:0 0 var(--s5)}
 .np-page>details.g-disclose{margin:0 0 var(--s4)}
@@ -713,8 +714,6 @@ body.md-overlay-open{overflow:hidden}
 .np-cqbox,.np-details,.np-cq{border-top:1px solid var(--rule);margin:var(--s2) 0 0}
 .np-cqbox>summary,.np-details>summary,.np-cq>summary{display:flex;align-items:baseline;gap:var(--s2);padding:var(--s2) 0;cursor:pointer;list-style:none;font-weight:700;color:var(--news)}
 .np-cqbox>summary::-webkit-details-marker,.np-details>summary::-webkit-details-marker,.np-cq>summary::-webkit-details-marker{display:none}
-.np-cqbox>summary::after,.np-details>summary::after,.np-cq>summary::after{content:"";width:6px;height:6px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg) translateY(-2px);margin-left:var(--s1)}
-.np-cqbox[open]>summary::after,.np-details[open]>summary::after,.np-cq[open]>summary::after{transform:rotate(-135deg) translateY(-2px)}
 .np-cq>summary{color:var(--ink)}
 .np-cqbox-n{font-weight:500;color:var(--ink-2)}
 .np-cq-body{padding:0 0 var(--s2)}
@@ -1109,3 +1108,51 @@ body.md-overlay-open{overflow:hidden}
 /* Page header actions sit in a row with a small gap */
 .g-head>div+div>.g-btn+.g-btn{margin-left:var(--s2)}
 .g-users td:nth-child(3),.g-users td:nth-child(4){white-space:nowrap}
+
+/* News: story rows use the frame. Titles run full width; on wide screens the meta line sits
+   at the right, beside the excerpt. Translate and classify live in a per-story menu. */
+.g-story-m .g-more{margin:0 0 0 auto;align-self:center}
+.g-more>summary{display:inline-grid;place-items:center;width:32px;height:32px;margin:-6px 0;list-style:none;border-radius:var(--radius);color:var(--ink-2);cursor:pointer}
+.g-more>summary:hover,.g-more[open]>summary{background:var(--wash);color:var(--ink)}
+.g-menu{width:auto;min-width:180px;padding:var(--s1)}
+.g-menu>button,.g-menu>.g-menu-note{display:flex;align-items:center;gap:var(--s2);width:100%;min-height:36px;padding:0 var(--s3);border:0;background:transparent;color:var(--ink);font:inherit;font-size:var(--t-small);text-align:left;border-radius:var(--radius);cursor:pointer;white-space:nowrap}
+.g-menu>button:hover{background:var(--wash)}
+.g-menu>.g-menu-note{color:var(--ink-2);cursor:default}
+@media (min-width:1000px){
+  #news-panel .g-story-b{display:grid;grid-template-columns:minmax(0,var(--measure)) minmax(0,1fr);column-gap:var(--s5)}
+  #news-panel .g-story-b>*{grid-column:1/-1}
+  #news-panel .g-story-b>.g-story-x{grid-column:1}
+  #news-panel .g-story-m{justify-content:flex-end}
+  #news-panel .g-story-m .g-more{margin-left:0}
+  #news-panel .g-story-b>.g-story-x~.g-story-m{grid-column:2;grid-row:2;align-self:start}
+}
+
+/* Admin users on phones: one stacked row per user instead of a sideways table */
+@media (max-width:600px){
+  .g-scroll:has(>.g-users){overflow:visible}
+  .g-users,.g-users tbody,.g-users tr,.g-users td{display:block;width:auto}
+  .g-users thead{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+  .g-users tr{padding:var(--s3) 0;border-bottom:1px solid var(--rule)}
+  .g-users tr:hover td{background:transparent}
+  .g-users td{padding:0;border:0}
+  .g-users td+td{margin-top:var(--s2)}
+  .g-users td[data-label]{display:inline-block;margin-right:var(--s4);color:var(--ink-2)}
+  .g-users td[data-label]::before{content:attr(data-label) " ";color:var(--ink-2);font-weight:700}
+}
+
+/* Every disclosure: no browser triangle. Summaries that carry no drawn icon get the same
+   chevron-down from the icon set, drawn as a mask so it takes the summary's colour. */
+summary{list-style:none}
+summary::-webkit-details-marker{display:none}
+summary::marker{content:""}
+details:not(.g-pop)>summary:not(:has(.g-ico))::after{content:"";display:inline-block;flex:none;width:16px;height:16px;margin-left:var(--s1);vertical-align:-3px;background:currentColor;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center/contain no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center/contain no-repeat}
+details:not(.g-pop)[open]>summary:not(:has(.g-ico))::after{transform:rotate(180deg)}
+
+/* Currency analysis entry form */
+.cur-form{padding:var(--s4) 0;border-top:1px solid var(--rule);border-bottom:1px solid var(--rule)}
+.cur-form[hidden],.cur-form [hidden]{display:none}
+.cur-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:0 var(--s4)}
+.cur-grid .cur-note{grid-column:1/-1}
+.cur-actions{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s3)}
+.cur-actions .g-meta{margin:0}
+.cur-act{white-space:nowrap}

@@ -155,7 +155,7 @@ pub async fn bank_rates_page_handler(State(state): State<AppState>, Uid(uid): Ui
         .ok()
         .flatten()
         .and_then(|s| s.snapshot.products.into_iter().max_by(|a, b| a.interest.total_cmp(&b.interest)));
-    let value = |ne: &str, en: &str, fig: &str, note: &str| crate::money::value(ne, en, fig, "", note);
+    let value = crate::money::value;
     let mut figures = String::new();
     if let Some(p) = &best {
         figures.push_str(&value("उच्चतम", "Best fixed deposit", &format!("{:.2}%", p.interest), &crate::shell::esc(&format!("{}, {}", p.bank, p.name))));

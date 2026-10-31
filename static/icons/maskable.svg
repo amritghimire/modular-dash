@@ -1,15 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#6d28d9"/>
-      <stop offset="1" stop-color="#1e1b4b"/>
-    </linearGradient>
-  </defs>
-  <!-- Full-bleed background; the artwork stays inside the central 80% safe zone. -->
-  <rect width="512" height="512" fill="url(#bg)"/>
-  <g transform="translate(76 76) scale(0.703)">
-    <path d="M64 384 L64 352 L168 212 L226 290 L306 150 L372 256 L424 214 L448 384 Z" fill="#ffffff" fill-opacity="0.16"/>
-    <path d="M64 352 L168 212 L226 290 L306 150 L372 256 L424 214" fill="none" stroke="#ffffff" stroke-width="40" stroke-linecap="round" stroke-linejoin="round"/>
-    <circle cx="424" cy="214" r="38" fill="#fbbf24" stroke="#1e1b4b" stroke-width="12"/>
+  <!-- Full-bleed white; the mark stays inside the central 80% safe zone. -->
+  <rect width="512" height="512" fill="#FFFFFF"/>
+  <g transform="translate(60 55) scale(0.75)">
+    <path d="M72 352 L172 214 L230 292 L310 152 L374 258 L420 218" fill="none" stroke="#1A1A1A" stroke-width="36" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M72 400 H440" stroke="#1A1A1A" stroke-width="16" stroke-linecap="round"/>
+    <circle cx="420" cy="218" r="40" fill="#B8321F" stroke="#FFFFFF" stroke-width="14"/>
   </g>
 </svg>

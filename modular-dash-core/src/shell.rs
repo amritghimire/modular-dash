@@ -50,7 +50,9 @@ const MONEY: &[(&str, &str, &str)] = &[
 const YOU: &[(&str, &str, &str)] = &[
     ("/settings", "settings", "Settings"),
     ("/account", "account", "Account"),
-    ("/you/personal", "personal", "Personal"),
+    ("/shows", "tv", "TV shows"),
+    ("/currency-analysis", "currency", "Currency"),
+    ("/you/personal", "personal", "More"),
 ];
 
 pub fn area_of(page: &str) -> Area {
@@ -75,7 +77,6 @@ fn subnav_items(area: Area) -> &'static [(&'static str, &'static str, &'static s
 /// The sub-nav entry a page highlights. Pages without their own entry light up their parent.
 fn subnav_key(page: &str) -> &str {
     match page {
-        "tv" | "currency" => "personal",
         "admin" => "account",
         other => other,
     }
@@ -230,9 +231,10 @@ mod tests {
     }
 
     #[test]
-    fn personal_pages_light_up_personal() {
+    fn personal_tools_are_one_tap_from_you() {
         let html = nav_bar("tv");
-        assert!(html.contains(r#"<a href="/you/personal" aria-current="page">Personal</a>"#), "{html}");
+        assert!(html.contains(r#"<a href="/shows" aria-current="page">TV shows</a>"#), "{html}");
+        assert!(html.contains(r#"<a href="/currency-analysis">Currency</a>"#), "{html}");
     }
 
     #[test]

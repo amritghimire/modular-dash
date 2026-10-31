@@ -32,7 +32,7 @@ Staying informed comes first; markets are one section of the briefing, not the c
 
 ## Brand Commitments
 - Name: **Nepal Glance** (the repository is called modular-dash).
-- Existing icons and OG image in `static/icons/` and `static/og-image.png`.
+- App icon: a flat, single-ink mark on white (redrawn in the 2026-10-31 redesign to replace the violet gradient, at the owner's request). Icons in `static/icons/`, OG image in `static/og-image.png`.
 
 ## Evidence on Hand
 - Real live data from public Nepali sources (news feeds, ministry sites, Nepal Rastra Bank, FENEGOSIDA, NEPSE).

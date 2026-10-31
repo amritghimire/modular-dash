@@ -243,7 +243,67 @@ pub async fn collect_evidence(
     counts.insert("market".to_string(), market.len() as i64);
     items.extend(market);
 
+    for item in &mut items {
+        item.title = decode_entities(&item.title);
+        item.summary = item.summary.as_deref().map(decode_entities);
+    }
     (items, counts)
+}
+
+/// Feeds hand over titles and excerpts with HTML entities still in them ("&#8211;",
+/// "&amp;"). Decode them once here so every page escapes plain text.
+pub fn decode_entities(text: &str) -> String {
+    if !text.contains('&') {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let decoded = rest[1..].find(';').filter(|&end| end <= 10).and_then(|end| {
+            let name = &rest[1..=end];
+            let ch = if let Some(num) = name.strip_prefix('#') {
+                let code = match num.strip_prefix(['x', 'X']) {
+                    Some(hex) => u32::from_str_radix(hex, 16).ok(),
+                    None => num.parse::<u32>().ok(),
+                };
+                code.and_then(char::from_u32)
+            } else {
+                match name {
+                    "amp" => Some('&'),
+                    "lt" => Some('<'),
+                    "gt" => Some('>'),
+                    "quot" => Some('"'),
+                    "apos" => Some('\''),
+                    "nbsp" => Some('\u{a0}'),
+                    "ndash" => Some('\u{2013}'),
+                    "mdash" => Some('\u{2014}'),
+                    "lsquo" => Some('\u{2018}'),
+                    "rsquo" => Some('\u{2019}'),
+                    "ldquo" => Some('\u{201c}'),
+                    "rdquo" => Some('\u{201d}'),
+                    "hellip" => Some('\u{2026}'),
+                    "laquo" => Some('\u{ab}'),
+                    "raquo" => Some('\u{bb}'),
+                    _ => None,
+                }
+            };
+            ch.map(|c| (c, end + 2))
+        });
+        match decoded {
+            Some((c, len)) => {
+                out.push(c);
+                rest = &rest[len..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Primary rows only: the news plugin already marks one row per duplicate cluster as
@@ -3402,7 +3462,9 @@ let RUN_STARTED_AT = null;   // set the moment a run is requested, so the button
 let RUN_BASELINE = null;     // react immediately rather than waiting for the next poll
 const ROOT = document.getElementById('situation');
 const ADMIN = ROOT && ROOT.dataset.admin === '1';
-const esc = s => String(s==null?'':s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const decoder = document.createElement('textarea');
+const plain = s => { const t = String(s==null?'':s); if (t.indexOf('&') < 0) return t; decoder.innerHTML = t; return decoder.value; };
+const esc = s => plain(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const ico = name => '<svg class="g-ico sm" aria-hidden="true"><use href="' + ROOT.dataset.icons + '#' + name + '"></use></svg>';
 // A missing node must never abort a render: one null lookup used to throw and blank every
 // panel below it. These no-op instead, and each render step is isolated by `attempt`.
@@ -3777,6 +3839,14 @@ loadPeriod();
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feed_entities_are_decoded_to_plain_text() {
+        assert_eq!(decode_entities("Budget 2082&#8211;83 &amp; the IMF"), "Budget 2082\u{2013}83 & the IMF");
+        assert_eq!(decode_entities("&#x2019;s &ldquo;quote&rdquo;&hellip;"), "\u{2019}s \u{201c}quote\u{201d}\u{2026}");
+        assert_eq!(decode_entities("Tom & Jerry &unknown; &#;"), "Tom & Jerry &unknown; &#;");
+        assert_eq!(decode_entities("&lt;b&gt;"), "<b>");
+    }
 
     fn news(id: &str, title: &str, section: &str, date: (i32, u32, u32)) -> Evidence {
         let day = NaiveDate::from_ymd_opt(date.0, date.1, date.2).unwrap();

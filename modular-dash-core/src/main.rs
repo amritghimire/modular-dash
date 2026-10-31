@@ -120,6 +120,18 @@ async fn main() -> Result<()> {
     tokio::spawn(routines::scheduler(pool.clone(), work_limits.clone()));
     tokio::spawn(court::worker(pool.clone()));
     tokio::spawn(court::list_scheduler(pool.clone()));
+    {
+        // New TV episodes and seasons: one bell row per episode, checked every three hours.
+        let pool = pool.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(90)).await;
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(3 * 3600));
+            loop {
+                tick.tick().await;
+                handlers::notify_new_tv_episodes(&pool).await;
+            }
+        });
+    }
 
     // Prime the local-model cache so the very first cloud usage-limit trip already has
     // somewhere to fail over to.
