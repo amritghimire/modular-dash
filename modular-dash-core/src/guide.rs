@@ -261,7 +261,8 @@ pub fn render(markdown: &str) -> String {
             ));
         } else if let Some(rest) = trimmed.strip_prefix("# ") {
             close_list(&mut out, &mut in_list);
-            out.push_str(&format!("<h1>{}</h1>", inline(rest)));
+            // The page already has its h1, so a top-level heading in the guide is a section.
+            out.push_str(&format!("<h2 id=\"{}\">{}</h2>", slug(rest), inline(rest)));
         } else if trimmed == "---" {
             close_list(&mut out, &mut in_list);
             out.push_str("<hr>");
