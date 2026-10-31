@@ -1812,9 +1812,9 @@ pub async fn set_transactions_csv_handler(
             Json(json!({
                 "ok": false,
                 "error": format!(
-                    "{} row(s) have a missing or invalid date. Every transaction needs a real date \
+                    "{} a missing or invalid date. Every transaction needs a real date \
                      (YYYY-MM-DD, not in the future) so holding periods and tax rates are right.",
-                    undated.len()
+                    if undated.len() == 1 { "1 row has".to_string() } else { format!("{} rows have", undated.len()) }
                 ),
                 "rows": shown,
                 "more": more,
@@ -2127,7 +2127,7 @@ pub(crate) fn ollama_url() -> String {
 pub(crate) const MD_JS: &str = r#"
 // Per-plugin refresh + "Updated …" freshness labels (shared across pages).
 async function refreshOne(key, btn){
-  if(btn){ btn.disabled=true; btn.dataset._o=btn.textContent; btn.textContent='⏳'; }
+  if(btn){ btn.disabled=true; btn.dataset._o=btn.textContent; btn.textContent='Checking…'; }
   try{ await fetch('/api/refresh/'+key,{method:'POST'}); }catch(e){}
   setTimeout(function(){ location.reload(); }, (key==='news'||key==='parliament')?9000:4000);
 }
@@ -2194,9 +2194,9 @@ function mdToHtml(s){
 
 /// Appended to every LLM prompt: tells the model it may emit HTML directly.
 const LLM_HTML_HINT: &str = "\n\nOUTPUT FORMAT — your answer is an HTML fragment rendered directly on the page (NOT escaped; do not wrap it in <html>/<head>/<body> or code fences). Make it genuinely well-designed and useful, not a wall of text. You have HTML with inline CSS at your disposal (no SVG, images, scripts or <style> blocks — they are removed):\n\
-- Visual hierarchy: bold section headings, tight paragraphs, and cards or callout boxes to group or spotlight the key takeaway — e.g. <div style=\"border:1px solid #e5e7eb;border-left:4px solid #7c3aed;border-radius:10px;padding:10px 12px;margin:8px 0\">…</div>.\n\
+- Visual hierarchy: bold section headings, tight paragraphs, and cards or callout boxes to group or spotlight the key takeaway — e.g. <div style=\"background:#F6F6F4;border:1px solid #E6E6E6;border-radius:4px;padding:10px 12px;margin:8px 0\">…</div>. No coloured side borders, shadows or gradients.\n\
 - Show data the clearest way for the task: a <table> with aligned columns when exact values matter (holdings, comparisons); ordered horizontal bars (divs with a percentage width) for rankings/magnitude and for trends over time. Pick the form that fits — avoid pie charts (use bars or a table for proportions).\n\
-- Colour with meaning: green #16a34a = up, red #dc2626 = down, violet #7c3aed = accent; keep status colours distinct and NEVER rely on colour alone (also add +/-, ▲/▼, or a word).\n\
+- Colour with meaning only: text #1A1A1A, secondary text #4D4D4D, rules #E6E6E6; green #2E6B3F = up, red #B8321F = down. No other accent colours, and NEVER rely on colour alone (also write + or −, or a word). No emoji.\n\
 - Self-contained & responsive: all CSS inline; no external images/scripts/fonts; wrap anything wide (tables, charts) in <div style=\"overflow-x:auto\"> and keep widths <=100% so the page never scrolls sideways; keep essential numbers visible (no hover-only content).\n\
 - Stay grounded: use ONLY facts from the context, label units/dates/ranges, and mark anything missing or estimated plainly — never fabricate numbers or invent chart data.\n\
 - Match effort to the question: a rich dashboard-style layout when it helps, or just a few well-written sentences when that is the honest answer — don't force structure.";
@@ -6061,7 +6061,7 @@ pub async fn generate_and_cache_brief(state: &AppState, focus: BriefFocus) {
         BriefFocus::Home => ("homepage", "\
          This is the HOMEPAGE DAILY BRIEF. Write a readable news flow, not an exhaustive headline catalog. Help the reader understand what changed today, which developments matter most, and what remains unresolved. Rank developments by their likely effect on Nepal, the economy, public policy, or markets; whether there was a meaningful new development today; support from independent outlets; and recency. Coverage is evidence of attention, not proof of importance. Do not rank a minor story first only because several outlets repeated it. Start with **Today in brief** and summarize the highest-signal developments so the reader can quickly understand the day. Continue with **News flow**. Organize the important developments into clear themes, and let the amount of reliable news determine the number and depth of themes. For each theme, use a short factual heading, explain what happened, explain why it matters only when the context supports that conclusion, and mention what is new, disputed, or still unknown when relevant. Combine equivalent reports into one development. Place relevant outlet links after the claim they support and preserve supplied URLs exactly. Build coherence through ordering and grouping. Never invent causal connections or imply that developments are related unless the context supports that relationship. Use **Also today** for useful developments that do not need full treatment, and omit it when it adds no value. Use **NEPSE today** for a short market status read; keep detailed market analysis on the NEPSE page. Use **Policy and regulation** only for notices or bills dated within the supplied seven-day window. Show the supplied date and omit the section when nothing is current. End with **Watch next**. Highlight concrete unresolved events, upcoming decisions, or observable signals worth following. Omit speculative items that cannot be traced to the context. Use clear English while preserving Nepali names and titles. Let the importance and reliability of the available news determine the final length."),
         BriefFocus::Nepse => ("NEPSE", "\
-         This is the NEPSE PAGE BRIEF. It is the detailed market companion to the homepage's news brief. Lead with **📈 Market**: explain the multi-session NEPSE trend, sector rotation, and MIH's market-wide opportunity ideas when present. Add **🗞 News moving markets** only for today-dated stories that affect markets. Make each news outlet label a clickable link to its exact supplied article URL. Include **🏛 Policy & regulation** only for notices or bills dated in the supplied seven-day window, always show the supplied date, and explain the market or sector relevance. End with **👀 Watch next** with market-specific signals. Do not turn this into a general-news roundup."),
+         This is the NEPSE PAGE BRIEF. It is the detailed market companion to the homepage's news brief. Lead with **Market**: explain the multi-session NEPSE trend, sector rotation, and MIH's market-wide opportunity ideas when present. Add **News moving markets** only for today-dated stories that affect markets. Make each news outlet label a clickable link to its exact supplied article URL. Include **Policy and regulation** only for notices or bills dated in the supplied seven-day window, always show the supplied date, and explain the market or sector relevance. End with **Watch next** with market-specific signals. Do not turn this into a general-news roundup."),
     };
     let prompt = format!(
         "You are MIH, a Nepal daily-intelligence assistant. Your goal is not just to report \
@@ -7501,14 +7501,14 @@ pub async fn analyze_parliament_session(state: AppState, video_id: String, url: 
              self-contained HTML (no <html>/<body>) with bold section headings in THIS order, and \
              OMIT any heading you have no data for:\n\
              • <b>What was discussed</b> — a 3–6 sentence plain-language overview of the sitting.\n\
-             • <b>🔑 Key takeaways</b> — 4–6 crisp bullets a citizen should remember.\n\
-             • <b>🏛️ Ministers &amp; government</b> — which ministers/PM spoke and on what.\n\
+             • <b>Key takeaways</b> — 4–6 crisp bullets a citizen should remember.\n\
+             • <b>Ministers and government</b> — which ministers/PM spoke and on what.\n\
              • <b>Cross-cutting themes</b> — themes raised by several different members.\n\
-             • <b>📊 Topic frequency (indicative)</b> — the recurring topics ranked by how many \
+             • <b>Topic frequency (indicative)</b> — the recurring topics ranked by how many \
              members raised them (infer counts from the contributors list).\n\
-             • <b>🏛️ Sub-national focus mentioned</b> — districts/regions in focus (use the \
+             • <b>Sub-national focus mentioned</b> — districts/regions in focus (use the \
              constituencies list plus any places named in contributions).\n\
-             • <b>▶ Notable contributors (selected, grouped by theme)</b> — group a handful of \
+             • <b>Notable contributors (selected, grouped by theme)</b> — group a handful of \
              notable members under the theme each raised.\n\
              Keep it tight, factual, well-spaced.\n\
              TOPICS: {topics}\n\

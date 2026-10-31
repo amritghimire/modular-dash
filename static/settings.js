@@ -97,7 +97,7 @@
             const data = await req('/api/setup/status');
             const done = data.onboarding || {};
             list.innerHTML = STEPS.filter(step => ADMIN || !step[3]).map(([key, text, target]) => {
-                const end = done[key] ? '<span class="g-meta">Done</span>' : `<a href="#${target}">Set up</a>`;
+                const end = done[key] ? '<span class="g-meta">Done</span>' : `<a class="g-link" href="#${target}">Set up</a>`;
                 return `<li><span${done[key] ? '' : ' class="g-set-todo"'}>${text}</span>${end}</li>`;
             }).join('');
         } catch (_) {

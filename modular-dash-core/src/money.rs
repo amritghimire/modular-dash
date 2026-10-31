@@ -157,8 +157,8 @@ async fn holdings_table(state: &AppState, uid: i32, holdings: &[handlers::Portfo
                 r#"<tr><td><a class="g-cell-t" href="/nepse?stock={sym}">{sym}</a><div class="g-cell-s">{qty} at Rs {avg}</div></td><td class="n">{price}</td>{today}<td class="n">{worth}</td><td class="n {pl_cls}">{pl} <span class="np-sub">{pl_pct_text}</span></td><td>{signal}</td></tr>"#,
                 sym = esc(&h.symbol),
                 qty = indian(h.quantity.round() as i64),
-                avg = format!("{:.2}", h.purchase_price),
-                price = if quote.is_some() { format!("{price:.2}") } else { "—".into() },
+                avg = indian_2dp(h.purchase_price),
+                price = if quote.is_some() { indian_2dp(price) } else { "—".into() },
                 worth = indian(worth.round() as i64),
                 pl = signed_rupees(pl),
             ),
@@ -288,7 +288,7 @@ pub async fn nepse_page_handler(State(state): State<AppState>, Uid(uid): Uid) ->
         format!(r#"<details class="g-disclose" id="market-news"><summary>{}Market news <span class="g-meta">the latest headlines, with an AI summary on request</span></summary>{news}</details>"#, icon("chevron-down", "sm"))
     };
     let chev = icon("chevron-down", "sm");
-    let note = r#"<span data-fresh="nepse">Updated —</span> · <button type="button" class="g-link" data-np-check>Check now</button> · <a href="/nepse/guide">How to use this page</a>"#;
+    let note = r#"<span data-fresh="nepse">Updated —</span> · <button type="button" class="g-link" data-np-check>Check now</button> · <a class="g-link" href="/nepse/guide">How to use this page</a>"#;
     let actions_html = format!(
         r#"<button type="button" class="g-btn ghost sm" data-layout-open="nepse">{}Reorder</button><button type="button" class="g-btn ghost sm" id="refresh-all">{}Refresh all</button>"#,
         icon("arrow-up-down", "sm"),
@@ -398,6 +398,13 @@ pub async fn ird_prizes_page_handler(State(state): State<AppState>) -> Html<Stri
         v = ASSET_VERSION,
     );
     Html(page("IRD prizes", "ird", "", &body))
+}
+
+/// A price with two decimals and Indian grouping: 1748.8 → "1,748.80".
+fn indian_2dp(v: f64) -> String {
+    let paise = (v.abs() * 100.0).round() as i64;
+    let sign = if v < 0.0 && paise > 0 { "\u{2212}" } else { "" };
+    format!("{sign}{}.{:02}", indian(paise / 100), paise % 100)
 }
 
 #[cfg(test)]

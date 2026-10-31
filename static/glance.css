@@ -20,7 +20,7 @@
   --font-text:Mukta,"Noto Sans Devanagari",system-ui,-apple-system,"Segoe UI",sans-serif;
   --font-head:Martel,"Noto Serif Devanagari",Georgia,serif;
   --s1:4px;--s2:8px;--s3:12px;--s4:16px;--s5:24px;--s6:32px;--s7:48px;
-  --t-cap:12px;--t-small:14px;--t-body:16px;--t-lead:19px;--t-h3:19px;--t-h2:22px;--t-h1:28px;--t-fig:36px;
+  --t-cap:12px;--t-small:14px;--t-body:16px;--t-lead:19px;--t-row:18px;--t-h3:19px;--t-h2:22px;--t-h1:28px;--t-fig:36px;
   --radius:4px;--measure:70ch;--shell-h:60px;--tabbar-h:64px;--page-max:1280px;
   color-scheme:light;
 }
@@ -98,7 +98,7 @@ table{border-collapse:collapse}
 .g-head h1{margin:0}
 .g-head p{margin:var(--s1) 0 0;color:var(--ink-2);max-width:var(--measure)}
 .g-cols{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:var(--s7)}
-@media (max-width:1000px){.g-cols{grid-template-columns:minmax(0,1fr);gap:var(--s6)}}
+@media (max-width:1000px){.g-cols{grid-template-columns:minmax(0,1fr);gap:var(--s5)}}
 
 /* Value row: the signature. One area figure set in its ink with a bilingual label. */
 .g-values{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:var(--s4);margin:0 0 var(--s5);padding:0 0 var(--s4);border-bottom:1px solid var(--rule)}
@@ -121,9 +121,9 @@ a.g-value:hover .g-fig{text-decoration:underline;text-decoration-thickness:2px;t
 .g-list{list-style:none;margin:0;padding:0}
 .g-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--s4);align-items:baseline;padding:var(--s3) 0;border-top:1px solid var(--rule)}
 .g-row:last-child{border-bottom:1px solid var(--rule)}
-.g-row-t{font-size:var(--t-lead);font-weight:500;line-height:1.35;color:var(--ink);text-decoration:none}
+.g-row-t{font-size:var(--t-row);font-weight:500;line-height:1.35;color:var(--ink);text-decoration:none}
 a.g-row-t:hover{text-decoration:underline}
-.g-row-t.lead{font-size:var(--t-lead);font-weight:500}
+.g-row-t.lead{font-size:var(--t-row);font-weight:500}
 .g-row-s{font-size:var(--t-small);color:var(--ink-2);margin-top:2px}
 .g-row-n{font-size:var(--t-small);font-weight:700;color:var(--area);white-space:nowrap}
 .g-kv{display:flex;justify-content:space-between;align-items:baseline;gap:var(--s3);padding:var(--s2) 0;border-top:1px solid var(--rule)}
@@ -210,7 +210,7 @@ body.md-overlay-open{overflow:hidden}
 .md-research p{margin:var(--s2) 0}
 .md-research h3{margin:var(--s4) 0 var(--s2)}
 .md-research{margin-top:var(--s4);border-top:1px solid var(--rule);padding-top:var(--s3)}
-.md-research select{display:block;max-width:100%;margin:var(--s2) 0}
+.md-research select{display:block;width:100%;max-width:100%;margin:var(--s2) 0}
 .md-notification-list article{padding:var(--s3) 0;border-bottom:1px solid var(--rule)}
 .md-notification-list article p{margin:var(--s1) 0;color:var(--ink-2);font-size:var(--t-small)}
 .md-nf-actions{display:flex;flex-wrap:wrap;gap:var(--s1)}
@@ -229,9 +229,9 @@ body.md-overlay-open{overflow:hidden}
 .g-meta a{color:var(--news)}
 
 /* Today: the edition */
-.g-edition{margin-bottom:var(--s6)}
+.g-edition{margin-bottom:var(--s5)}
 .g-col-side .g-section-h{font-size:var(--t-h3)}
-.g-col-side .g-section{margin-bottom:var(--s6)}
+.g-col-side .g-section{margin-bottom:var(--s5)}
 .g-brief .g-meta{margin:0 0 var(--s3)}
 .g-brief-status{margin:0 0 var(--s3);color:var(--ink-2);max-width:var(--measure)}
 .g-brief-points{margin:0 0 var(--s4);padding:0 0 0 1.1em;font-size:var(--t-lead);line-height:1.5;max-width:var(--measure)}
@@ -251,7 +251,7 @@ body.md-overlay-open{overflow:hidden}
 .g-note a{font-weight:700}
 .g-brief .g-note{margin:0 0 var(--s4);max-width:var(--measure)}
 .g-stories .g-row-t{overflow-wrap:anywhere}
-.g-civic-t{margin:0;font-size:var(--t-lead);font-weight:500;line-height:1.4}
+.g-civic-t{margin:0;font-size:var(--t-row);font-weight:500;line-height:1.4}
 .g-civic-t a{color:var(--ink);text-decoration:none}
 .g-civic-t a:hover{text-decoration:underline}
 .g-col-side .g-meta{margin:var(--s1) 0 0}
@@ -359,7 +359,7 @@ body.md-overlay-open{overflow:hidden}
 .g-unread{grid-column:1;width:8px;height:8px;margin-top:9px;border-radius:50%;background:var(--news)}
 .g-unread[hidden]{display:block;visibility:hidden}
 .g-story-b{grid-column:2;min-width:0}
-.g-story-t{margin:0;font-family:var(--font-text);font-size:var(--t-body);font-weight:500;line-height:1.45;letter-spacing:0;overflow-wrap:anywhere}
+.g-story-t{margin:0;font-family:var(--font-text);font-size:var(--t-row);font-weight:500;line-height:1.45;letter-spacing:0;overflow-wrap:anywhere}
 .g-story-t a{color:var(--ink);text-decoration:none}
 .g-story-t a:hover{text-decoration:underline}
 .g-story.read .g-story-t a{color:var(--ink-2)}
@@ -413,7 +413,7 @@ body.md-overlay-open{overflow:hidden}
   .g-news-bar .g-tabs{flex-basis:100%;gap:var(--s4)}
   .g-pop{margin:var(--s2) 0}
   .g-pop-panel{left:0;right:auto}
-  .g-story.w-lead .g-story-t{font-size:21px}
+
 }
 
 /* Background audio panel, only on pages without the shell's mini-player */
@@ -463,7 +463,7 @@ body.md-overlay-open{overflow:hidden}
 .g-day-h .g-meta{font-family:var(--font-text);font-weight:500}
 .g-notice{grid-template-columns:16px minmax(0,1fr) auto;gap:0 var(--s2)}
 .g-notice .g-unread{align-self:start;margin-top:10px;background:var(--area)}
-.g-notice .g-row-t{font-size:var(--t-body);overflow-wrap:anywhere}
+.g-notice .g-row-t{overflow-wrap:anywhere}
 .g-notice.read .g-row-t{color:var(--ink-2)}
 
 /* Civic: Parliament and shared detail views */
@@ -1050,8 +1050,9 @@ body.md-overlay-open{overflow:hidden}
 .g-guest-t a{color:var(--ink);text-decoration:none}
 .g-guest-t a:hover{text-decoration:underline}
 .g-guest-h{margin-top:var(--s5)}
-.g-guest-foot{max-width:var(--page-max);margin:0 auto;padding:var(--s4) var(--s5) var(--s6);border-top:1px solid var(--rule)}
-@media (max-width:760px){.g-guest-cols{grid-template-columns:minmax(0,1fr);gap:0}.g-guest h1{margin-top:var(--s4)}.g-guest-foot{padding:var(--s4)}}
+.g-guest-foot{max-width:var(--page-max);margin:0 auto;padding:0 var(--s5) var(--s6)}
+.g-guest-foot p{margin:0;padding-top:var(--s4);border-top:1px solid var(--rule)}
+@media (max-width:760px){.g-guest-cols{grid-template-columns:minmax(0,1fr);gap:0}.g-guest h1{margin-top:var(--s4)}.g-guest-foot{padding:0 var(--s4) var(--s5)}}
 
 /* You: TV shows */
 .g-tv-search{max-width:560px;position:relative}
@@ -1089,3 +1090,22 @@ body.md-overlay-open{overflow:hidden}
 
 /* Guest home: the NEPSE heading follows the Parliament list in the same section */
 .g-section > .g-guest-h{margin-top:var(--s5)}
+
+/* Absolutely placed children (.g-sr labels in table headers) stay inside the scroller */
+.g-scroll{position:relative}
+
+/* Toasts (app.js): price alerts and client errors */
+.g-toasts{position:fixed;top:calc(var(--shell-h) + var(--s3));right:var(--s4);z-index:90;display:flex;flex-direction:column;gap:var(--s2);max-width:min(360px,calc(100vw - 2 * var(--s4)))}
+.g-toast{background:var(--ground);color:var(--ink);border:1px solid var(--rule-strong);border-radius:var(--radius);padding:var(--s3) var(--s4);font-size:var(--t-small);font-weight:500;cursor:pointer}
+.g-toast.error{border-color:var(--loss)}
+
+/* Saved reports rendered by renderSavedReport */
+.g-report{margin-top:var(--s4);line-height:1.65;overflow-wrap:anywhere;max-width:var(--measure)}
+.g-report p,.g-report h2,.g-report h3,.g-report h4,.g-report h5,.g-report h6{white-space:pre-wrap}
+
+/* Today: the edition's own bottom margin and the grid gap already separate its columns */
+.g-edition .g-col-main>.g-section:last-child,.g-edition .g-col-side>.g-section:last-child{margin-bottom:0}
+
+/* Page header actions sit in a row with a small gap */
+.g-head>div+div>.g-btn+.g-btn{margin-left:var(--s2)}
+.g-users td:nth-child(3),.g-users td:nth-child(4){white-space:nowrap}

@@ -1,21 +1,26 @@
 // Render saved Markdown as text and basic structure; never interpret model HTML.
 window.renderSavedReport = function(container, markdown) {
     container.replaceChildren();
-    container.style.cssText = 'line-height:1.65;overflow-wrap:anywhere;margin-top:16px';
+    container.classList.add('g-report');
+    // **bold** becomes <strong>; everything else stays literal text.
+    const appendText = (element, text) => text.split(/\*\*([^*\n]+)\*\*/).forEach((part, i) => {
+        if (!part) return;
+        if (i % 2) { const strong = document.createElement('strong'); strong.textContent = part; element.appendChild(strong); }
+        else element.append(document.createTextNode(part));
+    });
     for (const block of String(markdown).split(/\n\s*\n/)) {
         const heading = block.match(/^(#{1,6})\s+([^\n]+)$/);
         const element = document.createElement(heading ? 'h' + Math.min(heading[1].length + 1, 6) : 'p');
-        element.style.whiteSpace = 'pre-wrap';
         const text = heading ? heading[2] : block;
         // Make only HTTP(S) source URLs clickable, leaving other text literal.
         let offset = 0;
         for (const match of text.matchAll(/https?:\/\/[^\s<>]+/g)) {
-            element.append(document.createTextNode(text.slice(offset, match.index)));
+            appendText(element, text.slice(offset, match.index));
             const link = document.createElement('a'); link.href = match[0]; link.textContent = match[0];
             link.target = '_blank'; link.rel = 'noopener noreferrer'; element.appendChild(link);
             offset = match.index + match[0].length;
         }
-        element.append(document.createTextNode(text.slice(offset)));
+        appendText(element, text.slice(offset));
         container.appendChild(element);
     }
 };
@@ -231,6 +236,7 @@ function initializeSharedShell() {
     const historyLabel = document.createElement('label');
     historyLabel.textContent = 'Research history ';
     const history = document.createElement('select');
+    history.className = 'g-input';
     history.setAttribute('aria-label', 'Saved research');
     historyLabel.appendChild(history);
     const reportOutput = document.createElement('div');
@@ -556,8 +562,7 @@ window.openNewsReader = async function(id, originalUrl, retry = false) {
             if (typeof node.text === 'string') return document.createTextNode(node.text);
             const element = document.createElement(safeTags.has(node.tag) ? node.tag : 'span');
             if (node.tag === 'ol' && Number.isSafeInteger(node.start)) element.start = node.start;
-            if (node.tag === 'pre') { element.style.whiteSpace = 'pre-wrap'; element.style.overflowWrap = 'anywhere'; }
-            if (Array.isArray(node.children)) node.children.forEach(child => element.appendChild(renderFormatted(child, depth + 1)));
+                        if (Array.isArray(node.children)) node.children.forEach(child => element.appendChild(renderFormatted(child, depth + 1)));
             return element;
         };
         (data.blocks || []).forEach(block => {
@@ -634,20 +639,24 @@ function initializeLiveEvents() {
     poll();
 }
 
-function showAlertToast(text) {
+function toastWrap() {
     let wrap = document.getElementById('md-toasts');
     if (!wrap) {
         wrap = document.createElement('div');
         wrap.id = 'md-toasts';
-        wrap.style.cssText = 'position:fixed;top:16px;right:16px;z-index:9999;display:flex;flex-direction:column;gap:8px;';
+        wrap.className = 'g-toasts';
         document.body.appendChild(wrap);
     }
+    return wrap;
+}
+
+function showAlertToast(text) {
     const toast = document.createElement('div');
+    toast.className = 'g-toast';
     toast.setAttribute('role', 'status');
-    toast.style.cssText = 'background:#fef3c7;color:#92400e;border:1px solid #fcd34d;border-radius:8px;padding:10px 14px;font-weight:600;box-shadow:0 2px 8px rgba(0,0,0,.15);max-width:340px;cursor:pointer;';
     toast.textContent = text;
     toast.onclick = () => toast.remove();
-    wrap.appendChild(toast);
+    toastWrap().appendChild(toast);
     setTimeout(() => toast.remove(), 30000);
 }
 
@@ -667,7 +676,7 @@ function handlePluginEvent(message) {
             break;
 
         case 'TargetReached':
-            showAlertToast('🔔 ' + event.asset + ' ' + event.condition + ' ' + event.target_price + ' reached (now ' + event.current_price + ')');
+            showAlertToast(event.asset + ' ' + event.condition + ' ' + event.target_price + ' reached (now ' + event.current_price + ')');
             window.refreshDashboardNotifications?.();
             break;
 
@@ -757,45 +766,12 @@ function initializePerformanceMonitoring() {
 // Show notification messages
 function showNotification(message, type = 'info') {
     const notification = document.createElement('div');
-    notification.className = `notification notification-${type}`;
-    notification.innerHTML = `
-        <span>${message}</span>
-        <button onclick="this.parentElement.remove()" style="float: right; background: none; border: none; font-size: 1.2em;">&times;</button>
-    `;
-
-    // Add notification styles if not already present
-    if (!document.querySelector('#notification-styles')) {
-        const styles = document.createElement('style');
-        styles.id = 'notification-styles';
-        styles.textContent = `
-            .notification {
-                position: fixed;
-                top: 50px;
-                right: 20px;
-                padding: 15px 20px;
-                border-radius: 4px;
-                box-shadow: 0 4px 8px rgba(0,0,0,0.1);
-                z-index: 10000;
-                max-width: 400px;
-                animation: slideIn 0.3s ease;
-            }
-            .notification-info { background: #d1ecf1; color: #0c5460; border-left: 4px solid #17a2b8; }
-            .notification-success { background: #d4edda; color: #155724; border-left: 4px solid #28a745; }
-            .notification-error { background: #f8d7da; color: #721c24; border-left: 4px solid #dc3545; }
-            .notification-warning { background: #fff3cd; color: #856404; border-left: 4px solid #ffc107; }
-            @keyframes slideIn { from { transform: translateX(100%); } to { transform: translateX(0); } }
-        `;
-        document.head.appendChild(styles);
-    }
-
-    document.body.appendChild(notification);
-
-    // Auto-remove after 5 seconds
-    setTimeout(() => {
-        if (notification.parentElement) {
-            notification.remove();
-        }
-    }, 5000);
+    notification.className = 'g-toast' + (type === 'error' ? ' error' : '');
+    notification.setAttribute('role', type === 'error' ? 'alert' : 'status');
+    notification.textContent = message;
+    notification.onclick = () => notification.remove();
+    toastWrap().appendChild(notification);
+    setTimeout(() => notification.remove(), 5000);
 }
 
 // Utility functions for widgets

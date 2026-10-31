@@ -185,10 +185,10 @@ pub async fn personal_page_handler(crate::auth::CurrentUser(user): crate::auth::
         ""
     };
     let body = format!(
-        r#"{}<ul class="g-list g-section">
+        r#"{}<section class="g-section"><ul class="g-list">
 <li class="g-row"><div><a class="g-row-t" href="/shows">TV shows</a><div class="g-row-s">New episodes of the shows you follow.</div></div><span></span></li>
 <li class="g-row"><div><a class="g-row-t" href="/currency-analysis">Currency analysis</a><div class="g-row-s">Your USD income and what it is worth in rupees today.</div></div><span></span></li>
-</ul>{github}"#,
+</ul></section>{github}"#,
         head("Personal", "Your own tools. They stay out of Today and the main areas.", ""),
     );
     axum::response::Html(page("Personal", "personal", "", &body))

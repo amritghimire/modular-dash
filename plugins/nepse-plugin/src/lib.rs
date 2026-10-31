@@ -2631,17 +2631,20 @@ fn render_history(value: &serde_json::Value) -> String {
     let mut notes = String::new();
     if thin > 0 {
         notes.push_str(&format!(
-            "<li>{thin} symbol(s) cover under half the sessions — too thin for a long backtest window.</li>"
+            "<li>{thin} {} under half the sessions — too thin for a long backtest window.</li>",
+            if thin == 1 { "symbol covers" } else { "symbols cover" }
         ));
     }
     if pending > 0 {
         notes.push_str(&format!(
-            "<li>{pending} symbol(s) awaiting a clean re-fetch after the vendor re-based their series.</li>"
+            "<li>{pending} {} a clean re-fetch after the vendor re-based their series.</li>",
+            if pending == 1 { "symbol is awaiting" } else { "symbols are awaiting" }
         ));
     }
     if gaps > 0 {
         notes.push_str(&format!(
-            "<li>{gaps} overnight move(s) beyond 25% — usually an unadjusted corporate action.</li>"
+            "<li>{gaps} overnight {} beyond 25% — usually an unadjusted corporate action.</li>",
+            if gaps == 1 { "move" } else { "moves" }
         ));
     }
     if notes.is_empty() {

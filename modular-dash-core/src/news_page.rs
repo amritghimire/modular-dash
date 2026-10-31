@@ -31,7 +31,7 @@ fn body() -> String {
 <div class="g-values">{values}</div>
 <section class="g-section g-queue" data-listen-queue aria-labelledby="h-queue" hidden><h2 class="g-section-h" id="h-queue">Listening queue <span class="g-meta" data-queue-total></span></h2><p class="g-meta g-queue-note" data-queue-note></p><ol class="g-list" data-queue-batches></ol></section>
 <div id="parliament-live"></div>
-<form class="g-search" role="search" data-news-search-form><label class="g-sr" for="news-search">Search the news or ask a question</label><div class="g-search-box">{search}<input id="news-search" type="search" autocomplete="off" placeholder="Search stories, or ask about the news"><button type="submit" class="g-btn sm" id="news-ask-btn">Ask</button></div></form>
+<form class="g-search" role="search" data-news-search-form><label class="g-sr" for="news-search">Search the news or ask a question</label><div class="g-search-box">{search}<input id="news-search" type="search" autocomplete="off" placeholder="Search or ask"><button type="submit" class="g-btn sm" id="news-ask-btn">Ask</button></div></form>
 <div class="g-answer" id="news-ask-ans" aria-live="polite" hidden></div>
 <div class="g-news-bar"><div class="g-tabs" role="tablist" aria-label="News views">{tabs}</div>
 <details class="g-pop" data-news-filters hidden><summary class="g-btn ghost sm">{sliders}Filters <span class="g-pop-n" data-filter-count hidden></span></summary><div class="g-pop-panel">

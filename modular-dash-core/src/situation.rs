@@ -1140,16 +1140,22 @@ fn explain(
         .unwrap_or("an unnamed development");
     let disputed = scored.iter().filter(|e| e.disputed).count();
     let disputed_note = if disputed > 0 {
-        format!(" {disputed} event(s) have a source contradicting the others.")
+        let verb = if disputed == 1 { "has" } else { "have" };
+        format!(" {} {verb} a source contradicting the others.", plural(disputed, "event", "events"))
     } else {
         String::new()
     };
     format!(
-        "{label}: {} event(s) from {} source(s) over {window_days} days — {activity}. Heaviest \
+        "{label}: {} from {} over {window_days} days — {activity}. Heaviest \
          item: “{lead}”.{disputed_note}",
-        scored.len(),
-        sources.len()
+        plural(scored.len(), "event", "events"),
+        plural(sources.len(), "source", "sources")
     )
+}
+
+fn plural<N: std::fmt::Display + PartialEq + From<u8>>(n: N, one: &str, many: &str) -> String {
+    let word = if n == N::from(1) { one } else { many };
+    format!("{n} {word}")
 }
 
 // ─────────────────────────── persistence ───────────────────────────
@@ -1718,9 +1724,8 @@ fn deterministic_brief(
     ));
 
     for signal in signals {
-        let arrow = direction_arrow(signal.direction);
         out.push_str(&format!(
-            "### {} {arrow} {}\n\n",
+            "### {}: {}\n\n",
             dimension_label(signal.dimension),
             direction_label(signal.direction)
         ));
@@ -1757,8 +1762,8 @@ fn deterministic_brief(
                     (false, false) => "",
                 };
                 out.push_str(&format!(
-                    "- {} ({date}, {} source(s)): {sources}{flags}\n",
-                    event.title, event.source_count
+                    "- {} ({date}, {}): {sources}{flags}\n",
+                    event.title, plural(event.source_count, "source", "sources")
                 ));
             }
             out.push('\n');
@@ -1779,16 +1784,6 @@ fn deterministic_brief(
         }
     }
     out
-}
-
-pub fn direction_arrow(direction: &str) -> &'static str {
-    match direction {
-        "rising" => "▲",
-        "easing" => "▼",
-        "steady" => "▬",
-        "no_baseline" => "◆",
-        _ => "·",
-    }
 }
 
 pub fn direction_label(direction: &str) -> &'static str {
@@ -3059,9 +3054,10 @@ pub async fn situation_export_handler(
     let mut out = String::new();
     out.push_str(&format!("# Nepal situation — {start} to {end}\n\n"));
     out.push_str(&format!(
-        "Exported {} · {window_days}-day window · {total_events} event(s) recomputed from \
+        "Exported {} · {window_days}-day window · {} recomputed from \
          stored records.\n\n",
-        crate::handlers::npt_now_str()
+        crate::handlers::npt_now_str(),
+        plural(total_events, "event", "events")
     ));
 
     out.push_str("## How to read this file\n\n");
@@ -3165,7 +3161,8 @@ pub async fn situation_export_handler(
         ));
     } else {
         out.push_str(&format!(
-            "All {total_events} event(s) in the period, grouped by date, newest first.\n\n"
+            "All {} in the period, grouped by date, newest first.\n\n",
+            plural(total_events, "event", "events")
         ));
     }
 
@@ -3174,7 +3171,7 @@ pub async fn situation_export_handler(
     let mut day_buffer = String::new();
     let flush = |out: &mut String, day: Option<&str>, count: usize, body: &str| {
         if let Some(day) = day {
-            out.push_str(&format!("### {day} — {count} event(s)\n\n"));
+            out.push_str(&format!("### {day} — {}\n\n", plural(count, "event", "events")));
             out.push_str(body);
             out.push('\n');
         }
