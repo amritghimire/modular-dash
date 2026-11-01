@@ -160,7 +160,12 @@ impl Filter {
             sql.push(" AND source_key = ").push_bind(source);
         }
         if let Some(desk) = self.desk {
-            sql.push(" AND desk = ").push_bind(desk);
+            sql.push(" AND (desk = ").push_bind(desk);
+            // A story any market outlet reported belongs in Market, even when a national outlet leads it.
+            if desk == "business" {
+                sql.push(" OR cluster_id IN (SELECT cluster_id FROM news_items WHERE desk = 'business' AND cluster_id IS NOT NULL)");
+            }
+            sql.push(")");
         }
         if let Some(section) = &self.section {
             sql.push(" AND section = ").push_bind(section);
@@ -723,7 +728,7 @@ mod tests {
             section_label TEXT NOT NULL DEFAULT 'Needs classification', section_locked BOOLEAN NOT NULL DEFAULT FALSE,
             translated_title TEXT, translated_excerpt TEXT,
             also_sources JSONB, comments_url TEXT, desk TEXT NOT NULL DEFAULT 'nepal',
-            lead_rank SMALLINT, cluster_lead_rank SMALLINT)").execute(&pool).await.unwrap();
+            lead_rank SMALLINT, cluster_lead_rank SMALLINT, cluster_id INTEGER)").execute(&pool).await.unwrap();
         sqlx::query("CREATE TEMP TABLE news_source_preferences (user_id INTEGER, source_key TEXT, muted BOOLEAN NOT NULL DEFAULT FALSE)")
             .execute(&pool).await.unwrap();
         sqlx::query("CREATE TEMP TABLE user_preferences (user_id INTEGER, key TEXT, value JSONB)")
@@ -1033,6 +1038,15 @@ mod tests {
 
         let market = Filter::new(&NewsQuery { desk: Some("business".into()), ..Default::default() }, now, 2).unwrap();
         assert_eq!(ids(list_rows(&pool, &market, 10, 0, Some("latest")).await.unwrap().0), vec![361]);
+
+        // Setopati leads a story Merolagani also reported: it shows under Market and National.
+        sqlx::query("INSERT INTO news_items(id,title,url,source_key,source_name,published_at,first_seen_at,desk,cluster_id,is_primary) VALUES
+            (363,'Bank profits rise','https://example.com/363','setopati','Setopati',$1 - INTERVAL '2 hours',$1,'nepal',363,true),
+            (364,'Bank profits rise','https://example.com/364','merolagani','Merolagani',$1 - INTERVAL '1 hour',$1,'business',363,false)")
+            .bind(now).execute(&pool).await.unwrap();
+        let national = Filter::new(&NewsQuery { desk: Some("nepal".into()), ..Default::default() }, now, 1).unwrap();
+        assert!(ids(list_rows(&pool, &market, 10, 0, Some("latest")).await.unwrap().0).contains(&363));
+        assert!(ids(list_rows(&pool, &national, 10, 0, Some("latest")).await.unwrap().0).contains(&363));
         assert!(Filter::new(&NewsQuery { desk: Some("sports".into()), ..Default::default() }, now, 2).is_err());
         pool.close().await;
     }
