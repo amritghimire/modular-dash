@@ -31,7 +31,7 @@
         const loaded = (o.loaded || []).map(x => `${esc(x.name)} (${bytes(x.size)}, until ${time(x.expires_at)})`).join('<br>') || 'none';
         const installed = (o.installed || []).map(x => esc(x.name)).join(', ') || '—';
         const pools = (w.pools || []).map(p => [p.name, `${p.total - p.free} of ${p.total} in use`]);
-        const failing = (n.failing_sources || []).map(f => [f.source, `${f.failures} failures, ${esc(f.error || 'error')}, last ok ${ago(f.last_success_at)}`]);
+        const failing = (n.failing_sources || []).map(f => [f.source, `${f.failures} failures in a row, ${esc(f.error || 'error')}, tried ${ago(f.last_attempt_at)}, last ok ${ago(f.last_success_at)}`]);
         const groups = Object.entries((d.requests || {}).groups || d.requests || {}).filter(([, g]) => g && typeof g === 'object' && 'count' in g)
             .map(([name, g]) => [name, g.count ? `${g.count} requests, p50 ${g.p50_ms} ms, p95 ${g.p95_ms} ms, ${g.status_5xx} errors` : 'none yet']);
         $('#diag-cards').innerHTML = [

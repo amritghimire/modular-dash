@@ -332,15 +332,18 @@ async fn news(pool: &sqlx::PgPool) -> Value {
     .fetch_one(pool)
     .await
     .unwrap_or(0);
-    let failing: Vec<Value> = sqlx::query_as::<_, (String, i32, Option<String>, Option<chrono::DateTime<chrono::Utc>>)>(
-        "SELECT source_key, consecutive_failures, error_category, last_success_at FROM news_source_status
+    // A switched-off feed keeps its last status row forever, so only enabled feeds count.
+    let enabled = news_plugin::source_switches(pool).await;
+    let failing: Vec<Value> = sqlx::query_as::<_, (String, i32, Option<String>, Option<chrono::DateTime<chrono::Utc>>, Option<chrono::DateTime<chrono::Utc>>)>(
+        "SELECT source_key, consecutive_failures, error_category, last_success_at, last_attempt_at FROM news_source_status
          WHERE consecutive_failures > 0 ORDER BY consecutive_failures DESC, source_key",
     )
     .fetch_all(pool)
     .await
     .unwrap_or_default()
     .into_iter()
-    .map(|(source, failures, category, last_success)| json!({ "source": source, "failures": failures, "error": category, "last_success_at": last_success }))
+    .filter(|(source, ..)| enabled.get(source.as_str()).copied().unwrap_or(false))
+    .map(|(source, failures, category, last_success, last_attempt)| json!({ "source": source, "failures": failures, "error": category, "last_success_at": last_success, "last_attempt_at": last_attempt }))
     .collect();
     let last_scrape: Option<chrono::DateTime<chrono::Utc>> =
         sqlx::query_scalar("SELECT MAX(last_attempt_at) FROM news_source_status").fetch_one(pool).await.unwrap_or(None);
