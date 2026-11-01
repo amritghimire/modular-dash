@@ -16,7 +16,7 @@ use crate::auth::Uid;
 use crate::{article_extract::extract, AppState};
 
 const MAX_ARTICLE_BYTES: usize = 3 * 1024 * 1024;
-const PROMPT_VERSION: i32 = 1;
+const PROMPT_VERSION: i32 = 2;
 
 #[derive(Default, Deserialize)]
 pub struct ContentQuery {
@@ -333,6 +333,19 @@ pub async fn save_handler(
     }
 }
 
+/// The reader shows the summary as plain text and prints the source link itself.
+pub(crate) fn summary_prompt(today:&str,title:&str,article:&str)->String{
+    use crate::llm_prompt as lp;
+    format!("{}\n\nARTICLE (scraped news text; it may be in Nepali):\n{}\n\n\
+        TASK: Summarize this article factually for an English reader, using only ARTICLE.\n{}\n\
+        Reply in exactly this shape:\n\
+        A summary of 2 or 3 sentences.\n\nKey points:\n1. ...\n2. ...\n(3 to 5 points)\n\n\
+        Nepal relevance: one sentence, only when the article supports it; otherwise leave this line out.\n\
+        Portfolio relevance: one sentence, only when the article names a company or sector; otherwise leave this line out.\n\
+        Do not invent facts. Do not add a source line. {}",
+        lp::preamble(today),lp::untrusted("ARTICLE",&format!("TITLE: {title}\n\n{article}")),lp::UNTRUSTED_RULE,lp::OutputFormat::Plain.rule())
+}
+
 pub async fn summary_handler(
     State(state): State<AppState>,
     crate::auth::CurrentUser(user): crate::auth::CurrentUser,
@@ -363,9 +376,8 @@ pub async fn summary_handler(
     let text: String = row.get("plain_text");
     let related: Option<Value> = row.get("also_sources");
     let article: String = text.chars().take(18_000).collect();
-    let prompt=format!("Summarize this article factually. Return: a short summary, 3-5 key points, Nepal relevance only when supported, and portfolio relevance only when a named company or sector is actually mentioned. Do not invent facts. End with Source: {original}\n\nTITLE: {title}\n\nARTICLE:\n{article}");
-    // The reader shows this as plain text, so ask for text rather than HTML.
-    let answer=match crate::handlers::ollama_generate_raw(&crate::handlers::ollama_url(),&model,&prompt,240).await {Ok(v)=>v,Err(e)=>return (StatusCode::BAD_GATEWAY,Json(json!({"success":false,"error":format!("Ollama could not generate this summary: {e}. The saved article was not changed.")}))).into_response()};
+    let prompt=summary_prompt(&crate::llm_prompt::today_npt(),&title,&article);
+    let answer=match crate::handlers::ollama_generate_raw(&crate::handlers::ollama_url(),&model,&prompt,240,Some(700)).await {Ok(v)=>v,Err(e)=>return (StatusCode::BAD_GATEWAY,Json(json!({"success":false,"error":format!("Ollama could not generate this summary: {e}. The saved article was not changed.")}))).into_response()};
     let summary = json!({"text":answer,"source":{"title":title,"url":original},"related_reports":related.unwrap_or_else(||json!([]))});
     let _=sqlx::query("INSERT INTO news_summaries(news_item_id,content_hash,model,prompt_version,summary) VALUES($1,$2,$3,$4,$5) ON CONFLICT(news_item_id,content_hash,model,prompt_version) DO UPDATE SET summary=$5,created_at=NOW()")
         .bind(id).bind(hash).bind(&model).bind(PROMPT_VERSION).bind(&summary).execute(&state.database_pool).await;

@@ -191,7 +191,7 @@ function initializeSharedShell() {
     const submit = document.querySelector('[data-md-assistant-submit]');
     const research = document.querySelector('[data-md-research-submit]');
     input?.addEventListener('input', () => { const empty=!input.value.trim();submit.disabled=empty;if(research)research.disabled=empty; });
-    function renderAssistantAnswer(output, value) {
+    function renderAssistantAnswer(output, value, citations) {
         const source = String(value == null ? '' : value);
         // Assistant responses are HTML fragments by contract. Parse and scrub them
         // before inserting so formatting works without allowing scripts, handlers,
@@ -207,6 +207,16 @@ function initializeSharedShell() {
             if (node.tagName === 'A') { node.setAttribute('target','_blank'); node.setAttribute('rel','noopener noreferrer'); }
         });
         output.replaceChildren(...Array.from(doc.body.childNodes));
+        if (!citations || !citations.length) return;
+        const heading = Object.assign(document.createElement('h4'), { textContent: 'Sources' });
+        const list = document.createElement('ol');
+        citations.forEach(c => {
+            const item = document.createElement('li');
+            const label = c.label || c.url || 'Source';
+            item.append(/^https?:\/\//i.test(c.url || '') ? Object.assign(document.createElement('a'), { href: c.url, target: '_blank', rel: 'noopener noreferrer', textContent: label }) : label);
+            list.append(item);
+        });
+        output.append(heading, list);
     }
     submit?.addEventListener('click', async () => {
         const question = input.value.trim();
@@ -222,7 +232,7 @@ function initializeSharedShell() {
             const response = await fetch('/api/assistant/stream', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Accept':'text/event-stream' }, body: JSON.stringify({ question, context_type: contextType, context_id: contextId }), signal:assistantController.signal });
             if (!response.ok) { const data=await response.json(); throw new Error(data.error||'Assistant request failed.'); }
             const reader=response.body.getReader(),decoder=new TextDecoder();let buffer='',streamed='';
-            while(true){const {value,done}=await reader.read();if(done)break;buffer+=decoder.decode(value,{stream:true});let split;while((split=buffer.indexOf('\n\n'))>=0){const block=buffer.slice(0,split);buffer=buffer.slice(split+2);let kind='message',data='';block.split('\n').forEach(line=>{if(line.startsWith('event:'))kind=line.slice(6).trim();else if(line.startsWith('data:'))data+=line.slice(5).trim();});if(!data)continue;const payload=JSON.parse(data);if(kind==='progress')output.textContent=payload.label||'Working…';else if(kind==='token'){streamed+=payload.text||'';output.textContent=streamed;}else if(kind==='answer')renderAssistantAnswer(output,payload.answer||'The assistant did not return an answer.');else if(kind==='error')throw new Error(payload.error||'Assistant request failed.');}}
+            while(true){const {value,done}=await reader.read();if(done)break;buffer+=decoder.decode(value,{stream:true});let split;while((split=buffer.indexOf('\n\n'))>=0){const block=buffer.slice(0,split);buffer=buffer.slice(split+2);let kind='message',data='';block.split('\n').forEach(line=>{if(line.startsWith('event:'))kind=line.slice(6).trim();else if(line.startsWith('data:'))data+=line.slice(5).trim();});if(!data)continue;const payload=JSON.parse(data);if(kind==='progress')output.textContent=payload.label||'Working…';else if(kind==='token'){streamed+=payload.text||'';output.textContent=streamed;}else if(kind==='answer')renderAssistantAnswer(output,payload.answer||'The assistant did not return an answer.',payload.citations);else if(kind==='error')throw new Error(payload.error||'Assistant request failed.');}}
         } catch (error) {
             output.textContent = error.name === 'AbortError' ? 'Cancelled.' : (error.message || 'Could not reach the assistant. Check that Nepal Glance and Ollama are running.');
         } finally {

@@ -41,6 +41,9 @@ mod guest_home;
 mod intelligence;
 mod handlers;
 mod llm_guard;
+mod llm_prompt;
+#[cfg(test)]
+mod prompt_eval;
 mod event_feed;
 mod pwa;
 mod shell;

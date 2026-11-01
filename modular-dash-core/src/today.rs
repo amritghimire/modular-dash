@@ -232,14 +232,14 @@ fn clip(s: &str, max: usize) -> String {
 /// The two or three points to show before "Read the whole brief": the brief's own
 /// "Today in brief" list, or else its first real paragraph.
 pub fn brief_points(brief: &str) -> Vec<String> {
-    if !brief.contains('<') {
+    if !is_html(brief) {
         let mut lines = brief.lines().map(str::trim).skip_while(|l| !l.to_lowercase().contains("today in brief"));
         lines.next();
         let points: Vec<String> = lines
             .take_while(|l| !l.starts_with('#'))
             .filter_map(|l| l.strip_prefix("- ").or_else(|| l.strip_prefix("* ")))
             .take(3)
-            .map(|l| esc(&l.replace("**", "")))
+            .map(|l| crate::llm_guard::plain_html(&md_inline(&l.replace("**", ""))))
             .collect();
         if !points.is_empty() {
             return points;
@@ -248,7 +248,7 @@ pub fn brief_points(brief: &str) -> Vec<String> {
             .split("\n\n")
             .map(|p| squash(&p.replace("**", "")))
             .find(|p| p.chars().count() >= 60 && !p.starts_with('#'))
-            .map(|p| vec![esc(&clip(&p, 280))])
+            .map(|p| vec![crate::llm_guard::plain_html(&clip(&p, 280))])
             .unwrap_or_default();
     }
     let doc = Doc::parse_fragment(brief);
@@ -289,19 +289,78 @@ pub fn brief_points(brief: &str) -> Vec<String> {
 
 /// The whole brief in the page's own typography, without the model's styling.
 fn brief_body(brief: &str) -> String {
-    if brief.contains('<') {
+    if is_html(brief) {
         crate::llm_guard::plain_html(brief).replace("<h1>Daily Brief</h1>", "").replace("<h2>Daily Brief</h2>", "")
     } else {
-        brief
-            .split("\n\n")
-            .map(|p| p.trim())
-            .filter(|p| !p.is_empty())
-            .map(|p| match p.strip_prefix('#') {
-                Some(h) => format!("<h3>{}</h3>", esc(h.trim_start_matches('#').trim())),
-                None => format!("<p>{}</p>", esc(&p.replace("**", ""))),
-            })
-            .collect()
+        md_html(brief)
     }
+}
+
+/// Briefs used to be HTML, often inside a ```html fence, and are Markdown now; both stay
+/// readable from the cache.
+fn is_html(brief: &str) -> bool {
+    brief.trim_start().trim_start_matches("```html").trim_start().starts_with('<')
+}
+
+/// The brief's Markdown as page HTML. The stored text already went through the HTML
+/// sanitizer, so its text is escaped; `plain_html` cleans whatever this adds.
+fn md_html(md: &str) -> String {
+    let mut html = String::new();
+    let mut list = false;
+    for line in md.lines().map(str::trim) {
+        let item = line.strip_prefix("- ").or_else(|| line.strip_prefix("* "));
+        if list && item.is_none() {
+            html.push_str("</ul>");
+            list = false;
+        }
+        if let Some(item) = item {
+            if !list {
+                html.push_str("<ul>");
+                list = true;
+            }
+            html.push_str(&format!("<li>{}</li>", md_inline(item)));
+        } else if let Some(h) = line.strip_prefix('#') {
+            let tag = if h.starts_with("##") { "h4" } else { "h3" };
+            html.push_str(&format!("<{tag}>{}</{tag}>", md_inline(h.trim_start_matches('#').trim())));
+        } else if !line.is_empty() && !line.starts_with("```") {
+            html.push_str(&format!("<p>{}</p>", md_inline(line)));
+        }
+    }
+    if list {
+        html.push_str("</ul>");
+    }
+    crate::llm_guard::plain_html(&html).replace("<h3>Daily Brief</h3>", "")
+}
+
+/// `[label](https://…)` links and `**bold**`.
+fn md_inline(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        let after = &rest[open + 1..];
+        let link = after.find("](").and_then(|mid| {
+            let tail = &after[mid + 2..];
+            let url = &tail[..tail.find(')')?];
+            let ok = (url.starts_with("https://") || url.starts_with("http://")) && !url.contains(['"', ' ', '<', '>']);
+            ok.then(|| (&after[..mid], url, mid + 2 + url.len() + 1))
+        });
+        match link {
+            Some((label, url, used)) => {
+                out.push_str(&rest[..open]);
+                out.push_str(&format!("<a href=\"{url}\">{label}</a>"));
+                rest = &after[used..];
+            }
+            None => {
+                out.push_str(&rest[..=open]);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    if !out.matches("**").count().is_multiple_of(2) {
+        return out.replace("**", "");
+    }
+    out.split("**").enumerate().map(|(i, part)| if i % 2 == 1 { format!("<b>{part}</b>") } else { part.to_string() }).collect()
 }
 
 fn distinct_links(html: &str) -> usize {
@@ -878,6 +937,19 @@ mod tests {
         assert_eq!(brief_points(plain).len(), 1);
         let md = "**Today in brief**\n- **Markets rose.** Broadly.\n- Roads closed.\n\n## News flow\n- other";
         assert_eq!(brief_points(md), vec!["Markets rose. Broadly.".to_string(), "Roads closed.".to_string()]);
+        let md = "## Today in brief\n- **Bank rates fell.** Lenders cut rates &amp; fees ([Kantipur](https://ekantipur.com/a)).\n- Two\n- Three\n- Four\n## News flow";
+        assert_eq!(brief_points(md)[0], r#"Bank rates fell. Lenders cut rates &amp; fees (<a href="https://ekantipur.com/a" rel="noopener noreferrer nofollow">Kantipur</a>)."#);
+        assert_eq!(brief_points(md).len(), 3);
+        assert!(is_html("```html\n<div><h3>Today in brief</h3></div>\n```"));
+    }
+
+    #[test]
+    fn markdown_briefs_render_as_page_html() {
+        let md = "## Today in brief\n- **Lead.** Text [Post](https://kathmandupost.com/x).\n- Two\n\n## News flow\n### Roads\nLandslide [OK](javascript:alert(1)) here.";
+        let body = brief_body(md);
+        assert!(body.starts_with("<h3>Today in brief</h3><ul><li><b>Lead.</b> Text <a href=\"https://kathmandupost.com/x\""), "{body}");
+        assert!(body.contains("<h4>Roads</h4><p>Landslide [OK](javascript:alert(1)) here.</p>"), "{body}");
+        assert_eq!(distinct_links(&body), 1);
     }
 
     #[test]

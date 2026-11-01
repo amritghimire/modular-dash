@@ -68,8 +68,8 @@ impl WorkKind {
             | Self::ParliamentAnalysis
             | Self::Routine
             | Self::DailyBrief
-            | Self::NewsTranslation
-            | Self::NewsEmbedding => Some(Dedicated::Model),
+            | Self::NewsTranslation => Some(Dedicated::Model),
+            Self::NewsEmbedding => Some(Dedicated::Embedding),
             Self::FeedFetch => Some(Dedicated::Feed),
             _ => None,
         }
@@ -80,6 +80,8 @@ impl WorkKind {
 enum Dedicated {
     Mih,
     Model,
+    /// Embedding calls are short and must not wait behind an hour-long generation job.
+    Embedding,
     Feed,
 }
 
@@ -152,6 +154,7 @@ struct Inner {
     costly: Arc<Semaphore>,
     mih: Arc<Semaphore>,
     model: Arc<Semaphore>,
+    embedding: Arc<Semaphore>,
     feed: Arc<Semaphore>,
     active: AtomicUsize,
     rejected: AtomicUsize,
@@ -162,6 +165,7 @@ pub enum Busy {
     Costly,
     Mih,
     Model,
+    Embedding,
     FeedFetch,
 }
 
@@ -200,6 +204,7 @@ impl WorkLimits {
             costly: Arc::new(Semaphore::new(config.costly)),
             mih: Arc::new(Semaphore::new(config.mih)),
             model: Arc::new(Semaphore::new(config.model)),
+            embedding: Arc::new(Semaphore::new(1)),
             feed: Arc::new(Semaphore::new(config.feed_fetch)),
             active: AtomicUsize::new(0),
             rejected: AtomicUsize::new(0),
@@ -220,6 +225,7 @@ impl WorkLimits {
                 let (semaphore, reason) = match group {
                     Dedicated::Mih => (&self.0.mih, Busy::Mih),
                     Dedicated::Model => (&self.0.model, Busy::Model),
+                    Dedicated::Embedding => (&self.0.embedding, Busy::Embedding),
                     Dedicated::Feed => (&self.0.feed, Busy::FeedFetch),
                 };
                 Some(semaphore.clone().try_acquire_owned().map_err(|_| {
@@ -349,6 +355,17 @@ mod tests {
         );
         drop((mih, model, feed));
         assert_eq!(other.counts().active, 0);
+    }
+
+    #[test]
+    fn embedding_runs_while_generation_holds_every_model_slot() {
+        let limits = WorkLimits::new(LimitConfig::default()).unwrap();
+        let translation = limits.try_acquire(WorkKind::NewsTranslation).unwrap();
+        let brief = limits.try_acquire(WorkKind::DailyBrief).unwrap();
+        assert!(matches!(limits.try_acquire(WorkKind::Research), Err(Busy::Model)));
+        let embedding = limits.try_acquire(WorkKind::NewsEmbedding).unwrap();
+        assert!(matches!(limits.try_acquire(WorkKind::NewsEmbedding), Err(Busy::Embedding)));
+        drop((translation, brief, embedding));
     }
 
     #[test]

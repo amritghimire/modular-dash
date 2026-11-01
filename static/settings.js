@@ -483,11 +483,12 @@
     let tags = [];
     function fillModels(id, current, note) {
         const list = tags.slice();
+        const missing = current && tags.length && !tags.includes(current);
         if (current && !list.includes(current)) list.unshift(current);
         const blank = MODELS[id].blank;
         $('#' + id).innerHTML = (blank ? `<option value="">${blank}</option>` : '') + (list.length ? '' : (blank ? '' : '<option value="">No models found. Is Ollama running?</option>'))
-            + list.map(m => `<option value="${esc(m)}"${m === current ? ' selected' : ''}>${esc(m)}${m.endsWith(':cloud') ? ' (cloud)' : ''}</option>`).join('');
-        $(`#${id}-msg`).textContent = note;
+            + list.map(m => `<option value="${esc(m)}"${m === current ? ' selected' : ''}>${esc(m)}${m.endsWith(':cloud') ? ' (cloud)' : ''}${missing && m === current ? ' (not installed)' : ''}</option>`).join('');
+        $(`#${id}-msg`).textContent = note + (missing ? ` ${current} is not installed on this server, so calls to it fail.` : '');
     }
     function hours(h) { return h < 1 ? Math.round(h * 60) + ' min' : h < 48 ? h.toFixed(1).replace(/\.0$/, '') + ' hours' : (h / 24).toFixed(1).replace(/\.0$/, '') + ' days'; }
     function renderBacklog(p, paused) {
@@ -503,6 +504,11 @@
             else if (p.per_hour === 0) line += '. Nothing was translated in the last hour.';
             else line += `, ${p.per_hour.toLocaleString()} an hour` + (p.eta_hours != null ? `, about ${hours(p.eta_hours)} to go.` : '.');
         }
+        if (p.last_error) {
+            const at = new Date(p.last_error.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            line += ` Last attempt with ${p.last_error.model} at ${at}: ${p.last_error.reason}.`;
+        }
+        if (p.awaiting_embedding > 0) line += ` ${p.awaiting_embedding.toLocaleString()} recent ${p.awaiting_embedding === 1 ? 'story is' : 'stories are'} waiting to be grouped with other outlets' reports.`;
         box.innerHTML = `<p class="g-meta">${esc(line)}</p><progress max="100" value="${Number(p.percent_done) || 0}" aria-label="Translation backlog done"></progress>`;
     }
     async function loadModels() {

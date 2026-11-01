@@ -1,7 +1,12 @@
 //! Preserve known names without filling in identities from a model's memory.
 
 pub fn prepare(text: &str) -> String {
-    text.replace("बालेन्द्र शाह", "Balendra Shah")
+    // Every model tried (gemma3:4b, gpt-oss) misreads the transliterated "Gen-Z".
+    text.replace("जेन-जी", "Gen Z")
+        .replace("जेन–जी", "Gen Z")
+        .replace("जेनजी", "Gen Z")
+        .replace("जेन जी", "Gen Z")
+        .replace("बालेन्द्र शाह", "Balendra Shah")
         .replace("बालेन शाह", "Balen Shah")
         .replace("बालेन्द्र", "Balendra")
         .replace("बालेन", "Balen")
@@ -35,6 +40,11 @@ mod tests {
         assert!(valid("बालेन्द्र शाह", "Balen Shah returns home"));
         assert!(!valid("बालेन शाह", "Narendra Shah returns home"));
         assert!(!valid("बालेन शाह", "The prime minister returns home"));
+    }
+
+    #[test]
+    fn spells_gen_z_before_the_model_sees_it() {
+        assert_eq!(prepare("जेन-जी फ्रन्ट र जेनजी आन्दोलन"), "Gen Z फ्रन्ट र Gen Z आन्दोलन");
     }
 
     #[test]

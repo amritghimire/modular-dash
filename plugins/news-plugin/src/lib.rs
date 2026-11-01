@@ -183,7 +183,6 @@ fn hn_comments_url(s: &str) -> Option<String> {
 
 pub struct NewsPlugin {
     client: reqwest::Client,
-    ollama: ollama::Ollama,
     sim_threshold: f32,
     context: Option<PluginContext>,
 }
@@ -282,6 +281,23 @@ async fn preferred_flag(pool: &PgPool, key: &str) -> bool {
 }
 /// Pause when nothing is waiting — just long enough to pick up the next scrape's stories.
 const TRANSLATE_IDLE: Duration = Duration::from_secs(300);
+/// How often titles without a vector are embedded. Cheap when nothing is pending.
+const EMBED_EVERY: Duration = Duration::from_secs(60);
+
+/// Settings reads this to say why translation stopped.
+pub const TRANSLATION_LAST_ERROR_KEY: &str = "news_translation_last_error";
+
+async fn record_translation_failure(pool: &PgPool, model: &str, reason: &str) {
+    let _ = sqlx::query(
+        "INSERT INTO app_cache (key, value) VALUES ($1, $2)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()",
+    )
+    .bind(TRANSLATION_LAST_ERROR_KEY)
+    .bind(serde_json::json!({ "model": model, "reason": reason, "at": Utc::now() }))
+    .execute(pool)
+    .await;
+}
+
 /// Pause after Ollama refuses or times out, so a dead model doesn't get hammered.
 const TRANSLATE_BACKOFF: Duration = Duration::from_secs(600);
 
@@ -313,7 +329,6 @@ impl NewsPlugin {
             .expect("failed to build news HTTP client");
         Self {
             client,
-            ollama: ollama::Ollama::new(ollama_base(), embed_model()),
             sim_threshold: sim_threshold(),
             context: None,
         }
@@ -788,16 +803,6 @@ impl NewsPlugin {
         if let Err(e) = Self::recluster(pool, self.sim_threshold).await {
             warn!("news: reclustering failed: {}", e);
         }
-        match limits.try_acquire(modular_dash_plugins::WorkKind::NewsEmbedding) {
-            Ok(_permit) => {
-                if self.embed_missing(pool).await > 0 {
-                    if let Err(e) = Self::recluster(pool, self.sim_threshold).await {
-                        warn!("news: reclustering embedded titles failed: {}", e);
-                    }
-                }
-            }
-            Err(reason) => warn!(?reason, "news: embedding deferred at capacity"),
-        }
     }
 
     /// Rows still waiting on a translation, newest first. `fresh_only` narrows this
@@ -930,34 +935,40 @@ impl NewsPlugin {
             if tag == "cloud" || tag.ends_with("-cloud") {
                 let chars = title.chars().count() + excerpt.as_deref().map(|e| e.chars().count()).unwrap_or(0);
                 if let Err(reason) = llm_budget::try_spend(pool, llm_budget::Group::Translation, chars).await {
-                    info!("news: {reason} ({done} translated this batch)");
+                    warn!("news: {reason} ({done} translated this batch)");
+                    record_translation_failure(pool, &model, "daily cloud translation budget used up").await;
                     return Translated::OllamaUnavailable;
                 }
             }
 
-            let Some((translated_title, translated_excerpt)) =
-                ollama.translate(&model, &title, excerpt.as_deref()).await
-            else {
-                // Skip this one rather than abandoning the batch: a single story the
-                // model chokes on would otherwise be picked first every time and wedge
-                // the whole queue. Only a run of failures means Ollama is really gone.
-                failures += 1;
-                skipped += 1;
-                if failures >= MAX_CONSECUTIVE_FAILURES {
-                    warn!(
-                        "news: {} translations failed in a row; backing off ({} done)",
-                        failures, done
-                    );
-                    return Translated::OllamaUnavailable;
-                }
-                continue;
-            };
+            let (translated_title, translated_excerpt) =
+                match ollama.translate(&model, &title, excerpt.as_deref()).await {
+                    Ok(translated) => translated,
+                    Err(error) => {
+                        // Skip this one rather than abandoning the batch: a single story the
+                        // model chokes on would otherwise be picked first every time and wedge
+                        // the whole queue. Only a run of failures means Ollama is really gone.
+                        failures += 1;
+                        skipped += 1;
+                        warn!(id, model = %model, "news: translation failed: {error}");
+                        if failures >= MAX_CONSECUTIVE_FAILURES {
+                            warn!(
+                                "news: {} translations failed in a row; backing off ({} done)",
+                                failures, done
+                            );
+                            record_translation_failure(pool, &model, &error.to_string()).await;
+                            return Translated::OllamaUnavailable;
+                        }
+                        continue;
+                    }
+                };
             failures = 0;
             // Keep the translated title and its vector together. The next recluster pass can
             // then compare this English version with English and Nepali reports.
             let translated_embedding = ollama
                 .embed(&translated_title)
                 .await
+                .ok()
                 .map(|embedding| serde_json::json!(embedding));
             if sqlx::query(
                 "UPDATE news_items SET translated_title = $2, translated_excerpt = $3, translated_at = NOW(), embedding = COALESCE($4, embedding) WHERE id = $1",
@@ -1075,7 +1086,7 @@ impl NewsPlugin {
     /// Embed titles of recent items that don't yet have an embedding. Video feeds like
     /// `parliament` are skipped: each session is a distinct event whose near-identical
     /// title would otherwise collapse them all into one "duplicate" cluster.
-    async fn embed_missing(&self, pool: &PgPool) -> usize {
+    async fn embed_missing(pool: &PgPool, ollama: &ollama::Ollama) -> usize {
         let rows = sqlx::query(&format!(
             "SELECT id, COALESCE(NULLIF(translated_title, ''), title) AS title FROM news_items
              WHERE embedding IS NULL AND source_key NOT IN ('parliament', 'bills', 'bills_na')
@@ -1093,20 +1104,28 @@ impl NewsPlugin {
             }
         };
         use sqlx::Row;
-        let mut done = 0;
+        let (mut done, mut failures) = (0, 0);
         for row in rows {
             let id: i32 = row.get("id");
             let title: String = row.get("title");
-            if let Some(emb) = self.ollama.embed(&title).await {
-                let _ = sqlx::query("UPDATE news_items SET embedding = $2 WHERE id = $1")
-                    .bind(id)
-                    .bind(serde_json::json!(emb))
-                    .execute(pool)
-                    .await;
-                done += 1;
-            } else {
-                // Ollama unreachable — stop trying this run.
-                break;
+            match ollama.embed(&title).await {
+                Ok(emb) => {
+                    failures = 0;
+                    let _ = sqlx::query("UPDATE news_items SET embedding = $2 WHERE id = $1")
+                        .bind(id)
+                        .bind(serde_json::json!(emb))
+                        .execute(pool)
+                        .await;
+                    done += 1;
+                }
+                Err(error) => {
+                    failures += 1;
+                    warn!(id, "news: embedding failed: {error}");
+                    if failures >= MAX_CONSECUTIVE_FAILURES {
+                        warn!("news: {failures} embeddings failed in a row; retrying next pass ({done} done)");
+                        break;
+                    }
+                }
             }
         }
         if done > 0 {
@@ -1386,7 +1405,6 @@ impl DashboardPlugin for NewsPlugin {
         tokio::spawn(async move {
             let plugin = NewsPlugin {
                 client,
-                ollama: ollama::Ollama::new(ollama_base(), embed_model()),
                 sim_threshold: threshold,
                 context: None,
             };
@@ -1403,6 +1421,27 @@ impl DashboardPlugin for NewsPlugin {
                     plugin.scrape_all(&pool, &scrape_limits).await;
                 } else {
                     warn!("news: scheduled scrape skipped at capacity");
+                }
+            }
+        });
+
+        // Embedding runs on its own short clock, so a title that missed one pass (Ollama busy or
+        // still loading) gets another within a minute instead of waiting for the next scrape.
+        let embed_pool = context.database_pool.clone();
+        let embed_limits = context.work_limits.clone();
+        tokio::spawn(async move {
+            let ollama = ollama::Ollama::new(ollama_base(), embed_model());
+            let mut ticker = tokio::time::interval(EMBED_EVERY);
+            loop {
+                ticker.tick().await;
+                let embedded = match embed_limits.try_acquire(modular_dash_plugins::WorkKind::NewsEmbedding) {
+                    Ok(_permit) => NewsPlugin::embed_missing(&embed_pool, &ollama).await,
+                    Err(_) => 0,
+                };
+                if embedded > 0 {
+                    if let Err(e) = NewsPlugin::recluster(&embed_pool, threshold).await {
+                        warn!("news: reclustering embedded titles failed: {}", e);
+                    }
                 }
             }
         });

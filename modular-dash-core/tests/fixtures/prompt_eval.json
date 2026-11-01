@@ -1,0 +1,2142 @@
+{
+ "news_days": [
+  {
+   "date": "2026-11-01",
+   "lines": [
+    {
+     "id": 780019,
+     "outlet": "eKantipur",
+     "title": "सञ्चारगृहमा प्रहरी प्रवेश र पत्रकार पक्राउप्रति कांग्रेस चुप बस्दैन : थापा",
+     "url": "https://ekantipur.com/politics/2026/11/01/congress-will-not-remain-silent-on-police-entry-into-media-houses-and-arrest-of-journalists-thapa-54-35.html",
+     "at": "2026-11-01T09:16:42Z",
+     "excerpt": "",
+     "grp": 780019,
+     "section": "politics"
+    },
+    {
+     "id": 780972,
+     "outlet": "English Ratopati",
+     "title": "Koshi Province Leads Nepal in Energy Production with 994 MW Capacity",
+     "url": "http://english.ratopati.com/story/85332/koshi-province-is-becoming-an-energy-hub-206-megawatts-of-electricity-added-in-a-single-year",
+     "at": "2026-11-01T09:15:00Z",
+     "excerpt": "Biratnagar. According to the latest annual 'Regional Economic Activity Study Report' published by Nepal Rastra Bank Biratnagar office, Koshi Province...",
+     "grp": 780972,
+     "section": "business"
+    },
+    {
+     "id": 780209,
+     "outlet": "Ratopati",
+     "title": "कोशी प्रदेश बन्दैछ ऊर्जा हब, एकै वर्षमा थपियो २०६ मेगावाट बिजुली",
+     "url": "https://www.ratopati.com/story/602623/koshi-province-is-becoming-an-energy-hub-206-megawatts-of-electricity-added-in-a-single-year",
+     "at": "2026-11-01T09:15:00Z",
+     "excerpt": "विराटनगर । नेपाल राष्ट्र बैंक विराटनगर कार्यालयले सार्वजनिक गरेको पछिल्लो वार्षिक ‘प्रादेशिक आर्थिक गतिविधि अध्ययन प्रतिवेदन’ अनुसार कोशी प्रदेश ऊर्जा क्षेत्रमा देशकै प्रमुख केन्द्रका रूपमा अघि बढिरहे",
+     "grp": 780209,
+     "section": "infrastructure"
+    },
+    {
+     "id": 779247,
+     "outlet": "Nepali Paisa",
+     "title": "भोलिदेखि सरकारी कार्यालय समय बिहान ९ देखि दिउँसो ४ बजेसम्म",
+     "url": "https://nepalipaisa.com/news-detail/96137",
+     "at": "2026-11-01T09:14:42Z",
+     "excerpt": "",
+     "grp": 779247,
+     "section": "politics"
+    },
+    {
+     "id": 778830,
+     "outlet": "Nepal Khabar",
+     "title": "सडक विस्तारबाट प्रभावित वीरगञ्जवासी माइतीघरमा आन्दोलित",
+     "url": "https://nepalkhabar.com/society/290823-2026-11-1-9-13-19",
+     "at": "2026-11-01T09:14:36Z",
+     "excerpt": "वीरगञ्जको मुख्य सडक विस्तारका क्रममा प्रभावित स्थानीयवासी न्यायको माग गर्दै काठमाडौंको माइतीघर मण्डलामा प्रदर्शनमा उत्रिएका छन्। आइतबार भएको प्रदर्शनमा उनीहरूले एउटै राजमार्गमा सर्वोच्च अदालतका फरक&nd",
+     "grp": 778830,
+     "section": "infrastructure"
+    },
+    {
+     "id": 778653,
+     "outlet": "The Kathmandu Post",
+     "title": "Kathmandu Film Festival screening new titles and restored classics",
+     "url": "https://kathmandupost.com/art-culture/2026/11/01/kathmandu-film-festival-screening-new-titles-and-restored-classics",
+     "at": "2026-11-01T09:14:34Z",
+     "excerpt": "The three-day festival features 38 films from 14 countries, alongside heritage events, masterclasses and discussions on the future of cinema.",
+     "grp": 778653,
+     "section": "culture"
+    },
+    {
+     "id": 779032,
+     "outlet": "Himal Press",
+     "title": "सरकारको कार्यशैलीमाथि कांग्रेस सभापति थापाले भने- हद नाघ्यो",
+     "url": "https://himalpress.com/2026/11/congress-president-thapa-said-on-the-governments-working-style-the-limit-has-been-crossed/",
+     "at": "2026-11-01T09:14:25Z",
+     "excerpt": "काठमाडौँ- नेपाली कांग्रेसका सभापति गगनकुमार थापाले सञ्चारमाध्यम र सञ्चारकर्मीमाथि भइरहेको सरकारी गतिविधिप्रति आपत्ति जनाउँदै सरकारको कार्यशैलीमाथि प्रश्न उठाएका छन्। विभिन्न सञ्चारमाध्यमका कार्यालयमा ",
+     "grp": 779032,
+     "section": "politics"
+    },
+    {
+     "id": 778179,
+     "outlet": "Ratopati",
+     "title": "‘कर्मचारीले गल्ती गरे प्रधानमन्त्री कार्यालयमा बोलाएर थुन्ने होइन, विधिपूर्वक कारबाही गर्ने हो’",
+     "url": "https://www.ratopati.com/story/602633/if-an-employee-makes-a-mistake-they-will-not-be-summoned-to-the-prime-ministers-office-and-detained-but-will-be-dealt-with-legally",
+     "at": "2026-11-01T09:14:03Z",
+     "excerpt": "काठमाडौँ। नेपाली कांग्रेसका सभापति गगन थापाले सिँचाइ विभागका महानिर्देशकसहितका कर्मचारीलाई प्रहरी नियन्त्रणमा लिएर दबाब दिइएको घटनाप्रति गम्भीर आपत्ति जनाएका छन्। आइतबार पार्टी केन्द्रीय कार्यालय साने",
+     "grp": 778179,
+     "section": "politics"
+    },
+    {
+     "id": 779876,
+     "outlet": "Gorkhapatra",
+     "title": "बडीमालिकामा एक तीर्थयात्रीको मृत्यु",
+     "url": "https://gorkhapatraonline.com/news/227930",
+     "at": "2026-11-01T09:13:55Z",
+     "excerpt": "शेरबहादुर सार्कीबाजुरा, कात्तिक १५ गते । बाजुराको बडीमालिकामा एक तीर्थयात्रीको मृत्यु भएको छ । मृत्यु हुनेमा कञ्चनपुरको बेदकोट नगरपालिका–दैजी घर भएका २० वर्षीय मनिष बोहरा रहेका छन्...",
+     "grp": 779876,
+     "section": "society"
+    },
+    {
+     "id": 777281,
+     "outlet": "Online Khabar",
+     "title": "सानो समूहले आफैंलाई राज्य ठान्दैछ : गगन थापा",
+     "url": "https://www.onlinekhabar.com/2026/11/2048507/a-small-group-is-considering-itself-a-state-gagan-thapa",
+     "at": "2026-11-01T09:12:13Z",
+     "excerpt": "'केही सानो समूहले 'वी आर द स्टेट' भन्न थाले। शक्तिको स्वेच्छाचारी प्रयोग भयो। सरकारमा बसेका मान्छेहरूलाई आफ्नो इच्छा नै कानुन हो भन्ने लाग्न थाल्यो। यो प्रवृत्ति जस्तो देखियो। यसले हद नाघेको छ।’",
+     "grp": 777281,
+     "section": "politics"
+    },
+    {
+     "id": 778948,
+     "outlet": "Bizmandu",
+     "title": "राष्ट्र बैंकबाट एक सातामा ६५ कर्मचारीको अवकाश, प्रशासनतर्फ दरबन्दी घटाउने तयारी",
+     "url": "https://bizmandu.com/content/20261101145633.html",
+     "at": "2026-11-01T09:11:33Z",
+     "excerpt": "काठमाडौं। नेपाल राष्ट्र बैंकका ३१ कर्मचारीले गत बुधबार अवकाश पाएकामा ३४ जनाले सोमबार बिदा पाउँदैछन्। चालु आर्थिक वर्ष आगामी असारसम्म कुल १६१ जना अवकाश हुनेछन्। यो सूचीमा रहेकामध्ये अधिकांश उपनिर्देशक ",
+     "grp": 778948,
+     "section": "business"
+    },
+    {
+     "id": 777282,
+     "outlet": "Online Khabar",
+     "title": "सरकारले काण्ड र प्रकरणहरूको छानबिन निष्पक्ष गर्छ भन्नेमा शंका छ : गगन थापा",
+     "url": "https://www.onlinekhabar.com/2026/11/2048508/there-is-doubt-that-the-government-will-conduct-impartial-investigations-into-scandals-and-cases-gagan-thapa",
+     "at": "2026-11-01T09:11:21Z",
+     "excerpt": "नेपाली कांग्रेसले सरकारले विभिन्न अनुसन्धानको विषयमा निष्पक्ष गर्छ कि गर्दैन भनेर प्रश्न उठाएको छ।",
+     "grp": 777282,
+     "section": "politics"
+    },
+    {
+     "id": 781002,
+     "outlet": "Nagarik News",
+     "title": "प्रधानमन्त्री होइन, संस्था बलियो भए मात्र सरकार बलियो हुन्छ : सभापति थापा",
+     "url": "https://nagariknews.nagariknetwork.com/politics/the-government-is-strong-only-when-the-institution-is-strong-not-the-prime-minister-chairman-thapa-51-53.html",
+     "at": "2026-11-01T09:11:15Z",
+     "excerpt": "नेपाली कांग्रेसका सभापति गगनकुमार थापाले बलियो सरकार बन्न प्रधानमन्त्री मात्र शक्तिशाली भएर नहुने बताएका छन्। त्यसका लागि राज्यका संस्थाहरू, नियम र कानुन बलियो हुनुपर्ने उनको भनाइ छ।...",
+     "grp": 781002,
+     "section": "politics"
+    },
+    {
+     "id": 778882,
+     "outlet": "Image Khabar",
+     "title": "नौ जनाले जिते मोटरसाइकल र स्कुटर, प्रोटोन कारको विजेता को बन्ला ?",
+     "url": "https://www.imagekhabar.com/news/562384/",
+     "at": "2026-11-01T09:10:52Z",
+     "excerpt": "काठमाडौँ । म्याक्स टाइगर इनर्जी ड्रिङ्कसको ‘एनर्जाइज्ड दशैं धमाका २०२६’ अभियानअन्तर्गत हालसम्म नौ जना उपभोक्ताले यामाहाका मोटरसाइकल तथा स्कुटर जितेका छन् । देशका विभिन्न सहरका उपभोक्तालाई समेटेको यस अ",
+     "grp": 778882,
+     "section": "culture"
+    },
+    {
+     "id": 778805,
+     "outlet": "Baahrakhari",
+     "title": "गगन थापाले भने– रास्वपाको निर्देशन सरकारले कार्यान्वयन गरेन",
+     "url": "https://baahrakhari.com/detail/506269",
+     "at": "2026-11-01T09:10:11Z",
+     "excerpt": "",
+     "grp": 778805,
+     "section": "politics"
+    },
+    {
+     "id": 777283,
+     "outlet": "Online Khabar",
+     "title": "रास्वपालाई गगन थापाको प्रश्न– सरकारले राम्रो गरे पार्टी, प्रश्न उठे प्रधानमन्त्री ?",
+     "url": "https://www.onlinekhabar.com/2026/11/2048506/gagan-thapas-question-to-the-rashtriya-swayamsevak-sangh-rss-if-the-government-does-well-the-party-will-be-questioned-by-the-prime-minister",
+     "at": "2026-11-01T09:09:43Z",
+     "excerpt": "सभापति थापाले अगाडि भने, ‘सरकारका खराब कामको जवाफ प्रधानमन्त्रीले दिनुपर्ने र सरकारका राम्रा कामको श्रेय सिंगो रास्वपाले लिने ? यसको जिम्मेवारी रास्वपाले लिने प्रश्न आउँछ कि आउँदैन ?’",
+     "grp": 777283,
+     "section": "politics"
+    },
+    {
+     "id": 778180,
+     "outlet": "Ratopati",
+     "title": "एनआरएनएको मध्यपूर्व क्षेत्रीय सम्मेलनमा श्रमिकका मुद्दालाई प्राथमिकता दिइने",
+     "url": "https://www.ratopati.com/story/602631/workers-issues-to-be-prioritized-at-nrnas-middle-east-regional-conference",
+     "at": "2026-11-01T09:08:36Z",
+     "excerpt": "काठमाडौँ । गैरआवासीय नेपाली संघ (एनआरएनए) को कतारमा हुने नवौँ मध्यपूर्व क्षेत्रीय सम्मेलनमा श्रमिकका मुद्दालाई प्राथमिकता दिइने भएको छ । शनिबार राति आयोजना गरिएको पत्रकार सम्मेलनमार्फत मध्यपूर्व संयोज",
+     "grp": 778180,
+     "section": "crime"
+    },
+    {
+     "id": 778723,
+     "outlet": "English Ratopati",
+     "title": "NRN Middle East Conference Prioritizes Migrant Worker Issues",
+     "url": "http://english.ratopati.com/story/85334/workers-issues-to-be-prioritized-at-nrnas-middle-east-regional-conference",
+     "at": "2026-11-01T09:08:31Z",
+     "excerpt": "Kathmandu. The Ninth Middle East Regional Conference of Non-Resident Nepali Association (NRNA) in Qatar will prioritize the issues of migrant...",
+     "grp": 778723,
+     "section": "society"
+    },
+    {
+     "id": 778943,
+     "outlet": "Thaha Khabar",
+     "title": "‘प्रहरी आफैँ मिडियाको न्यूज रूममा पुग्दैन, माथिको आदेशमार्फत नै पुगेको हो’",
+     "url": "https://www.thahakhabar.com/detail/311217",
+     "at": "2026-11-01T09:08:00Z",
+     "excerpt": "",
+     "grp": 778943,
+     "section": "uncategorized"
+    },
+    {
+     "id": 777095,
+     "outlet": "ShareSansar",
+     "title": "27 Oct, 2026 Nepal Rastra Bank Temporarily Suspends Four Online Services Amid Global Cybersecurity Concerns",
+     "url": "https://www.sharesansar.com/newsdetail/nepal-rastra-bank-temporarily-suspends-four-online-services-amid-global-cybersecurity-concerns-2026-10-27",
+     "at": "2026-11-01T09:07:20Z",
+     "excerpt": "",
+     "grp": 777095,
+     "section": "technology"
+    },
+    {
+     "id": 777094,
+     "outlet": "ShareSansar",
+     "title": "Nepal Bank’s Profit Surges 46.20% to Rs. 4.50 Arba, EPS Climbs to Rs. 30.63",
+     "url": "https://www.sharesansar.com/newsdetail/nepal-banks-profit-surges-4620-to-rs-450-arba-eps-climbs-to-rs-3063-2026-08-16",
+     "at": "2026-11-01T09:07:20Z",
+     "excerpt": "",
+     "grp": 777094,
+     "section": "business"
+    },
+    {
+     "id": 777093,
+     "outlet": "ShareSansar",
+     "title": "HIDCL Profitable by Rs. 67.93 Crore in Q4; Equity Investment Rises to Rs. 4.46 Arba",
+     "url": "https://www.sharesansar.com/newsdetail/hidcl-profitable-by-rs-6793-crore-in-q4-equity-investment-rises-to-rs-446-arba-2026-08-18",
+     "at": "2026-11-01T09:07:20Z",
+     "excerpt": "",
+     "grp": 777093,
+     "section": "business"
+    },
+    {
+     "id": 777092,
+     "outlet": "ShareSansar",
+     "title": "Unveiling Q4 2082/83: A Comprehensive Analysis of Leading Commercial Banks and Key Financial Insights",
+     "url": "https://www.sharesansar.com/newsdetail/unveiling-q4-208283-a-comprehensive-analysis-of-leading-commercial-banks-and-key-financial-insights-2026-08-18",
+     "at": "2026-11-01T09:07:20Z",
+     "excerpt": "",
+     "grp": 777092,
+     "section": "business"
+    },
+    {
+     "id": 777091,
+     "outlet": "ShareSansar",
+     "title": "Three Foreign Joint-Venture Banks in Nepal (EBL vs SBI vs SCB): A Comparative Financial Performance Review (Q4 2069/70 - Q4 2082/83)",
+     "url": "https://www.sharesansar.com/newsdetail/three-foreign-joint-venture-banks-in-nepal-ebl-vs-sbi-vs-scb-a-comparative-financial-performance-review-q4-206970-q4-208283-2026-09-19",
+     "at": "2026-11-01T09:07:20Z",
+     "excerpt": "",
+     "grp": 777091,
+     "section": "business"
+    },
+    {
+     "id": 777090,
+     "outlet": "ShareSansar",
+     "title": "NEPSE Concludes The Week With 0.66% Gain and Turnover of Rs 16.39 Arba; Weekly Summary with Sector Comparison,...",
+     "url": "https://www.sharesansar.com/newsdetail/nepse-concludes-the-week-with-066-gain-and-turnover-of-rs-1639-arba-weekly-summary-with-sector-comparison-major-highlights-and-more-2026-09-13",
+     "at": "2026-11-01T09:07:20Z",
+     "excerpt": "",
+     "grp": 777090,
+     "section": "uncategorized"
+    },
+    {
+     "id": 777089,
+     "outlet": "ShareSansar",
+     "title": "NEPSE Concludes The Week With 3.43% Gain and Turnover of Rs 30.61 Arba; Weekly Summary with Sector Comparison,...",
+     "url": "https://www.sharesansar.com/newsdetail/nepse-concludes-the-week-with-343-gain-and-turnover-of-rs-3061-arba-weekly-summary-with-sector-comparison-major-highlights-and-more-2026-09-20",
+     "at": "2026-11-01T09:07:20Z",
+     "excerpt": "",
+     "grp": 777089,
+     "section": "uncategorized"
+    },
+    {
+     "id": 777088,
+     "outlet": "ShareSansar",
+     "title": "NEPSE Concludes The Week With 0.66% Loss and Turnover of Rs. 18.85 Arba; Weekly Summary with Sector Comparison...",
+     "url": "https://www.sharesansar.com/newsdetail/nepse-concludes-the-week-with-066-loss-and-turnover-of-rs-1885-arba-weekly-summary-with-sector-comparison-major-highlights-and-more-2026-09-27",
+     "at": "2026-11-01T09:07:20Z",
+     "excerpt": "",
+     "grp": 777088,
+     "section": "uncategorized"
+    },
+    {
+     "id": 777087,
+     "outlet": "ShareSansar",
+     "title": "NEPSE Concludes The Week With 1.62% Loss and Turnover of Rs. 23.99 Arba; Weekly Summary with Sector Comparison...",
+     "url": "https://www.sharesansar.com/newsdetail/nepse-concludes-the-week-with-162-loss-and-turnover-of-rs-2399-arba-weekly-summary-with-sector-comparison-major-highlights-and-more-2026-10-04",
+     "at": "2026-11-01T09:07:20Z",
+     "excerpt": "",
+     "grp": 777087,
+     "section": "uncategorized"
+    },
+    {
+     "id": 777086,
+     "outlet": "ShareSansar",
+     "title": "NEPSE Concludes The Week With 0.18% Gain and Turnover of Rs 18.93 Arba; Weekly Summary with Sector Comparison, Major Highlights, and More",
+     "url": "https://www.sharesansar.com/newsdetail/nepse-concludes-the-week-with-018-gain-and-turnover-of-rs-1893-arba-weekly-summary-with-sector-comparison-major-highlights-and-more-2026-10-11",
+     "at": "2026-11-01T09:07:20Z",
+     "excerpt": "",
+     "grp": 777086,
+     "section": "uncategorized"
+    },
+    {
+     "id": 777085,
+     "outlet": "ShareSansar",
+     "title": "Nepal Rastra Bank Unveils Annual Macroeconomic and Financial Report for FY 2025/26",
+     "url": "https://www.sharesansar.com/newsdetail/nepal-rastra-bank-unveils-annual-macroeconomic-and-financial-report-for-fy-202526-2026-08-26",
+     "at": "2026-11-01T09:07:20Z",
+     "excerpt": "",
+     "grp": 777085,
+     "section": "business"
+    },
+    {
+     "id": 777084,
+     "outlet": "ShareSansar",
+     "title": "Top 10 Low Float Development Banks in NEPSE: Key EPS, P/E, and NPL Insights",
+     "url": "https://www.sharesansar.com/newsdetail/top-10-low-float-development-banks-in-nepse-key-eps-pe-and-npl-insights-2026-08-31",
+     "at": "2026-11-01T09:07:20Z",
+     "excerpt": "",
+     "grp": 777084,
+     "section": "business"
+    },
+    {
+     "id": 777083,
+     "outlet": "ShareSansar",
+     "title": "Which Mutual Funds Paid Out the Most (and Least) This Fiscal Year so Far?",
+     "url": "https://www.sharesansar.com/newsdetail/which-mutual-funds-paid-out-the-most-and-least-this-fiscal-year-so-far-2026-09-07",
+     "at": "2026-11-01T09:07:20Z",
+     "excerpt": "",
+     "grp": 777083,
+     "section": "uncategorized"
+    },
+    {
+     "id": 777082,
+     "outlet": "ShareSansar",
+     "title": "Is it Possible to Turn Your 1 lakh into 10 Lakh Via Trading in NEPSE?",
+     "url": "https://www.sharesansar.com/newsdetail/is-it-possible-to-turn-your-1-lakh-into-10-lakh-via-trading-in-nepse-2026-10-08",
+     "at": "2026-11-01T09:07:20Z",
+     "excerpt": "",
+     "grp": 777082,
+     "section": "uncategorized"
+    },
+    {
+     "id": 777081,
+     "outlet": "ShareSansar",
+     "title": "Interview with Mr. Sachindra Dhungana on the Launch of NIBL Stable Fund; A 12-Year Maturity Mutual Fund for St...",
+     "url": "https://www.sharesansar.com/newsdetail/interview-with-mr-sachindra-dhungana-on-the-launch-of-nibl-stable-fund-a-12-year-maturity-mutual-fund-for-steady-returns-2024-01-16",
+     "at": "2026-11-01T09:07:20Z",
+     "excerpt": "",
+     "grp": 777081,
+     "section": "uncategorized"
+    },
+    {
+     "id": 777080,
+     "outlet": "ShareSansar",
+     "title": "NMB Hybrid Fund L-II Opens for Subscription; CEO Deepesh Kumar Vaidya Shares Insights on Fund Strategy and Gro...",
+     "url": "https://www.sharesansar.com/newsdetail/nmb-hybrid-fund-l-ii-opens-for-subscription-ceo-deepesh-kumar-vaidya-shares-insights-on-fund-strategy-and-growth-prospects-2025-02-06",
+     "at": "2026-11-01T09:07:20Z",
+     "excerpt": "",
+     "grp": 777080,
+     "section": "uncategorized"
+    },
+    {
+     "id": 777079,
+     "outlet": "ShareSansar",
+     "title": "Start Small, Stay Consistent, Grow Big: An Interview with Bhavan Karmacharya, Head of Investment at Prabhu Cap...",
+     "url": "https://www.sharesansar.com/newsdetail/start-small-stay-consistent-grow-big-an-interview-with-bhavan-karmacharya-head-of-investment-at-prabhu-capital-on-the-launch-of-psis-and-the-power-of-sip-2025-06-06",
+     "at": "2026-11-01T09:07:20Z",
+     "excerpt": "",
+     "grp": 777079,
+     "section": "business"
+    },
+    {
+     "id": 777078,
+     "outlet": "ShareSansar",
+     "title": "The Most Difficult Part Has Already Been Done; What Follows Is Growth: An Interview with Bijaya Lal Shrestha,...",
+     "url": "https://www.sharesansar.com/newsdetail/the-most-difficult-part-has-already-been-done-what-follows-is-growth-an-interview-with-bijaya-lal-shrestha-ceo-at-ls-capital-2026-05-13",
+     "at": "2026-11-01T09:07:20Z",
+     "excerpt": "",
+     "grp": 777078,
+     "section": "uncategorized"
+    },
+    {
+     "id": 777077,
+     "outlet": "ShareSansar",
+     "title": "Just Keep Going: Citizens Bank's Message to Nepal's Entrepreneurs",
+     "url": "https://www.sharesansar.com/newsdetail/just-keep-going-citizens-banks-message-to-nepals-entrepreneurs-2026-07-06",
+     "at": "2026-11-01T09:07:20Z",
+     "excerpt": "",
+     "grp": 777077,
+     "section": "business"
+    },
+    {
+     "id": 777076,
+     "outlet": "ShareSansar",
+     "title": "ABP Energy Appoints Siddhartha Capital as IPO Issue Manager",
+     "url": "https://www.sharesansar.com/newsdetail/abp-energy-appoints-siddhartha-capital-as-ipo-issue-manager-2026-10-01",
+     "at": "2026-11-01T09:07:20Z",
+     "excerpt": "",
+     "grp": 777076,
+     "section": "business"
+    },
+    {
+     "id": 777075,
+     "outlet": "ShareSansar",
+     "title": "170 Days Later: Him Parbat Hydropower IPO Approved for Rs 591.5M Public Issue",
+     "url": "https://www.sharesansar.com/newsdetail/170-days-later-him-parbat-hydropower-ipo-approved-for-rs-5915m-public-issue-2026-10-06",
+     "at": "2026-11-01T09:07:20Z",
+     "excerpt": "",
+     "grp": 777075,
+     "section": "business"
+    }
+   ]
+  },
+  {
+   "date": "2026-11-01",
+   "lines": [
+    {
+     "id": 776837,
+     "outlet": "Merolagani",
+     "title": "एक सातामा ९ हजार ९०० रुपैयाँ घट्यो सुनको मूल्य, कुन दिन कतिमा कारोबार ?",
+     "url": "https://merolagani.com/NewsDetail.aspx?newsID=132163",
+     "at": "2026-11-01T09:07:16Z",
+     "excerpt": "",
+     "grp": 776837,
+     "section": "business"
+    },
+    {
+     "id": 776836,
+     "outlet": "Merolagani",
+     "title": "सीएनआईवाईईएफ र स्टार्टअप नेटवर्क नेपालको २४ घण्टे ह्याकाथन हुँदै",
+     "url": "https://merolagani.com/NewsDetail.aspx?newsID=132171",
+     "at": "2026-11-01T09:07:16Z",
+     "excerpt": "",
+     "grp": 776836,
+     "section": "uncategorized"
+    },
+    {
+     "id": 776835,
+     "outlet": "Merolagani",
+     "title": "सांग्रिला डेभलपमेन्ट बैंकको वार्षिकोत्सव सम्पन्न, सेवालाई थप विस्तार गर्ने प्रतिवद्धता",
+     "url": "https://merolagani.com/NewsDetail.aspx?newsID=132177",
+     "at": "2026-11-01T09:07:16Z",
+     "excerpt": "",
+     "grp": 776835,
+     "section": "business"
+    },
+    {
+     "id": 776834,
+     "outlet": "Merolagani",
+     "title": "राष्ट्रिय वाणिज्य बैंकको ऋणपत्रमा आजदेखि आवेदन दिन सकिने",
+     "url": "https://merolagani.com/NewsDetail.aspx?newsID=131889",
+     "at": "2026-11-01T09:07:16Z",
+     "excerpt": "",
+     "grp": 776834,
+     "section": "business"
+    },
+    {
+     "id": 776833,
+     "outlet": "Merolagani",
+     "title": "राष्ट्रिय वाणिज्य बैंकको ऋणपत्रमा आवेदन दिने आज अन्तिम दिन",
+     "url": "https://merolagani.com/NewsDetail.aspx?newsID=132041",
+     "at": "2026-11-01T09:07:16Z",
+     "excerpt": "",
+     "grp": 776833,
+     "section": "business"
+    },
+    {
+     "id": 776832,
+     "outlet": "Merolagani",
+     "title": "स्ट्याण्डर्ड चार्टर्ड बैंकले घोषणा गर्यो नगद लाभांश",
+     "url": "https://merolagani.com/NewsDetail.aspx?newsID=132044",
+     "at": "2026-11-01T09:07:16Z",
+     "excerpt": "",
+     "grp": 776832,
+     "section": "business"
+    },
+    {
+     "id": 776831,
+     "outlet": "Merolagani",
+     "title": "खुद ब्याज आम्दानीसँगै घट्यो निफ्राको नाफा",
+     "url": "https://merolagani.com/NewsDetail.aspx?newsID=132052",
+     "at": "2026-11-01T09:07:16Z",
+     "excerpt": "",
+     "grp": 776831,
+     "section": "business"
+    },
+    {
+     "id": 776830,
+     "outlet": "Merolagani",
+     "title": "सामान्य बढ्यो कामना सेवा विकास बैंकको नाफा",
+     "url": "https://merolagani.com/NewsDetail.aspx?newsID=132077",
+     "at": "2026-11-01T09:07:16Z",
+     "excerpt": "",
+     "grp": 776830,
+     "section": "business"
+    },
+    {
+     "id": 776829,
+     "outlet": "Merolagani",
+     "title": "मंसिर २ गतेदेखि ‘सिटिजन्स सुपर ५०’ निष्काशन गर्दै सिटिजन्स म्युचुअल फण्ड",
+     "url": "https://merolagani.com/NewsDetail.aspx?newsID=132079",
+     "at": "2026-11-01T09:07:16Z",
+     "excerpt": "",
+     "grp": 776829,
+     "section": "uncategorized"
+    },
+    {
+     "id": 776828,
+     "outlet": "Merolagani",
+     "title": "नेरुडे मिर्मिरे लघुवित्त घाटामा, निष्क्रिय कर्जा २१.७३ प्रतिशत पुग्यो",
+     "url": "https://merolagani.com/NewsDetail.aspx?newsID=132117",
+     "at": "2026-11-01T09:07:16Z",
+     "excerpt": "",
+     "grp": 776828,
+     "section": "business"
+    },
+    {
+     "id": 776827,
+     "outlet": "Merolagani",
+     "title": "गुगलभन्दा कम कमाएर पनि किन उड्यो माइक्रोसफ्टको शेयर ? बजारमा नाफा होइन ‘अपेक्षा’ को खेल !",
+     "url": "https://merolagani.com/NewsDetail.aspx?newsID=132143",
+     "at": "2026-11-01T09:07:16Z",
+     "excerpt": "",
+     "grp": 776827,
+     "section": "business"
+    },
+    {
+     "id": 776826,
+     "outlet": "Merolagani",
+     "title": "भिजन लुम्बिनी उर्जाको लाभांश सुरक्षित गर्ने आज अन्तिम दिन",
+     "url": "https://merolagani.com/NewsDetail.aspx?newsID=132146",
+     "at": "2026-11-01T09:07:16Z",
+     "excerpt": "",
+     "grp": 776826,
+     "section": "infrastructure"
+    },
+    {
+     "id": 776825,
+     "outlet": "Merolagani",
+     "title": "प्रि ओपन सेसन अपडेटः २ अंक घट्यो नेप्से",
+     "url": "https://merolagani.com/NewsDetail.aspx?newsID=132152",
+     "at": "2026-11-01T09:07:16Z",
+     "excerpt": "",
+     "grp": 776825,
+     "section": "business"
+    },
+    {
+     "id": 776824,
+     "outlet": "Merolagani",
+     "title": "नेप्सेमा सामान्य अंकको करेक्सन, कारोबार रकम भने बढ्यो",
+     "url": "https://merolagani.com/NewsDetail.aspx?newsID=132168",
+     "at": "2026-11-01T09:07:16Z",
+     "excerpt": "",
+     "grp": 776824,
+     "section": "business"
+    },
+    {
+     "id": 776823,
+     "outlet": "Merolagani",
+     "title": "नेप्सेको ‘झारा टार्ने’ प्रतिवेदन : अर्बौंको पूँजी बजार ह्याकरको दयामा !",
+     "url": "https://merolagani.com/NewsDetail.aspx?newsID=132173",
+     "at": "2026-11-01T09:07:16Z",
+     "excerpt": "",
+     "grp": 776823,
+     "section": "business"
+    },
+    {
+     "id": 776822,
+     "outlet": "Merolagani",
+     "title": "सेयर बजारमा नयाँ वित्तीय उपकरण भित्र्याउन सेबोनले गठन गर्‍यो सात सदस्यीय समिति",
+     "url": "https://merolagani.com/NewsDetail.aspx?newsID=132180",
+     "at": "2026-11-01T09:07:16Z",
+     "excerpt": "",
+     "grp": 776822,
+     "section": "business"
+    },
+    {
+     "id": 776821,
+     "outlet": "Merolagani",
+     "title": "हिमाली हाइड्रो फण्ड लिमिटेडको आईपीओ निष्कासन तथा बिक्री प्रबन्धकमा सानिमा क्यापिटल",
+     "url": "https://merolagani.com/NewsDetail.aspx?newsID=132182",
+     "at": "2026-11-01T09:07:16Z",
+     "excerpt": "",
+     "grp": 776821,
+     "section": "business"
+    },
+    {
+     "id": 776820,
+     "outlet": "Merolagani",
+     "title": "चक्रवात ‘अर्नब’ र पश्चिमी वायुको असर: कोशी, बागमती र गण्डकीमा भारी वर्षाको सम्भावना",
+     "url": "https://merolagani.com/NewsDetail.aspx?newsID=132184",
+     "at": "2026-11-01T09:07:16Z",
+     "excerpt": "",
+     "grp": 776820,
+     "section": "disasters"
+    },
+    {
+     "id": 776819,
+     "outlet": "Merolagani",
+     "title": "एनपीएल २०२६:दोस्रो जितको होडमा लुम्बिनी र चितवन र सुदूरपश्चिम, पुनरागमनका लागि खेल्दै विराटनगर, वर्षाकाे जाेखिम उच्च",
+     "url": "https://merolagani.com/NewsDetail.aspx?newsID=132185",
+     "at": "2026-11-01T09:07:16Z",
+     "excerpt": "",
+     "grp": 776819,
+     "section": "disasters"
+    },
+    {
+     "id": 776818,
+     "outlet": "Merolagani",
+     "title": "वर्षापछि बिपी राजमार्ग अवरुद्ध",
+     "url": "https://merolagani.com/NewsDetail.aspx?newsID=132186",
+     "at": "2026-11-01T09:07:16Z",
+     "excerpt": "",
+     "grp": 776818,
+     "section": "disasters"
+    },
+    {
+     "id": 776817,
+     "outlet": "Merolagani",
+     "title": "‘अर्नब’ चक्रवातको प्रभाव कमजोर हुँदै: तीन प्रदेशका पहाडी भूभागमा हल्का वर्षाको सम्भावना",
+     "url": "https://merolagani.com/NewsDetail.aspx?newsID=132187",
+     "at": "2026-11-01T09:07:16Z",
+     "excerpt": "",
+     "grp": 776817,
+     "section": "disasters"
+    },
+    {
+     "id": 776816,
+     "outlet": "Merolagani",
+     "title": "एनपीएल २०२६: जनकपुर बोल्ट्स र पोखरा एभेन्जर्स आमनेसामने",
+     "url": "https://merolagani.com/NewsDetail.aspx?newsID=132188",
+     "at": "2026-11-01T09:07:16Z",
+     "excerpt": "",
+     "grp": 776816,
+     "section": "uncategorized"
+    },
+    {
+     "id": 776814,
+     "outlet": "Merolagani",
+     "title": "प्रिमियममा आईपीओ ल्याउन खोज्ने १३ कम्पनीले बुझाएनन् वित्तीय विवरण",
+     "url": "https://merolagani.com/NewsDetail.aspx?newsID=132179",
+     "at": "2026-11-01T09:07:16Z",
+     "excerpt": "",
+     "grp": 776814,
+     "section": "business"
+    },
+    {
+     "id": 776813,
+     "outlet": "Merolagani",
+     "title": "२०० मुनिका शेयर तीनवटामा सीमित, ३०० रुपैयाँमुनिका ४१ कम्पनीको यस्तो छ अवस्था",
+     "url": "https://merolagani.com/NewsDetail.aspx?newsID=132176",
+     "at": "2026-11-01T09:07:16Z",
+     "excerpt": "",
+     "grp": 776813,
+     "section": "business"
+    },
+    {
+     "id": 776812,
+     "outlet": "Merolagani",
+     "title": "साढे २ अर्ब नाघ्याे नबिल बैंकको खुद नाफा, इम्पेरमेन्ट चार्जमा आएको कमीले नाफा बढ्यो",
+     "url": "https://merolagani.com/NewsDetail.aspx?newsID=132189",
+     "at": "2026-11-01T09:07:16Z",
+     "excerpt": "",
+     "grp": 776812,
+     "section": "business"
+    },
+    {
+     "id": 776811,
+     "outlet": "Merolagani",
+     "title": "नेप्सेमा अवमूल्यन शेयरः कसरी पहिचान गर्ने",
+     "url": "https://merolagani.com/NewsDetail.aspx?newsID=132136",
+     "at": "2026-11-01T09:07:16Z",
+     "excerpt": "",
+     "grp": 776811,
+     "section": "business"
+    },
+    {
+     "id": 776810,
+     "outlet": "Merolagani",
+     "title": "विगतमा आक्रामक, जथाभावी कर्जा बाँडेका र हतार-हतार ‘बिग मर्जर’ गरेका बैंकहरूको आजको अबस्था",
+     "url": "https://merolagani.com/NewsDetail.aspx?newsID=132200",
+     "at": "2026-11-01T09:07:16Z",
+     "excerpt": "",
+     "grp": 776810,
+     "section": "business"
+    },
+    {
+     "id": 776809,
+     "outlet": "Merolagani",
+     "title": "ग्लोबल आइएमई बैंकको खुद नाफा २४.५ प्रतिशत बढ्यो",
+     "url": "https://merolagani.com/NewsDetail.aspx?newsID=132201",
+     "at": "2026-11-01T09:07:16Z",
+     "excerpt": "",
+     "grp": 776809,
+     "section": "business"
+    },
+    {
+     "id": 776808,
+     "outlet": "Merolagani",
+     "title": "सुन चाँदीको मूल्यमा उच्च गिरावट, आज कतिमा हुँदैछ कारोबार ?",
+     "url": "https://merolagani.com/NewsDetail.aspx?newsID=132191",
+     "at": "2026-11-01T09:07:16Z",
+     "excerpt": "",
+     "grp": 776808,
+     "section": "business"
+    },
+    {
+     "id": 776807,
+     "outlet": "Merolagani",
+     "title": "वाणिज्य बैंकहरूको पहिलो त्रैमास: खुद नाफा ४५% बढेर १९ अर्ब नाघ्यो, तर प्रोभिजनिङको भारले समग्र वितरणयोग्य नाफा ९ अर्ब ऋणात्मक",
+     "url": "https://merolagani.com/NewsDetail.aspx?newsID=132192",
+     "at": "2026-11-01T09:07:16Z",
+     "excerpt": "",
+     "grp": 776807,
+     "section": "business"
+    },
+    {
+     "id": 776806,
+     "outlet": "Merolagani",
+     "title": "दक्षिण एसियामा गरिबी न्यूनीकरणको ग्राफ: भारतको अभूतपूर्व फड्को, नेपालको सतर्क प्रगति र छिमेकीहरूको संकटबारे विश्व बैंकको प्रतिवेदन",
+     "url": "https://merolagani.com/NewsDetail.aspx?newsID=132194",
+     "at": "2026-11-01T09:07:16Z",
+     "excerpt": "",
+     "grp": 776806,
+     "section": "business"
+    },
+    {
+     "id": 776805,
+     "outlet": "Merolagani",
+     "title": "नागढुङ्गा सुरुङमार्ग प्रयोग गर्न आजदेखि शुल्क तिर्नुपर्ने, साना सवारीलाई ६५ रुपैयाँ",
+     "url": "https://merolagani.com/NewsDetail.aspx?newsID=132198",
+     "at": "2026-11-01T09:07:16Z",
+     "excerpt": "",
+     "grp": 776805,
+     "section": "uncategorized"
+    },
+    {
+     "id": 776804,
+     "outlet": "Merolagani",
+     "title": "होटेल र उद्योगले सस्तो घरायसी ग्यास चलाउने दिन सकिँदै: अध्ययन कार्यदलले ‘चार तहको सिलिन्डर वर्गीकरण’ सिफारिस गर्यो",
+     "url": "https://merolagani.com/NewsDetail.aspx?newsID=132199",
+     "at": "2026-11-01T09:07:16Z",
+     "excerpt": "",
+     "grp": 776804,
+     "section": "business"
+    },
+    {
+     "id": 776803,
+     "outlet": "Merolagani",
+     "title": "इम्पेरमेन्ट चार्ज घट्दा मुक्तिनाथ विकास बैंकको नाफामा वृद्धि",
+     "url": "https://merolagani.com/NewsDetail.aspx?newsID=132202",
+     "at": "2026-11-01T09:07:16Z",
+     "excerpt": "",
+     "grp": 776803,
+     "section": "business"
+    },
+    {
+     "id": 776620,
+     "outlet": "Nepal Khabar",
+     "title": "हिंसात्मक बन्दै जर्मनीको जेनजी आन्दोलन, धेरै सहरमा झडप र लुटपाट",
+     "url": "https://nepalkhabar.com/global/290804-2026-11-1-5-16-45",
+     "at": "2026-11-01T09:07:12Z",
+     "excerpt": "जर्मनीमा जेनजी (जेन जेड) को विरोध प्रदर्शन हिंसात्मक बन्दै गएको छ। धेरै सहरमा झडप र लुटपाट भएका छन्।जर्मनीमा महँगीविरुद्ध शान्तिपूर्ण रूपमा सुरु भएको युवाको प्रदर्शन हिंस्रक बन्द गएको हो। यस क्रममा जर",
+     "grp": 776620,
+     "section": "politics"
+    },
+    {
+     "id": 776618,
+     "outlet": "Nepal Khabar",
+     "title": "टेलिकम बिलिङ प्रणाली खरिदमा यी विदेशी कम्पनीलाई भित्र्याउन थपियो ठेक्काको म्याद",
+     "url": "https://nepalkhabar.com/economy/290678-2026-11-1-5-33-17",
+     "at": "2026-11-01T09:07:12Z",
+     "excerpt": "नेपाल टेलिकमको बिलिङ प्रणाली खरिदका लागि निकालिएको ठेक्काको समयावधि शंकास्पद ढंगले थप गरिएको छ।रिभ्यु कमिटीले स्पेसिफिकेसन तथा टेन्डरसम्बन्धी डकुमेन्ट स्वीकृत गर्नुअगावै हतार र लापरबाहीपूर्ण ढंगले अघि",
+     "grp": 776618,
+     "section": "infrastructure"
+    },
+    {
+     "id": 776617,
+     "outlet": "Nepal Khabar",
+     "title": "‘चिरञ्जीवी भवः’ को पोस्टरमा देखिए हरिवंशसँगै आशीर्वाद र प्रशंसा",
+     "url": "https://nepalkhabar.com/entertainment/290806-2026-11-1-5-56-29",
+     "at": "2026-11-01T09:07:12Z",
+     "excerpt": "फिल्म &lsquo;चिरञ्जीवी भवः&rsquo; को पोस्टर सार्वजनिक भएको छ। निर्माण टिमले शनिबार पहिलो झलक स्वरूप दुईवटा पोस्टर सार्वजनिक गरेको हो।फिल्मको पोस्टरमा फिल्मका मुख्य तीन पात्र हरिवंश आचार्य, आशीर्वाद क्",
+     "grp": 776617,
+     "section": "culture"
+    },
+    {
+     "id": 776616,
+     "outlet": "Nepal Khabar",
+     "title": "सिक्टा र बबई आयोजनाबाट थप १५० हेक्टरमा सिँचाइ सुविधा",
+     "url": "https://nepalkhabar.com/economy/290807-2026-11-1-6-1-20",
+     "at": "2026-11-01T09:07:12Z",
+     "excerpt": "राष्ट्रिय गौरवका सिँचाइ आयोजनाहरूले नयाँ क्षेत्रमा सिँचाइ सुविधा पुर्याउन थालेका छन्। जलस्रोत तथा सिँचाइ विभागका अनुसार सिक्टा सिँचाइ आयोजना बाँकेले थप १०० हेक्टर र बबई सिँचाइ आयोजना बर्दियाले थप ५० ह",
+     "grp": 776616,
+     "section": "agriculture"
+    },
+    {
+     "id": 776615,
+     "outlet": "Nepal Khabar",
+     "title": "मुस्ताङ भन्सारबाट साढे तीन महिनामै उठ्यो ११ अर्ब ४५ करोड राजस्व",
+     "url": "https://nepalkhabar.com/economy/290808-2026-11-1-6-5-48",
+     "at": "2026-11-01T09:07:12Z",
+     "excerpt": "नेपाल&ndash;चीन उत्तरी कोरलानाकास्थित मुस्ताङ भन्सार कार्यालयले चालू आर्थिक वर्षको साढे तीन महिनामा ११ अर्ब ४५ करोड ४७ लाख राजस्व सङ्कलन गरेको छ।चालू आव २०८३/८४ का लागि मुस्ताङ भन्सार कार्यालयको लक्ष्",
+     "grp": 776615,
+     "section": "business"
+    },
+    {
+     "id": 776614,
+     "outlet": "Nepal Khabar",
+     "title": "पहिरो पन्छाएर बीपी राजमार्ग खुलाइँदै",
+     "url": "https://nepalkhabar.com/society/290809-2026-11-1-6-9-17",
+     "at": "2026-11-01T09:07:12Z",
+     "excerpt": "पहिरो पन्छाएर बीपी राजमार्ग खुलाउने प्रयास सुरु भएको छ। शुक्रबार र शनिबार परेको अविरल वर्षाको कारण राजधानी काठमाडौँ आवतजावत गर्ने बीपी राजमार्गका विभिन्न स्थानमा पहिरो खसेको छ। सडकमा पहिरो र लेदो थुप्",
+     "grp": 776614,
+     "section": "disasters"
+    }
+   ]
+  },
+  {
+   "date": "2026-10-31",
+   "lines": [
+    {
+     "id": 776872,
+     "outlet": "NPR Business",
+     "title": "A simple explainer of the massive $6.3 billion crypto heist at Binance",
+     "url": "https://www.npr.org/2026/10/31/nx-s1-6024426/binance-crypto-heist-cyber-criminals-north-korea",
+     "at": "2026-10-31T18:11:02Z",
+     "excerpt": "Here are five things to know about the massive hack of the crypto exchange Binance — from how it happened to what it means for the sector.",
+     "grp": 776872,
+     "section": "uncategorized"
+    },
+    {
+     "id": 776917,
+     "outlet": "MarketWatch",
+     "title": "Caregivers are now spending more than $11,000 a year out of pocket—up 60% in five years",
+     "url": "https://www.marketwatch.com/story/were-spending-more-than-11-000-a-year-of-our-own-money-caring-for-our-aging-parents-and-loved-ones-8fc5b2dc?mod=mw_rss_topstories",
+     "at": "2026-10-31T18:10:00Z",
+     "excerpt": "An AARP study shows the financial sacrifices families make and their long-term impacts.",
+     "grp": 776917,
+     "section": "business"
+    },
+    {
+     "id": 776109,
+     "outlet": "BBC World",
+     "title": "Ukrainian evacuees reunite with family after years trapped in Russia-occupied city",
+     "url": "https://www.bbc.co.uk/news/articles/cqx2818elrnzo?at_medium=RSS&at_campaign=rss",
+     "at": "2026-10-31T17:53:35Z",
+     "excerpt": "Oleshky residents had been without food, water and electricity, with many resorting to cooking garden weeds to survive.",
+     "grp": 776109,
+     "section": "infrastructure"
+    },
+    {
+     "id": 776918,
+     "outlet": "MarketWatch",
+     "title": "Medicare used AI to pre-approve patient care, and it immediately led to a large drop in medical services",
+     "url": "https://www.marketwatch.com/story/medicare-used-ai-to-pre-approve-patient-care-and-it-immediately-led-to-a-large-drop-in-medical-services-dc38a210?mod=mw_rss_topstories",
+     "at": "2026-10-31T17:26:00Z",
+     "excerpt": "Medicare is testing the use of AI to conduct prior authorizations to target wasteful medical spending",
+     "grp": 776918,
+     "section": "health"
+    },
+    {
+     "id": 776332,
+     "outlet": "The Guardian",
+     "title": "‘You need the power of all your votes’: Bedouin women secure success for Arab parties in Israeli election",
+     "url": "https://www.theguardian.com/world/2026/oct/31/bedouin-women-success-arab-parties-israel-election",
+     "at": "2026-10-31T17:16:24Z",
+     "excerpt": "With 180,000 eligible voters, Bedouin turnout was key in Palestinian-led parties winning unprecedented 19 seats Last year, Umm Khaled Fatoun returned from volunteering in a Jewish-Arab support centre ",
+     "grp": 776332,
+     "section": "politics"
+    },
+    {
+     "id": 775484,
+     "outlet": "Online Khabar",
+     "title": "रसेल चम्कँदा विराटनगरले सुदूरपश्चिमलाई हरायो",
+     "url": "https://www.onlinekhabar.com/2026/10/2048172/russell-shines-as-biratnagar-defeats-sudurpaschim",
+     "at": "2026-10-31T16:56:12Z",
+     "excerpt": "काठमाडौं । आन्द्रे रसेल ब्याटिङ, बलिङ र फिल्डिङमा अलराण्ड प्रदर्शन गरेपछि नेपाल प्रिमियर लिग (एनपीएल) अन्तर्गत शनिबार भएको ५ ओभरको खेलमा विराटनगर किंग्सले सुदूरपश्चिम रोएल्सलाई ३५ रनले पराजित गरेको छ ",
+     "grp": 775484,
+     "section": "sports"
+    },
+    {
+     "id": 776125,
+     "outlet": "BBC World",
+     "title": "Emotional reunions with loved ones for Oleshky evacuees",
+     "url": "https://www.bbc.co.uk/news/videos/cmy83w0jwznpo?at_medium=RSS&at_campaign=rss",
+     "at": "2026-10-31T16:55:47Z",
+     "excerpt": "The BBC's Dan Johnson travelled to the northern Ukrainian border with Belarus after evacuated Oleshky residents arrived in buses and ambulances following a temporary ceasefire.",
+     "grp": 776125,
+     "section": "world"
+    },
+    {
+     "id": 776919,
+     "outlet": "MarketWatch",
+     "title": "80% of workers make this 401(k) mistake when they retire",
+     "url": "https://www.marketwatch.com/story/whats-the-first-thing-most-people-do-with-their-401-k-after-they-retire-nothing-8a606518?mod=mw_rss_topstories",
+     "at": "2026-10-31T16:46:00Z",
+     "excerpt": "Other tax repercussions crop up down the road because balances build up, and RMDs get complicated",
+     "grp": 776919,
+     "section": "agriculture"
+    },
+    {
+     "id": 775485,
+     "outlet": "Online Khabar",
+     "title": "‘हाम्रो जीवन नै माटो हो, भविष्यको चिन्ता छ’",
+     "url": "https://www.onlinekhabar.com/2026/10/2047900/our-life-is-soil-we-are-worried-about-the-future",
+     "at": "2026-10-31T16:16:25Z",
+     "excerpt": "कुम्हाल समुदायको पुस्तौंदेखिको माटाका भाँडा बनाउने पेसा रेडिमेट सामग्रीको बढ्दो प्रयोगका कारण संकटमा पर्दैगएको छ ।",
+     "grp": 775485,
+     "section": "society"
+    },
+    {
+     "id": 775486,
+     "outlet": "Online Khabar",
+     "title": "मलेसिया रोजगारी बन्द हुन नदिन यी हुन सक्छन् विकल्प",
+     "url": "https://www.onlinekhabar.com/2026/10/2047607/these-are-possible-options-to-prevent-job-losses-in-malaysia",
+     "at": "2026-10-31T16:15:20Z",
+     "excerpt": "मलेसियाले एफडब्लूसीएमएस बाहेक अन्य प्रणालीबाट श्रमिक भर्ना गर्न नसकिने जवाफ नेपाललाई दिइसकेको छ । तर, नेपालले भने निश्चित म्यानपावर कम्पनी मार्फत मात्रै श्रमिक पठाउने व्यवस्था नेपालको श्रम कानुन, नेपा",
+     "grp": 775486,
+     "section": "business"
+    },
+    {
+     "id": 775487,
+     "outlet": "Online Khabar",
+     "title": "रास्वपा बैठकमा उठ्यो रवि–बालेन सम्बन्धको चिसोदेखि न्यायाधीशको महाभियोग",
+     "url": "https://www.onlinekhabar.com/2026/10/2048104/the-coldness-of-the-rabi-balen-relationship-and-the-impeachment-of-the-judge-were-raised-in-the-rsp-meeting",
+     "at": "2026-10-31T16:14:49Z",
+     "excerpt": "स्वर्णिम वाग्लेलाई पार्टी र सरकारबीचको समन्वय समिति संयोजक बस्न प्रस्ताव गरियो । तर उनले भने, ‘म नै मिडियाबाट थाहा पाइरहेको हुन्छु । म संयोजक बस्दैमा यो समस्या समाधान हुँदैन । म बस्दिनँ ।’",
+     "grp": 775487,
+     "section": "politics"
+    },
+    {
+     "id": 775488,
+     "outlet": "Online Khabar",
+     "title": "वर्षाले फूलखेतीमा क्षति, पर्वको मुखमा किसान निरास (तस्वीरहरू)",
+     "url": "https://www.onlinekhabar.com/2026/10/2048068/rain-damages-flower-farming-farmers-disappointed-ahead-of-festival-photos",
+     "at": "2026-10-31T16:14:23Z",
+     "excerpt": "गोलबजार नगरपालिका–३ का किसान मनु स्याङ्दनले विगत १५–२० वर्षदेखि फूल खेती गर्दै आएको बताउँदै यस वर्ष ४ कठ्ठा जग्गामा सयपत्री फूल लगाएको जानकारी दिए ।",
+     "grp": 775488,
+     "section": "agriculture"
+    },
+    {
+     "id": 775489,
+     "outlet": "Online Khabar",
+     "title": "विकसित राजनीतिक घटनाक्रमबारे निरन्तर छलफलमा रवि, के–के भयो ?",
+     "url": "https://www.onlinekhabar.com/2026/10/2047871/in-the-ongoing-discussion-about-the-evolving-political-developments-ravi-what-happened",
+     "at": "2026-10-31T16:14:03Z",
+     "excerpt": "न्यायालयमा विकसित पछिल्लो घटनाक्रमलाई लिएर सत्तारुढ दल रास्वपाका सभापति रवि लामिछाने पार्टीभित्र निरन्तर संवादमा छन् ।",
+     "grp": 775489,
+     "section": "politics"
+    },
+    {
+     "id": 775490,
+     "outlet": "Online Khabar",
+     "title": "सर्वोच्चमा गोला तान्दा गम्भीर त्रुटि, न्यायाधीशबीच हल्लीखल्ली",
+     "url": "https://www.onlinekhabar.com/2026/10/2047919/serious-error-in-drawing-lots-in-supreme-court-chaos-among-judges",
+     "at": "2026-10-31T16:13:57Z",
+     "excerpt": "गोला तान्दा समावेश नभएको दीपक भट्टको मुद्दा एकाएक पेशीमा प्रकाशित",
+     "grp": 775490,
+     "section": "crime"
+    },
+    {
+     "id": 775491,
+     "outlet": "Online Khabar",
+     "title": "कर्णालीका सुस्त १९ आयोजना : ६ पटकसम्म म्याद थप्दा पनि बनेनन्",
+     "url": "https://www.onlinekhabar.com/2026/10/2047889/19-stalled-projects-in-karnali-no-progress-despite-6-extensions",
+     "at": "2026-10-31T16:13:21Z",
+     "excerpt": "निर्माण व्यवसायीले हरेक पटकका छलफलमा काम गर्ने प्रतिबद्धता जनाउने र व्यवहारमा काम नगर्ने प्रवृत्ति दोहोर्‍याएपछि प्रदेश सरकार अब कठोर कदम चाल्ने निष्कर्षमा पुगेको छ ।",
+     "grp": 775491,
+     "section": "business"
+    },
+    {
+     "id": 775492,
+     "outlet": "Online Khabar",
+     "title": "अनशनको तेस्रो दिनमा अस्पताल भर्ना भए डा. गोविन्द केसी",
+     "url": "https://www.onlinekhabar.com/2026/10/2048100/dr-govinda-kc-admitted-to-hospital-on-third-day-of-hunger-strike",
+     "at": "2026-10-31T16:12:42Z",
+     "excerpt": "इलाममा २५औं सत्याग्रहमा बसेका उनी केहीबेर अघि इलाम अस्पतालमा भर्ना भएका हुन् । आज उनले अनशन थालेको तेस्रो दिन हो ।",
+     "grp": 775492,
+     "section": "health"
+    },
+    {
+     "id": 775493,
+     "outlet": "Online Khabar",
+     "title": "बलात्कार मुद्दामा १६ वर्ष जेल, जेनजी आन्दोलनमा भाग्दै भारतदेखि मुस्ताङसम्म",
+     "url": "https://www.onlinekhabar.com/2026/10/2048020/16-years-in-prison-for-rape-fleeing-from-india-to-mustang-in-genji-movement",
+     "at": "2026-10-31T16:11:24Z",
+     "excerpt": "कारागारबाट भागिसकेपछि घिमिरेले सुरु गरेको भागमभागको शृंखला कुनै चलचित्रको पटकथाभन्दा कम थिएन । आन्दोलनको भिडभाडबीच कारागारबाट उम्किएका उनी सोही दिन पोखराको लेकसाइडस्थित एक होटलमा पुगेर लुकेर बसेका थिए",
+     "grp": 775493,
+     "section": "crime"
+    },
+    {
+     "id": 775494,
+     "outlet": "Online Khabar",
+     "title": "टलक्क टल्किएका उपत्यका वरपरका हिमाल (तस्वीरहरू)",
+     "url": "https://www.onlinekhabar.com/2026/10/2048027/the-mountains-surrounding-the-glistening-valley-photos",
+     "at": "2026-10-31T16:10:13Z",
+     "excerpt": "शनिबार साँझ काठमाडौं वरपरका हिमालहरूको दृश्य लोभलाग्दो देखिएको थियो ।",
+     "grp": 775494,
+     "section": "uncategorized"
+    },
+    {
+     "id": 775495,
+     "outlet": "Online Khabar",
+     "title": "सडक निर्माणमा ‘सेतोपत्र’ बहस : महँगो प्रविधि, तर टिकाउ",
+     "url": "https://www.onlinekhabar.com/2026/10/2047549/white-paper-debate-on-road-construction-expensive-technology-but-durable",
+     "at": "2026-10-31T16:09:14Z",
+     "excerpt": "स्वदेशी उत्पादित सिमेन्ट खपत बढाउन सरकारले पटक–पटक सेतोपत्र सडकको नीति लिए पनि ठोस कार्यान्वयन भने हुन सकेको छैन । नयाँ निर्देशिका मार्फत सरकारले पुन: सेतोपत्र सडकको अवधारणा अगाडि बढाएको छ ।",
+     "grp": 775495,
+     "section": "infrastructure"
+    },
+    {
+     "id": 776920,
+     "outlet": "MarketWatch",
+     "title": "Want guaranteed income in retirement without an annuity? Try laddering I bonds.",
+     "url": "https://www.marketwatch.com/story/how-to-use-i-bonds-to-create-guaranteed-inflation-proof-income-in-retirement-50753fea?mod=mw_rss_topstories",
+     "at": "2026-10-31T16:02:00Z",
+     "excerpt": "The new I-bond interest rate could be 5.5% or 5.4%, but that shouldn’t change your strategy.",
+     "grp": 776920,
+     "section": "uncategorized"
+    },
+    {
+     "id": 776375,
+     "outlet": "The Guardian",
+     "title": "A-listers and AI stylists: how high-street brands are staging a fashion comeback",
+     "url": "https://www.theguardian.com/fashion/2026/oct/31/a-listers-ai-stylists-high-street-brands-fashion-comeback",
+     "at": "2026-10-31T16:00:47Z",
+     "excerpt": "Gap, M&S, Topshop and more are taking a leaf from luxury label playbooks to satisfy savvier generation of shoppersHigh street brands that boomed in the noughties before the squeeze of both sustainably",
+     "grp": 776375,
+     "section": "lifestyle"
+    },
+    {
+     "id": 776304,
+     "outlet": "The Guardian",
+     "title": "It’s closer to Beijing than Washington – and residents of this Alaskan outpost are reeling from Trump’s policies",
+     "url": "https://www.theguardian.com/us-news/ng-interactive/2026/oct/31/alaska-unalaska-fishing-trump",
+     "at": "2026-10-31T16:00:47Z",
+     "excerpt": "On the Bering Sea, Unalaska is the US’s most productive seafood port, employing thousands of workers. But Trump’s cuts, and his disastrous war with Iran, have caused chaos – and put Republican control",
+     "grp": 776304,
+     "section": "politics"
+    },
+    {
+     "id": 776703,
+     "outlet": "The Guardian Business",
+     "title": "Britain’s housing crisis won’t be fixed without a new tax landscape",
+     "url": "https://www.theguardian.com/business/2026/oct/31/housing-crisis-fix-britain-tax-landscape",
+     "at": "2026-10-31T16:00:46Z",
+     "excerpt": "We need policies that stop treating property as a store of wealth and that allow people to move home cheaplyJohn Healey’s critics on the right and left accused him of dodging the big questions in his ",
+     "grp": 776703,
+     "section": "business"
+    },
+    {
+     "id": 776177,
+     "outlet": "MacRumors",
+     "title": "Apple Watch Ultra 4 Hits All-Time Low Price With Amazon's $99 Discount",
+     "url": "https://www.macrumors.com/2026/10/31/apple-watch-ultra-4-99-discounts/",
+     "at": "2026-10-31T15:54:52Z",
+     "excerpt": "The Apple Watch Ultra 4 has dropped to &#36;699.99 on Amazon, down from &#36;799.00. This is a match of the all-time low price on the new Ultra 4, which just launched in September. Note: MacRumors is ",
+     "grp": 776177,
+     "section": "technology"
+    },
+    {
+     "id": 775496,
+     "outlet": "Online Khabar",
+     "title": "थाइल्याण्ड भ्रमण सकेर स्वदेश फर्किए ऊर्जामन्त्री श्रेष्ठ",
+     "url": "https://www.onlinekhabar.com/2026/10/2048117/energy-minister-shrestha-returns-home-after-visiting-thailand",
+     "at": "2026-10-31T15:51:04Z",
+     "excerpt": "१४ कात्तिक, काठमाडौं । ऊर्जा, जलस्रोत तथा सिंचाइमन्त्री विराजभक्त श्रेष्ठ थाइल्याण्डको बैंककमा आयोजित अन्तरराष्ट्रिय सम्मेलनमा सहभागी भएर आज स्वदेश फर्किएका छन् । संयुक्त राष्ट्रसङ्घीय एसिया तथा प्रशा",
+     "grp": 775496,
+     "section": "infrastructure"
+    },
+    {
+     "id": 776178,
+     "outlet": "MacRumors",
+     "title": "Reminder: Apple's Big Discount on Beats 360 Ear Cushions Ends Today",
+     "url": "https://www.macrumors.com/2026/10/31/beats-360-ear-cushions-discount-ends-today/",
+     "at": "2026-10-31T15:50:00Z",
+     "excerpt": "Until the end of today, Performance Knit and UltraPlush ear cushions with matching headbands for the Beats 360 are available on Apple's online store in the U.S. for &#36;9.99 each, with customers limi",
+     "grp": 776178,
+     "section": "technology"
+    },
+    {
+     "id": 776179,
+     "outlet": "MacRumors",
+     "title": "Here's a New Tour of Apple's HomeView Software",
+     "url": "https://www.macrumors.com/2026/10/31/apple-homeview-software-tour/",
+     "at": "2026-10-31T15:47:40Z",
+     "excerpt": "Broadcasts app developer Steve Troughton-Smith has shared a Halloween treat for us today: a tour of the software on Apple's upcoming HomeView smart home hub. Apple has already demoed the HomeView to s",
+     "grp": 776179,
+     "section": "technology"
+    },
+    {
+     "id": 775497,
+     "outlet": "Online Khabar",
+     "title": "अवरुद्ध जोमसोम–कोरला सडक सञ्चालन",
+     "url": "https://www.onlinekhabar.com/2026/10/2048121/jomsom-korla-road-operation-blocked",
+     "at": "2026-10-31T15:36:00Z",
+     "excerpt": "१४ कात्तिक, मुस्ताङ । भारी वर्षाले अवरुद्ध जोमसोम–कोरला सडक मर्मतपछि सञ्चालनमा आएको छ । अर्नब चक्रवात प्रभावका कारण शुक्रबार रातिदेखि परेको भारी वर्षाले बारागुङ मुक्तिक्षेत्र–३ चैले सडक भासिदा आज बिहा",
+     "grp": 775497,
+     "section": "infrastructure"
+    },
+    {
+     "id": 776115,
+     "outlet": "BBC World",
+     "title": "More than 5,000 die from Ebola in DR Congo's deadliest outbreak",
+     "url": "https://www.bbc.co.uk/news/articles/cj5ynryyep2yo?at_medium=RSS&at_campaign=rss",
+     "at": "2026-10-31T15:16:20Z",
+     "excerpt": "Government data shows that more than 10,000 people have contracted the rare virus.",
+     "grp": 776115,
+     "section": "politics"
+    },
+    {
+     "id": 776767,
+     "outlet": "Himal Press",
+     "title": "संविधान र लोकतन्त्रभन्दा माथि कोही पनि हुन सक्दैन : रवि लामिछाने",
+     "url": "https://himalpress.com/2026/10/ncp-decides-to-resolve-disputes-and-inconsistencies-in-the-judiciary-through-parliament/",
+     "at": "2026-10-31T15:14:39Z",
+     "excerpt": "काठमाडौँ&#8211; राष्ट्रिय स्वतन्त्र पार्टी (रास्वपा)का सभापति रवि लामिछानेले संविधान र लोकतन्त्रभन्दा माथि कोही पनि हुन नसक्ने स्पष्ट पारेका छन्। शनिबार पार्टीको सचिवालय बैठकपछि सञ्चारकर्मीहरूसँग कुरा",
+     "grp": 776767,
+     "section": "politics"
+    },
+    {
+     "id": 776695,
+     "outlet": "The Guardian Business",
+     "title": "UK charity shop profits plummet amid shift in secondhand clothes market",
+     "url": "https://www.theguardian.com/society/2026/oct/31/profits-uk-charity-shops-oxfam-shift-secondhand-clothes-market",
+     "at": "2026-10-31T15:10:52Z",
+     "excerpt": "British Heart Foundation describes ‘exceptionally challenging’ trading after Oxfam’s retail profit reportedly fell 23% amid rise of platforms such as VintedProfits at some of the UK’s best-known chari",
+     "grp": 776695,
+     "section": "business"
+    },
+    {
+     "id": 776768,
+     "outlet": "Himal Press",
+     "title": "न्यायालयमा देखिएको विवादको समाधान संसद्‌बाटै खोज्ने रास्वपाको निर्णय",
+     "url": "https://himalpress.com/2026/10/rsps-decision-to-seek-solutions-to-disputes-and-inconsistencies-in-the-judiciary-through-parliament/",
+     "at": "2026-10-31T15:10:20Z",
+     "excerpt": "काठमाडौँ&#8211; राष्ट्रिय स्वतन्त्र पार्टी (रास्वपा) ले न्यायालयमा देखिएको पछिल्लो विवाद र विसंगतिको विषयलाई संसद्‌बाटै निरुपण गर्ने निर्णय गरेको छ। शनिबार बसेको पार्टीको सचिवालय बैठकले न्यायालय पुनर्",
+     "grp": 776768,
+     "section": "politics"
+    },
+    {
+     "id": 776704,
+     "outlet": "The Guardian Business",
+     "title": "A world-first focus on long-term outcomes could transform UK government – or create new spending fights",
+     "url": "https://www.theguardian.com/politics/2026/oct/31/spending-plan-long-term-focus-uk-government",
+     "at": "2026-10-31T15:00:46Z",
+     "excerpt": "Tucked away in John Healey’s budget is decision to ringfence preventative projects where future savings outweigh initial costIt merited the briefest of mentions in John Healey’s speech and just one pa",
+     "grp": 776704,
+     "section": "politics"
+    },
+    {
+     "id": 776305,
+     "outlet": "The Guardian",
+     "title": "Ads accusing Republican candidates of protecting Epstein fill airwaves in final midterm push",
+     "url": "https://www.theguardian.com/us-news/2026/oct/31/political-ads-midterms-epstein-republican-candidate",
+     "at": "2026-10-31T15:00:45Z",
+     "excerpt": "But select Democrats, too, are being accused of having ties to the late sex offender as country prepares to voteIn races across the country, Democratic candidates or groups that support them have rele",
+     "grp": 776305,
+     "section": "politics"
+    },
+    {
+     "id": 776769,
+     "outlet": "Himal Press",
+     "title": "‘छ माया छपक्कै २’ : कम्युनिस्ट आडम्बर र डेमोक्रेट फ्रिडमको फ्युजन!",
+     "url": "https://himalpress.com/2026/10/chha-maya-chhapakkai-2-a-fusion-of-communist-pomp-and-democrat-freedom/",
+     "at": "2026-10-31T14:50:54Z",
+     "excerpt": "फूलपातीको दिन चरिकोटको कालिञ्चोक चलचित्र मन्दिरमा दीपक (पटकथा लेखक दीपकराज गिरी)- दीपा (दीपाश्री निरौला)- दीपेन्द्र (कथाकार- निर्देशक दीपेन्द्र लामा) को ‘छ माया छपक्कै-२’ हेर्दा मलाई ४० को दशकमा मामाक",
+     "grp": 776769,
+     "section": "culture"
+    },
+    {
+     "id": 776113,
+     "outlet": "BBC World",
+     "title": "Ethiopian PM puts ministers through military training",
+     "url": "https://www.bbc.co.uk/news/articles/cmwyv2y7g9l8o?at_medium=RSS&at_campaign=rss",
+     "at": "2026-10-31T14:28:15Z",
+     "excerpt": "The prime minister has previously emphasised military preparedness as central to his government's ambitions.",
+     "grp": 776113,
+     "section": "politics"
+    },
+    {
+     "id": 776180,
+     "outlet": "MacRumors",
+     "title": "Apple Reveals New iPad Mini's Battery Capacity",
+     "url": "https://www.macrumors.com/2026/10/31/ipad-mini-8-battery-capacity-mah-wh/",
+     "at": "2026-10-31T14:24:08Z",
+     "excerpt": "Apple has published an EU energy label for the iPad mini 8 that reveals the device has a battery capacity of 4,900 mAh, which is slightly lower than the 5,034 mAh capacity of the previous model's batt",
+     "grp": 776180,
+     "section": "technology"
+    },
+    {
+     "id": 776770,
+     "outlet": "Himal Press",
+     "title": "कांग्रेसले बोलायो केन्द्रीय कार्यसमिति बैठक",
+     "url": "https://himalpress.com/2026/10/congress-calls-for-central-working-committee-meeting/",
+     "at": "2026-10-31T14:16:16Z",
+     "excerpt": "काठमाडौँ&#8211; नेपाली कांग्रेसले केन्द्रीय कार्यसमिति बैठक बोलाएको छ। कांग्रेसले आइतबार दिउँसो २ बजेका लागि बैठकले बोलाएको महामन्त्री उदयशम्शेर राणाले बताए। उनका अनुसार बैठकमा विभिन्न सञ्चारगृहमा प्र",
+     "grp": 776770,
+     "section": "politics"
+    },
+    {
+     "id": 776328,
+     "outlet": "The Guardian",
+     "title": "Christina Applegate’s multiple sclerosis misdiagnosis is not an isolated event. I should know | Shakira Hussein",
+     "url": "https://www.theguardian.com/society/2026/nov/01/christina-applegate-ms-multiple-sclerosis-misdiagnosis-women-ntwnfb",
+     "at": "2026-10-31T14:00:44Z",
+     "excerpt": "Shakira Hussein’s concerns about her bipolar diagnosis were dismissed as common among ‘women like you’. Then she was found to have MSIn the five years since her diagnosis with multiple sclerosis, the ",
+     "grp": 776328,
+     "section": "society"
+    },
+    {
+     "id": 776163,
+     "outlet": "Hacker News",
+     "title": "Jepsen: ParticleDB 1.1.4",
+     "url": "https://jepsen.io/analyses/particledb-1.1.4",
+     "at": "2026-10-31T13:39:52Z",
+     "excerpt": "",
+     "grp": 776163,
+     "section": "technology"
+    }
+   ]
+  },
+  {
+   "date": "2026-10-30",
+   "lines": [
+    {
+     "id": 776647,
+     "outlet": "BBC Business",
+     "title": "City of London chief tops UK Black Powerlist",
+     "url": "https://www.bbc.co.uk/news/articles/c98rz4pxm4ymo?at_medium=RSS&at_campaign=rss",
+     "at": "2026-10-30T18:00:24Z",
+     "excerpt": "Ian Thomas, who heads the City of London Corporation, tops the Black Powerlist in its 21st year.",
+     "grp": 776647,
+     "section": "uncategorized"
+    },
+    {
+     "id": 776337,
+     "outlet": "The Guardian",
+     "title": "Twice as many plants and animals sold in wildlife trade as previously thought, says report",
+     "url": "https://www.theguardian.com/environment/2026/oct/30/twice-as-many-plants-and-animals-sold-in-wildlife-trade-as-previously-thought-says-report",
+     "at": "2026-10-30T18:00:19Z",
+     "excerpt": "More than 100,000 species are traded globally, whether illegally smuggled, sold as ornaments or in fisheries, timber and fashion industries, study findsThe number of plant and animal species in use or",
+     "grp": 776337,
+     "section": "science"
+    },
+    {
+     "id": 776706,
+     "outlet": "The Guardian Business",
+     "title": "The Guardian view on Labour’s fiscal devolution: the future of Burnhamism will play out in municipal England | Editorial",
+     "url": "https://www.theguardian.com/commentisfree/2026/oct/30/the-guardian-view-on-labours-fiscal-devolution-the-future-of-burnhamism-will-play-out-in-municipal-england",
+     "at": "2026-10-30T17:56:11Z",
+     "excerpt": "Replacing government grants with revenue streams from taxation will not in itself reduce regional inequalities. But the political implications are radicalFollowing Wednesday’s budget, the Treasury min",
+     "grp": 776706,
+     "section": "society"
+    },
+    {
+     "id": 776329,
+     "outlet": "The Guardian",
+     "title": "The Guardian view on 50 years of The Selfish Gene: flawed, outdated, yet still a model of truly popular science writing | Editorial",
+     "url": "https://www.theguardian.com/commentisfree/2026/oct/30/the-guardian-view-on-50-years-of-the-selfish-gene-flawed-outdated-yet-still-a-model-of-truly-popular-science-writing",
+     "at": "2026-10-30T17:56:07Z",
+     "excerpt": "Richard Dawkins’ first work has thrilled fans and frustrated critics for five decades. The science has moved on, but any writer looking to supplant its place must learn its lessonsRichard Dawkins’ The",
+     "grp": 776329,
+     "section": "science"
+    },
+    {
+     "id": 776689,
+     "outlet": "BBC Business",
+     "title": "Binance's $6.3bn crypto hack biggest in history",
+     "url": "https://www.bbc.co.uk/news/videos/c6m2dpz0yxn8o?at_medium=RSS&at_campaign=rss",
+     "at": "2026-10-30T17:41:10Z",
+     "excerpt": "Cryptocurrency giant Binance said on Thursday that $6.3bn (£4.7bn) of digital assets have been impacted by what is thought to be the biggest crypto hack on record.",
+     "grp": 776689,
+     "section": "uncategorized"
+    },
+    {
+     "id": 776708,
+     "outlet": "The Guardian Business",
+     "title": "How crypto hacking funds isolated North Korea’s nuclear programme",
+     "url": "https://www.theguardian.com/world/2026/oct/30/how-crypto-hacking-funds-isolated-north-korea-nuclear-programme",
+     "at": "2026-10-30T17:37:46Z",
+     "excerpt": "Cryptocurrency theft is estimated to generate half of the country’s foreign currency incomeNorth Korea plays by its own rules. The isolated, secretive and autocratic country is largely cut off from th",
+     "grp": 776708,
+     "section": "world"
+    },
+    {
+     "id": 776728,
+     "outlet": "The Guardian Business",
+     "title": "Martin Rowson on the UK budget fallout – cartoon",
+     "url": "https://www.theguardian.com/commentisfree/picture/2026/oct/30/martin-rowson-uk-budget-fallout-cartoon",
+     "at": "2026-10-30T17:33:07Z",
+     "excerpt": "Continue reading...",
+     "grp": 776728,
+     "section": "business"
+    },
+    {
+     "id": 776192,
+     "outlet": "MacRumors",
+     "title": "Samsung Mocks iPhone Duo Display Cracks in New Ad Campaign",
+     "url": "https://www.macrumors.com/2026/10/30/samsung-iphone-duo-display-campaign/",
+     "at": "2026-10-30T17:20:31Z",
+     "excerpt": "Samsung this week launched an advertising campaign mocking the display issues some people have had with the iPhone Duo. In an Instagram post on its Canadian account, Samsung shared several images show",
+     "grp": 776192,
+     "section": "technology"
+    },
+    {
+     "id": 776722,
+     "outlet": "The Guardian Business",
+     "title": "Why M&S director Kathryn Turner is the ultimate ‘Gay Halloween’ costume idea",
+     "url": "https://www.theguardian.com/lifeandstyle/2026/oct/30/gay-halloween-ms-director-kathryn-turner-is-the-ultimate-costume-idea",
+     "at": "2026-10-30T17:18:49Z",
+     "excerpt": "Product development boss at Marks & Spencer inspires niche outfits after unexpected success on social mediaShe is not the most likely viral star. But with 310,000 followers on TikTok and 270,000 on In",
+     "grp": 776722,
+     "section": "lifestyle"
+    },
+    {
+     "id": 776710,
+     "outlet": "The Guardian Business",
+     "title": "This budget fails to live up to Andy Burnham’s grand rhetoric | Letters",
+     "url": "https://www.theguardian.com/uk-news/2026/oct/30/this-budget-fails-to-live-up-to-andy-burnhams-grand-rhetoric",
+     "at": "2026-10-30T17:11:06Z",
+     "excerpt": "Caitlin Boswell of Tax Justice UK and others on what Aditya Chakrabortty described as a ‘Martin Lewis budget’Aditya Chakrabortty was spot-on in his analysis of John Healey’s budget (Burnham promised b",
+     "grp": 776710,
+     "section": "business"
+    },
+    {
+     "id": 776193,
+     "outlet": "MacRumors",
+     "title": "The MacRumors Show: OLED MacBook Pro, iPad Mini 8, and More",
+     "url": "https://www.macrumors.com/2026/10/30/the-macrumors-show-oled-macbook-pro/",
+     "at": "2026-10-30T16:50:22Z",
+     "excerpt": "On this week's episode of The MacRumors Show, we discuss Apple's newly announced OLED MacBook Pro, iPad mini with A20 Pro, and M6 versions of the iMac and entry-level 14-inch &zwnj;MacBook Pro&zwnj;. ",
+     "grp": 776193,
+     "section": "technology"
+    },
+    {
+     "id": 776257,
+     "outlet": "Guardian Tech",
+     "title": "North Korea is likely culprit behind $6.3bn crypto hack, ‘largest heist in history’",
+     "url": "https://www.theguardian.com/business/2026/oct/29/binance-crypto-exchange-hack",
+     "at": "2026-10-30T16:35:44Z",
+     "excerpt": "Binance exchange says it will cover customer losses as it scrambles to freeze affected assets, with about $3bn located so farQ&A: How big a deal is the $6.3bn crypto heist?Tell us: have you been affec",
+     "grp": 776257,
+     "section": "business"
+    },
+    {
+     "id": 776720,
+     "outlet": "The Guardian Business",
+     "title": "Poundland in peril: how rampant inflation and price wars left £1 stores exposed",
+     "url": "https://www.theguardian.com/business/2026/oct/30/poundland-peril-rampant-inflation-price-wars",
+     "at": "2026-10-30T16:20:41Z",
+     "excerpt": "With the chain on the brink of administration, its low-profile US owners face questions about their conduct‘It was a very successful and simple proposition,” laments one former Poundland boss. With ev",
+     "grp": 776720,
+     "section": "business"
+    },
+    {
+     "id": 776651,
+     "outlet": "BBC Business",
+     "title": "Yorkshire Water boss resigns after firm downgraded",
+     "url": "https://www.bbc.co.uk/news/articles/ckzd623pldqgo?at_medium=RSS&at_campaign=rss",
+     "at": "2026-10-30T16:04:55Z",
+     "excerpt": "Nicola Shaw, who has led the company since 2022, will step down in January, it is announced.",
+     "grp": 776651,
+     "section": "politics"
+    },
+    {
+     "id": 776194,
+     "outlet": "MacRumors",
+     "title": "Halloween Weekend Brings Discounts on Apple Accessories and Pre-Orders",
+     "url": "https://www.macrumors.com/2026/10/30/halloween-weekend-discounts/",
+     "at": "2026-10-30T15:21:20Z",
+     "excerpt": "It's Halloween weekend, and we're tracking a bunch of great accessory discounts from popular companies like Belkin, Hyper, and Anker. In addition to these seasonal sales, below you can find a recap of",
+     "grp": 776194,
+     "section": "technology"
+    },
+    {
+     "id": 776707,
+     "outlet": "The Guardian Business",
+     "title": "How big a deal is the $6.3bn Binance crypto heist, who did it, and are investments safe?",
+     "url": "https://www.theguardian.com/business/2026/oct/30/crypto-heist-binance-who-did-it-are-investments-safe",
+     "at": "2026-10-30T15:17:01Z",
+     "excerpt": "The incident at Binance could be the biggest theft of any kind in history. We answer some key questionsNorth Korean group blamed for $6.3bn crypto heistTell us: have you been affected?The world’s larg",
+     "grp": 776707,
+     "section": "business"
+    },
+    {
+     "id": 776270,
+     "outlet": "Guardian Tech",
+     "title": "Billionaire tax: how a union leader’s ‘crazy’ idea became the defining issue of California’s midterms",
+     "url": "https://www.theguardian.com/us-news/ng-interactive/2026/oct/30/california-billionaire-tax",
+     "at": "2026-10-30T15:00:19Z",
+     "excerpt": "It was an ambitious notion – now Californians will vote on a one-time 5% billionaire tax, and state’s super rich have pulled out all the stops in oppositionOne year ago, the idea of a billionaire tax ",
+     "grp": 776270,
+     "section": "business"
+    },
+    {
+     "id": 776271,
+     "outlet": "Guardian Tech",
+     "title": "Buy a wind-up radio – and don’t forget the chocolate: survival experts on how to prepare for an emergency",
+     "url": "https://www.theguardian.com/thefilter/2026/oct/30/expert-guide-prepare-stockpile-emergency-uk",
+     "at": "2026-10-30T15:00:17Z",
+     "excerpt": "UK government guidance says we should be ready for the unexpected, but what’s actually helpful to have at home? We ask the specialists• The best power banks – testedHow prepared are you for an emergen",
+     "grp": 776271,
+     "section": "technology"
+    },
+    {
+     "id": 776376,
+     "outlet": "The Guardian",
+     "title": "Dripping with style: what fashion insiders wear in the rain – plus we pick the best raincoats and accessories",
+     "url": "https://www.theguardian.com/fashion/2026/oct/30/fashion-autumn-rain-best-raincoats-accessories",
+     "at": "2026-10-30T15:00:16Z",
+     "excerpt": "Top tips on how to stay dry and stylish from those who know how. Plus this autumn’s best rain gear, from practical jackets to puddle-proof bootsAssociate fashion editor for the Guardian Continue readi",
+     "grp": 776376,
+     "section": "lifestyle"
+    },
+    {
+     "id": 776259,
+     "outlet": "Guardian Tech",
+     "title": "Ghost in the machine: how AI is haunting the search for the supernatural",
+     "url": "https://www.theguardian.com/technology/ng-interactive/2026/oct/30/ai-ghost-hunting",
+     "at": "2026-10-30T15:00:16Z",
+     "excerpt": "Ghost hunting has changed in recent years due to AI chatbots, and paranormal enthusiasts are concernedGhost hunting is a tech-heavy pursuit. When Amy Waine and Jarrad Cutting investigate haunted locat",
+     "grp": 776259,
+     "section": "technology"
+    },
+    {
+     "id": 776195,
+     "outlet": "MacRumors",
+     "title": "Russia Places Apple on State Surveillance Registry",
+     "url": "https://www.macrumors.com/2026/10/30/apple-russian-state-surveillance-registry/",
+     "at": "2026-10-30T14:58:16Z",
+     "excerpt": "Apple faces Russian data retention and disclosure requirements after being added to the country's state surveillance registry, Bloomberg reports. Russia's communications regulator, Roskomnadzor, liste",
+     "grp": 776195,
+     "section": "technology"
+    },
+    {
+     "id": 776196,
+     "outlet": "MacRumors",
+     "title": "Apple Has Released More Than 25 New Products in the Past Two Months",
+     "url": "https://www.macrumors.com/2026/10/30/25-new-apple-products/",
+     "at": "2026-10-30T14:57:44Z",
+     "excerpt": "Since late August, Apple has been on an absolute spree, releasing more than 25 new devices and accessories. Quite the start to the John Ternus era. Below, we have recapped most of the new products tha",
+     "grp": 776196,
+     "section": "technology"
+    },
+    {
+     "id": 776160,
+     "outlet": "Hacker News",
+     "title": "A 1580 Map Shows Why Data Visualization Is Never Neutral",
+     "url": "https://thereader.mitpress.mit.edu/a-1580-map-shows-why-data-visualization-is-never-neutral/",
+     "at": "2026-10-30T14:46:16Z",
+     "excerpt": "",
+     "grp": 776160,
+     "section": "technology"
+    },
+    {
+     "id": 776266,
+     "outlet": "Guardian Tech",
+     "title": "Experts warn AI copyright changes could breach Australian constitution and spark huge compensation rights case",
+     "url": "https://www.theguardian.com/law/2026/oct/31/experts-warn-ai-copyright-changes-could-breach-australian-constitution-and-spark-huge-compensation-rights-case",
+     "at": "2026-10-30T14:00:18Z",
+     "excerpt": "Scraping copyrighted material from internet could ‘potentially’ amount to acquisition of property by government, Anne Twomey saysGet our daily political email, free app or daily news podcastAltering c",
+     "grp": 776266,
+     "section": "technology"
+    },
+    {
+     "id": 776150,
+     "outlet": "Hacker News",
+     "title": "Running a bootstrapped SaaS for 20 years with my brother",
+     "url": "https://blog.zamzar.com/2026/10/30/20-years-766-million-files-two-chameleons/",
+     "at": "2026-10-30T13:58:42Z",
+     "excerpt": "",
+     "grp": 776150,
+     "section": "technology"
+    },
+    {
+     "id": 776716,
+     "outlet": "The Guardian Business",
+     "title": "Mercury, lead and methanol found in counterfeit beauty products seized across UK",
+     "url": "https://www.theguardian.com/fashion/2026/oct/30/mercury-lead-methanol-counterfeit-beauty-products-seized-uk",
+     "at": "2026-10-30T13:35:10Z",
+     "excerpt": "Copies of popular cosmetics and skincare products more likely to contain toxic substances, Trading Standards warnsMercury, lead and methanol have been found in counterfeit beauty products seized acros",
+     "grp": 776716,
+     "section": "lifestyle"
+    },
+    {
+     "id": 776883,
+     "outlet": "CNBC",
+     "title": "Starbucks sales miss expectations, but its U.S. turnaround is gaining steam",
+     "url": "https://www.cnbc.com/2026/10/29/starbucks-sbux-q4-2026-earnings.html",
+     "at": "2026-10-30T13:29:50Z",
+     "excerpt": "Starbucks' U.S. stores topped Wall Street's comparable sales expectations but its international business fell short of estimates.",
+     "grp": 776883,
+     "section": "business"
+    },
+    {
+     "id": 776876,
+     "outlet": "NPR Business",
+     "title": "Blockchain intelligence firms link North Korea to $6.3B hack on Binance",
+     "url": "https://www.npr.org/2026/10/30/g-s1-150902/blockchain-intelligence-firms-link-north-korea-to-6-3b-hack-on-binance",
+     "at": "2026-10-30T13:01:22Z",
+     "excerpt": "The world's biggest cryptocurrency exchange reported Thursday that approximately $6.3 billion was impacted in an apparent hack.",
+     "grp": 776876,
+     "section": "uncategorized"
+    },
+    {
+     "id": 776373,
+     "outlet": "The Guardian",
+     "title": "Cocktail of the week: Ayllu’s sakura no hana – recipe | The good mixer",
+     "url": "https://www.theguardian.com/food/2026/oct/30/sakura-no-hana-recipe-cocktail-of-the-week-ayllus",
+     "at": "2026-10-30T13:00:54Z",
+     "excerpt": "An elegant and slightly flamboyant Japanese-Peruvian fusion with delicate, floral notes and a fruity finishInspired by our restaurant’s Japanese-Peruvian roots, and to mark the 1-2 November Day of the",
+     "grp": 776373,
+     "section": "lifestyle"
+    },
+    {
+     "id": 776646,
+     "outlet": "BBC Business",
+     "title": "What we know about Binance's $6.3bn hack",
+     "url": "https://www.bbc.co.uk/news/videos/cv2d62e34rw5o?at_medium=RSS&at_campaign=rss",
+     "at": "2026-10-30T12:27:28Z",
+     "excerpt": "Cyber correspondent Joe Tidy explains more about what is suspected to be the biggest hack in history.",
+     "grp": 776646,
+     "section": "technology"
+    },
+    {
+     "id": 776654,
+     "outlet": "BBC Business",
+     "title": "Google value plunges by $500bn as its own AI search hits ad sales",
+     "url": "https://www.bbc.co.uk/news/articles/cm9qzdqpxy48o?at_medium=RSS&at_campaign=rss",
+     "at": "2026-10-30T12:04:02Z",
+     "excerpt": "Google spooked investors so badly that its stock hit a six-month low, after it revealed its AI own search summaries were affecting ad revenue.",
+     "grp": 776654,
+     "section": "technology"
+    },
+    {
+     "id": 776355,
+     "outlet": "The Guardian",
+     "title": "The week’s best new tracks and the act you need to know: Dutch squat-punks Bombstrap’s uncompromising racket",
+     "url": "https://www.theguardian.com/music/2026/oct/30/the-weeks-best-new-songs-dutch-squat-punks-bombstrap-rotterdam",
+     "at": "2026-10-30T12:00:53Z",
+     "excerpt": "The Rotterdam band are a riot of sound, look and attitude led by Eva Kah, who is as much a living artwork as she is a phenomenal live performerFrom Rotterdam, the Netherlands Recommended if you like G",
+     "grp": 776355,
+     "section": "culture"
+    },
+    {
+     "id": 776175,
+     "outlet": "Hacker News",
+     "title": "Decode kernel panic from QR Code photo",
+     "url": "https://gist.github.com/skorotkiewicz/c59e591c26661cb52b06afc42d8ac546",
+     "at": "2026-10-30T11:50:24Z",
+     "excerpt": "",
+     "grp": 776175,
+     "section": "technology"
+    },
+    {
+     "id": 775011,
+     "outlet": "Artha Sarokar",
+     "title": "गृह मन्त्रालयद्वारा एन-प्याब्सन निलम्बन, सरकारी निर्देशनविपरीत गतिविधि गरेको ठहर !",
+     "url": "https://arthasarokar.com/2026/10/home-ministry-suspends-n-pabson.html",
+     "at": "2026-10-30T11:39:59Z",
+     "excerpt": "काठमाडौँ । सरकारले निजी विद्यालय सञ्चालकहरुको संस्था राष्ट्रिय निजी तथा आवासीय विद्यालय एसोसिएसन नेपाल (एन-प्याब्सन) निलम्बन गरेको छ । दिइएको निर्देशन पालना नगरेको भन्दै गृह मन्त्रालयले अर्को निर्णय न",
+     "grp": 775011,
+     "section": "politics"
+    },
+    {
+     "id": 776383,
+     "outlet": "The Guardian",
+     "title": "Everyone is thin and we’re not allowed to say so: the toxic legacy of body positivity",
+     "url": "https://www.theguardian.com/lifeandstyle/2026/oct/30/body-positivity-ozempic-thinness",
+     "at": "2026-10-30T11:30:52Z",
+     "excerpt": "In the late 2010s, a movement argued that no one body type is superior than another. Now in the GLP-1 age, people are still pursuing thinness - and just not talking about itVogue World Milano was held",
+     "grp": 776383,
+     "section": "lifestyle"
+    },
+    {
+     "id": 776395,
+     "outlet": "The Guardian",
+     "title": "Tell us: have you been affected by the Binance hack?",
+     "url": "https://www.theguardian.com/business/2026/oct/30/tell-us-have-you-been-affected-by-the-binance-hack",
+     "at": "2026-10-30T11:28:31Z",
+     "excerpt": "We’d like to hear from people who’ve been directly affected by the hack or now have concerns about crypto securityThe world’s largest cryptocurrency exchange has been hit by an industry-record $6.3bn ",
+     "grp": 776395,
+     "section": "business"
+    },
+    {
+     "id": 776652,
+     "outlet": "BBC Business",
+     "title": "Streeting denies 'kicking can down the road' in defence spending row",
+     "url": "https://www.bbc.co.uk/news/articles/cw62yrzxjnk4o?at_medium=RSS&at_campaign=rss",
+     "at": "2026-10-30T11:23:38Z",
+     "excerpt": "The government is under pressure to set out a path to greater defence spending, as ministers unveil plans to boost UK firms.",
+     "grp": 776652,
+     "section": "politics"
+    },
+    {
+     "id": 776877,
+     "outlet": "NPR Business",
+     "title": "Binance flags 'potential security issue,' says approximately $6.3 billion impacted",
+     "url": "https://www.npr.org/2026/10/30/nx-s1-6023109/binance-security-issue",
+     "at": "2026-10-30T11:21:56Z",
+     "excerpt": "It wasn't immediately clear the extent of the damage hackers might have been able to cause, and Binance had not explicitly confirmed that funds had been pilfered. The company said its teams are \"worki",
+     "grp": 776877,
+     "section": "uncategorized"
+    },
+    {
+     "id": 775012,
+     "outlet": "Artha Sarokar",
+     "title": "समस्याग्रस्त कर्णाली डेभलपमेन्ट बैंकका ३५ सेयरधनीको सेयर पूँजी १ प्रतिशतमा झारियो !",
+     "url": "https://arthasarokar.com/2026/10/the-share-capital-of-35-shareholders-of-troubled-karnali-development-bank-has-been-reduced-to-1-percent.html",
+     "at": "2026-10-30T11:04:21Z",
+     "excerpt": "काठमाडौँ । समस्याग्रस्त कर्णाली डेभलपमेन्ट बैंकका ३५ जना सेयरधनीको सेयर पूँजी घटाएर १ प्रतिशतमा झारिएको छ । बैंकको सम्पत्ति तथा दायित्व मूल्यांकन गर्दा दायित्व नखाम्ने अवस्था देखिएको र अवैधानिक रुपमा ",
+     "grp": 775012,
+     "section": "business"
+    },
+    {
+     "id": 776878,
+     "outlet": "NPR Business",
+     "title": "The two most interesting risks to Anthropic",
+     "url": "https://www.npr.org/sections/planet-money/2026/10/30/nx-s1-6022515/the-two-most-interesting-risks-to-anthropic",
+     "at": "2026-10-30T11:00:00Z",
+     "excerpt": "Anthropic gave a 94-page list of risk factors in its S-1 this week. Two of them stood out.",
+     "grp": 776878,
+     "section": "technology"
+    }
+   ]
+  },
+  {
+   "date": "2026-10-29",
+   "lines": [
+    {
+     "id": 776263,
+     "outlet": "Guardian Tech",
+     "title": "Google owner Alphabet loses $500bn in market value after profit disappoints Wall Street",
+     "url": "https://www.theguardian.com/technology/2026/oct/28/google-alphabet-q3-earnings-report",
+     "at": "2026-10-29T17:29:46Z",
+     "excerpt": "Net profit slid 25% from a year earlier to $26.2bn, well short of expectations, though revenue rose to $127.6bnShares in the Google parent Alphabet fell double digits Wednesday evening into Thursday t",
+     "grp": 776263,
+     "section": "business"
+    },
+    {
+     "id": 776261,
+     "outlet": "Guardian Tech",
+     "title": "Meta discussed ‘whisper strategy’ against social media critic Jonathan Haidt, files show",
+     "url": "https://www.theguardian.com/technology/2026/oct/29/meta-staff-us-social-media-critic-jonathan-haidt-court-documents",
+     "at": "2026-10-29T17:20:57Z",
+     "excerpt": "Court documents reveal staff considered ways to ‘get academic community to disavow’ influential US author Meta staff discussed deploying a “whisper strategy” to undermine the influential US academic w",
+     "grp": 776261,
+     "section": "technology"
+    },
+    {
+     "id": 776657,
+     "outlet": "BBC Business",
+     "title": "US interest rates held steady and economy grows - what it means for you",
+     "url": "https://www.bbc.co.uk/news/articles/cr15jxzv4w24o?at_medium=RSS&at_campaign=rss",
+     "at": "2026-10-29T17:15:05Z",
+     "excerpt": "The Federal Reserve's interest rate decisions affect everything from mortgages to car loans",
+     "grp": 776657,
+     "section": "business"
+    },
+    {
+     "id": 776691,
+     "outlet": "BBC Business",
+     "title": "Watch: Hundreds queue for city's new Lego store",
+     "url": "https://www.bbc.co.uk/news/videos/cw1m4k1nx5r0o?at_medium=RSS&at_campaign=rss",
+     "at": "2026-10-29T17:10:34Z",
+     "excerpt": "Fans queued for hours ahead of the opening of a new Lego Store in Norwich.",
+     "grp": 776691,
+     "section": "uncategorized"
+    },
+    {
+     "id": 776886,
+     "outlet": "CNBC",
+     "title": "Eli Lilly hikes sales outlook, as CEO says there's room for 'dramatic' obesity market expansion",
+     "url": "https://www.cnbc.com/2026/10/29/eli-lilly-lly-earnings-q3-2026.html",
+     "at": "2026-10-29T16:46:07Z",
+     "excerpt": "Eli Lilly reported that sales of obesity drug Zepbound and diabetes treatment Mounjaro surged again in the third quarter.",
+     "grp": 776886,
+     "section": "business"
+    },
+    {
+     "id": 776655,
+     "outlet": "BBC Business",
+     "title": "Faisal Islam: This Budget was micro and that was deliberate",
+     "url": "https://www.bbc.co.uk/news/articles/cwx283zynnv3o?at_medium=RSS&at_campaign=rss",
+     "at": "2026-10-29T15:48:44Z",
+     "excerpt": "Chancellor John Healey's plans fall short of radical action to create a promised new economic model.",
+     "grp": 776655,
+     "section": "business"
+    },
+    {
+     "id": 776659,
+     "outlet": "BBC Business",
+     "title": "Bereaved families will not face tax bill over pension delays under new rules",
+     "url": "https://www.bbc.co.uk/news/articles/cr5yn9zwnp3qo?at_medium=RSS&at_campaign=rss",
+     "at": "2026-10-29T15:18:04Z",
+     "excerpt": "Campaigners had warned some families could face an unfair financial penalty because of delays which were not their fault.",
+     "grp": 776659,
+     "section": "business"
+    },
+    {
+     "id": 776664,
+     "outlet": "BBC Business",
+     "title": "Your pay, energy bills and savings: How the Budget affects you",
+     "url": "https://www.bbc.co.uk/news/articles/cr0j05vxlwjzo?at_medium=RSS&at_campaign=rss",
+     "at": "2026-10-29T15:11:35Z",
+     "excerpt": "Changes announced by Chancellor John Healey in his first Budget will affect your finances directly. Here's how.",
+     "grp": 776664,
+     "section": "business"
+    },
+    {
+     "id": 776661,
+     "outlet": "BBC Business",
+     "title": "DoorDash to buy Instacart in $17bn deal it says will expand customer options",
+     "url": "https://www.bbc.co.uk/news/articles/cm79pjg2l57yo?at_medium=RSS&at_campaign=rss",
+     "at": "2026-10-29T15:05:15Z",
+     "excerpt": "Instacart shoppers will be able to buy from 150,000 stores, compared to the 100,000 currently available on the platform, the firms said.",
+     "grp": 776661,
+     "section": "uncategorized"
+    },
+    {
+     "id": 776889,
+     "outlet": "CNBC",
+     "title": "Restaurant Brands reports mixed results as Burger King's U.S. turnaround shows signs of success",
+     "url": "https://www.cnbc.com/2026/10/29/restaurant-brands-international-qsr-q3-2026-earnings.html",
+     "at": "2026-10-29T14:51:29Z",
+     "excerpt": "Burger King's U.S. restaurants outperformed, while Popeyes disappointed.",
+     "grp": 776889,
+     "section": "uncategorized"
+    },
+    {
+     "id": 776162,
+     "outlet": "Hacker News",
+     "title": "A brief history of just-in-time: forty years of JIT work, from 1960–2000",
+     "url": "https://dl.acm.org/doi/10.1145/857076.857077",
+     "at": "2026-10-29T14:30:25Z",
+     "excerpt": "",
+     "grp": 776162,
+     "section": "technology"
+    },
+    {
+     "id": 776380,
+     "outlet": "The Guardian",
+     "title": "My sister-in-law is nearly 40 but cannot handle losing at board games. What can I do? | Leading questions",
+     "url": "https://www.theguardian.com/lifeandstyle/2026/oct/30/how-to-deal-with-board-games-bad-loser-advice",
+     "at": "2026-10-29T14:00:47Z",
+     "excerpt": "A game is not a moral exemption to your usual self. Sometimes the best way to puncture ‘it’s just a game’ is to show people that you’re judging them in realityRead more Leading questionsMy sister-in-l",
+     "grp": 776380,
+     "section": "lifestyle"
+    },
+    {
+     "id": 776658,
+     "outlet": "BBC Business",
+     "title": "'Painful' years ahead, think tanks warn, as living standards set to fall",
+     "url": "https://www.bbc.co.uk/news/articles/c6z7x8214np7o?at_medium=RSS&at_campaign=rss",
+     "at": "2026-10-29T13:19:24Z",
+     "excerpt": "Budget forecasts show growth in living standards grinding almost to a halt.",
+     "grp": 776658,
+     "section": "business"
+    },
+    {
+     "id": 776693,
+     "outlet": "BBC Business",
+     "title": "The Bottom Line",
+     "url": "https://www.bbc.co.uk/sounds/play/m0033g29?at_medium=RSS&at_campaign=rss",
+     "at": "2026-10-29T12:30:00Z",
+     "excerpt": "How easy is it to build a business after serving time in jail?",
+     "grp": 776693,
+     "section": "crime"
+    },
+    {
+     "id": 775680,
+     "outlet": "BBC Nepali",
+     "title": "बाढीबाट प्रभावित क्षेत्रका बालबालिकालाई विद्यालय पुग्न कसरी सहज बनाइँदै छ",
+     "url": "https://www.bbc.com/nepali/listen/c9rky1p10mjlo?at_medium=RSS&at_campaign=rss",
+     "at": "2026-10-29T12:29:41Z",
+     "excerpt": "भोटेकोशी-त्रिशूली बाढीले बाटो र पुल बगाएकाले टाढाबाट आउनुपर्ने विद्यार्थीहरू समस्यामा परेका छन् भने केही विद्यार्थीलाई अस्थायी शिविरबाट विद्यालय धाउन असहज भएको देखिन्छ।",
+     "grp": 775680,
+     "section": "education"
+    },
+    {
+     "id": 775679,
+     "outlet": "BBC Nepali",
+     "title": "भदौको बाढीबाट प्रभावित क्षेत्रमा अहिले विद्युत् आपूर्तिको अवस्था कस्तो छ",
+     "url": "https://www.bbc.com/nepali/listen/cq20382k2ggno?at_medium=RSS&at_campaign=rss",
+     "at": "2026-10-29T12:00:30Z",
+     "excerpt": "स्थानीय बासिन्दाहरूले बेलाबेलामा बिजुली जाने र आपूर्ति भएका बेला पनि कहिलेकाहीँ भोल्टेज कम हुने समस्या देखिएको गुनासो गरेका छन्।",
+     "grp": 775679,
+     "section": "infrastructure"
+    },
+    {
+     "id": 776660,
+     "outlet": "BBC Business",
+     "title": "I earn £30,000. I'm angry there was no fuel duty cut in the Budget",
+     "url": "https://www.bbc.co.uk/news/articles/cmx235r9wr3yo?at_medium=RSS&at_campaign=rss",
+     "at": "2026-10-29T11:52:55Z",
+     "excerpt": "People on a range of incomes from £4,062 to £150,000 a year tell the BBC what they made of this year's Budget.",
+     "grp": 776660,
+     "section": "business"
+    },
+    {
+     "id": 776887,
+     "outlet": "CNBC",
+     "title": "Merck tops quarterly estimates, hikes profit outlook as new Keytruda form shows strength",
+     "url": "https://www.cnbc.com/2026/10/29/merck-mrk-earnings-q3-2026.html",
+     "at": "2026-10-29T11:24:38Z",
+     "excerpt": "Merck's immunotherapy Keytruda, including a newer injectable form of the drug, showed stronger-than-expected sales.",
+     "grp": 776887,
+     "section": "business"
+    },
+    {
+     "id": 776381,
+     "outlet": "The Guardian",
+     "title": "Computerized clairvoyance: psychics push back against AI-generated readings",
+     "url": "https://www.theguardian.com/technology/ng-interactive/2026/oct/29/psychics-push-back-ai-readings",
+     "at": "2026-10-29T11:00:31Z",
+     "excerpt": "Human practitioners warn computer-generated offerings lack the empathy and connection central to divination“This journey isn’t just about algorithms or data,” an AI psychic named Urban Mystic recently",
+     "grp": 776381,
+     "section": "technology"
+    },
+    {
+     "id": 776285,
+     "outlet": "Guardian Tech",
+     "title": "Night Plane review – join the jumbo jet to hell in this indie horror head trip",
+     "url": "https://www.theguardian.com/games/2026/oct/29/night-plane-review-join-the-jumbo-jet-to-hell-in-this-indie-horror-game",
+     "at": "2026-10-29T11:00:30Z",
+     "excerpt": "Liquid Static Studio; PCYou take on the role of flight attendant in this clever and absorbing retro-style game that veers from daft horror spoof to genuinely disturbingThere was always something creep",
+     "grp": 776285,
+     "section": "travel"
+    },
+    {
+     "id": 775691,
+     "outlet": "BBC Nepali",
+     "title": "समुद्री आँधी अर्णवको प्रभाव नेपालभरि, कहाँ कहिलेसम्म कस्तो जोखिम",
+     "url": "https://www.bbc.com/nepali/articles/cqdjv7n00m4zo?at_medium=RSS&at_campaign=rss",
+     "at": "2026-10-29T10:23:33Z",
+     "excerpt": "विज्ञहरूले आगामी तीन दिनसम्म समुद्री आँधी अर्णवका कारण नेपालका विभिन्न स्थानमा वर्षा, हावाहुरी र हिमपातको जोखिम रहेको बताएका छन्।",
+     "grp": 775691,
+     "section": "disasters"
+    },
+    {
+     "id": 776667,
+     "outlet": "BBC Business",
+     "title": "'I live with a ghost' - inside the haunted homes attracting bargain hunters",
+     "url": "https://www.bbc.co.uk/news/articles/cqwy78elyrlzo?at_medium=RSS&at_campaign=rss",
+     "at": "2026-10-29T09:30:03Z",
+     "excerpt": "Properties where someone has died in tragic circumstances can have big reductions in price.",
+     "grp": 776667,
+     "section": "uncategorized"
+    },
+    {
+     "id": 775690,
+     "outlet": "BBC Nepali",
+     "title": "भोटेकोशी-त्रिशूली बाढीमा बेपत्ताको मृत्युदर्ताका लागि कहिलेबाट बाटो खुल्छ?",
+     "url": "https://www.bbc.com/nepali/articles/cwp9gv1853n2o?at_medium=RSS&at_campaign=rss",
+     "at": "2026-10-29T09:12:05Z",
+     "excerpt": "राष्ट्रिय विपद् जोखिम व्यवस्थापन तथा न्यूनीकरण प्राधिकरणले वडा कार्यालयमार्फत् सङ्कलित विवरणका आधारमा बेपत्ताहरूको नाम चरणबद्ध रूपमा प्रकाशन गरिने जनाएको छ।",
+     "grp": 775690,
+     "section": "disasters"
+    },
+    {
+     "id": 775340,
+     "outlet": "eKantipur",
+     "title": "एनपीएल : कर्णाली याक्सविरुद्ध विराटनगर किंग्सको खेल",
+     "url": "https://ekantipur.com/photo_feature/2026/10/29/npl-karnali-yaks-vs-biratnagar-kings-match-31-12.html",
+     "at": "2026-10-29T09:07:02Z",
+     "excerpt": "",
+     "grp": 775340,
+     "section": "uncategorized"
+    },
+    {
+     "id": 775336,
+     "outlet": "eKantipur",
+     "title": "मेडिकल पढन विदेशी विद्यार्थीलार्ई २५०० सिट, आवेदन १७६ मात्रै",
+     "url": "https://ekantipur.com/Education/2026/10/29/only-176-people-apply-for-2500-seats-in-medical-education-for-foreign-students-02-01.html",
+     "at": "2026-10-29T09:07:02Z",
+     "excerpt": "",
+     "grp": 775336,
+     "section": "education"
+    },
+    {
+     "id": 775324,
+     "outlet": "eKantipur",
+     "title": "मस्तिष्कघातबाट ५० हजारभन्दा बढी प्रभावित",
+     "url": "https://ekantipur.com/health/2026/10/29/more-than-50000-affected-by-stroke-02-43.html",
+     "at": "2026-10-29T09:07:02Z",
+     "excerpt": "",
+     "grp": 775324,
+     "section": "health"
+    },
+    {
+     "id": 775323,
+     "outlet": "eKantipur",
+     "title": "अमेरिकाको नेपाली समुदायबाट विपद् प्रभावित समुदायको राहत तथा पुनर्स्थापनामा १ करोड रुपैयाँ सहयोग",
+     "url": "https://ekantipur.com/diaspora/2026/10/29/nepali-community-in-america-donates-rs-10-million-for-relief-and-rehabilitation-of-disaster-affected-communities-32-38.html",
+     "at": "2026-10-29T09:07:02Z",
+     "excerpt": "",
+     "grp": 775323,
+     "section": "society"
+    },
+    {
+     "id": 775302,
+     "outlet": "eKantipur",
+     "title": "तीन घन्टादेखि प्रहरी उच्च अधिकृतहरूको बैठक, प्रधानमन्त्रीकोमा सामूहिक रुपमा जाने कि नजाने भन्ने बहस",
+     "url": "https://ekantipur.com/news/2026/10/29/a-three-hour-meeting-of-top-police-officers-has-been-underway-with-debate-over-whether-to-go-to-the-prime-ministers-office-collectively-or-not-56-31.html",
+     "at": "2026-10-29T09:07:02Z",
+     "excerpt": "",
+     "grp": 775302,
+     "section": "politics"
+    },
+    {
+     "id": 775301,
+     "outlet": "eKantipur",
+     "title": "इनम सापकोटा र न्यायाधीशबीचको कुराकानी र कारोबार देखिने विवरण सार्वजनिक",
+     "url": "https://ekantipur.com/news/2026/10/29/details-of-conversations-and-transactions-between-inam-sapkota-and-the-judge-made-public-29-52.html",
+     "at": "2026-10-29T09:07:02Z",
+     "excerpt": "",
+     "grp": 775301,
+     "section": "uncategorized"
+    },
+    {
+     "id": 775289,
+     "outlet": "eKantipur",
+     "title": "न्यायाधीश हरि फुयाललाई प्रश्न: इनम सापकोटालाई होटलमा किन भेट्नुभयो ?",
+     "url": "https://ekantipur.com/Interview/2026/10/29/question-to-judge-hari-phuyal-why-did-you-meet-inam-sapkota-at-the-hotel-15-00.html",
+     "at": "2026-10-29T09:07:02Z",
+     "excerpt": "",
+     "grp": 775289,
+     "section": "travel"
+    },
+    {
+     "id": 775280,
+     "outlet": "eKantipur",
+     "title": "भारी वर्षाको जोखिम रहेकाले तीन दिन उच्च सतर्कता अपनाउन भक्तपुर प्रशासनको आग्रह",
+     "url": "https://ekantipur.com/national/2026/10/29/bhaktapur-administration-urges-people-to-adopt-high-alert-for-three-days-due-to-risk-of-heavy-rain-37-48.html",
+     "at": "2026-10-29T09:07:02Z",
+     "excerpt": "",
+     "grp": 775280,
+     "section": "disasters"
+    },
+    {
+     "id": 775218,
+     "outlet": "eKantipur",
+     "title": "रातको समय बेँसीसहर–चामे सडकमा सवारी साधन सञ्चालनमा रोक",
+     "url": "https://ekantipur.com/gandaki-pradesh/2026/10/29/vehicle-operation-banned-on-besisahar-chame-road-at-night-42-23.html",
+     "at": "2026-10-29T09:07:02Z",
+     "excerpt": "",
+     "grp": 775218,
+     "section": "infrastructure"
+    },
+    {
+     "id": 775217,
+     "outlet": "eKantipur",
+     "title": "गोरखाको फिलिममा आगलागी हुँदा एक घरमा क्षति",
+     "url": "https://ekantipur.com/gandaki-pradesh/2026/10/29/a-house-was-damaged-in-a-fire-at-a-film-set-in-gorkha-40-57.html",
+     "at": "2026-10-29T09:07:02Z",
+     "excerpt": "",
+     "grp": 775217,
+     "section": "disasters"
+    },
+    {
+     "id": 775167,
+     "outlet": "eKantipur",
+     "title": "ब्याज घटेपछि मुद्दती निक्षेपमा पनि रुचि घट्यो",
+     "url": "https://ekantipur.com/business/2026/10/29/interest-in-fixed-deposits-also-decreased-after-interest-rates-fell-23-30.html",
+     "at": "2026-10-29T09:07:02Z",
+     "excerpt": "",
+     "grp": 775167,
+     "section": "business"
+    },
+    {
+     "id": 776382,
+     "outlet": "The Guardian",
+     "title": "You be the judge: Should my girlfriend stop sending me 10-minute voice notes?",
+     "url": "https://www.theguardian.com/lifeandstyle/2026/oct/29/you-be-the-judge-should-my-girlfriend-stop-sending-me-10-minute-voice-notes",
+     "at": "2026-10-29T08:00:28Z",
+     "excerpt": "Elena records messages for Ayo because they’re often apart, but he would prefer a simple text or chat on the phone. Is he right to call her out?• Find out how to get a disagreement settled or become a",
+     "grp": 776382,
+     "section": "lifestyle"
+    },
+    {
+     "id": 776398,
+     "outlet": "The Guardian",
+     "title": "Post your questions for Charlie Nicholas",
+     "url": "https://www.theguardian.com/football/2026/oct/29/questions-charlie-nicholas-celtic-arsenal-scotland-forward",
+     "at": "2026-10-29T08:00:26Z",
+     "excerpt": "Is there anything you would like to ask the former Celtic, Arsenal and Scotland forward?Ever wanted to ask Charlie Nicholas a question? Well, this is your chance. Whether you want to know about the se",
+     "grp": 776398,
+     "section": "sports"
+    },
+    {
+     "id": 776692,
+     "outlet": "BBC Business",
+     "title": "Chancellor says government has 'moral duty' to help young people who are out of work",
+     "url": "https://www.bbc.co.uk/news/videos/c3j47008yl7vo?at_medium=RSS&at_campaign=rss",
+     "at": "2026-10-29T06:56:58Z",
+     "excerpt": "Chancellor John Healey says any cuts to welfare will be done \"in a Labour way\".",
+     "grp": 776692,
+     "section": "politics"
+    },
+    {
+     "id": 776168,
+     "outlet": "Hacker News",
+     "title": "Edgar Allan Poe, Quintessential American Writer",
+     "url": "https://slate.com/culture/2026/10/edgar-allan-poe-poems-stories-most-influential-american-writer-death-horror-detective.html",
+     "at": "2026-10-29T05:10:00Z",
+     "excerpt": "",
+     "grp": 776168,
+     "section": "culture"
+    },
+    {
+     "id": 776732,
+     "outlet": "The Guardian Business",
+     "title": "How will John Healey’s energy support package affect you?",
+     "url": "https://www.theguardian.com/money/2026/oct/29/john-healey-energy-support-package-budget-explainer",
+     "at": "2026-10-29T05:00:26Z",
+     "excerpt": "Chancellor’s ‘new course’ includes a £100 one-off payment, low-carbon upgrade loans and an end to standing chargesJohn Healey has unveiled a package of support for households being buffeted by “global",
+     "grp": 776732,
+     "section": "business"
+    },
+    {
+     "id": 776893,
+     "outlet": "CNBC",
+     "title": "America's largest budget airline reports 71% jump in airfare",
+     "url": "https://www.cnbc.com/2026/10/28/frontier-airlines-airfare-plane-tickets.html",
+     "at": "2026-10-28T23:51:38Z",
+     "excerpt": "Frontier Airlines reported a 71% jump in airfare for the third quarter and said customers continue to book",
+     "grp": 776893,
+     "section": "travel"
+    }
+   ]
+  }
+ ],
+ "questions": [
+  "What happened with the Gen-Z protests?",
+  "Any news about the stock market or banks today?",
+  "What did the government decide today?",
+  "Were there any accidents or disasters reported?",
+  "What is happening in Nepali politics?"
+ ],
+ "chunks": [
+  "लका रुपमा विकास गरियोस् यसले सामाजिक सद्भाव र सामुदायिक एकता बढाउनका साथै व्यक्ति र समग्र समाजको मानसिक स्वास्थ्य सुधारमा योगदान पुर्याउने छ घर भित्र उकुसमुकुस भएर गुम्सिएर बस्नुपर्ने अवस्थामा नागरिकलाई घर बाहिर निस्केर प्रकृति समुदाय र बाहिरी संसारसँग घुलमिल हुने वातावरण सिर्जना गर्न पनि यस्ता सार्वजनिक स्थल आवश्यक छन् धन्यवाद &gt;&gt; माननीय सदस्य पुरुषोत्तम सुप्रभात यादव सम्माननीय सभामुख महोदय सुनसहरी सिरा लगायत मधेशमा भएका दुखद घटनामा जीवन गुमाउने सम्पूर्ण सहिदहरुमा भावपूर्ण श्रद्धाञजलि अर्पण गर्दछु। म स्वयम यो देशको अन्दाताको छोरा हु सभामुख महोदय किसानका समस्या मैले मेरै आंगनमा देखेको छु। कयो दिन लाइन बस्दा पनि मल नपाएर रिते हात फर्केका किसानका मलिन अनुहार र सिचाई अभावमा सुक्दै गएका धानका खेतले मलाई दुखित बनाएको छ। रात दिन पसिना बगाएर मैदानमा सुन फैलाउने किसानका उचित मूल्य नपाएर ऋणको भारी बोक्न बाध्य छन्। त्यसैले तराईमा खेती हुने बासमती धानको समर्थन मूल्य प्रति क्विन्टल १० हजार र बंगालिया धानको कम्तिमा ५ हजारम गरियोस र अरु धानको उचित मूल दाम तोकियोस। म सरकारसँग जोडदार माग गर्दछु। बिउ मल र सिचाई सहज बनाइयोस साथै कृषि बिमा र उचित मूल्य निर्धारण गरि किसानको जीवन स्तरय र उकास्ने विशेष कार्यक्रम तत्काल गरियोस् धन्यवाद &gt;&gt; माननीय सदस्य पुनम कुमारी अग्रवाल &gt;&gt; सम्माननीय सभामुख महोदय गौतम बुद्ध अन्तराष्ट्रिय विमानस्थल विगत चार वर्ष अगाडि उद्घाटन भइ सुचारु भएको तर नियमित रुपमा संचालन हुन नसकेकोले यस क्षेत्रका लगानीकर्ताहरु जसले विमान स्थललाई नै आधार मानेर लगानी गरेका थिए आज टाट पल्टिने अवस्थामा पुगेका छन्। राज्य प्रति ठुलो आशा र भरोसा बोकेका लगानीकर्ता मानसिक समस्याबाट गुज्ररहेका छन्। सम्माननीय सभामुख महोदय, यस क्षेत्रको आर्थिक र आध्यात्मिक पर्यटन सँै बुद्ध सर्किटलाई आधारमानी बनाइएको विमान स्थल दिन प्रतिदिन जिर्ण अवस्थामा पुगिरहेको छ। राज्य माथि पनि आर्थिक भार बढ्दो छ। अझ आज आर्थिक वर्ष २०८३ र ८४ को बजेटले निजी क्षेत्र संगको सहकार्यमा सुचारु गर्ने भनेर समेटेको छ तसर्थ गौतम बुद्ध बिमान स्थल चाडो भन्दा चाडो नियमित रुपमा सुचारु गर्न म सरकारको ध्यानकर्षण गराउन चाहन्छु धन्यवाद &gt;&gt; माननीय सदस्य पूर्ण प्रसाद लिम्बु &gt;&gt; सम्माननीय सभामुख महोदय आज म दुरधरा राजका गाउँ घरबाट अ त्यहाँ रहनुभएका नागरिकहरुको शिक्षा अनि स्कुल सम्बन्धी केही जनगुनासोहरु लिएर आएको छु। अ गाउँ घरका अधिकांश स्कुलहरुमा स्कुल भन कक्षा कोठा टवाइलेट अ आईसिटी ल्याब जस्ता भौतिक संरचनाहरु कम हुनुको साथै नियमित विद्युत प्रसारण र उचित नेटवर्क टावरहरुको व्यवस्थापन र स्तर उन्नति नभएकोले विद्यार्थीहरुले विद्यार्थीहरुले इन्टरनेटबाट शिक्षा लिन र सूचना आदान प्रदान गर्न सम्म समस्या खप्नु पर्यो गरिरहेको छ। त्यस्तै गरेर शैक्षिक सुधारको लागि अनिवार्य शिक्षक शिक्षिकाहरुले सरुवा बडुवा सँगै तलब वृद्धि र प्रत्येक दुई तिन वर्षमा अपग्रेडिङ ट्रेनिङ गर्नुपर्ने साथै अनिवार्य परिक्षा दिनुपर्ने र शिक्षक शिक्षिकाहरु हाजिर नभए तलब नपाउने जस्ता नीति नियमहरु ल्याई कडा रुपमा कार्यान्वयन कार्यान्वयन नगरे सम्म विद्यार्थीहरुले सामुदायिक विद्यालयहरु छाडर्ने क्रम चाहिँ बढ्दो देखिन्छ। माननीय सदस्य प्रकाश गौतम &gt;&gt; सम्माननीय सभामुख महोदय कुनै समय नेपालको औद्योगिक गौरव बनेको हेटौडा सिमेन उद्योग आज आफ्नै अस्तित्व जोगाउने संघर्षमा छ। मेसिन छन्, चुनढुंगाको आफ्नै खानी छ। दक्ष जनशक्ति छन् बजार पनि छ तर उद्योग उत्पादन बन्द छ। सम्माननीय सभामुख महोदय त्यहाँ कार्यरत कर्मचारीले एक वर्ष देखि तलब पाएका छैनन्। ऋण लिन सक्ने कुनै ठाउँ बाँकी छैन। बालबच्चाको स्कुल शुल्क तिर्न नसकेर धेरै परिवार पिडामा छन्। उत्पादनको प्रतिक्षामा रहेका ७५ जना कर्मचारी मध्ये तिन चार जना यो संसारबाट बिदा भइसक्नु भयो। तर उहाहरुले जीवनभरिको पसिनाको प्रतिफोल अझै पाउन सक्नु भएको छैन। केवल यो केवल आर्थिक समस्या होइन राज्यको ढिला सुस्तीले सिर्जना गरेको मानवीय संकट हो। यदि सरकारसँग इच्छाशक्ति छ भने हेटौडा सिमेन्ट संचालन गर्न कुनै असम्भव छैन। तसर्थ म उद्योग बाणिज्य तथा आपूर्ति मन्त्रालयको गम्भीर ध्यान आकर्षण गराउन चाहन्छु। दक्ष व्यवस्थापन टोली खटाई आवश्यक बजेट सुनिश्चित गर्दै बक्यौता दायित्व व्यवस्थापन गर्दै उद्योग अभिलम्ब संचालन गर्न जोडदार आग्रह गर् &gt;&gt; माननीय सदस्य प्रकाश चन्द्र परियार &gt;&gt; सम्माननीय सभामुख महोदय आज खेललाई विश्वमै सफ्ट पावर यानै सौम्य शक्तिको रुपमा मान्न थालिएको छ। खेलले ले नेपाललाई विश्व मञचमा जोडिरहेकै छ। खेल फेरी एआईले होइन खेलाडीले नै खेल्ने हो। पदक उनीहरुले नै ल्याउने हो। तर पदक र प्रतिष्ठाका लागि खेलिरहेका खेलाडीको हालत आशिष राईको जस्तो भयो भने के होला? मेरो गृहनगर इटरीका राष्ट्रिय फुटबल खेलाडी आशिष राई फागुन ३ गते दशत रङशालामा गम्भीर घाइते भए। उनको खुट्टामा मल्टिपल फ्र्याक्चर भयो। हाल उनी थाइल्याण्डमा मा उपचार गरिरहेका छन्। विडम्बना आर्थिक अभावका कारण उपचारमा समस्या आएपछि उनको परिवार विछित्त छन्। म सभामुख मार्फत ध्यानकर्षण गराउन चाहन्छु। आशिष राईको उपचारको जिम्मा सरकारले लिएर एउटा सन्देश दियोस र भनोस देशको लागि तिमि खेल तिम्रो दुखमा सरकार छ धन्यवाद &gt;&gt; माननीय सदस्य प्रकाश पाठक सम्माननीय सभामुख महोदय सरकार सुकुमबासीलाई धनिपुर्जा वितरणमा जोडतोडका साथ लागिरहदा बिृतामोड १० सहित मेरो क्षेत्र झापा ३न का सोझा सिधा नागरिकलाई सुकुमबासी बनाउने गिरह सक्रिय छ। आर्थिक रुपमा समस्यामा परेका नागरिकको जग्गा दृष्टिबन्धक राखी शृंखलाबद्ध बेजबखन गर्दै सर्वसाधारणलाई घर्न घाटको बनाउने गिरह संगठित रुपमा देशै भर लागि पर्यो गरेको छ। धितो राखेको जग्गा धनीलाई थाहाई नदी अर्कैको नाममा नामसारी गर्ने मात्र होइन सम्पर्क सम्म हुन नसक्ने व्यक्तिलाई बेचीदिने तथा बैंकमा राखेर ठुलो रकम निकाल्ने प्रवृति बढ्दो छ जसका कारण सोझा नागरिक गम्भीर आर्थिक अपराधको चक्रबिउमा पर्ने गरेका छन्। यो अपराधमा विभिन्न गृह भूमाफिया सरकारी निकाय र बैंक तथा वित्तीय संस्थाहरुको भूमिका देखिन्छ। अत यसलाई गम्भीर अपराधका रुपमा व्याख्या गरि संलग्नहरुलाई कानुनी दायरामा ल्याई सबै पिडितलाई लाई न्याय दिलाउन सभामुख मार्फत सरकारको ध्यानाकर्षण गराउछु। धन्यवाद। &gt;&gt; माननीय सदस्य प्रकाश सिंह कार्की &gt;&gt; सम्माननीय सभामुख महोदय सरकारलाई मेरो सरल प्रश्न छ। नागरिकलाई चिन्न सरकारलाई यति धेरै कागज किन चाहिन्छ? आफ्नै देशमा आफ्नो पहिचान प्रमाणित गर्न नागरिकले कति पटक प्रमाण दिनुपर्ने हो? राज्यसँग नागरिकको विवरण छैन कि राज्य आफ्नै प्रणाली माथि विश्वास गर्दैन। नागरिकता राष्ट्रिय परिचय पत्र छ, राहधानी छ, लाइसेन्स छ तर पनि यी मध्यमा एउटाले पुग्दैन। सरकारी कार्यालयमा पुग्यो कि फेरी अर्को प्रमाण खोजिन्छ। सरकारी कार्यालयमा पुग्दा लाग्छ नागरिकसँग परिचय पत्र होइन। परिचय पत्रको परिवारै साथमा ल्याउनु पर्ने रहेछ। एउटै नागरिक चार वटा परिचय पत्र तर सरकारको विश्वास चाहिँ सुन्ने यो कस्तो डिजिटल सरकार हो जहाँ नागरिकको विवर विवरण कम्प्युटरमा हैन न",
+  "्तको हात छोडे जब आफ्नै परिवारका सदस्य पनि संक्रमित बिरामीको नजिक जान डराए त्यतिबेला स्वास्थ्यकर्मीहरु नै बिरामीका आफन्त बनेर उनीहरुको हात समातिरहेका थिए। उनीहरुले आफ्नो ज्यानको जोखिम लिएर अरुको ज्यान बचाउन दिनरात खटिए त्यतिबेला स्वास्थ्यकर्मीका पनि परिवार थिए उनीहरुका पनि छोराछोरी आमा बुवा श्रीमान श्रीमती थिए। उनीहरुलाई पनि संक्रमणको र मृत्युको डर थियो तर उनीहरुले ले आफ्नो परिवारको माया र आफ्नो सुरक्षा भन्दा माथि बिरामीको जीवन र आफ्नो कर्तव्यलाई राखे कतिपय स्वास्थ्यकर्मीले त अरुको जीवन बचाउदा बचाउदै आफ्नो ज्यान समेत गुमाए र वीर सहिद भए। कोभिडको बेला हामीले त्यो स्वास्थ्यकर्मीहरुलाई फ्रन्टलाइन हिरो भन्दै ताली बजायौ सम्मान गर्यौ उनीहरुको साहसको प्रशंसा गर्यो तर आज त्यही फ्रन्टलाइन हिरो असुरक्षित हुदा किन सरकारले उनीहरुको सुरक्षा गर्न सकेको छैन एउटा चिकित्सक बन्न कति वर्ष लाग्छ? छ करोडौ पैसा र कति मेहनत लाग्छ कति सपना बोकेर एउटा विद्यार्थी मेडिकल कलेजको ढोकाबाट प्रवेश गर्छ। डाक्टर बन्ने सपना केवल एउटा जागिर पाउने सपना होइन। एउटा चिकित्सकको आँखामा आफ्नो भविष्यको सपना हुन्छ। आफ्नो देशको लागि केहि गर्ने सपना हुन्छ र सबैभन्दा ठुलो आफ्नो बिरामीलाई बचाउने सपना हुन्छ तर आज दुखका साथ भन्नुपर्छ। जनताको जीवन बचाउने खटिने स्वास्थ्यकर्मी स्वयं आफ्नो सुरक्षा र भविष्यको विषयमा चिन्तित छन्। कालिकोटको पलाता अस्पताल देखि बिरगंजको नारायणी अस्पताल सम्म देशका विभिन्न अस्पतालमा चिकित्सक, नर्स र अन्य स्वास्थ्यकर्मीहरुले असुरक्षित वातावरणमा काम गर्नु परिरहेका छ। एकातिर तलब न्यन छ, कामको बोझ यत्याधिक छ, सेवा सुविधा प्राप्त छैन अर्को अस्पतालमै स्वास्थ्यकर्मी माथि धम्की, दुर्व्यवहार र हातपातको घटना भैरहेको छ। स्वास्थ्य क्षेत्रमा जनशक्तिको अभाव छ भएको स्वास्थ्यकर्मी माथि पनि यत्याधिक कामको बोझ छ र त्यसअनुसारको न्यून प्रार्वभिक छ। त्यस्तै इन्टर्न र रेसिडेन्सहरु मेडिकल कलेजका मेरुदण्ड हुन् तर उनीहरुको उचित स्टेप र उ समय पनि सुनिश्चित छैन। यही कारणहरुले आज हाम्रा देश हाम्रो दक्ष चिकित्सक तथा स्वास्थ्यकर्मीहरु विदेशिन बाध्य भैरहेका छन्। हामी भन्छौ देश नछोड्नुस् यही बसेर जनताको सेवा सेवा गर्नुस तर म सरकारलाई प्रश्न गर्न चाहन्छु देशमै बसेर सेवा गर्न चाहने स्वास्थ्यकर्मीलाई हामीले कस्तो वातावरण दिइरहेका छौ त्यस्तै त्यसैले म सरकारसँग आग्रह गर्दछु स्वास्थ्यकर्मीको सुरक्षा सुनिश्चित गर्न अस्पतालमा डिुटीमा रहेका चिकित्सक नर्स तथा स्वास्थ्यकर्मीलाई माथि हातपात गम्भीर धम्की वा हिंसा गर्ने व्यक्ति माथि जेल विदाउट बिल कानुन व्यवस्था गरियोस्। स्वास्थ्यकर्मीको सुरक्षालाई गम्भीरतापूर्वक लियोस्। स्वास्थ्यकर्मीको को तलब तथा सेवा सुविधा जोखिम भत्ता बिमा र सुरक्षित आवाजको व्यवस्था गरियोस्। किनकि स्वास्थ्यकर्मीलाई सुरक्षित राख्नु भनेको केवल एउटा पेशागत समूहलाई सुरक्षित राख्नु होइन समग्र नागरिकको स्वास्थ्य प्रणालीलाई सुरक्षित राख्नु हो। आज स्वास्थ्यकर्मीको सुरक्षा र स्वास्थ्य सेवाको कुरा गर्दा स्वास्थ्य बिमाको इतिहास पनि सम्झिनुपर्छ। नेपालका आम नागरिकलाई उपचारको अर्था आर्थिक जोखिमबाट जोगाउने उद्देश्यले स्वास्थ्य बिमा कार्यक्रम २०७२ सालमा मा सामाजिक स्वास्थ्य सुरक्षाका रुपमा सुरु भयो र पछि स्वास्थ्य बिमा २०७४ ले यसलाई कानुन अधिकार दियो। यो नेपाली कांग्रेस नेतृत्वको सरकारको समयमा अघि बढेको जनमुखी सामाजिक सुरक्षा कार्यक्रम हो। स्वास्थ्य मन्त्रीका रुपमा गगन थापाले स्वास्थ्य बिमा विस्तार र प्रभावकारी बनाउने विषयलाई प्राथमिकताका साथ अघि बढाउनु भएको थियो। तर अहिले अवस्था के छ? बिमा कार्ड छ। अस्पतालमा सेवा पाउन कठिन छ। अस्पतालले उपचार गर्ने गरेको भुक्तानी समयमै पाउन सकेको छैन। त्यसैले आज मेरो माग स्पष्ट छ स्वास्थ्य बिमालाई कमजोर होइन व्यवस्था व्यवस्थित गर्नुस्। आजको महंगाई र उपचार खर्चले हेरेर बिमाको सुविधा पर्याप्त छैन बिमाको सुविधा बढाउ सबै नागरिकको पहुच सुनिश्चित गरौ र अस्पताललाई समयमा भुक्तानी हुने व्यवस्था गरौ र अन्तमा म सरकारलाई आग्रह गर्न चाहन्छु। स्वास्थ्यकर्मीलाई देशमै बस्ने वातावरण बनाउनुपर्छ। सेवा गर्ने मनोबल बढाउनुपर्छ र स्वास्थ्यकर्मीलाई राज्य उनीहरुको साथमा छ भन्ने विश्वास दिलाउनुपर्छ। धन्यवाद जय नेपाल। &gt;&gt; माननीय लक्ष्मी प्रसाद पोखरेल समय चार मिनेट त्यसपछि माननीय निराशा चौधरी डोगौरा सम्माननीय सभामुख महोदय ले यो सदनमा ग्यासको विषय प्रशस्त मात्रामा उठ्यो र अहिले ग्यासको हाहाकार सबै ठाउँमा सबै सहरहरुमा सबै प्रदेशहरुमा र ग्यासमा उभिएका मानिसहरुको लाइन र त्यो लाइनमा खाली सिलिन्डरहरुको पनि लाइन यो जता ततै देखिन्छ। म सरकारलाई के आग्रह गर्न चाहन्छु भने दैलेखको जलजलेमा ११२ अर्ब घन मिटर मिथेन ग्यासको स्टोरेज छ। त्यो स्टोरेजमा ताल्चा लगाएर राखिएको छ। म सरकारलाई प्रश्न गर्न चाहन्छु त्यो ताल्चा कहिले खुल्छ यो भन्दा अगाडिको केपी शर्मा ओली नेतृत्वको सरकारले २०८२ साल मंगसिर महिनाबाट त्यहाँ परिक्षण उत्पादन सुरु गर्ने र त्यसको तिन महिना पछि वयवसायिक उत्पादन सुरु गर्ने भनेर योजना बनाएको थियो यो सरकार आएपछि कुनै प्रकारको को चासो दिएको देखिदैन। तर देशव्यापी रुपमा ग्यासको हाहाकार बढेको बढै छ। सरकारका मान्छेहरु ग्यास आउने बाटो तिर घाटी तन्काएर कहिले ग्यास आउँछ भनेर हेरिराख्नु भएको छ। ग्यास आएको छ कि छैन थाहा छैन तर बजारमा ग्यास किन्न पाइदैन। सभामुख महोदय अभिल लम्ब दैलेख जलजलेको मिथेन ग्यास स्टोरेजको ताल्चा खोलियोस् आज बन्ने जन्तुहरुको आतंक बदेलको आतंक कर्णाली प्रदेशमा कर्णाली प्रदेशको जनसंख्या जति छ त्यो भन्दा बढी त्यहाँ बदेलको संख्या भैक्यो। एक जना किसानले उत्पादन गरेको कृषि उपज एउटा बदेलको लागि नपुग्ने अवस्था आइसक्यो बदेलको आक्रमणबाट मान्छेहरुको मृत्यु भैराखेको छ। किसानहरुको अन्नबाली जता ततै अहिले बदेलले खाएर सबै नष्ट गरिसक्यो यसको विषयमा सरकारले १६६ वटा विधेयक ल्याउदा खेरि यो वन्यजन्तु हानिकारक वन्यजन्तु बदेललाई सिकार गर्न पाउने त्यो विधेयक ल्याउन पर्छ कि पर्दैन सभामुख महोदय? त्यसैले म हानिकारक बन्नेजन्तु को सिकार गर्न पाउने विधेयक अवििलम्ब संसदमा ल्याइयोस् भनेर माग गर्न चाहन्छु। नेपालमा साढेत लाख रोपनी जग्गा पहाडमा गुठीमा छ र ६७ हजार बिगा जग्गा तराईमा गुठीमा छ। गुठीको जग्गा संविधानको धारा २९० को आधारमा गुठी सम्बन्धी कानुन बनाउनलाई किसानहरुका गुठीमा भएका किसानहरुका समस्या समाधान गर्नलाई सरकारले अहिले सम्म विधेयक संसदमा ल्याएको छैन म गुठी सम्बन्धी विधेयक अवििलम्ब संसदमा ल्याउन माग गर्दछु धन्यवाद &gt;&gt; माननीय निराशा चौधरी डगौरा समय तिन मिनेट त्यसपछि माननीय केपी खनाल &gt;&gt; सम्मानीय सभामुख महोदय दास्ताको प्रतिकका रुपमा रहेको कमैया पर्थ अन्त्य भएको २६ वर्ष पुरा भैकेको छ तर अत्यन्त दुखदका साथ भन्नुपर्छ अझ पनि हजारौ मुक्त कमैयाहरु पुनरस्थापनाको पर्खाईमा जंगल किनार र नदी किनारमा मा असुरक्षित रुपमा बसोबास गरि बिताउन बाध्य छन्। राज्यले मुक्ति त दियो तर सम्मानजनक जीवन बाच्ने आधार कहिले दिन्छ? यो पिडा मुक्त कमैयाहरुले कहिले सम्म भोगिरहने सम्मानीय सभामुख ",
+  "अफ एसियन लेजिस्लेटिभ इन्स्टिटुसनस क्यालीमा नेपालको सहभागिताको विषयमा छलफल गर्दैछौ। म यस समझदारी पत्रको समर्थन गर्दछु। यस एमओयुको उद्देश्य अहिलेको समयसँग निकै सान्दर्भिक पनि देखिन्छ। डिजिटल ट्रान्सफर्मेसन, आर्टिफिसियल इन्टलिजेन्स र क्लाइमेट चेन्ज जस्ता विश्वव्यापी परिवर्तनलाई परिवर्तनबाट उत्पन्न हुने लेजिस्लेटिभ च्यालेन्जेजलाई जोइन्टली रेस्पन्ड गर्न र एसियाली कानुन संस्कृतिको विकास तथा अभिवृद्धि गर्नु यसका मुख्य उद्देश्यका रुपमा भनिएको छ। एआई पनि अब केवल टेक्नोलोजीको विषय मात्र रहेन यसको एनर्जी युज डेटा सेन्टर्सको वाटर डिमान्ड र एमिसन्स सम्मको पक्ष पनि जोडिएको हुन्छ। त्यसैले यस्ता विषयमा एजियन कन्ट्रिजको साझा अनुभवबाट सिक्न सक्ने शक्ति पनि ठुलो छ। यो आफैमा एउटा नया प्लाटफर्म पक्कै हो तर यसको मेम्बरको पार्लिमेन्ट्री र लेजिस्लेटिभ प्राक्टिसेस कस्ता छन् उहाहरुले यस्ता नया चुनौतीलाई कानुन मार्फत कसरी सम्बोधन गरिरहेका छन् र हामीले उहाहरुबाट के सिक्न सक्छौ यो सिक्ने विषय नै हुनेछन्। उदाहरणका लागि दक्षिण कोरियाले कानुन तथा सरकारी नियमावली सम्बन्धी सूचनालाई व्यवस्थित रुपमा डिजिटल माध्यमबाट उपलब्ध गराउने क्षेत्रमा महत्वपूर्ण संस्थागत अभ्यास विकास गरिरहेको छ। त्यस्तै उजबेकिस्तानसँग रेगुलेटरी स्यान्डबक्स जस्ता नियम नियमकीय नियामकीय सुधारका अभ्यास छन् जुन नयाँ प्रविधि र नवपवर्तनलाई नियमन गर्न सन्दर्भमा नेपालको लागि पनि सिकाएको विषय हुन सक्छ। त्यस्तै क्यालीको २०२५ को प्रारम्भिक कार्यक्रममा एआई र डिजिटल अर्थतन्त्र सम्बन्धी कानुनमा जापान र मलेसियाका विधायकी अनुभवहरु पनि प्रस्तुत र छलफल गरिएका थिए। काली साक्षी नै विशिष्ट कानुनी विषयमा देशहरु बीच अभ्यास र अनुसन्धान आदान प्रदान न गर्ने माध्यमको रुपमा विकास भैरहेको छ र नेपालको लागि यो उपयोगिता यही ठाउँमा आउने देखिन्छ। कालीको उद्देश्य इमर्जिङ च्यालेन्जेजलाई संयुक्त रुपमा सम्बोधन गर्नु सँसँै लिगल कल्चरको स्तर अभिवृद्धि गर्नु पनि देखिन्छ म आफैले पनि हाम्रो लेजिस्लेटिभ प्रोसेसलाई अझ कसरी प्रभावकारी र एभिडेन्स बेस्ड बनाउनु पर्छ भन्ने कुरा उठाउदै आएको छु। यस्ता कुराहरु पनि यस इन्स्टिटुसनको सहभागिता सँग सिक्न पाउछ भनेर आशा गरेको छु। पोजेिटिभ कुरा गरिरहदा यसमा केही कुराहरु अझ स्पष्ट पनि हुनुपर्छ पूर्ववक्ता सांसद ज्यूहरुले पनि उठाउनु भएको छ। विशेष गरी फाइनान्सियल कमिटमेन्ट र पार्टिसिपेसनका विषयमा एमओयुमा सदस्यहरुले पार्टिसिपेसन ट्राभल कस्टलेन्टरी कन्ट्रिबुसन भन्ने व्यवस्था गरिएको छ तर व्यवहारमा हाम्रो अप्लिगेसन कहाँ सम्म कुन कुरामा आउछ भनेर अलि ब्रड नै देखिन्छ। यसमा ध्यान पक्कै दिनुहुन्छ भन्ने विश्वास राखेको छु। कालीको सेक्रेटरिएटले जनरल असम्बलीलाई रिपोर्ट गर्ने व्यवस्था पनि गरिएको छ। तर नेपालले सदस्यता लिएपछि नेपाल भित्र त्यसको एनुअल रिभिउ चाहिँ कसरी गरिन्छ? त्यहाँ गएर के सिकियो नेपालको लागि के अनुसन् अनुसन्धान भयो के कार्यक्रम भयो र त्यसको परिणाम के भयो भन्ने कुरा पनि ट्रान्सपेरेन्ट हुनुपर्छ भनेर लाग्दछ। अन्तत म यसलाई एक अवसरको रुपमा देखि यस सदस्यताको पूर्ण समर्थन गर्दछु। धन्यवाद &gt;&gt; माननीय सदस्य पर्मिला कुमारी गच्छदार त्यसपछि माननीय सदस्य मोहनलाल आचार्य Ja. सम्माननीय सभामुख महोदय नेपाल सरकार द्वारा नेपाल सन्धि ऐन २०४७ को दफा ४ बमोजिम एसियाली विधायकी संस्थाहरुको परिषद काउन्सिल अफ एसियन लेजिस्लेटिभ इन्स्टिटुसन्स क्यालीको सदस्यता प्राप्त गर्ने सम्बन्धी समझदारी पत्र अनुमोदनका लागि पेश गरिएको प्रस्तावनामा म समर्थन जनाउदै आफ्ना धारणा राख्न चाहन्छु। परिवर्तित विश्वमा कानुन निर्माण प्रक्रियालाई प्रविधि मैत्री समसामयिक र अन्तराष्ट्रिय अभ्यास अनुकुल बनाउन यस्ता अन्तर राष्ट्रिय अन्तर सरकारी परामर्श दात्री निकायहरु सँको आबद्धता महत्वपूर्ण हुन्छ सभामुख महोदय आजको युगमा हाम्रा विधायकी चुनौतीहरु परम्परागत सिमामा मात्र सिमित छैनन्। डिजिटल रुपान्तरण आर्टिफिसियल इन्टेलिजेन्स जलवायु परिवर्तनका विश्वव्यापी प्रभावहरुले कानुन निर्माणमा नया जटिलताहरु थपिदै गएका छन्। सम्मानीनीय सभामुख महोदय आज अ हामी जलवायु परिवर्तनका गम्भीर असरहरु संग जुधिरहेका छौ हालै रसुवा भोटेकोशीमा गएको विनाशकारी बाारी र त्यसले पुर्याएको अपूर्णीय क्षति यसको ज्वलन्त र दर्दनाको उदाहरण हो। यस्ता अनपेक्षित प्राकृतिक विपदहरु अब सामान्य रहेनन् यिनले हाम्रा कानुनी र नीतिगत ढाचाहरुमा ठुलो पुनर्विचारको माग गरेका छन्। क्याली दक्षिण कोरिया मंगोलिया थाइल्याण्ड र उब्जेक स्थान जस्ता संस्थापक राष्ट्रियहरु संग मिलेर यस्ता बहुआयामिक चुनौतीहरु बारे संयुक्त अध्ययन र अनुसन्धान गर्ने मञच प्रदान गर्दछ। यस समझदारी पत्रको प्रभावकारी कार्यान्वयनका लागि म सरकार समक्ष निम्न सुझावहरु राख्न चाहन्छु। मन्त्रालयमा रहने फोकल पोइन्टले संसदको विधायन व्यवस्थापन समिति र नेपाल कानुन आयोगसँग जीवन्त समन्वय गर्नुपर्दछ। क्या अन्तर्गत हुने विचार विमर्श सेमिनार र विशेषज्ञ भ्रमणहरुमा नेपालका सांसदहरु र विधायकी मसौदाकारहरुलाई समावेश गरि डिजिटल र आधुनिक कानुन निर्माणमा प्राविधिक ज्ञान दिनु आवश्यक हुन्छ। त्यसैगरी हाम्रो संविधान र प्रचलित कानुनको परिधि भित्र रहेर मात्र अन्तराष्ट्रिय अभ्यासहरु अवलम्बन गरिनुपर्दछ। क्या मार्फत आदान प्रदान गरिने वा संयुक्त रुपमा विकास गरिने वा संयुक्त रुपमा विकास गरिने अनुसन्धान तथा सूचनाहरुको बौद्धिक सम्पत्ति अधिकार र गोपनीयता सम्बन्धी सर्तहरुको पालना मन्त्रालय पूर्ण सचेत रहनुपर्दछ भन्दै म आफ्नो धारणाहरु यही टुंग्याउन चाहन्छु धन्यवाद जय नेपाल &gt;&gt; माननीय सदस्य मोहनलाल आचार्य त्यसपछि माननीय सदस्य यज्ञ मणिनी न्यौपाने &gt;&gt; सम्माननीय सभामुख महोदय माननीय कानुन न्याय तथा संसदीय मामिला मन्त्री सोविता गौतमले एसियाली विधायकी संस्थाहरुको परिषद काउन्सिल अफ एसियन लेजिस्लेटिभ इन्स्टिटुसनस कालीको सदस्यता प्राप्त गर्ने सम्बन्धी प्रस्ताव माथि सामान्य छलफल गरियोस भन्ने जुन प्रस्ताव राख्नु भको छ त्यसको समर्थन गर्दै मेरा केहि कुराहरु राख्ने अनुमति चाहन्छु अ संसार अहिले ग्लोबल भिलेजको रुपमा अगाडी बढेको छ र थुप्रै अरु क्षेत्रिय संगठनहरुले खासगरी युरोपियन युनियन लगायतका क्षेत्रिय संगठनहरुले पनि पार्लियामेन्ट्री प्राक्टिसेसहरु चाहिँ आफ्ना आफ्ना अनुभवहरु आदान प्रदान गर्नको निम्ति यस्तै खालका संस्थाहरुको सिर्जना गरेर निकै राम्रो अभ्यासहरु खास गरी युरोपको अभ्यास चाहिँ अत्यन्तै राम्रो खालको अभ्यासहरु देखिन्छ। उनीहरुका चाहिँ सिंगल भिसा सिल सिंगल युरो देखि लिएर धेरै कुराहरु अहिले चाहिँ उनीहरु बोर्डरलेस कम्युनिटीको रुपमा अगाडी बढिरहेकै छन्। हामी आइपीओको पनि सदस्य हौ। इन्टर पार्लियामेन्ट्री युनियनको सदस्य हौ जसमा विशेष समिति र खासगरी दिगो विकाससँग सम्बन्धित चाहिँ स्थायी समितिमा हामी सक्रिय भूमिका निर्वाह गरिराखेकै छौ। यो सन्दर्भमा एसियाको चाहिँ हामीलाई हाम्रा विशेष आवश्यकताहरु छन् र एसियाका विशेष आवश्यकताहरुलाई सम्बोधन गर्नको निम्ति यो बहुपक्ष पक्ष परामर्श दात्री अङगको रुपमा जुन रहने गरि स्थापना भएको छ यसको चाहिँ सदस्य राष्ट्र बन्दा खेरि उपयुक्त नै ह",
+  "आउदा सदन धरधरी रुने अवस्थामा पारिन्छ एउटा लास माथि राजनीति गरेर कराइन्छ यिनका बाहरुले चा चै ४२ जना निर्दोष बच्चाहरुलाई ड्याङ ड्याङ गोली हानेर हान्ने आदेश दिदा चै मार्न लगाउदा यहाहरुको कहा गोली कहाँ अड्केको थियो घाइते दिनमा चार पाच वटा पेन किलर खाएर पनि आफ्नो पिडा कम गर्न नसकेर सुसाइत गर्ने अवस्थामा पुर्याइएको छ। त्यो बेला यिनका बोली किन बन् भएको छ ३५ वर्ष देखि भ्रष्टाचारको जालो निकाल्न भनेर जनताले पठाएका गृहमन्त्रीलाई रुन किन बनाइन्छ? संसदमै सरकारलाई मुर्दाबाद भन्ने नारा लगाइन्छ यो सरकार मुर्दावाद हैन जिन्दाबाद हो जय नेपाल &gt;&gt; माननीय सदस्य रजनी श्रेष्ठ &gt;&gt; सम्माननीय सभामुख महोदय इलामको चुलाचुली गाउपालिकाका नागरिकहरु आज पनि एउटा नागरिकता बनाउनका लागि आफ्नो जिल्ला सदरमुकाम मोरङ झापा हुदै करिब ११० द० किलोमिटर यात्रा गर्न बाध्य छन् एउटा कागजा छुटमा फेरी त्यही यात्रा गर्न दोहोर्याउनु पर्दछ दुइ तिन दिनको छुट्याएर जानुपर्ने होटेल को खाजा खाना खर्च गाडी भाडाले गरिब तथा विपन्न नागरिकका लागि नागरिकता बनाउनु नै ठुलो आर्थिक बोझ बनेको छ सभामुख महोदय संघियता आएर गाउ गाउमा सिंह दरबार भएता पनि नागरिकहरुले आधारभूत सेवाको लागि यस्तो शास्ति भोग्नु बडबना हो त्यसैले चुलाचुली गाउपालिका मिक्ला म्याक्सिबुङ गाउपालिका र माई नगरपालिकाका नागरिकहरुलाई सेवा दिने दिनका लागि इलाका प्रशासन कार्यालय तत्काल स्थापना गर्न नेपाल सरकार र गृह मन्त्रालय सँग माग गर्दै गम्भीर ध्यान आकर्षण गराउदछु धन्यवाद &gt;&gt; माननीय सदस्य रत्न कुमारी थापा &gt;&gt; सम्माननीय सभामुख महोदय आज म यस गरिमाममामय सदनमा अछामकाती रितिएका गाउ र उजाडिएका बस्तीहरुको कारुणिक सुस्खेरा सुनाउन चाहन्छु हाम्रा पुर्खाहरुले परिकल्पना गरेको छोटो दुरीको ऐतिहासिक चिसानी जंगलघाट मगलसेन सडक खण्ड आज पनि अलपत्र छ निर्माण पूर्वको सम्पूर्ण तयारी पुरा भैकेको वेतन कर्णाली जलविद्युत आयोजनाको पिपिए गराउन नेपाल विद्युत प्राधिकरणलाई उर्जा मन्त्रालयले दबाब दिएको देखिदैन। यसरी हाम्रा लाखौ युवाहरुलाई रोजगारी सिर्जना गर्ने विकासका गौरवहरु अलपत्र छोडिनु हुदैन जसको कारण आधा अछाम गरिबीको अध्यारोमा छ। गाउमा कुनै अवसर नदेख्दा घरका तन्नेरीहरु मुग्राडी पलायन भएका छन्। सभामुख महोदय आजकाल धेरै भयो गाउमा दशैं आउदैन केवल सुनसान औसी मात्र आउछ। हाम्रा आमा बुवा बिरामी पर्दा पानी दिने तथा मर्दा दागबत्ती दिने र कादा हाल्ने युवाहरु समेत बाकी छैनन् बस्तीहरु केवल लास पर्खिरहेको मसान घाट जस्ता बन्दै छन्। अन्तमा माननीय सम्माननीय सभामुख जू मार्फत म सरकारलाई सोध्न चाहन्छु सिंह दरबारको विकासले जंगल घाटको पुल कहिले बनाउछ महोदय वेतन कर्णालीले अछाम &gt;&gt; माननीय सदस्य रन्जु न्यौपाने सम्माननीय सभामुख महोदय मेरो निर्वाचन क्षेत्र काठमाडौँ क्षेत्र नम्बर एक मा हा पानीको चरम अभाव भयो। यो निर्वाचन क्षेत्र काठमाडौँ एक को मात्र हैन समग्र काठमाडौँकै कुरा हो र यो वर्ष नि भैरहने कुरा हो। त्यसकारणले अब त यो समस्यालाई पनि दैनिकीको रुपमा हाम्रो यही नै हो नियति भनेर लिन थालिसक्नु भयो यो निकै नै दुखदायी कुरा छ। पानी जस्तो आधारभूत सेवाको लागि पनि नागरिकहरु हामी सरकारको मुख अब हेर्दैनौ भन्न थाल्नु भनेको चाहिँ निकै दुखद कुरा हो। सम्माननीय सभामुख महोदय मेरै निर्वाचन क्षेत्रको घटेकुलो दिल्ली बजार कालिनचोक शिखरगली बिरेन्द्र मार्ग सेतो पुलमा १३ दिन पछाडी बल्ल बल्ल धारा आयो। त्यही पनि उहाहरु खुश हुनुहुन्छ र यही समयमा ट्यांकरको पानी उहाहरुले लिरहनु भएको छ जुन ट्यांकरको पानी एउटा ट्यांकरको एक हिसाबको छ अर्को ट्यांकरको अर्को हिसाब साबको छ। त्यसैले म सभामुख ज्यू मार्फत सम्बन्धित मन्त्रालयको ध्यानाकर्षण गराउन चाहन्छु। धारामा पानी दिनमा &gt;&gt; माननीय सदस्य रमेश कुमार मल्ल &gt;&gt; सम्माननीय सभामुख महोदय २०६४ मा सरकारले हातपातमा मोबाइल घरघरमा इन्टरनेट भन्दा होसिस या्या नयाँ संविधान निर्माण पछि बनेको सरकारले थालेको उज्यालो नेपालको अभियान धेरैका लागि चुनौतीपूर्ण सपना जस्तो लाग्थ्यो। आज नेपालले सूचना तथा संचार प्रविधिको क्षेत्रमा र विद्युत उत्पादन, विद्युत व्यापार, अन्तर्देशीय प्रसारण एवं राष्ट्रिय प्रसारण प्रणाली विस्तार तथा ग्रामण विद्युतिकरणका क्षेत्रमा महत्वपूर्ण उपलब्धि हासिल गरेको छ। मेरो निर्वाचन क्षेत्र सल्यानमा पनि विद्युत र दुरसञचार विस्तार पूर्वाधार विस्तारमा केहि सकारात्मक प्रगति भएका छन् तर आज केही बस्तीहरु विद्युतीकरणबाट बन्चित छन्। पूर्ण विद्युतीकरणका लागि प्रदेश भर नेपाल विद्युत प्राधिकरण कर्णाली प्रदेश द्वारा संचालित ठेक्काको कार्यपगति अत्यन्तै सुस्त छ। विद्युतीकरण भएका क्षेत्रमा पनि बारम्बार विद्युत अवरुद्ध हुने भोल्टेज तथा आपूर्तिको गुणस्तर कमजोर हुने समस्या यथावत छ। दुरसञचार तर्फ पनि कतिपय क्षेत्रमा सेवा विस्तार हुन सकेको छैन। पावर ब्याकअपको अभावको कारण मोबाइल टावरहरु छ घण्टा भन्दा बढी संचालन हुदैन। टेलिकम अ नेपाल टेलिकमले विद्युत लाइन विस्तार गर् &gt;&gt; माननीय सदस्य रमेश कुमार सापकोटा सम्माननीय सभामुख महोदय म आज यस गरिमा सदनका सम्पूर्ण मान्य ज्यूहरुलाई एउटा भावुक कुरा सुनाउन चाहन्छु। तपाईहरुलाई थाहा छ यो देशमा सबैभन्दा लामो दुर पार गर्ने दुरी पार गर्ने र बिरामी बोकेर हिड्ने एम्बुलेन्स कुन हो? त्यो एम्बुलेन्स हो कर्णाली प्रदेशमा आफ्ना बिरामी बच्चालाई कहिले काधमा त कहिले ले टोकोमा बोकेर हिड्ने यहाँका आमाहरु। नेपालमा कुनै पनि एम्बुलेन्सले त्यति दुर त्यति दुरी पार गरेको छैन। कर्णालीमा करिब ३३० वटा स्वास्थ्य चौकीहरु छन्। अन्य प्रदेशका ठुला सहरहरुमा जस्तो कोही बिरामी हुँदा क्लिनिक वा ठुला स्थलमा जान कर्णालीमा सहज छैन। बिरामी परेपछि जाने ठाउँ यिनै स्वास्थ्य चौकीहरु हुन् तर २०४६ साल देखि नै राज्यले कुनै संस्थाको अवस्था सुधार गरेको छैन भने ति यिनै हुन्। यी चौकीहरुको विकास नहुदा हाम्रा गाउका बुढा बाहरु हारज्ने खिए र उपचार लिन जादा उनीहरुले वर्षौ सम्म कुर्नु पर्ने अवस्था आयो। फलस्वरुप ति अड्डीहरु झनझन खिदै गए। पाठेघरका पाठेघर खसेका महिलाहरुले पर्सौ सम्म उपचार पाउने आशामा कुर्नु पर्यो। किनकि त्यो उपचार त्यहाँ उपलब्ध भएन र उनीहरुको पाठ्यघरको समस्या अझ बल्झिदै गयो। यसमा राज्यले गरेको व्यवस्था स्पष्ट देखिन्छ त्यसैले कर्णालीका स्वास्थ्य चौग &gt;&gt; माननीय सदस्य रमेश परसाई &gt;&gt; सम्माननीय सभामुख महोदय आज मैले यो विषयमा बोल्दा मेरो घर मेरो मर्जी भन्ने जवाफ आउला तर हामी जस्ताले भाडा तिरेर नै हजारौ घरबेटीको घर चले चलेको छ अनि भाडा यत्रो कोठाको भाडा ८ हजार ९ौ हजार १० हजार कुन मापदण्डमा टेकेर कसरी निर्धारण गरिन्छ सभामुख महोदय घरबेटीको इच्छा बाहेक अर्को मापदण्ड छैन भएको पनि लागु भएको छैन। यो सामान्य विषय होइन सम्माननीय सभामुख महोदय दुरदराजबाट आएर घरबाट खर्च मगाएर पढ्ने विद्यार्थी दैनिक ज्यालादारी गर्ने मजदुर र निम्न वर्गीय सँग प्रत्यक्ष दैनिक सरोकार भएको विषय हो। अनि सरकार बाल कर चाहिँ उठाउने बालमा बस्नेहरुलाई व्यवस्था गर्ने के तीन तहको सरकार तीन तले ले घर हुनेहरुको मात्रै हो सभामुख महोदय म सभामुख मार्फत सबै तहका सरकारको ध्य",
+  " छ। नेपालको सिमा क्षेत्रहरु सुरक्षित बनाउन पर्खाल भए पर्खाल अ नभए काडेतारबाट लगाई चार वटै सुरक्षा निकाय तत्काल परिचालन गर्न म जोडदार माग गर्दछु। साथै झडम्मा परि मृत्यु हुनुभएको नागरिक प्रतिक हार्दिक श्रद्धाञजलि र घाइतेहरु प्रति शिघ्र स्वास्थ्य लाभको कामना व्यक्त गर्दछु धन्यवाद। &gt;&gt; माननीय सदस्य इन्दी र राना मगर &gt;&gt; सम्माननीय सभामुख जू अ सुनसरीको जुन घटना घट्यो त्यसको लागि म एकदमै दुखी छु र ज्यान गुमाउने हाम्रा भाइ ओम प्रकाश ओम भाइ प्रति श्रद्धान्जलि व्यक्त गर्न चाहन्छु त्यस्तै गरेर घटनामा घाइते हुने सम्पूर्णलाई चाहिँ सरकारले सम्पूर्ण उपचारहरु गर्ने जिम्मा लिन ध्यान आकर्षण गराउन चाहन्छु र सुस्वास्थ्यको कामना गर्न चाहन्छु। र सम्पूर्ण मान्य ज्यूहरुलाई देश दुखिरहेको बेलामा घाउ चराइरहेको बेलामा मलम लाउनको सट्टा नुनचुक लाउन बन्द गरौ। यो धार्मिक सम्प्रदाको चाहिँ यो अहिले देखिको होइन त्यो एरियामा म ३६ वर्ष देखि काम गरिरा छु। तपाईहरु त्यसरी काम गर्नु भा छ हरेक त्यहाका बालबालिका सँग त्यो बाढ आउदा खेरि मैले हजार जना बच्चालाई मैले चै के रे नुट्रेसन फुड र लत्ता कपडा बाडेकी छु। त्यहाँ न त शिक्षाको को राम्रो व्यवस्था छ न त स्वास्थ्यको व्यवस्था छ राज्यले आज हरेक त्यो सिमका क्षेत्रहरुमा ध्यान दिनु पर्छ &gt;&gt; माननीय सदस्य उत्तम प्रसाद पौड्याल माननीय सदस्य उत्तम प्रसाद पौड्याल माननीय सदस्य एलिजा गुरुङ सम्माननीय सभामुख महोदय गोर्खा जिल्ला प्राकृतिक सौन्दर्यपूर्ण ऐतिहासिक र सास्कृतिक दृष्टिले अत्यन्तै समृद्ध छ। ऐतिहासिक सम्पदाहरुले विशेष बनाएको गोर्खा जिल्ला हिमालको काखमा अवस्थित विशेष गरि धार्जे गाउपालिका र चुम्नुपुरी गाउपालिका जस्ता दुर्गम क्षेत्रहरुमा अझै पनि विकासका गतिविधिहरुमा सिमित छ। भौगोलिक कठिनै पाहुचको कम र आधारभूत पूर्वाधारको अभावका कारण यी क्षेत्रहरुको विकास आप रुपमा अघि बढ्न सकेको छैन। त्यसैले सम्माननीय सभामुख महोदय गोर्खा जिल्ला धार्जे गाउपालिका र चुम्नुुपुढी गाउपालिका जस्ता क्षेत्रलाई राजनीतिक आक्राधिकर सहितको क्षेत्र घोषणा गरियोस भनि माग गर्दै सम्माननीय सभामुख मार्फत म सरकारसँग हार्दिकताका का साथ अनुरोध गर्न चाहन्छु। धन्यवाद &gt;&gt; माननीय सदस्य यशोदा कुमारी बराल &gt;&gt; सम्माननीय सभामुख महोदय सुनसरी घटना प्रति म एकदमै दुखी छु यो धार्मिक सम्पदा प्रति हाम्रो एउटै नेपाली तराई पहाड हिमाल पूर्व पश्चिम मिलेर बसेको ठाउँमा यो हुनु नराम्रो तर सरकार जवाफदेही हुनुपर्छ। अर्कालाई जहाँ नगरपालिका भयो नगरपालिका गाउपालिका भयो गाउपालिका हिजोको नैतिकता आजको बहुमलले हराएको हो। हिजोको सरकारको बाको छोराछोरी थिएन आजको सरकारको बाको त छोराछोरी छ नि ति आमा बुवालाई दुख्छ होला नि सरकार यो चाहिँ कसै जनता प्रति जवाफदेही हुन हरेक निर्णय बच्चापनले तपाईहरु गर्नुहुन्छ बिहे गर्नुहुन्छ। सामाजिक संजालमा स्टाटस लेखेर देश चल्छ होला त म सरकारलाई यो चाहिँ जवाफ माग्न चाहन्छु सभामुख मार्फत सरकार किन निर अरुलाई मात्रै देखाउने र आफु चुग्न खोजेको सय किलोको भारी हलो &gt;&gt; माननीय सदस्य अंकिता ठाकुर &gt;&gt; सम्मानीय सभामुख महोदय सर्वप्रथम डाक्टरहरुको को मागलाई सम्बोधन गर्दै सहमति पुग्न सफल भएका हाम्रा स्वास्थ्य मन्त्रालयलाई धन्यवाद ज्ञापन गर्न चाहन्छु। तर सभामुख महोदय यो सहमति पत्रमा मात्र हैन डाक्टरहरुको काम गर्ने अस्पतालमा देखिनुपर्छ र यसको कार्यान्वयनको लागि म सरकारको ध्यान आकर्षण गराउन चाहन्छु। बिरगंजको नारायणी अस्पताल घटनाका मृतक प्रति श्रद्धाञजलि व्यक्त गर्दै अहत्री खट्टिने स्वास्थ्यकर्मी माथि भएको आक्रमणको पनि कडा विरोध गर्दछु। सभामुख महोदय डाक्टर्स आर हेल्थ वर्कर नट अ क्रिमिनल। राज्यको को दायित्व नागरिकको ज्यान बचाउने मात्र हैन डाक्टरको सुरक्षा गर्ने पनि हो। अहिले देशमा धार्मिक र साम्प्रदायिक विभेद फैलाउ फैलाउने दुषप्रयास भइरहेका छन्। म सम्मानीय प्रधानमन्त्री ज्यू र गृहमन्त्री ज्यूलाई स्पष्ट भन्न चाहन्छु। सामाजिक सद्भाव बिगाड्ने अपराधी जो कोही होस् तिनलाई कानुनको कटगरामा ल्याएर कडा कारबाही गरियोस्। अब हामी सत्ता वा प्रतिपक्ष भन्दा माथि उठेर आपसी सद्भाव र एकता जोगाउन म सम्पूर्ण नेपाली दाजुभाइ तथा दिदीबहिनीहरुलाई हार्द माननीय सदस्य कमल सुवेदी &gt;&gt; सम्माननीय सभामुख महोदय म आज मेरो निर्वाचन क्षेत्र दंगिशरण शान्तिनगर बबै र तुलसीपुरको ३५ वटा वडामा झन्डै मैले ० हजार भन्दा बढी नागरिक संग प्रत्यक्ष संवाद गरेर आएको छु छौ र उहाँहरुको धेरै जस्तो समस्याहरु दैनिक जीवनसँग सम्बन्धित समस्याहरु अ उहाँहरुले व्यक्त गर्नुभ थियो र विशेष गरी किसानहरुले मल नपाएको देखि लिएर नागरिकले दैनिक रुपमा ग्यासको सहज आपूर्ति नभएको कुरा गर्नुभ थियो। धेरै विषयवस्तु त नागरिकहरुलाई मैले संवादमा व्यक्त गर्या थिए तर मल र ग्यासको सहज आपूर्तिका लागि सभामुख ज्यू मार्फत म सरकारको ध्यान आकर्षण गराउन चाहन्छु। दाङ तिनको मात्रै नभएर सिंगो नेपालमा जहाँ मल र ग्यास जस्ता अत्यावश्यक वस्तुहरुको लागि सरकारले चाहिँ ध्यान पुर्याउनु पर्छ र यो सुकुमबासी समस्याको विषयमा पनि धेरै कुरा राख्नु भा थियो सरकारले सुकुमबासीको विषयको विषयमा पनि सदनलाई अझै हामीले भैरहेको काम कारबाहीको जानकारी ग्या होस् धन्यवाद &gt;&gt; माननीय सदस्य करिश्मा कठरिया &gt;&gt; सम्माननीय सभामुख महोदय आज देशका दुरदराज देखि उपत्यका सम्मका होनहार युवाहरु हरु होनहार युवा किसानहरु चरम मानसिक तनाव र ऋणको दलदलमा फसिरहेका छन्। विगत देखि नै देशलाई कागज र भाषणमा मात्रै कृषि प्रधान भनियो तर नीतिमा कृषि प्राथमिकतामा पर्यो न बजेटमा न त किसानको सामाजिक सम्मानमै देशमै केहि गर्छु भनेर जीवनको सम्पूर्ण कमाई र सपना लगानी गरेका युवाहरु बजारको अभाव बिचौलियाको ठगी र सरकारी व्यवस्थाका कारण दैनिक टाट पल्टिन र आफ्नो अमूल्य जीवन नै गुमाउन बाध्य भैरहेका छन्। सभामुख महोदय युवाहरुलाई अब विकल्प बैद बैदेशिक रोजगारी मात्रै हो कि भन्ने नपरोस यो सरकार प्रति युवा किसानहरुको ठुलो आशा रहेको छ म सरकारको गम्भीर ध्यान आकर्षण गराउन चाहन्छु चरम ऋणको मारमा परेका पिडित किसानहरुको लागि तत्काल विशेष राहत र ऋण पुनर्तालिकीकरण व्यवस्था गरियोस् बिचौलियाको रजगज नियन्त्रण गर्दै उत्पादनमा आधारित अनुदान र न्यूनतम समर्थन मूल्यको पूर्ण ग्यारेन्टी गरियोस कृषि क्षेत्रमा गुमेको भरोसा फर्काउन राष्ट्रिय युवा किसान उत्पादन तथा रोजगार अभियान &gt;&gt; माननीय सदस्य कबन्द्र बुर्लाकोटी सम्माननीय सभामुख महोदय आज म देशको ढुकुटीको कसरी लापरवाही भएको थियो गोर्खाको केही उदाहरण राख्न चाहन्छु। आम जनताले तिरेको करबाट गोर्खा पालुङटार सात बिरुवा टारमा करिब ९ौ करोड लागतमा तीन वटा ठुला भवन चार पाच वर्ष अगाडी निर्माण गरियो। तर अहिले सम्म अलपत्र असुरक्षित छ। सुरक्षाले सुरक्षाको अभावले सामानहरु चोरी हुन थालेका छन्। त्यसैगरी गरि गोर्खा नगरपालिका १०ेटारमा करिब ६ आठ करोड लागतमा एउटा बृधाश्रम मोडलको भवन बनाइयो। केही वर्ष देखि त्यो भवन लेउ लागेर अलपत्र छ। त्यस्तै पालुङटार नौ बृद्धिको वनछेउमा केहि वर्ष अगाडी करोडौ खर्च गरि कोल्ड स्टोर बनाइयो र त्यो पनि अलपत्र छ। यी नमुना उदाहरणहरु मात्र"
+ ],
+ "order_papers": [
+  "                                                    स घीय सं स\n                                                 त न ध सभा, 2082\n                                                    दो ो अ धवेशन\n                                                बैठक स      या - ४2\n                                                    दै नक कायसूची\n                                         २०8३ साउन २5 गते सोमबार\n\n                                                 दनको १M0० बजे\n\n                                                म    ालयगत       ो र\n\n1.   पररा   म     ालय र युवा,        म तथा रोजगार म       ालयस ब धी मौिखक         ह को स बि धत म          ीले उ र\n     दनुहन\n         ु े ।\n\n                                                    यव थापन काय\n\n2.   माननीय अथ म        ी डा0 विणम वा लेले:-\n     (क)    “कमचार स चय कोष (दश सं शोधन) वधेयक, २०८३” लाई                          तुत गन अनुम त मा ने         ताव\n                 तुत गनुहुने।\n     (ख)    “कमचार स चय कोष (दश सं शोधन) वधेयक, २०८३”                     तुत गनुहुन।\n                                                                                    े\n3.   माननीय कानुन, याय तथा सं सद य मा मला म              ी सो बता गौतमले :-\n     (क)    “मेल मलाप स ब धी (दो ो सं शोधन) वधेयक, २०८३” लाई                      तुत गन अनुम त मा ने          ताव\n                 तुत गनुहुन।\n                           े\n     (ख)    “मेल मलाप स ब धी (दो ो सं शोधन) वधे यक, २०८३”                तुत गनुहुन।\n                                                                                   े\n4.   माननीय युवा       म तथा रोजगार म        ी रामजी यादवले:-\n     (क)    “बाल म ( नषेध तथा नय मत गन) वधेयक, २०८३” लाई                      तुत गन अनुम त मा ने        ताव   तुत\n            गनुहुने।\n     (ख)    “बाल म ( नषेध तथा नय मत गन) वधेयक, २०८३”                    तुत गनुहुन।\n                                                                                  े\n5.   स माननीय       धानम    ी वाले     शाहको तफबाट माननीय कानून,         याय तथा सं सद य मा मला म         ी सो बता\n     गौतमले “संवैधा नक          नकायका पदा धकार ह को पा र मक, सेवाको शत र सु वधास ब धी (प हलो\n     सं शोधन) वधेयक, २०८३ मा थ वचार ग रयोस्\" भ े                 ताव    तुत गनुहुने।\n6.   स माननीय       धानम    ी वाले     शाहको तफबाट माननीय कानून,         याय तथा सं सद य मा मला म         ी सो बता\n     गौतमले:-\n     (क)    \"रा य      यव था तथा सुशासन स म तको             तवेदन स हतको नेपाल वशेष सेवा ऐन, २०४२ को\n            सा वकको        यव था जगाउने स ब धी वधेयक,2083 मा थ छलफल ग रयोस्\" भ े                         ताव   तुत\n            गनुहुने।\n     (ख)    \"नेपाल वशेष से वा ऐन, २०४२ को सा वकको                   यव था जगाउने स ब धी वधेयक,2083 लाई\n            पा रत ग रयोस्\" भ े         ताव    तुत गनुहुन।\n                                                        े\n                                                                                       प    साद पा डेय\n                                                                                           महासिचव\n\f",
+  "                                              स घीय सं स\n                                          त न ध सभा, 2082\n                                             दो ो अ धवेशन\n                                         बैठक स        या -3६\n                                             दै नक कायसूची\n                                     २०8३ असार २६ गते शु बार\n\n                                             दनको १M0० बजे\n\n                                       रा प तको कायालयको प\n1.   स माननीय सभामुखले रा प तको कायालयबाट                 ा    वधेयक    मािणकरणस ब धी प को बेहोरा\n     पढे र सुनाउनु हुने।\n                                         वा षक        तवेदन पेस\n2.   स माननीय       धानम    ी वाले     शाहको तफबाट माननीय कानुन,              याय तथा सं सद य मा मला\n     म     ी सो बता गौतमले:-\n     (क) \" नवाचन आयोगको उ ाइस वा षक                   तवेदन २०८1/०८2\" पेस गनुहुने।\n     (ख) \"रा य सुर ा प रष को आठ वा षक                  तवेदन २०८1/०८2\" पेस गनुहुन।\n                                                                                 े\n     (ग) \"रा य म हला आयोगको अठार वा षक                  तवेदन २०८1/०८2\" पेस गनुहुने।\n                                              यव थापन काय\n3.   स माननीय       धानम    ी वाले     शाहको तफबाट माननीय कानुन,              याय तथा सं सद य मा मला\n     म     ी सो बता गौतमले \"रा य सेवा दल वधे यक, २०८३ मा थ वचार ग रयोस्” भ े                        ताव\n         तुत गनुहुने।\n                                     स धीमा थ छलफल र अनुमोदन\n4.   माननीय युवा,       म तथा रोजगार म       ी रामजी यादवले:-\n     (क)    \"अ तरा य       म सं गठनको बा यकार           म महास धी, १९३० स ब धी सन् २०१४ को\n              ोटोकल नं. २९ मा थ सदनमा छलफल ग रयोस्” भ े                 ताव     तुत गनुहुन।\n                                                                                          े\n     (ख)    \"अ तरा य       म सं गठनको बा यकार           म महास धी, १९३० स ब धी सन् २०१४ को\n              ोटोकल नं. २९ लाई अनुमोदन ग रयोस्” भ े               ताव   तुत गनुहुने।\n     (ग)    \"अ तरा य        म सं गठनको       म नर      ण स ब धी महास धी, १९47 (नं. ८१) मा थ\n            सामा य छलफल ग रयोस्” भ े            ताव     तुत गनुहुने।\n     (घ)    \"अ तरा य        म सं गठनको       म नर       ण स ब धी महास धी, १९47 (नं. ८१) लाई\n            अनुमोदन ग रयोस्” भ े       ताव      तुत गनुहुने।\n                                                                               प       साद पा डेय\n                                                                                   महासिचव\n\f",
+  "                                           स घीय सं स\n                                         त न ध सभा, 2082\n                                          दो ो अ धवेशन\n                                        बैठक स      या - ४१\n                                          दै नक कायसूची\n                                  २०8३ साउन २२ गते शु बार\n\n                                         दनको १M0० बजे\n\n                               स म तको वधेयकस ब धी          तवेदन पेस\n1.   रा य     यव था तथा सुशासन स म तका माननीय सभाप त ह र ढकालले \"नेपाल वशेष सेवा\n     ऐन, २०४२ को सा वकको              यव था जगाउने स ब धी वधेयक स ब धी स म तको                         तवेदन,\n     2083\" पेस गनुहुने।\n                                          यव थापन काय\n2.   स माननीय      धानम      ी वाले    शाहको तफबाट माननीय कानुन,               याय तथा सं सद य मा मला\n     म     ी सो बता गौतमले:-\n     (क)     “सं वैधा नक नकायका पदा धकार ह को पा र मक, सेवाको शत र सु वधास ब धी (प हलो\n             सं शोधन) वधेयक, २०८३” लाई          तुत गन अनुम त मा ने            ताव       तुत गनुहुन।\n                                                                                                   े\n     (ख)     “सं वैधा नक नकायका पदा धकार ह को पा र मक, सेवाको शत र सु वधास ब धी (प हलो\n             सं शोधन) वधेयक, २०८३”        तुत गनुहुन।\n                                                    े\n3.   माननीय पररा        म   ी िशिशर खनालले:-\n     (क)     “राहदानी (प हलो सं शोधन) वधेयक, २०८३” लाई              तुत गन अनुम त मा ने          ताव      तुत\n             गनुहुने।\n     (ख)     “राहदानी (प हलो सं शोधन) वधेयक, २०८३”              तुत गनुहुने।\n4.   माननीय म हला, बालबा लका, लै क तथा यौ नक अ पस                   यक र सामािजक सुर ा म               ी सीता\n     वाद ले:-\n     (क)     “मानव बेच बखन तथा ओसारपसार ( नय            ण) (प हलो संशोधन) वधे यक, २०८३” लाई\n                तुत गन अनुम त मा ने      ताव     तुत गनुहुने।\n     (ख)     “मानव बेच बखन तथा ओसारपसार ( नय            ण) (प हलो सं शोधन) वधे यक, २०८३”                  तुत\n             गनुहुने।\n5.   माननीय उ ोग, वािण य तथा आपू त म           ी गौर कुमार ले:-\n     (क)     “खानी तथा ख नज पदाथ वधेयक, २०८३” लाई                   तुत गन अनुम त मा ने          ताव      तुत\n             गनुहुने।\n     (ख)     “खानी तथा ख नज पदाथ वधेयक, २०८३”              तुत गनुहुने।\n                                                                                     प     साद पा डेय\n                                                                                         महासिचव\n\f",
+  "                                              स घीय सं स\n                                          त न ध सभा, 2082\n                                             दो ो अ धवेशन\n                                         बैठक स      या -38\n                                             दै नक कायसूची\n                                     २०8३ असार ३1 गते बुधबार\n\n                                             दनको १M0० बजे\n\n                                       रा प तको कायालयको प\n1.   स माननीय सभामुखले रा प तको कायालयबाट               ा     वधेयक       माणीकरणस ब धी प को बेहोरा\n     पढे र सुनाउनु हुने।\n                                         वा षक      तवेदन पेस\n2.   स माननीय       धानम    ी वाले     शाहको तफबाट माननीय कानुन,               याय तथा सं सद य मा मला\n     म   ी सो बता गौतमले:-\n     (क) \"रा य मानव अ धकार आयोगको अठार                      वा षक      तवेदन (२०८1             ावण-२०८२\n          आषाढ मसा तस म)\" पेस गनुहुने।\n     (ख) \"रा य सूचना आयोगको वा षक               तवेदन आ.व. २०८१/०८२\" पेस गनुहुन।\n                                                                               े\n     (ग) \"रा य समावेशी आयोगको सात वा षक                तवेदन आ.व. २०८१/०८२\" पेस गनुहुने।\n\n                                              यव थापन काय\n3.   माननीय अथ म           ी डा०     विणम वा लेले \"अथस ब धी केह नेपाल कानूनलाई सं शोधन र\n     खारे ज गन बधेयक, २०८३ मा थ बचार ग रयोस्\" भ े                   ताव      तुत गनुहुने।\n\n                                     सि धमा थ छलफल र अनुमोदन\n4.   माननीय युवा,     म तथा रोजगार म         ी रामजी यादवले:-\n     (क) \"अ तरा य          म सं गठनको बा यकार         म महास धी, १९३० स ब धी सन् २०१४ को\n            ोटोकल नं. २९ को          ावधानमा थ सदनमा छलफल ग रयोस्” भ े               ताव      तुत गनुहुने।\n     (ख) \"अ तरा य          म सं गठनको बा यकार         म महास धी, १९३० स ब धी सन् २०१४ को\n            ोटोकल नं. २९ लाई अनुमोदन ग रयोस्” भ े               ताव       तुत गनुहुने।\n     (ग) \"अ तरा य           म सं गठनको       म नर     ण स ब धी महास धी, १९47 (नं. ८१) को\n            ावधानमा थ सदनमा छलफल ग रयोस्” भ े                 ताव     तुत गनुहुने।\n     (घ) \"अ तरा य           म सं गठनको       म नर    ण स ब धी महास धी, १९47 (नं. ८१) लाई\n          अनुमोदन ग रयोस्” भ े         ताव     तुत गनुहुने।\n                                                                                प        साद पा डेय\n                                                                                     महासिचव\n\f",
+  "                                               स घीय सं स\n                                             त न ध सभा, 2082\n                                               दो ो अ धवेशन\n                                             बैठक स    या - ४५\n                                              दै नक कायसूची\n                                       २०8३ भदौ २ गते म गलबार\n\n                                             बहान ११M0० बजे\n\n                                          म     ालयगत        ो र\n\n1.   पररा     म   ालय, ऊजा, जल ोत तथा सँचाइ म               ालय, सं कृ त, पयटन तथा नाग रक उ डयन\n     म      ालय र कृ ष, वन तथा पयावरण म         ालयस ब धी मौिखक            ह को स बि धत म           ीले उ र\n     दनुहन\n         ु े।\n\n                                          वा षक       तवेदन पेस\n\n2.   स माननीय       धानम    ी वाले    शाहको तफबाट माननीय कानुन, याय तथा सं सद य मा मला म                  ी\n     सो बता गौतमले \"था        आयोगको सात वा षक           तवेदन (२०८१         ावण - २०८२ आषाढ)\" पेस\n     गनुहुने।\n\n                                              यव थापन काय\n\n3.   माननीय पररा      म     ी िशिशर खनालले “राहदानी (प हलो सं शोधन) वधेयक, २०८३ मा थ वचार\n     ग रयोस्” भ े     ताव     तुत गनुहुने।\n\n4.   माननीय कानुन,        याय तथा सं सद य मा मला म          ी सो बता गौतमले “मेल मलाप स ब धी (दो ो\n     सं शोधन) वधेयक, २०८३ मा थ वचार ग रयोस्” भ े                   ताव   तुत गनुहुन।\n                                                                                   े\n\n                                             स धीस ब धी काय\n\n5.   माननीय कानुन, याय तथा सं सद य मा मला म              ी सो बता गौतमले “सं य ु   रा     स घीय सामु क\n     कानुनस ब धी महासि ध अ तगतको रा य                  े ा धकारभ दा बा हरका        े का सामु क जै वक\n     व वधताको सं र ण र दगो           योगस ब धी स झौता” पेस गनुहुने।\n\n\n                                                                               प       साद पा डेय\n                                                                                   महासिचव\n\f"
+ ],
+ "event_listings": [
+  {
+   "date": "2026-11-01",
+   "listing": "1. [news-780019] सञ्चारगृहमा प्रहरी प्रवेश र पत्रकार पक्राउप्रति कांग्रेस चुप बस्दैन : थापा (dimension: politics, date: 2026-11-01)\n   - eKantipur (news, reports): सञ्चारगृहमा प्रहरी प्रवेश र पत्रकार पक्राउप्रति कांग्रेस चुप बस्दैन : थापा\n2. [news-780972] Koshi Province Leads Nepal in Energy Production with 994 MW Capacity (dimension: business, date: 2026-11-01)\n   - English Ratopati (news, reports): Biratnagar. According to the latest annual 'Regional Economic Activity Study Report' published by Nepal Rastra Bank Biratnagar office, Koshi Province...\n3. [news-780209] कोशी प्रदेश बन्दैछ ऊर्जा हब, एकै वर्षमा थपियो २०६ मेगावाट बिजुली (dimension: infrastructure, date: 2026-11-01)\n   - Ratopati (news, reports): विराटनगर । नेपाल राष्ट्र बैंक विराटनगर कार्यालयले सार्वजनिक गरेको पछिल्लो वार्षिक ‘प्रादेशिक आर्थिक गतिविधि अध्ययन प्रतिवेदन’ अनुसार कोशी प्रदेश ऊर्जा क्षेत्रमा देशकै प्रमुख केन्द्रका रूपमा अघि बढिरहे\n4. [news-779247] भोलिदेखि सरकारी कार्यालय समय बिहान ९ देखि दिउँसो ४ बजेसम्म (dimension: politics, date: 2026-11-01)\n   - Nepali Paisa (news, reports): भोलिदेखि सरकारी कार्यालय समय बिहान ९ देखि दिउँसो ४ बजेसम्म\n5. [news-778830] सडक विस्तारबाट प्रभावित वीरगञ्जवासी माइतीघरमा आन्दोलित (dimension: infrastructure, date: 2026-11-01)\n   - Nepal Khabar (news, reports): वीरगञ्जको मुख्य सडक विस्तारका क्रममा प्रभावित स्थानीयवासी न्यायको माग गर्दै काठमाडौंको माइतीघर मण्डलामा प्रदर्शनमा उत्रिएका छन्। आइतबार भएको प्रदर्शनमा उनीहरूले एउटै राजमार्गमा सर्वोच्च अदालतका फरक&nd\n6. [news-778653] Kathmandu Film Festival screening new titles and restored classics (dimension: culture, date: 2026-11-01)\n   - The Kathmandu Post (news, reports): The three-day festival features 38 films from 14 countries, alongside heritage events, masterclasses and discussions on the future of cinema.\n7. [news-779032] सरकारको कार्यशैलीमाथि कांग्रेस सभापति थापाले भने- हद नाघ्यो (dimension: politics, date: 2026-11-01)\n   - Himal Press (news, reports): काठमाडौँ- नेपाली कांग्रेसका सभापति गगनकुमार थापाले सञ्चारमाध्यम र सञ्चारकर्मीमाथि भइरहेको सरकारी गतिविधिप्रति आपत्ति जनाउँदै सरकारको कार्यशैलीमाथि प्रश्न उठाएका छन्। विभिन्न सञ्चारमाध्यमका कार्यालयमा \n8. [news-778179] ‘कर्मचारीले गल्ती गरे प्रधानमन्त्री कार्यालयमा बोलाएर थुन्ने होइन, विधिपूर्वक कारबाही गर्ने हो’ (dimension: politics, date: 2026-11-01)\n   - Ratopati (news, reports): काठमाडौँ। नेपाली कांग्रेसका सभापति गगन थापाले सिँचाइ विभागका महानिर्देशकसहितका कर्मचारीलाई प्रहरी नियन्त्रणमा लिएर दबाब दिइएको घटनाप्रति गम्भीर आपत्ति जनाएका छन्। आइतबार पार्टी केन्द्रीय कार्यालय साने\n9. [news-779876] बडीमालिकामा एक तीर्थयात्रीको मृत्यु (dimension: society, date: 2026-11-01)\n   - Gorkhapatra (news, reports): शेरबहादुर सार्कीबाजुरा, कात्तिक १५ गते । बाजुराको बडीमालिकामा एक तीर्थयात्रीको मृत्यु भएको छ । मृत्यु हुनेमा कञ्चनपुरको बेदकोट नगरपालिका–दैजी घर भएका २० वर्षीय मनिष बोहरा रहेका छन्...\n10. [news-777281] सानो समूहले आफैंलाई राज्य ठान्दैछ : गगन थापा (dimension: politics, date: 2026-11-01)\n   - Online Khabar (news, reports): 'केही सानो समूहले 'वी आर द स्टेट' भन्न थाले। शक्तिको स्वेच्छाचारी प्रयोग भयो। सरकारमा बसेका मान्छेहरूलाई आफ्नो इच्छा नै कानुन हो भन्ने लाग्न थाल्यो। यो प्रवृत्ति जस्तो देखियो। यसले हद नाघेको छ।’\n11. [news-778948] राष्ट्र बैंकबाट एक सातामा ६५ कर्मचारीको अवकाश, प्रशासनतर्फ दरबन्दी घटाउने तयारी (dimension: business, date: 2026-11-01)\n   - Bizmandu (news, reports): काठमाडौं। नेपाल राष्ट्र बैंकका ३१ कर्मचारीले गत बुधबार अवकाश पाएकामा ३४ जनाले सोमबार बिदा पाउँदैछन्। चालु आर्थिक वर्ष आगामी असारसम्म कुल १६१ जना अवकाश हुनेछन्। यो सूचीमा रहेकामध्ये अधिकांश उपनिर्देशक \n12. [news-777282] सरकारले काण्ड र प्रकरणहरूको छानबिन निष्पक्ष गर्छ भन्नेमा शंका छ : गगन थापा (dimension: politics, date: 2026-11-01)\n   - Online Khabar (news, reports): नेपाली कांग्रेसले सरकारले विभिन्न अनुसन्धानको विषयमा निष्पक्ष गर्छ कि गर्दैन भनेर प्रश्न उठाएको छ।\n",
+   "keys": [
+    "news-780019",
+    "news-780972",
+    "news-780209",
+    "news-779247",
+    "news-778830",
+    "news-778653",
+    "news-779032",
+    "news-778179",
+    "news-779876",
+    "news-777281",
+    "news-778948",
+    "news-777282"
+   ]
+  },
+  {
+   "date": "2026-11-01",
+   "listing": "1. [news-776837] एक सातामा ९ हजार ९०० रुपैयाँ घट्यो सुनको मूल्य, कुन दिन कतिमा कारोबार ? (dimension: business, date: 2026-11-01)\n   - Merolagani (news, reports): एक सातामा ९ हजार ९०० रुपैयाँ घट्यो सुनको मूल्य, कुन दिन कतिमा कारोबार ?\n2. [news-776836] सीएनआईवाईईएफ र स्टार्टअप नेटवर्क नेपालको २४ घण्टे ह्याकाथन हुँदै (dimension: uncategorized, date: 2026-11-01)\n   - Merolagani (news, reports): सीएनआईवाईईएफ र स्टार्टअप नेटवर्क नेपालको २४ घण्टे ह्याकाथन हुँदै\n3. [news-776835] सांग्रिला डेभलपमेन्ट बैंकको वार्षिकोत्सव सम्पन्न, सेवालाई थप विस्तार गर्ने प्रतिवद्धता (dimension: business, date: 2026-11-01)\n   - Merolagani (news, reports): सांग्रिला डेभलपमेन्ट बैंकको वार्षिकोत्सव सम्पन्न, सेवालाई थप विस्तार गर्ने प्रतिवद्धता\n4. [news-776834] राष्ट्रिय वाणिज्य बैंकको ऋणपत्रमा आजदेखि आवेदन दिन सकिने (dimension: business, date: 2026-11-01)\n   - Merolagani (news, reports): राष्ट्रिय वाणिज्य बैंकको ऋणपत्रमा आजदेखि आवेदन दिन सकिने\n5. [news-776833] राष्ट्रिय वाणिज्य बैंकको ऋणपत्रमा आवेदन दिने आज अन्तिम दिन (dimension: business, date: 2026-11-01)\n   - Merolagani (news, reports): राष्ट्रिय वाणिज्य बैंकको ऋणपत्रमा आवेदन दिने आज अन्तिम दिन\n6. [news-776832] स्ट्याण्डर्ड चार्टर्ड बैंकले घोषणा गर्यो नगद लाभांश (dimension: business, date: 2026-11-01)\n   - Merolagani (news, reports): स्ट्याण्डर्ड चार्टर्ड बैंकले घोषणा गर्यो नगद लाभांश\n7. [news-776831] खुद ब्याज आम्दानीसँगै घट्यो निफ्राको नाफा (dimension: business, date: 2026-11-01)\n   - Merolagani (news, reports): खुद ब्याज आम्दानीसँगै घट्यो निफ्राको नाफा\n8. [news-776830] सामान्य बढ्यो कामना सेवा विकास बैंकको नाफा (dimension: business, date: 2026-11-01)\n   - Merolagani (news, reports): सामान्य बढ्यो कामना सेवा विकास बैंकको नाफा\n9. [news-776829] मंसिर २ गतेदेखि ‘सिटिजन्स सुपर ५०’ निष्काशन गर्दै सिटिजन्स म्युचुअल फण्ड (dimension: uncategorized, date: 2026-11-01)\n   - Merolagani (news, reports): मंसिर २ गतेदेखि ‘सिटिजन्स सुपर ५०’ निष्काशन गर्दै सिटिजन्स म्युचुअल फण्ड\n10. [news-776828] नेरुडे मिर्मिरे लघुवित्त घाटामा, निष्क्रिय कर्जा २१.७३ प्रतिशत पुग्यो (dimension: business, date: 2026-11-01)\n   - Merolagani (news, reports): नेरुडे मिर्मिरे लघुवित्त घाटामा, निष्क्रिय कर्जा २१.७३ प्रतिशत पुग्यो\n11. [news-776827] गुगलभन्दा कम कमाएर पनि किन उड्यो माइक्रोसफ्टको शेयर ? बजारमा नाफा होइन ‘अपेक्षा’ को खेल ! (dimension: business, date: 2026-11-01)\n   - Merolagani (news, reports): गुगलभन्दा कम कमाएर पनि किन उड्यो माइक्रोसफ्टको शेयर ? बजारमा नाफा होइन ‘अपेक्षा’ को खेल !\n12. [news-776826] भिजन लुम्बिनी उर्जाको लाभांश सुरक्षित गर्ने आज अन्तिम दिन (dimension: infrastructure, date: 2026-11-01)\n   - Merolagani (news, reports): भिजन लुम्बिनी उर्जाको लाभांश सुरक्षित गर्ने आज अन्तिम दिन\n",
+   "keys": [
+    "news-776837",
+    "news-776836",
+    "news-776835",
+    "news-776834",
+    "news-776833",
+    "news-776832",
+    "news-776831",
+    "news-776830",
+    "news-776829",
+    "news-776828",
+    "news-776827",
+    "news-776826"
+   ]
+  },
+  {
+   "date": "2026-10-31",
+   "listing": "1. [news-776872] A simple explainer of the massive $6.3 billion crypto heist at Binance (dimension: uncategorized, date: 2026-10-31)\n   - NPR Business (news, reports): Here are five things to know about the massive hack of the crypto exchange Binance — from how it happened to what it means for the sector.\n2. [news-776917] Caregivers are now spending more than $11,000 a year out of pocket—up 60% in five years (dimension: business, date: 2026-10-31)\n   - MarketWatch (news, reports): An AARP study shows the financial sacrifices families make and their long-term impacts.\n3. [news-776109] Ukrainian evacuees reunite with family after years trapped in Russia-occupied city (dimension: infrastructure, date: 2026-10-31)\n   - BBC World (news, reports): Oleshky residents had been without food, water and electricity, with many resorting to cooking garden weeds to survive.\n4. [news-776918] Medicare used AI to pre-approve patient care, and it immediately led to a large drop in medical services (dimension: health, date: 2026-10-31)\n   - MarketWatch (news, reports): Medicare is testing the use of AI to conduct prior authorizations to target wasteful medical spending\n5. [news-776332] ‘You need the power of all your votes’: Bedouin women secure success for Arab parties in Israeli election (dimension: politics, date: 2026-10-31)\n   - The Guardian (news, reports): With 180,000 eligible voters, Bedouin turnout was key in Palestinian-led parties winning unprecedented 19 seats Last year, Umm Khaled Fatoun returned from volunteering in a Jewish-Arab support centre \n6. [news-775484] रसेल चम्कँदा विराटनगरले सुदूरपश्चिमलाई हरायो (dimension: sports, date: 2026-10-31)\n   - Online Khabar (news, reports): काठमाडौं । आन्द्रे रसेल ब्याटिङ, बलिङ र फिल्डिङमा अलराण्ड प्रदर्शन गरेपछि नेपाल प्रिमियर लिग (एनपीएल) अन्तर्गत शनिबार भएको ५ ओभरको खेलमा विराटनगर किंग्सले सुदूरपश्चिम रोएल्सलाई ३५ रनले पराजित गरेको छ \n7. [news-776125] Emotional reunions with loved ones for Oleshky evacuees (dimension: world, date: 2026-10-31)\n   - BBC World (news, reports): The BBC's Dan Johnson travelled to the northern Ukrainian border with Belarus after evacuated Oleshky residents arrived in buses and ambulances following a temporary ceasefire.\n8. [news-776919] 80% of workers make this 401(k) mistake when they retire (dimension: agriculture, date: 2026-10-31)\n   - MarketWatch (news, reports): Other tax repercussions crop up down the road because balances build up, and RMDs get complicated\n9. [news-775485] ‘हाम्रो जीवन नै माटो हो, भविष्यको चिन्ता छ’ (dimension: society, date: 2026-10-31)\n   - Online Khabar (news, reports): कुम्हाल समुदायको पुस्तौंदेखिको माटाका भाँडा बनाउने पेसा रेडिमेट सामग्रीको बढ्दो प्रयोगका कारण संकटमा पर्दैगएको छ ।\n10. [news-775486] मलेसिया रोजगारी बन्द हुन नदिन यी हुन सक्छन् विकल्प (dimension: business, date: 2026-10-31)\n   - Online Khabar (news, reports): मलेसियाले एफडब्लूसीएमएस बाहेक अन्य प्रणालीबाट श्रमिक भर्ना गर्न नसकिने जवाफ नेपाललाई दिइसकेको छ । तर, नेपालले भने निश्चित म्यानपावर कम्पनी मार्फत मात्रै श्रमिक पठाउने व्यवस्था नेपालको श्रम कानुन, नेपा\n11. [news-775487] रास्वपा बैठकमा उठ्यो रवि–बालेन सम्बन्धको चिसोदेखि न्यायाधीशको महाभियोग (dimension: politics, date: 2026-10-31)\n   - Online Khabar (news, reports): स्वर्णिम वाग्लेलाई पार्टी र सरकारबीचको समन्वय समिति संयोजक बस्न प्रस्ताव गरियो । तर उनले भने, ‘म नै मिडियाबाट थाहा पाइरहेको हुन्छु । म संयोजक बस्दैमा यो समस्या समाधान हुँदैन । म बस्दिनँ ।’\n12. [news-775488] वर्षाले फूलखेतीमा क्षति, पर्वको मुखमा किसान निरास (तस्वीरहरू) (dimension: agriculture, date: 2026-10-31)\n   - Online Khabar (news, reports): गोलबजार नगरपालिका–३ का किसान मनु स्याङ्दनले विगत १५–२० वर्षदेखि फूल खेती गर्दै आएको बताउँदै यस वर्ष ४ कठ्ठा जग्गामा सयपत्री फूल लगाएको जानकारी दिए ।\n",
+   "keys": [
+    "news-776872",
+    "news-776917",
+    "news-776109",
+    "news-776918",
+    "news-776332",
+    "news-775484",
+    "news-776125",
+    "news-776919",
+    "news-775485",
+    "news-775486",
+    "news-775487",
+    "news-775488"
+   ]
+  },
+  {
+   "date": "2026-10-30",
+   "listing": "1. [news-776647] City of London chief tops UK Black Powerlist (dimension: uncategorized, date: 2026-10-30)\n   - BBC Business (news, reports): Ian Thomas, who heads the City of London Corporation, tops the Black Powerlist in its 21st year.\n2. [news-776337] Twice as many plants and animals sold in wildlife trade as previously thought, says report (dimension: science, date: 2026-10-30)\n   - The Guardian (news, reports): More than 100,000 species are traded globally, whether illegally smuggled, sold as ornaments or in fisheries, timber and fashion industries, study findsThe number of plant and animal species in use or\n3. [news-776706] The Guardian view on Labour’s fiscal devolution: the future of Burnhamism will play out in municipal England | Editorial (dimension: society, date: 2026-10-30)\n   - The Guardian Business (news, reports): Replacing government grants with revenue streams from taxation will not in itself reduce regional inequalities. But the political implications are radicalFollowing Wednesday’s budget, the Treasury min\n4. [news-776329] The Guardian view on 50 years of The Selfish Gene: flawed, outdated, yet still a model of truly popular science writing | Editorial (dimension: science, date: 2026-10-30)\n   - The Guardian (news, reports): Richard Dawkins’ first work has thrilled fans and frustrated critics for five decades. The science has moved on, but any writer looking to supplant its place must learn its lessonsRichard Dawkins’ The\n5. [news-776689] Binance's $6.3bn crypto hack biggest in history (dimension: uncategorized, date: 2026-10-30)\n   - BBC Business (news, reports): Cryptocurrency giant Binance said on Thursday that $6.3bn (£4.7bn) of digital assets have been impacted by what is thought to be the biggest crypto hack on record.\n6. [news-776708] How crypto hacking funds isolated North Korea’s nuclear programme (dimension: world, date: 2026-10-30)\n   - The Guardian Business (news, reports): Cryptocurrency theft is estimated to generate half of the country’s foreign currency incomeNorth Korea plays by its own rules. The isolated, secretive and autocratic country is largely cut off from th\n7. [news-776728] Martin Rowson on the UK budget fallout – cartoon (dimension: business, date: 2026-10-30)\n   - The Guardian Business (news, reports): Continue reading...\n8. [news-776192] Samsung Mocks iPhone Duo Display Cracks in New Ad Campaign (dimension: technology, date: 2026-10-30)\n   - MacRumors (news, reports): Samsung this week launched an advertising campaign mocking the display issues some people have had with the iPhone Duo. In an Instagram post on its Canadian account, Samsung shared several images show\n9. [news-776722] Why M&S director Kathryn Turner is the ultimate ‘Gay Halloween’ costume idea (dimension: lifestyle, date: 2026-10-30)\n   - The Guardian Business (news, reports): Product development boss at Marks & Spencer inspires niche outfits after unexpected success on social mediaShe is not the most likely viral star. But with 310,000 followers on TikTok and 270,000 on In\n10. [news-776710] This budget fails to live up to Andy Burnham’s grand rhetoric | Letters (dimension: business, date: 2026-10-30)\n   - The Guardian Business (news, reports): Caitlin Boswell of Tax Justice UK and others on what Aditya Chakrabortty described as a ‘Martin Lewis budget’Aditya Chakrabortty was spot-on in his analysis of John Healey’s budget (Burnham promised b\n11. [news-776193] The MacRumors Show: OLED MacBook Pro, iPad Mini 8, and More (dimension: technology, date: 2026-10-30)\n   - MacRumors (news, reports): On this week's episode of The MacRumors Show, we discuss Apple's newly announced OLED MacBook Pro, iPad mini with A20 Pro, and M6 versions of the iMac and entry-level 14-inch &zwnj;MacBook Pro&zwnj;. \n12. [news-776257] North Korea is likely culprit behind $6.3bn crypto hack, ‘largest heist in history’ (dimension: business, date: 2026-10-30)\n   - Guardian Tech (news, reports): Binance exchange says it will cover customer losses as it scrambles to freeze affected assets, with about $3bn located so farQ&A: How big a deal is the $6.3bn crypto heist?Tell us: have you been affec\n",
+   "keys": [
+    "news-776647",
+    "news-776337",
+    "news-776706",
+    "news-776329",
+    "news-776689",
+    "news-776708",
+    "news-776728",
+    "news-776192",
+    "news-776722",
+    "news-776710",
+    "news-776193",
+    "news-776257"
+   ]
+  },
+  {
+   "date": "2026-10-29",
+   "listing": "1. [news-776263] Google owner Alphabet loses $500bn in market value after profit disappoints Wall Street (dimension: business, date: 2026-10-29)\n   - Guardian Tech (news, reports): Net profit slid 25% from a year earlier to $26.2bn, well short of expectations, though revenue rose to $127.6bnShares in the Google parent Alphabet fell double digits Wednesday evening into Thursday t\n2. [news-776261] Meta discussed ‘whisper strategy’ against social media critic Jonathan Haidt, files show (dimension: technology, date: 2026-10-29)\n   - Guardian Tech (news, reports): Court documents reveal staff considered ways to ‘get academic community to disavow’ influential US author Meta staff discussed deploying a “whisper strategy” to undermine the influential US academic w\n3. [news-776657] US interest rates held steady and economy grows - what it means for you (dimension: business, date: 2026-10-29)\n   - BBC Business (news, reports): The Federal Reserve's interest rate decisions affect everything from mortgages to car loans\n4. [news-776691] Watch: Hundreds queue for city's new Lego store (dimension: uncategorized, date: 2026-10-29)\n   - BBC Business (news, reports): Fans queued for hours ahead of the opening of a new Lego Store in Norwich.\n5. [news-776886] Eli Lilly hikes sales outlook, as CEO says there's room for 'dramatic' obesity market expansion (dimension: business, date: 2026-10-29)\n   - CNBC (news, reports): Eli Lilly reported that sales of obesity drug Zepbound and diabetes treatment Mounjaro surged again in the third quarter.\n6. [news-776655] Faisal Islam: This Budget was micro and that was deliberate (dimension: business, date: 2026-10-29)\n   - BBC Business (news, reports): Chancellor John Healey's plans fall short of radical action to create a promised new economic model.\n7. [news-776659] Bereaved families will not face tax bill over pension delays under new rules (dimension: business, date: 2026-10-29)\n   - BBC Business (news, reports): Campaigners had warned some families could face an unfair financial penalty because of delays which were not their fault.\n8. [news-776664] Your pay, energy bills and savings: How the Budget affects you (dimension: business, date: 2026-10-29)\n   - BBC Business (news, reports): Changes announced by Chancellor John Healey in his first Budget will affect your finances directly. Here's how.\n9. [news-776661] DoorDash to buy Instacart in $17bn deal it says will expand customer options (dimension: uncategorized, date: 2026-10-29)\n   - BBC Business (news, reports): Instacart shoppers will be able to buy from 150,000 stores, compared to the 100,000 currently available on the platform, the firms said.\n10. [news-776889] Restaurant Brands reports mixed results as Burger King's U.S. turnaround shows signs of success (dimension: uncategorized, date: 2026-10-29)\n   - CNBC (news, reports): Burger King's U.S. restaurants outperformed, while Popeyes disappointed.\n11. [news-776162] A brief history of just-in-time: forty years of JIT work, from 1960–2000 (dimension: technology, date: 2026-10-29)\n   - Hacker News (news, reports): A brief history of just-in-time: forty years of JIT work, from 1960–2000\n12. [news-776380] My sister-in-law is nearly 40 but cannot handle losing at board games. What can I do? | Leading questions (dimension: lifestyle, date: 2026-10-29)\n   - The Guardian (news, reports): A game is not a moral exemption to your usual self. Sometimes the best way to puncture ‘it’s just a game’ is to show people that you’re judging them in realityRead more Leading questionsMy sister-in-l\n",
+   "keys": [
+    "news-776263",
+    "news-776261",
+    "news-776657",
+    "news-776691",
+    "news-776886",
+    "news-776655",
+    "news-776659",
+    "news-776664",
+    "news-776661",
+    "news-776889",
+    "news-776162",
+    "news-776380"
+   ]
+  }
+ ]
+}

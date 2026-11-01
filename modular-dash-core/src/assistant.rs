@@ -31,13 +31,13 @@ async fn resolve(state:&AppState,uid:i32,body:&Request)->Result<(String,Vec<(Str
     let context=match body.context_type.as_str(){
         "home"=>{
             if !allowed(&p,"news_history"){return Err("News access is disabled for the assistant.".into())}
-            let rows=sqlx::query("SELECT source_name,title,url FROM news_items WHERE is_primary ORDER BY COALESCE(published_at,first_seen_at) DESC LIMIT 30").fetch_all(pool).await.map_err(|_|"Could not load recent news.")?;
-            rows.into_iter().map(|r|{let source:String=r.get("source_name");let title:String=r.get("title");let url:String=r.get("url");citations.push((source.clone(),url));format!("- [{source}] {title}")}).collect::<Vec<_>>().join("\n")
+            let rows=sqlx::query("SELECT source_name,COALESCE(translated_title,title) title,url,COALESCE(published_at,first_seen_at) dated FROM news_items WHERE is_primary ORDER BY COALESCE(published_at,first_seen_at) DESC LIMIT 30").fetch_all(pool).await.map_err(|_|"Could not load recent news.")?;
+            rows.into_iter().enumerate().map(|(i,r)|{let source:String=r.get("source_name");let url:String=r.get("url");let line=crate::llm_prompt::news_line(&(i+1).to_string(),&r.get::<String,_>("title"),&source,&url,r.get("dated"));citations.push((source,url));line}).collect::<Vec<_>>().join("\n")
         },
         "news_item"=>{
             if !allowed(&p,"news_history"){return Err("News access is disabled for the assistant.".into())}
             let id=numeric_id(&body.context_id)? as i32;
-            let row=sqlx::query("SELECT n.title,n.url,n.source_name,COALESCE(c.plain_text,n.excerpt,'') text,n.also_sources FROM news_items n LEFT JOIN news_article_content c ON c.news_item_id=n.id WHERE n.id=$1").bind(id).fetch_optional(pool).await.map_err(|_|"Could not load this article.")?.ok_or("Article not found.")?;
+            let row=sqlx::query("SELECT COALESCE(n.translated_title,n.title) title,n.url,n.source_name,LEFT(COALESCE(c.plain_text,n.excerpt,''),6000) text,n.also_sources FROM news_items n LEFT JOIN news_article_content c ON c.news_item_id=n.id WHERE n.id=$1").bind(id).fetch_optional(pool).await.map_err(|_|"Could not load this article.")?.ok_or("Article not found.")?;
             let source:String=row.get("source_name");let url:String=row.get("url");citations.push((source.clone(),url));
             if let Some(Value::Array(also))=row.get::<Option<Value>,_>("also_sources"){for item in also{if let(Some(name),Some(url))=(item.get("name").and_then(Value::as_str),item.get("url").and_then(Value::as_str)){citations.push((name.into(),url.into()));}}}
             format!("TITLE: {}\nSOURCE: {}\nARTICLE:\n{}",row.get::<String,_>("title"),source,row.get::<String,_>("text"))
@@ -66,16 +66,28 @@ async fn resolve(state:&AppState,uid:i32,body:&Request)->Result<(String,Vec<(Str
     };Ok((context,citations))
 }
 
+/// The answer page lists `citations` itself, numbered to match the `[n]` the model writes.
+pub(crate) fn prompt(today:&str,context:&str,citations:&[(String,String)],question:&str)->String{
+    use crate::llm_prompt as lp;
+    let (sources,cite)=if citations.is_empty(){(String::new(),"There are no numbered sources for this view, so write no bracketed citation numbers.".to_string())}else{
+        let lines=citations.iter().enumerate().map(|(i,(name,url))|format!("[{}] {} | {}",i+1,name,url)).collect::<Vec<_>>().join("\n");
+        (format!("\n\nSOURCES:\n{lines}"),format!("After each factual claim, cite its source number in brackets, like [1]. Use only the numbers 1 to {} from SOURCES.",citations.len()))
+    };
+    format!("{}\n\nCONTEXT (resolved by the server for the page the user is on):\n{}{sources}\n\n\
+        TASK: You are Nepal Glance, a read-only Nepal-focused financial and public-information assistant. Answer the QUESTION below using only CONTEXT. You cannot change anything for the user, so never claim to have done so.\n{}\n\
+        Rules:\n- {cite}\n- If evidence is missing or conflicting, say so plainly.\n- Keep financial guidance cautious and evidence-based; no blind buy or sell calls.\n\nQUESTION: {question}",
+        lp::preamble(today),lp::untrusted("CONTEXT",context),lp::UNTRUSTED_RULE)
+}
+
 fn mutation_request(question:&str)->bool{let q=question.to_lowercase();["add a transaction","record a transaction","change my portfolio","sell my","buy for me","set an alert","delete my","update my settings","do it for me"].iter().any(|phrase|q.contains(phrase))}
 
 async fn answer(state:AppState,uid:i32,body:Request)->Value{
     if mutation_request(&body.question){return json!({"answer":"I’m read-only. I can explain the relevant data and open the right screen, but I can’t change your portfolio, cash, transactions, alerts, or settings.","citations":[]});}
     let (context,citations)=match resolve(&state,uid,&body).await{Ok(v)=>v,Err(error)=>return json!({"error":error})};
-    let source_lines=citations.iter().enumerate().map(|(i,(name,url))|format!("[{}] {} — {}",i+1,name,url)).collect::<Vec<_>>().join("\n");
-    let prompt=format!("You are Nepal Glance, a read-only Nepal-focused financial and public-information assistant. Answer only from the server-resolved context. Never claim to execute a mutation. Cite factual claims using [1], [2], etc. If evidence is missing or conflicting, say so. Keep financial guidance cautious and evidence-based.\n\nCONTEXT\n{context}\n\nSOURCES\n{source_lines}\n\nQUESTION\n{}\n\nANSWER",body.question.trim());
+    let prompt=prompt(&crate::llm_prompt::today_npt(),&context,&citations,body.question.trim());
     let model=crate::handlers::resolved_model(&state.database_pool).await;
-    match crate::handlers::ollama_generate(&crate::handlers::ollama_url(),&model,&prompt).await{
-        Ok(mut text)=>{if !citations.is_empty(){text.push_str("\n\nSources:\n");for(i,(name,url))in citations.iter().enumerate(){text.push_str(&format!("- [{}] [{}]({})\n",i+1,name,url));}}json!({"answer":text,"model":model,"citations":citations.into_iter().map(|(label,url)|json!({"label":label,"url":url})).collect::<Vec<_>>()})},
+    match crate::handlers::ollama_generate(&crate::handlers::ollama_url(),&model,&prompt,crate::llm_prompt::OutputFormat::Html).await{
+        Ok(text)=>{json!({"answer":text,"model":model,"citations":citations.into_iter().map(|(label,url)|json!({"label":label,"url":url})).collect::<Vec<_>>()})},
         Err(error)=>json!({"error":format!("The assistant is unavailable: {error}. Check Ollama and the selected model.")})
     }
 }
