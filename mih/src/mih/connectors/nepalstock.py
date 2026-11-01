@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import json
+import os
+import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from .base import FetchResult
@@ -16,6 +20,39 @@ def _as_float(value: Any) -> float | None:
         return float(str(value).replace(",", ""))
     except (TypeError, ValueError):
         return None
+
+
+def _floorsheet_cache() -> Path:
+    from ..config import load_settings
+
+    return load_settings().state_dir / "cache" / "floorsheet.json"
+
+
+def _cached_floorsheet() -> tuple[list[dict[str, Any]], str] | None:
+    """The whole-market sheet saved by an earlier run, if still fresh.
+
+    Each stock report is its own `mih` process and the sheet is about 150 paged requests, so
+    without this a warm run over a watchlist downloads it once per stock.
+    """
+    max_age = int(os.environ.get("MIH_FLOORSHEET_CACHE_SECS", "900"))
+    try:
+        saved = json.loads(_floorsheet_cache().read_text())
+        if time.time() - float(saved["saved_at"]) > max_age or not isinstance(saved["rows"], list):
+            return None
+        return saved["rows"], str(saved["fetched_at"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _save_floorsheet(rows: list[dict[str, Any]], fetched_at: str) -> None:
+    path = _floorsheet_cache()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        partial = path.with_suffix(".tmp")
+        partial.write_text(json.dumps({"saved_at": time.time(), "fetched_at": fetched_at, "rows": rows}))
+        partial.replace(path)
+    except OSError:
+        pass
 
 
 def _graph_date(value: Any) -> str:
@@ -483,6 +520,10 @@ class NepalstockProvider:
         so we pull the full sheet and let the normalizer filter by symbol. The
         client paginates internally and returns the complete list.
         """
+        cached = _cached_floorsheet()
+        if cached is not None:
+            rows, fetched_at = cached
+            return FetchResult(data=rows, provider=self.name, dataset="floorsheet", fetched_at=fetched_at, is_partial=False, warnings=[])
         fetched_at = datetime.now(timezone.utc).isoformat()
         warnings: list[str] = []
         rows: list[dict[str, Any]] = []
@@ -509,6 +550,8 @@ class NepalstockProvider:
             warnings.append(f"floorsheet endpoint failed ({exc})")
         if not rows:
             warnings.append("no floorsheet rows returned from Nepalstock")
+        else:
+            _save_floorsheet(rows, fetched_at)
         return FetchResult(
             data=rows,
             provider=self.name,

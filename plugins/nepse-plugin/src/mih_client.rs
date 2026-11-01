@@ -62,9 +62,13 @@ async fn run_mih_json<T: serde::de::DeserializeOwned>(
 
     // trim / rebalance / --deep fetch per-holding history (rate-limited to
     // 0.5 req/s), so a book of ~20+ names needs far longer than the default.
+    // `prepare stock` downloads the whole-market floorsheet (~150 pages) when MIH's 15-minute
+    // copy is stale. From the VM that alone passed 60 s, and a killed run saves no copy, so every
+    // later stock timed out too.
     let slow = args
         .iter()
-        .any(|a| *a == "--deep" || *a == "trim" || *a == "rebalance" || *a == "backtest" || *a == "holding-snapshot");
+        .any(|a| *a == "--deep" || *a == "trim" || *a == "rebalance" || *a == "backtest" || *a == "holding-snapshot")
+        || args.starts_with(&["prepare", "stock"]);
     let timeout = if slow {
         Duration::from_secs(300)
     } else {

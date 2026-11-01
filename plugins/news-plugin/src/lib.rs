@@ -968,8 +968,7 @@ impl NewsPlugin {
             let translated_embedding = ollama
                 .embed(&translated_title)
                 .await
-                .ok()
-                .map(|embedding| serde_json::json!(embedding));
+                .ok();
             if sqlx::query(
                 "UPDATE news_items SET translated_title = $2, translated_excerpt = $3, translated_at = NOW(), embedding = COALESCE($4, embedding) WHERE id = $1",
             )
@@ -1113,7 +1112,7 @@ impl NewsPlugin {
                     failures = 0;
                     let _ = sqlx::query("UPDATE news_items SET embedding = $2 WHERE id = $1")
                         .bind(id)
-                        .bind(serde_json::json!(emb))
+                        .bind(emb)
                         .execute(pool)
                         .await;
                     done += 1;
@@ -1165,10 +1164,10 @@ impl NewsPlugin {
             let url: String = row.get("url");
             let title: String = row.get("title");
             let translated: Option<String> = row.get("translated_title");
-            let emb: Option<serde_json::Value> = row.get("embedding");
+            let embedding: Option<Vec<f32>> = row.get("embedding");
             info.insert(id, (name, url.clone(), title.clone()));
             parsed.push(ollama::ClusterItem {
-                id, embedding: emb.and_then(parse_embedding), title, url,
+                id, embedding: embedding.filter(|v| !v.is_empty()), title, url,
                 translated_title: translated,
                 section: row.get("section"),
                 published: row.get::<DateTime<Utc>, _>("dated_at").timestamp(),
@@ -1521,19 +1520,6 @@ impl Default for NewsPlugin {
 }
 
 /// Parse a JSONB embedding array back into a float vector.
-fn parse_embedding(v: serde_json::Value) -> Option<Vec<f32>> {
-    let arr = v.as_array()?;
-    let out: Vec<f32> = arr
-        .iter()
-        .filter_map(|x| x.as_f64().map(|f| f as f32))
-        .collect();
-    if out.is_empty() {
-        None
-    } else {
-        Some(out)
-    }
-}
-
 /// Collapse whitespace.
 fn clean(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")

@@ -53,6 +53,8 @@ pub async fn run_migrations(pool: &PgPool) -> Result<()> {
         .execute(pool).await?;
     sqlx::raw_sql(include_str!("../../migrations/015_court_appearance_fields.sql"))
         .execute(pool).await?;
+    sqlx::raw_sql(include_str!("../../migrations/016_news_embedding_real.sql"))
+        .execute(pool).await?;
     sqlx::query("UPDATE court_lists SET state='failed', error='The previous court check was interrupted. Checking again.', last_attempt=NULL WHERE state='checking'")
         .execute(pool).await?;
 
@@ -311,7 +313,7 @@ async fn create_plugin_tables(pool: &PgPool) -> Result<()> {
             first_seen_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
             scraped_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
             read_at TIMESTAMP WITH TIME ZONE NULL,
-            embedding JSONB NULL,
+            embedding REAL[] NULL,
             cluster_id INTEGER NULL,
             is_primary BOOLEAN NOT NULL DEFAULT TRUE,
             also_sources JSONB NULL,
