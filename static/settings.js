@@ -483,7 +483,8 @@
     let tags = [];
     function fillModels(id, current, note) {
         const list = tags.slice();
-        const missing = current && tags.length && !tags.includes(current);
+        // Cloud models run on Ollama's servers and are listed only once pulled, so absence proves nothing.
+        const missing = current && tags.length && !tags.includes(current) && !/[:-]cloud$/.test(current);
         if (current && !list.includes(current)) list.unshift(current);
         const blank = MODELS[id].blank;
         $('#' + id).innerHTML = (blank ? `<option value="">${blank}</option>` : '') + (list.length ? '' : (blank ? '' : '<option value="">No models found. Is Ollama running?</option>'))
