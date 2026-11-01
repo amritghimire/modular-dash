@@ -208,6 +208,7 @@ pub fn static_asset(path: &str) -> Option<Response> {
         "news.js" => binary("application/javascript", include_bytes!("../../static/news.js")),
         "parliament.js" => binary("application/javascript", include_bytes!("../../static/parliament.js")),
         "notices.js" => binary("application/javascript", include_bytes!("../../static/notices.js")),
+        "diagnostics.js" => binary("application/javascript", include_bytes!("../../static/diagnostics.js")),
         "currency.js" => binary("application/javascript", include_bytes!("../../static/currency.js")),
         "nepse.js" => binary("application/javascript", include_bytes!("../../static/nepse.js")),
         "bank-rates.js" => binary("application/javascript", include_bytes!("../../static/bank-rates.js")),

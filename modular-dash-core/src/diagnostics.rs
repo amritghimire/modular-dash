@@ -288,6 +288,102 @@ fn memory() -> Memory {
     memory
 }
 
+/// Whether Ollama answers, what it has installed and what it holds in memory right now.
+async fn ollama(pool: &sqlx::PgPool) -> Value {
+    let base = crate::handlers::ollama_url();
+    let base = base.trim_end_matches('/');
+    let client = reqwest::Client::new();
+    let get = |path: &'static str| {
+        let request = client.get(format!("{base}/api/{path}")).timeout(Duration::from_secs(3)).send();
+        async move {
+            let started = Instant::now();
+            let body = request.await.ok()?.json::<Value>().await.ok()?;
+            Some((body, started.elapsed().as_millis() as u64))
+        }
+    };
+    let (tags, ps) = tokio::join!(get("tags"), get("ps"));
+    let main = crate::handlers::main_model(pool).await;
+    let translation = crate::handlers::translation_model(pool).await;
+    let models = |body: &Option<(Value, u64)>, fields: &[&str]| -> Vec<Value> {
+        body.as_ref()
+            .and_then(|(v, _)| v["models"].as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .map(|m| fields.iter().map(|f| (f.to_string(), m[*f].clone())).collect::<serde_json::Map<_, _>>().into())
+            .collect()
+    };
+    json!({
+        "reachable": tags.is_some(),
+        "latency_ms": tags.as_ref().map(|(_, ms)| *ms),
+        "installed": models(&tags, &["name", "size", "modified_at"]),
+        "loaded": models(&ps, &["name", "size", "size_vram", "expires_at"]),
+        "main_model": main,
+        "main_cooldown_minutes": crate::handlers::cloud_cooldown_remaining(&main).map(|d| d.as_secs() / 60),
+        "translation_model": translation,
+    })
+}
+
+async fn news(pool: &sqlx::PgPool) -> Value {
+    let awaiting_embedding: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM news_items
+         WHERE embedding IS NULL AND source_key NOT IN ('parliament', 'bills', 'bills_na')
+           AND first_seen_at > NOW() - INTERVAL '6 hours'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap_or(0);
+    let failing: Vec<Value> = sqlx::query_as::<_, (String, i32, Option<String>, Option<chrono::DateTime<chrono::Utc>>)>(
+        "SELECT source_key, consecutive_failures, error_category, last_success_at FROM news_source_status
+         WHERE consecutive_failures > 0 ORDER BY consecutive_failures DESC, source_key",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default()
+    .into_iter()
+    .map(|(source, failures, category, last_success)| json!({ "source": source, "failures": failures, "error": category, "last_success_at": last_success }))
+    .collect();
+    let last_scrape: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT MAX(last_attempt_at) FROM news_source_status").fetch_one(pool).await.unwrap_or(None);
+    json!({
+        "awaiting_embedding": awaiting_embedding,
+        "translation": crate::handlers::translation_progress(pool).await,
+        "failing_sources": failing,
+        "last_scrape_at": last_scrape,
+    })
+}
+
+/// Today's model calls per budget group against the caps set in the environment.
+async fn budget(pool: &sqlx::PgPool) -> Value {
+    use modular_dash_plugins::llm_budget::Group;
+    let used: Vec<(String, i32)> = sqlx::query_as(
+        "SELECT grp, calls FROM llm_usage WHERE day = (NOW() AT TIME ZONE 'Asia/Kathmandu')::date",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let calls = |key: &str| used.iter().find(|(grp, _)| grp == key).map(|(_, n)| *n).unwrap_or(0);
+    json!([
+        { "group": "general", "calls": calls("general"), "cap": Group::General.cap() },
+        { "group": "translation", "calls": calls("translation"), "cap": Group::Translation.cap() },
+    ])
+}
+
+pub async fn page_handler(_: crate::auth::AdminUser) -> axum::response::Html<String> {
+    let body = format!(
+        r#"{head}
+<section class="g-section"><ul class="g-diag-strip" id="diag-strip" aria-live="polite"><li class="g-state">Checking…</li></ul></section>
+<section class="g-section g-diag-grid" id="diag-cards"></section>
+<section class="g-section"><h2 class="g-section-h">Logs <span class="g-meta" id="diag-log-since"></span></h2>
+<div class="g-diag-filters"><div class="g-diag-levels" role="group" aria-label="Level"><button type="button" class="g-chip" data-level="error">Errors</button><button type="button" class="g-chip on" data-level="warn">Warnings</button><button type="button" class="g-chip" data-level="info">Everything</button></div>
+<input type="search" id="diag-q" placeholder="Search logs" aria-label="Search logs"><button type="button" class="g-btn ghost sm" id="diag-pause">Pause</button><button type="button" class="g-btn ghost sm" id="diag-copy">Copy</button></div>
+<div class="g-scroll"><table class="g-table g-diag-log"><thead><tr><th>Time</th><th>Level</th><th>Where</th><th>Message</th></tr></thead><tbody id="diag-log"><tr><td colspan="4" class="g-state">Loading…</td></tr></tbody></table></div></section>
+<script src="/static/diagnostics.js?v={v}" defer></script>"#,
+        head = crate::shell::head("Diagnostics", "What the server is doing right now. Refreshes every 10 seconds. Logs are kept in memory and start over when the app restarts.", ""),
+        v = crate::pwa::ASSET_VERSION,
+    );
+    axum::response::Html(crate::shell::page("Diagnostics", "admin", "", &body))
+}
+
 async fn jobs(pool: &sqlx::PgPool) -> Value {
     let row = sqlx::query_as::<_, (i64, i64, i64, i64)>(
         "SELECT
@@ -313,7 +409,11 @@ pub async fn handler(State(state): State<AppState>) -> Response {
     let pool = &state.database_pool;
     let memory = tokio::task::spawn_blocking(memory).await.unwrap_or_default();
     let work = state.work_limits.counts();
+    let (ollama, news, budget) = tokio::join!(ollama(pool), news(pool), budget(pool));
     Json(json!({
+        "ollama": ollama,
+        "news": news,
+        "ai_budget": budget,
         "uptime_seconds": STATS.started.elapsed().as_secs(),
         "started_at": STATS.started_at,
         "requests": STATS.snapshot(),
@@ -321,6 +421,7 @@ pub async fn handler(State(state): State<AppState>) -> Response {
             "active": work.active,
             "rejected": work.rejected,
             "request_slots_free": state.request_limit.available(),
+            "pools": state.work_limits.pools(),
         },
         "pool": {
             "size": pool.size(),

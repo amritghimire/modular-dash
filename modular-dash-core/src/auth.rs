@@ -696,6 +696,14 @@ mod tests {
     }
 
     #[test]
+    fn diagnostics_and_logs_are_admin_only() {
+        for path in ["/admin/diagnostics", "/api/admin/diagnostics", "/api/admin/logs", "/api/admin/logs?level=info"] {
+            let (path, query) = path.split_once('?').map_or((path, None), |(p, q)| (p, Some(q)));
+            assert_eq!(access_for(&Method::GET, path, query), Access::Admin, "GET {path}");
+        }
+    }
+
+    #[test]
     fn model_calls_are_admin_only() {
         for (method, path) in [
             (Method::POST, "/api/news/ask"),

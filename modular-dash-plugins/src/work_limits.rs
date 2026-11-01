@@ -151,6 +151,7 @@ fn env_limit(name: &str, default: usize) -> Result<usize, String> {
 pub struct WorkLimits(Arc<Inner>);
 
 struct Inner {
+    config: LimitConfig,
     costly: Arc<Semaphore>,
     mih: Arc<Semaphore>,
     model: Arc<Semaphore>,
@@ -167,6 +168,15 @@ pub enum Busy {
     Model,
     Embedding,
     FeedFetch,
+}
+
+const EMBEDDING_SLOTS: usize = 1;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+pub struct PoolUsage {
+    pub name: &'static str,
+    pub free: usize,
+    pub total: usize,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -201,10 +211,11 @@ impl WorkLimits {
     pub fn new(config: LimitConfig) -> Result<Self, String> {
         config.validate()?;
         Ok(Self(Arc::new(Inner {
+            config,
             costly: Arc::new(Semaphore::new(config.costly)),
             mih: Arc::new(Semaphore::new(config.mih)),
             model: Arc::new(Semaphore::new(config.model)),
-            embedding: Arc::new(Semaphore::new(1)),
+            embedding: Arc::new(Semaphore::new(EMBEDDING_SLOTS)),
             feed: Arc::new(Semaphore::new(config.feed_fetch)),
             active: AtomicUsize::new(0),
             rejected: AtomicUsize::new(0),
@@ -249,6 +260,21 @@ impl WorkLimits {
             active: self.0.active.load(Ordering::Relaxed),
             rejected: self.0.rejected.load(Ordering::Relaxed),
         }
+    }
+
+    /// Free and total slots per pool, for the admin diagnostics page.
+    pub fn pools(&self) -> Vec<PoolUsage> {
+        let inner = &self.0;
+        [
+            ("costly", &inner.costly, inner.config.costly),
+            ("model", &inner.model, inner.config.model),
+            ("embedding", &inner.embedding, EMBEDDING_SLOTS),
+            ("mih", &inner.mih, inner.config.mih),
+            ("feed", &inner.feed, inner.config.feed_fetch),
+        ]
+        .into_iter()
+        .map(|(name, semaphore, total)| PoolUsage { name, free: semaphore.available_permits(), total })
+        .collect()
     }
 
     pub fn available_feed_slots(&self) -> usize {
@@ -365,6 +391,10 @@ mod tests {
         assert!(matches!(limits.try_acquire(WorkKind::Research), Err(Busy::Model)));
         let embedding = limits.try_acquire(WorkKind::NewsEmbedding).unwrap();
         assert!(matches!(limits.try_acquire(WorkKind::NewsEmbedding), Err(Busy::Embedding)));
+        let pools = limits.pools();
+        let pool = |name| pools.iter().find(|p| p.name == name).copied().unwrap();
+        assert_eq!(pool("model"), PoolUsage { name: "model", free: 0, total: 2 });
+        assert_eq!(pool("embedding"), PoolUsage { name: "embedding", free: 0, total: 1 });
         drop((translation, brief, embedding));
     }
 

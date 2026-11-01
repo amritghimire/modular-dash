@@ -1160,3 +1160,28 @@ details:not(.g-pop)[open]>summary:not(:has(.g-ico))::after{transform:rotate(180d
 .g-civic-item p{margin:0}
 .g-civic-item .g-meta{margin-top:var(--s1)}
 .g-civic-item+.g-civic-item{margin-top:var(--s3);padding-top:var(--s3);border-top:1px solid var(--rule)}
+.g-diag-strip{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:var(--s2)}
+.g-diag-strip li{padding:var(--s3);border:1px solid var(--rule-strong);border-left-width:6px;border-radius:var(--radius);font-size:var(--t-small)}
+.g-diag-strip strong{display:block;font-size:var(--t-body)}
+.g-diag-strip .ok{border-left-color:var(--gain)}
+.g-diag-strip .warn{border-left-color:var(--warn);background:var(--warn-wash)}
+.g-diag-strip .bad{border-left-color:var(--loss)}
+.g-diag-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:var(--s4)}
+.g-diag-grid h3{margin:0 0 var(--s2);font-size:var(--t-body)}
+.g-diag-grid dl{display:grid;grid-template-columns:auto 1fr;gap:var(--s1) var(--s3);margin:0;font-size:var(--t-small)}
+.g-diag-grid dt{color:var(--ink-2)}
+.g-diag-grid dd{margin:0;overflow-wrap:anywhere}
+.g-diag-filters{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2);margin:0 0 var(--s3)}
+.g-diag-filters input{flex:1;min-width:160px;min-height:32px}
+.g-diag-levels{display:flex;gap:var(--s1)}
+.g-diag-log td{font-size:var(--t-small);vertical-align:top}
+.g-diag-log td:last-child{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.g-diag-log tr.ERROR td:nth-child(2){color:var(--loss);font-weight:700}
+.g-diag-log tr.WARN td:nth-child(2){color:var(--warn);font-weight:700}
+@media (max-width:640px){
+.g-diag-log thead{display:none}
+.g-diag-log tr{display:grid;grid-template-columns:auto auto 1fr;gap:0 var(--s2);padding:var(--s2) 0;border-bottom:1px solid var(--rule)}
+.g-diag-log td{padding:0;border:0}
+.g-diag-log td:nth-child(3){color:var(--ink-2);overflow-wrap:anywhere}
+.g-diag-log td:last-child{grid-column:1/-1;margin-top:var(--s1)}
+}

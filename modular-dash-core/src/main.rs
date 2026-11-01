@@ -42,6 +42,7 @@ mod intelligence;
 mod handlers;
 mod llm_guard;
 mod llm_prompt;
+mod log_buffer;
 #[cfg(test)]
 mod prompt_eval;
 mod event_feed;
@@ -92,7 +93,13 @@ pub struct AppState {
 #[tokio::main]
 async fn main() -> Result<()> {
     // Initialize logging
-    tracing_subscriber::fmt().with_max_level(Level::INFO).init();
+    {
+        use tracing_subscriber::{filter::LevelFilter, layer::SubscriberExt, util::SubscriberInitExt, Layer};
+        tracing_subscriber::registry()
+            .with(tracing_subscriber::fmt::layer().with_filter(LevelFilter::from_level(Level::INFO)))
+            .with(log_buffer::LogBuffer.with_filter(LevelFilter::from_level(Level::INFO)))
+            .init();
+    }
 
     info!("Starting Nepal Glance server...");
 
@@ -559,6 +566,7 @@ async fn main() -> Result<()> {
         .route("/setup", get(accounts::setup_page_handler).post(accounts::setup_handler))
         .route("/api/me", get(accounts::me_handler))
         .route("/admin/users", get(accounts::admin_users_page_handler))
+        .route("/admin/diagnostics", get(diagnostics::page_handler))
         .route("/admin/users/:id/:action", post(accounts::admin_user_action_handler))
         // Plugin API routes
         .route("/api/plugins", get(list_plugins_handler))
@@ -854,6 +862,7 @@ async fn main() -> Result<()> {
         )
         .route("/api/events", get(event_feed::events_handler))
         .route("/api/admin/diagnostics", get(diagnostics::handler))
+        .route("/api/admin/logs", get(log_buffer::handler))
         // Static file serving
         .route("/static/*file", get(static_file_handler))
         .layer(axum::middleware::from_fn_with_state(state.clone(), auth::layer))

@@ -340,7 +340,7 @@ pub async fn account_page_handler(
         _ => String::new(),
     };
     let admin = if user.is_admin() {
-        r#"<section class="g-acct-sec"><h2>Admin</h2><p class="g-meta">Approve sign-up requests, reset passwords and suspend accounts.</p><a class="g-btn ghost sm" href="/admin/users">Manage users</a></section>"#
+        r#"<section class="g-acct-sec"><h2>Admin</h2><p class="g-meta">Approve sign-up requests, reset passwords and suspend accounts.</p><a class="g-btn ghost sm" href="/admin/users">Manage users</a> <a class="g-btn ghost sm" href="/admin/diagnostics">Diagnostics and logs</a></section>"#
     } else {
         ""
     };

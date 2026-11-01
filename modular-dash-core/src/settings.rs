@@ -210,7 +210,7 @@ fn ai() -> String {
 fn system(admin: bool) -> String {
     let admin_parts = if admin {
         format!(
-            r#"<div class="g-set-row"><h3>Health</h3><button type="button" id="system-refresh" class="g-btn ghost sm">{refresh}Check again</button></div>
+            r#"<div class="g-set-row"><h3>Health</h3><span><a class="g-btn ghost sm" href="/admin/diagnostics">Diagnostics and logs</a> <button type="button" id="system-refresh" class="g-btn ghost sm">{refresh}Check again</button></span></div>
 <ul class="g-list g-set-list" id="health-grid"><li class="g-state">Checking the system…</li></ul>
 {activity}
 <h3>What Ask may read</h3><p class="g-meta">Ask only ever reads. Choose the data it may use when answering.</p><div class="g-set-checks" id="assistant-permissions"></div>
