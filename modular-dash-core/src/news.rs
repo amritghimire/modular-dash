@@ -31,6 +31,7 @@ pub struct NewsSourcePreferenceBody {
 #[derive(Default, Deserialize)]
 pub struct NewsQuery {
     source: Option<String>,
+    desk: Option<String>,
     section: Option<String>,
     limit: Option<i64>,
     offset: Option<i64>,
@@ -40,16 +41,20 @@ pub struct NewsQuery {
     sort: Option<String>,
     metadata: Option<bool>,
     window: Option<String>,
+    /// Only stories published after this time (RFC 3339); the listening queue's "recent".
+    from: Option<String>,
 }
 
 struct Filter {
     uid: i32,
     source: Option<String>,
+    desk: Option<&'static str>,
     section: Option<String>,
     pattern: Option<String>,
     status: String,
     since: DateTime<Utc>,
     recent_after: Option<DateTime<Utc>>,
+    from: Option<DateTime<Utc>>,
 }
 
 impl Filter {
@@ -59,6 +64,10 @@ impl Filter {
                 .as_ref()
                 .filter(|s| !s.is_empty() && *s != "all")
                 .cloned()
+        };
+        let desk = match selected(&q.desk).as_deref() {
+            None => None,
+            Some(key) => Some(["nepal", "business", "world", "technology"].into_iter().find(|d| *d == key).ok_or("Unknown news desk")?),
         };
         let section = selected(&q.section);
         if section.as_deref().is_some_and(|key| {
@@ -97,11 +106,17 @@ impl Filter {
         Ok(Self {
             uid,
             source: selected(&q.source),
+            desk,
             section,
             pattern,
             status: status.into(),
             since,
             recent_after,
+            from: q
+                .from
+                .as_deref()
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                .map(|s| s.with_timezone(&Utc)),
         })
     }
 
@@ -126,17 +141,31 @@ impl Filter {
                 .push(" AND COALESCE(published_at, first_seen_at) <= ")
                 .push_bind(after + chrono::Duration::days(30));
         }
+        if let Some(from) = self.from {
+            sql.push(" AND COALESCE(published_at, first_seen_at) > ").push_bind(from);
+        }
     }
 
     fn push_where<'a>(&'a self, sql: &mut QueryBuilder<'a, Postgres>, with_status: bool) {
-        sql.push(" WHERE is_primary = TRUE AND NOT EXISTS (SELECT 1 FROM news_source_preferences nsp WHERE nsp.user_id = ")
+        // Muted, or opt-in and never switched on.
+        sql.push(" WHERE is_primary = TRUE AND NOT COALESCE((SELECT nsp.muted FROM news_source_preferences nsp WHERE nsp.user_id = ")
             .push_bind(self.uid)
-            .push(" AND nsp.source_key = news_items.source_key AND nsp.muted)")
+            .push(" AND nsp.source_key = news_items.source_key), news_items.source_key = ANY(")
+            .push(news_plugin::opt_in_sql())
+            .push("))")
             .push(" AND news_items.source_key NOT IN ")
             .push(news_plugin::HIDDEN_SOURCES);
         self.push_window(sql);
         if let Some(source) = &self.source {
             sql.push(" AND source_key = ").push_bind(source);
+        }
+        if let Some(desk) = self.desk {
+            sql.push(" AND (desk = ").push_bind(desk);
+            // A story any market outlet reported belongs in Market, even when a national outlet leads it.
+            if desk == "business" {
+                sql.push(" OR cluster_id IN (SELECT cluster_id FROM news_items WHERE desk = 'business' AND cluster_id IS NOT NULL)");
+            }
+            sql.push(")");
         }
         if let Some(section) = &self.section {
             sql.push(" AND section = ").push_bind(section);
@@ -232,8 +261,8 @@ async fn sources(pool: &PgPool, filter: &Filter) -> Result<Vec<Value>, sqlx::Err
     let switches = news_plugin::source_switches(pool).await;
     Ok(news_plugin::FEEDS
         .iter()
-        .filter(|f| switches.get(f.key).copied().unwrap_or(false))
-        .map(|f| json!({ "key": f.key, "name": f.name, "count": counts.get(f.key).copied().unwrap_or(0) }))
+        .filter(|f| switches.get(f.key).copied().unwrap_or(false) && filter.desk.is_none_or(|desk| desk == f.desk))
+        .map(|f| json!({ "key": f.key, "name": f.name, "desk": f.desk, "count": counts.get(f.key).copied().unwrap_or(0) }))
         .collect())
 }
 
@@ -311,12 +340,14 @@ pub async fn news_sources_handler(State(state): State<AppState>, CurrentUser(use
     let values = rows.into_iter().map(|row| (row.get::<String, _>("source_key"), row)).collect::<std::collections::HashMap<_, _>>();
     let sources = news_plugin::FEEDS.iter().filter(|feed| admin || switches.get(feed.key).copied().unwrap_or(false)).map(|feed| {
         let row = values.get(feed.key);
+        let opt_in = news_plugin::OPT_IN_SOURCES.contains(&feed.key);
         json!({
             "key": feed.key, "name": feed.name, "desk": feed.desk, "url": feed.url,
             "enabled": switches.get(feed.key).copied().unwrap_or(false),
             "can_toggle": admin,
             "followed": row.and_then(|r| r.get::<Option<bool>, _>("followed")).unwrap_or(false),
-            "muted": row.and_then(|r| r.get::<Option<bool>, _>("muted")).unwrap_or(false),
+            "muted": row.and_then(|r| r.get::<Option<bool>, _>("muted")).unwrap_or(opt_in),
+            "opt_in": opt_in,
             "last_attempt_at": row.and_then(|r| r.get::<Option<DateTime<Utc>>, _>("last_attempt_at")),
             "last_success_at": row.and_then(|r| r.get::<Option<DateTime<Utc>>, _>("last_success_at")),
             "latest_article_at": row.and_then(|r| r.get::<Option<DateTime<Utc>>, _>("latest_article_at")),
@@ -508,6 +539,46 @@ async fn briefing_rows(pool: &PgPool, uid: i32, now: DateTime<Utc>) -> Result<Ve
     sql.build().fetch_all(pool).await
 }
 
+/// A story on Today: the primary report and how many outlets carry it.
+pub struct TopStory {
+    pub id: i32,
+    pub title: String,
+    pub source: String,
+    pub outlets: usize,
+    pub at: DateTime<Utc>,
+}
+
+/// The day's top stories for Today: the briefing's ranking, then most outlets first.
+pub async fn top_stories(pool: &PgPool, uid: i32, n: usize) -> Vec<TopStory> {
+    let rows = briefing_rows(pool, uid, Utc::now()).await.unwrap_or_default();
+    let mut stories: Vec<TopStory> = rows
+        .iter()
+        .map(|row| {
+            let also: Option<Value> = row.get("also_sources");
+            let mut names: Vec<String> = also
+                .as_ref()
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(|x| x.get("name")?.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
+            let source: String = row.get("source_name");
+            names.push(source.clone());
+            names.sort();
+            names.dedup();
+            let published: Option<DateTime<Utc>> = row.get("published_at");
+            TopStory {
+                id: row.get("id"),
+                title: row.get("title"),
+                source,
+                outlets: names.len(),
+                at: published.unwrap_or_else(|| row.get("first_seen_at")),
+            }
+        })
+        .collect();
+    stories.sort_by(|a, b| b.outlets.cmp(&a.outlets));
+    stories.truncate(n);
+    stories
+}
+
 pub async fn news_topics_handler(
     State(state): State<AppState>,
     Uid(uid): Uid,
@@ -657,7 +728,7 @@ mod tests {
             section_label TEXT NOT NULL DEFAULT 'Needs classification', section_locked BOOLEAN NOT NULL DEFAULT FALSE,
             translated_title TEXT, translated_excerpt TEXT,
             also_sources JSONB, comments_url TEXT, desk TEXT NOT NULL DEFAULT 'nepal',
-            lead_rank SMALLINT, cluster_lead_rank SMALLINT)").execute(&pool).await.unwrap();
+            lead_rank SMALLINT, cluster_lead_rank SMALLINT, cluster_id INTEGER)").execute(&pool).await.unwrap();
         sqlx::query("CREATE TEMP TABLE news_source_preferences (user_id INTEGER, source_key TEXT, muted BOOLEAN NOT NULL DEFAULT FALSE)")
             .execute(&pool).await.unwrap();
         sqlx::query("CREATE TEMP TABLE user_preferences (user_id INTEGER, key TEXT, value JSONB)")
@@ -952,6 +1023,36 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires NEWS_TEST_DATABASE_URL; creates only connection-local temporary tables"]
+    async fn opt_in_sources_stay_hidden_until_the_reader_turns_them_on() {
+        let pool = fixture().await;
+        let now = Utc::now();
+        sqlx::query("INSERT INTO news_items(id,title,url,source_key,source_name,published_at,first_seen_at,desk) VALUES
+            (361,'Merolagani market story','https://example.com/361','merolagani','Merolagani',$1 - INTERVAL '1 hour',$1,'business'),
+            (362,'Setopati national story','https://example.com/362','setopati','Setopati',$1 - INTERVAL '1 hour',$1,'nepal')")
+            .bind(now).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO news_source_preferences(user_id,source_key,muted) VALUES (2,'merolagani',false)").execute(&pool).await.unwrap();
+        let ids = |rows: Vec<PgRow>| rows.iter().map(|r| r.get::<i32, _>("id")).collect::<Vec<_>>();
+        let reader = ids(briefing_rows(&pool, 1, now).await.unwrap());
+        assert!(reader.contains(&362) && !reader.contains(&361), "opt-in source hidden by default: {reader:?}");
+        assert!(ids(briefing_rows(&pool, 2, now).await.unwrap()).contains(&361), "shown once the reader turns it on");
+
+        let market = Filter::new(&NewsQuery { desk: Some("business".into()), ..Default::default() }, now, 2).unwrap();
+        assert_eq!(ids(list_rows(&pool, &market, 10, 0, Some("latest")).await.unwrap().0), vec![361]);
+
+        // Setopati leads a story Merolagani also reported: it shows under Market and National.
+        sqlx::query("INSERT INTO news_items(id,title,url,source_key,source_name,published_at,first_seen_at,desk,cluster_id,is_primary) VALUES
+            (363,'Bank profits rise','https://example.com/363','setopati','Setopati',$1 - INTERVAL '2 hours',$1,'nepal',363,true),
+            (364,'Bank profits rise','https://example.com/364','merolagani','Merolagani',$1 - INTERVAL '1 hour',$1,'business',363,false)")
+            .bind(now).execute(&pool).await.unwrap();
+        let national = Filter::new(&NewsQuery { desk: Some("nepal".into()), ..Default::default() }, now, 1).unwrap();
+        assert!(ids(list_rows(&pool, &market, 10, 0, Some("latest")).await.unwrap().0).contains(&363));
+        assert!(ids(list_rows(&pool, &national, 10, 0, Some("latest")).await.unwrap().0).contains(&363));
+        assert!(Filter::new(&NewsQuery { desk: Some("sports".into()), ..Default::default() }, now, 2).is_err());
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires NEWS_TEST_DATABASE_URL; creates only connection-local temporary tables"]
     async fn repairs_only_unsupported_shah_translations() {
         let pool = fixture().await;
         sqlx::query("ALTER TABLE news_items ADD COLUMN translated_at TIMESTAMPTZ, ADD COLUMN embedding JSONB").execute(&pool).await.unwrap();
@@ -1024,5 +1125,69 @@ mod tests {
             1
         )
         .is_err());
+    }
+}
+
+const LAST_LISTEN_KEY: &str = "news_last_listen";
+
+/// When the reader last started the listening queue; `null` before the first time.
+pub async fn last_listen_handler(State(state): State<AppState>, Uid(uid): Uid) -> Response {
+    let at = crate::handlers::read_preference_value(&state.database_pool, uid, LAST_LISTEN_KEY).await;
+    Json(json!({ "success": true, "last_listen": at.filter(Value::is_string) })).into_response()
+}
+
+pub async fn save_last_listen_handler(State(state): State<AppState>, Uid(uid): Uid) -> Response {
+    let now = Utc::now().to_rfc3339();
+    crate::handlers::save_preference_value(&state.database_pool, uid, LAST_LISTEN_KEY, json!(now)).await;
+    Json(json!({ "success": true, "last_listen": now })).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct ReadOlderBody {
+    pub days: Option<i64>,
+}
+
+/// The read cutoff after marking everything older than `days` as read. It only moves
+/// forward, so an earlier "Mark all read" is never undone.
+pub fn older_cutoff(current: Option<DateTime<Utc>>, now: DateTime<Utc>, days: i64) -> DateTime<Utc> {
+    let cutoff = now - chrono::Duration::days(days.clamp(1, 365));
+    current.map_or(cutoff, |c| c.max(cutoff))
+}
+
+/// Mark every story first seen more than `days` (default 7) ago as read, in one step.
+pub async fn read_older_handler(State(state): State<AppState>, Uid(uid): Uid, Json(body): Json<ReadOlderBody>) -> Response {
+    let pool = &state.database_pool;
+    let current = crate::handlers::read_preference_value(pool, uid, crate::handlers::NEWS_READ_BEFORE_KEY)
+        .await
+        .and_then(|v| v.as_str().and_then(|s| DateTime::parse_from_rfc3339(s).ok()))
+        .map(|d| d.with_timezone(&Utc));
+    let cutoff = older_cutoff(current, Utc::now(), body.days.unwrap_or(7));
+    crate::handlers::save_preference_value(pool, uid, crate::handlers::NEWS_READ_BEFORE_KEY, json!(cutoff.to_rfc3339())).await;
+    // Rows at or before the cutoff are now covered by it.
+    let _ = sqlx::query(
+        "DELETE FROM news_item_reads r USING news_items n
+         WHERE r.user_id = $1 AND n.id = r.news_item_id AND n.first_seen_at <= $2",
+    )
+    .bind(uid)
+    .bind(cutoff)
+    .execute(pool)
+    .await;
+    Json(json!({ "success": true, "read_before": cutoff.to_rfc3339() })).into_response()
+}
+
+#[cfg(test)]
+mod read_older_tests {
+    use super::*;
+
+    #[test]
+    fn marking_older_stories_read_only_moves_the_cutoff_forward() {
+        let now = DateTime::parse_from_rfc3339("2026-10-31T12:00:00Z").unwrap().with_timezone(&Utc);
+        let week = DateTime::parse_from_rfc3339("2026-10-24T12:00:00Z").unwrap().with_timezone(&Utc);
+        assert_eq!(older_cutoff(None, now, 7), week);
+        let older = now - chrono::Duration::days(20);
+        assert_eq!(older_cutoff(Some(older), now, 7), week);
+        let newer = now - chrono::Duration::hours(1);
+        assert_eq!(older_cutoff(Some(newer), now, 7), newer, "an earlier Mark all read stays");
+        assert_eq!(older_cutoff(None, now, 0), now - chrono::Duration::days(1));
     }
 }

@@ -58,16 +58,34 @@ export function packedChunks(input, limit = 480) {
     return packed;
 }
 
-export function storyBatches(entries, size = 20) {
+// `ramp` sets the first batch sizes (e.g. [3, 6, 12]) so playback starts after a few
+// stories and later batches are prepared while earlier ones play.
+export function storyBatches(entries, size = 20, ramp = []) {
     if (!Array.isArray(entries) || !entries.some(entry => entry?.storyId != null)) return [{entries, start:1, end:1}];
     const batches = [];
     let current, section, lastSection, count = 0;
+    const limit = () => ramp[batches.length - 1] || size;
     for (const entry of entries) {
         if (entry.kind === 'section') { section = entry; continue; }
         if (entry.storyId == null) continue;
-        if (count % size === 0) { current = {entries:[],start:count + 1,end:count}; batches.push(current); lastSection = null; }
+        if (!current || current.end - current.start + 1 >= limit()) { current = {entries:[],start:count + 1,end:count}; batches.push(current); lastSection = null; }
         if (section && lastSection !== section) { current.entries.push(section); lastSection = section; }
         current.entries.push(entry); count++; current.end = count;
     }
     return batches;
+}
+
+// Pack each story on its own (with the section heading before it), so the player knows
+// where every story starts in the prepared audio.
+export function storyChunks(entries, limit = 480) {
+    const stories = [];
+    let pending = [];
+    for (const entry of entries) {
+        if (entry?.kind === 'section') { pending.push(entry); continue; }
+        pending.push(entry);
+        if (entry?.storyId != null) { stories.push(packedChunks(pending, limit)); pending = []; }
+    }
+    if (pending.length && stories.length) stories[stories.length - 1].push(...packedChunks(pending, limit));
+    else if (pending.length) stories.push(packedChunks(pending, limit));
+    return stories;
 }

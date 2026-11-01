@@ -494,7 +494,8 @@ fn steps_from_history(history: &[HistoryRow], wacc: &BTreeMap<String, (f64, f64)
     }
     if unknown_types > 0 {
         warnings.push(format!(
-            "{unknown_types} history row(s) had an unfamiliar description; credits were treated as purchases and debits as sales."
+            "{unknown_types} history {} had an unfamiliar description; credits were treated as purchases and debits as sales.",
+            if unknown_types == 1 { "row" } else { "rows" }
         ));
     }
     steps
@@ -582,7 +583,7 @@ fn match_prices(steps: &mut [Step], transfers: &[Transfer], trades: &[Trade], wa
             trades.len()
         ));
     } else if unmatched > 0 {
-        warnings.push(format!("{unmatched} TMS trade(s) had no matching entry in the MeroShare history and were ignored."));
+        warnings.push(format!("{unmatched} TMS {} had no matching entry in the MeroShare history and were ignored.", if unmatched == 1 { "trade" } else { "trades" }));
     }
 }
 
@@ -860,7 +861,8 @@ pub fn build(inputs: &[(String, Vec<u8>)]) -> Outcome {
     }
     if at_cost > 0 {
         warnings.push(format!(
-            "{at_cost} sale(s) have no sale price (only the TMS trade book has them), so they're recorded at cost and show no realized profit."
+            "{at_cost} {} no sale price (only the TMS trade book has them), so they're recorded at cost and show no realized profit.",
+            if at_cost == 1 { "sale has" } else { "sales have" }
         ));
     }
 

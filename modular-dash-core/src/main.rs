@@ -24,6 +24,8 @@ use tokio::net::TcpListener;
 use tracing::{info, Level};
 use tracing_subscriber;
 
+mod civic;
+mod money;
 mod court;
 mod accounts;
 mod auth;
@@ -41,11 +43,15 @@ mod handlers;
 mod llm_guard;
 mod event_feed;
 mod pwa;
+mod shell;
+mod today;
+mod onboarding;
 mod tts_assets;
 mod seo;
 mod mp_score;
 mod news;
 mod news_reader;
+mod news_page;
 mod article_extract;
 mod notifications;
 mod operations;
@@ -58,6 +64,7 @@ mod diagnostics;
 mod extract;
 mod load_shed;
 mod situation;
+mod settings;
 mod work_admission;
 
 use config::AppConfig;
@@ -113,6 +120,18 @@ async fn main() -> Result<()> {
     tokio::spawn(routines::scheduler(pool.clone(), work_limits.clone()));
     tokio::spawn(court::worker(pool.clone()));
     tokio::spawn(court::list_scheduler(pool.clone()));
+    {
+        // New TV episodes and seasons: one bell row per episode, checked every three hours.
+        let pool = pool.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(90)).await;
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(3 * 3600));
+            loop {
+                tick.tick().await;
+                handlers::notify_new_tv_episodes(&pool).await;
+            }
+        });
+    }
 
     // Prime the local-model cache so the very first cloud usage-limit trip already has
     // somewhere to fail over to.
@@ -504,9 +523,9 @@ async fn main() -> Result<()> {
         .route("/", get(guest_home::home_handler))
         .route("/robots.txt", get(seo::robots_handler))
         .route("/sitemap.xml", get(seo::sitemap_handler))
-        .route("/settings", get(settings_handler))
+        .route("/settings", get(settings::page_handler))
         .route("/currency-analysis", get(currency_analysis_page_handler))
-        .route("/gov-notices", get(gov_notices_page_handler))
+        .route("/gov-notices", get(civic::notices_page_handler))
         .route("/court-cases", get(court::page))
         .route("/api/court/date", get(court::date))
         .route("/api/court/list", get(court::list))
@@ -516,9 +535,9 @@ async fn main() -> Result<()> {
         .route("/api/court/cases/:source/:id/retry", post(court::retry_case))
         .route("/api/court/cases/:source/:id/pdf/:index", get(court::pdf))
         .route("/api/court/appearances/:source/:date/:id/pdf", get(court::appearance_pdf))
-        .route("/news", get(news_page_handler))
+        .route("/news", get(news_page::handler))
         .route("/shows", get(tv_shows_page_handler))
-        .route("/nepse", get(nepse_page_handler))
+        .route("/nepse", get(money::nepse_page_handler))
         .route("/health", get(health_handler))
         // Installable web app
         .route("/manifest.webmanifest", get(pwa::manifest_handler))
@@ -530,6 +549,7 @@ async fn main() -> Result<()> {
         .route("/signup", get(accounts::signup_page_handler).post(accounts::signup_handler))
         .route("/logout", post(accounts::logout_handler))
         .route("/account", get(accounts::account_page_handler))
+        .route("/you/personal", get(shell::personal_page_handler))
         .route("/account/password", post(accounts::change_password_handler))
         .route("/account/sessions/revoke", post(accounts::revoke_sessions_handler))
         .route("/account/delete", post(accounts::delete_account_handler))
@@ -643,7 +663,7 @@ async fn main() -> Result<()> {
             "/api/country-situation/widget",
             get(situation::situation_widget_handler),
         )
-        .route("/parliament", get(parliament_page_handler))
+        .route("/parliament", get(civic::parliament_page_handler))
         .route(
             "/api/ollama/fallback-model",
             get(handlers::get_fallback_model_handler).post(handlers::set_fallback_model_handler),
@@ -659,7 +679,7 @@ async fn main() -> Result<()> {
         )
         .route("/api/economy", get(economy::api_handler))
         .route("/nepse/guide", get(guide::page_handler))
-        .route("/ird-prizes", get(ird_prizes_page_handler))
+        .route("/ird-prizes", get(money::ird_prizes_page_handler))
         .route("/api/ird-prizes", get(ird_prizes_json_handler))
         .route("/api/ird-prizes/widget", get(ird_widget_handler))
         .route("/api/parliament/members", get(parliament_members_handler))
@@ -712,6 +732,7 @@ async fn main() -> Result<()> {
         .route("/api/glance", get(glance_handler))
         .route("/api/nepse/metrics", get(nepse_metrics_handler))
         .route("/api/nepse/market", get(nepse_market_handler))
+        .route("/api/nepse/market-explorer", get(money::market_explorer_handler))
         .route("/api/nepse/allocation", get(nepse_allocation_handler))
         .route("/api/nepse/sectors", get(nepse_sectors_handler))
         .route("/api/nepse/fundamentals", get(nepse_fundamentals_handler))
@@ -768,6 +789,9 @@ async fn main() -> Result<()> {
         .route("/api/activity", get(operations::activity))
         .route("/api/setup/status", get(operations::setup))
         .route("/api/home/today-digest", get(operations::today_digest))
+        .route("/api/today/brief", get(today::brief_fragment))
+        .route("/api/today/live", get(today::live_fragment))
+        .route("/api/onboarding", post(onboarding::update_handler))
         .route("/api/assistant/stream", post(assistant::stream))
         .route("/api/assistant/permissions", get(assistant::get_permissions).put(assistant::set_permissions))
         .route("/api/research", get(research::list).post(research::start))
@@ -795,6 +819,8 @@ async fn main() -> Result<()> {
         .route("/api/news/read", post(news_read_handler))
         .route("/api/news/read-topic", post(news_read_topic_handler))
         .route("/api/news/read-all", post(news_read_all_handler))
+        .route("/api/news/read-older", post(news::read_older_handler))
+        .route("/api/news/last-listen", get(news::last_listen_handler).post(news::save_last_listen_handler))
         .route("/api/shows", get(tv_shows_list_handler))
         .route("/api/shows/widget", get(tv_shows_widget_handler))
         .route("/api/shows/search", get(tv_search_handler))

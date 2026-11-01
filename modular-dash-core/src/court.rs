@@ -806,7 +806,7 @@ pub async fn list(
     }
     let rows=sqlx::query("SELECT a.bench,a.caseno,a.number,a.parties,a.status,a.outcome,a.pdf_url,a.registered_date,COALESCE(a.mudda,'') AS mudda,COALESCE(a.kaifiyat,'') AS kaifiyat,w.user_id IS NOT NULL AS watched FROM court_appearances a LEFT JOIN court_watches w ON w.source=a.source AND w.caseno=a.caseno AND w.user_id=$3 WHERE a.source=$1 AND a.bs_date=$2 ORDER BY a.bench,a.number").bind(source).bind(&bs).bind(uid).fetch_all(pool).await.unwrap_or_default();
     let items=rows.iter().map(|r|json!({"bench":r.get::<String,_>("bench"),"caseno":r.get::<i64,_>("caseno"),"number":r.get::<String,_>("number"),"parties":r.get::<String,_>("parties"),"status":r.get::<String,_>("status"),"outcome":r.get::<String,_>("outcome"),"registered_date":r.get::<Option<String>,_>("registered_date"),"mudda":r.get::<String,_>("mudda"),"kaifiyat":r.get::<String,_>("kaifiyat"),"pdf":r.get::<Option<String>,_>("pdf_url").is_some(),"watched":r.get::<bool,_>("watched")})).collect::<Vec<_>>();
-    Json(json!({"source":source,"ad":ad,"bs":bs,"state":if started {"checking"} else {&state_name},"error":row.get::<Option<String>,_>("error"),"last_success":success,"checking":started || state_name=="checking" || state_name=="pending","latest_archive":row.get::<Option<String>,_>("archive_date"),"benches":row.get::<Value,_>("benches"),"items":items})).into_response()
+    Json(json!({"source":source,"ad":ad,"bs":bs,"state":if started {"checking"} else {&state_name},"error":row.get::<Option<String>,_>("error"),"last_success":success,"last_checked":last,"checking":started || state_name=="checking" || state_name=="pending","latest_archive":row.get::<Option<String>,_>("archive_date"),"benches":row.get::<Value,_>("benches"),"items":items})).into_response()
 }
 async fn refresh_case(pool: &PgPool, source: &str, id: i64) -> Result<(), String> {
     let url = sqlx::query_scalar::<_, String>(
@@ -1140,10 +1140,11 @@ async fn fetch_pdf(pool: &PgPool, url: &str) -> Response {
     }
 }
 pub async fn page(Uid(_uid): Uid) -> Html<String> {
-    Html(format!(
-        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Court cases · Nepal Glance</title><link rel="stylesheet" href="/static/court-cases.css?v=3"></head><body>{}<main id="court-app" class="court"><h1>Court cases</h1><p>Loading court cases…</p></main><script src="/static/court-cases.js?v=4" defer></script></body></html>"#,
-        crate::handlers::nav_bar("court")
-    ))
+    let v = crate::pwa::ASSET_VERSION;
+    let body = format!(
+        r#"<div id="court-app" data-icons="/static/icons.svg?v={v}"><div class="g-head"><div><h1>Court cases</h1><p>Supreme Court daily cause lists, and the cases you watch.</p></div></div><p class="g-state">Loading court cases…</p></div><script src="/static/court-cases.js?v={v}" defer></script>"#
+    );
+    Html(crate::shell::page("Court cases", "court", "", &body))
 }
 #[cfg(test)]
 mod tests {

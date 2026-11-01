@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="description" content="Nepal Glance brings Nepal's latest news, Parliament updates and the NEPSE index into one clear view. Free, with a personal dashboard after sign in.">
-    <title>Nepal Glance: Nepal news, Parliament and NEPSE in one view</title>
+    <title>Nepal Glance: Nepal, every day</title>
     <link rel="canonical" href="__ORIGIN__/">
     <meta property="og:type" content="website">
     <meta property="og:site_name" content="Nepal Glance">
@@ -17,128 +17,26 @@
     <meta property="og:image:alt" content="Nepal Glance: Nepal news, Parliament and NEPSE at a glance">
     <meta name="twitter:card" content="summary_large_image">
     <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebSite","name":"Nepal Glance","url":"__ORIGIN__/","inLanguage":["en","ne"]},{"@type":"WebApplication","name":"Nepal Glance","url":"__ORIGIN__/","applicationCategory":"NewsApplication","operatingSystem":"Any","description":"Nepal's latest news, Parliament updates and the NEPSE index in one view, with a personal dashboard after sign in.","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}]}</script>
-    <style>
-        :root { color-scheme: light; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-        * { box-sizing: border-box; }
-        body { margin: 0; background: #f3f4f6; color: #1f2937; line-height: 1.55; }
-        a { color: #5b21b6; }
-        a:focus-visible { outline: 3px solid #a78bfa; outline-offset: 3px; border-radius: 3px; }
-        .wrap { width: min(1120px, calc(100% - 40px)); margin-inline: auto; }
-        .site-header { background: #fff; border-bottom: 1px solid #e5e7eb; }
-        .header-inner { min-height: 76px; display: flex; align-items: center; justify-content: space-between; gap: 20px; }
-        .brand { display: inline-flex; align-items: center; gap: 11px; color: #111827; font-size: 18px; font-weight: 800; text-decoration: none; white-space: nowrap; }
-        .brand img { width: 36px; height: 36px; border-radius: 9px; }
-        .header-actions { display: flex; align-items: center; gap: 12px; }
-        .text-link { font-size: 14px; font-weight: 650; text-decoration: none; }
-        .button { display: inline-flex; align-items: center; justify-content: center; min-height: 41px; padding: 9px 17px; border-radius: 9px; background: #6d28d9; color: #fff; font-size: 14px; font-weight: 700; text-decoration: none; white-space: nowrap; }
-        .button:hover { background: #5b21b6; }
-        .button.light { background: #fff; color: #4c1d95; }
-        .button.light:hover { background: #f5f3ff; }
-        .hero { margin-top: 34px; padding: clamp(28px, 5vw, 58px); border-radius: 22px; background: linear-gradient(125deg, #251345 0%, #4c1d95 62%, #6d28d9 100%); color: #fff; }
-        .eyebrow { margin: 0 0 15px; color: #ddd6fe; font-size: 12px; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; }
-        .hero h1 { max-width: 720px; margin: 0; font-size: clamp(32px, 5vw, 54px); line-height: 1.12; letter-spacing: -.035em; }
-        .hero-copy { max-width: 660px; margin: 19px 0 0; color: #ede9fe; font-size: clamp(16px, 2vw, 19px); }
-        .hero-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-top: 28px; }
-        .hero-actions span { color: #ddd6fe; font-size: 14px; }
-        .intro { margin: 38px 0 40px; }
-        .section-kicker { margin: 0 0 8px; color: #6d28d9; font-size: 12px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; }
-        .intro h2, .updates h2 { margin: 0; color: #111827; font-size: clamp(24px, 3vw, 30px); line-height: 1.25; letter-spacing: -.02em; }
-        .intro-copy, .updates-copy { max-width: 680px; margin: 9px 0 0; color: #5b6472; }
-        .features { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-top: 22px; }
-        .feature { padding: 21px; border: 1px solid #e5e7eb; border-radius: 14px; background: #fff; }
-        .feature-mark { display: inline-flex; width: 35px; height: 35px; align-items: center; justify-content: center; border-radius: 10px; background: #ede9fe; color: #5b21b6; font-size: 17px; font-weight: 800; }
-        .feature h3 { margin: 13px 0 5px; color: #111827; font-size: 16px; }
-        .feature p { margin: 0; color: #5b6472; font-size: 14px; }
-        .updates { padding-bottom: 56px; }
-        .data-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 21px; }
-        .data-card { min-width: 0; padding: 24px; border: 1px solid #e5e7eb; border-radius: 16px; background: #fff; box-shadow: 0 1px 3px rgba(15, 23, 42, .04); }
-        .card-head { display: flex; align-items: start; justify-content: space-between; gap: 12px; padding-bottom: 15px; border-bottom: 1px solid #f0f1f3; }
-        .card-head h3 { margin: 0; color: #111827; font-size: 18px; }
-        .card-head p { margin: 3px 0 0; color: #6b7280; font-size: 13px; }
-        .card-tag { padding: 3px 8px; border-radius: 99px; background: #f5f3ff; color: #5b21b6; font-size: 11px; font-weight: 750; white-space: nowrap; }
-        .story-list { margin: 0; padding: 0; list-style: none; }
-        .story-list li { padding: 14px 0; border-bottom: 1px solid #f0f1f3; }
-        .story-list li:last-child { padding-bottom: 0; border-bottom: 0; }
-        .story-title { font-weight: 650; line-height: 1.4; overflow-wrap: anywhere; }
-        .story-title a { color: #24212d; text-decoration: none; }
-        .story-title a:hover { color: #5b21b6; text-decoration: underline; }
-        .story-meta { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 5px; color: #6b7280; font-size: 12px; overflow-wrap: anywhere; }
-        .market-card { grid-column: 1 / -1; }
-        .market-card .card-head { border: 0; padding-bottom: 0; }
-        .index-value { margin-top: 14px; color: #111827; font-size: clamp(36px, 5vw, 48px); font-weight: 800; letter-spacing: -.04em; line-height: 1.1; }
-        .index-caption, .index-date { margin: 5px 0 0; color: #5b6472; font-size: 14px; }
-        .index-date { font-size: 13px; }
-        .state { margin: 19px 0 2px; color: #6b7280; font-size: 14px; }
-        .site-footer { padding: 25px 0 35px; border-top: 1px solid #e5e7eb; color: #6b7280; font-size: 13px; }
-        .footer-inner { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; }
-        .site-footer a { font-weight: 650; text-decoration: none; }
-        @media (max-width: 720px) {
-            .wrap { width: min(100% - 28px, 1120px); }
-            .header-inner { min-height: 66px; }
-            .header-actions { gap: 9px; }
-            .hero { margin-top: 18px; border-radius: 16px; }
-            .intro { margin: 31px 0 34px; }
-            .features, .data-grid { grid-template-columns: 1fr; }
-            .market-card { grid-column: auto; }
-        }
-        @media (max-width: 420px) {
-            .brand { font-size: 16px; }
-            .brand img { width: 32px; height: 32px; }
-            .header-actions .text-link { display: none; }
-            .data-card { padding: 20px; }
-        }
-    </style>
+    <link rel="manifest" href="/manifest.webmanifest">
+    <meta name="theme-color" content="#ffffff">
+    <link rel="icon" href="/favicon.ico" sizes="any">
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+    <link rel="preload" href="/static/fonts/mukta-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="/static/glance.css?v=__ASSET__">
 </head>
 <body>
-    <header class="site-header">
-        <div class="wrap header-inner">
-            <a class="brand" href="/" aria-label="Nepal Glance home"><img src="/static/icons/icon-192.png" width="36" height="36" alt="">Nepal Glance</a>
-            <nav class="header-actions" aria-label="Account">
-                <a class="text-link" href="/login?next=/">Sign in</a>
-                <a class="button" href="/signup">Create an account</a>
-            </nav>
+    <header class="g-shell"><div class="g-shell-in"><a class="g-brand" href="/"><img src="/static/icons/icon-32.png" alt="" width="24" height="24">Nepal Glance</a><nav class="g-tools" aria-label="Account"><a class="g-tool" href="/login?next=/">Sign in</a></nav></div></header>
+    <main id="main" class="g-page g-guest">
+        <h1>Nepal, every day</h1>
+        <p class="g-guest-lead">News, government notices, parliament and markets in one place, with a daily brief you can read or listen to.</p>
+        <div class="g-actions"><a class="g-btn" href="/login?next=/">Sign in</a><a class="g-btn ghost" href="/signup">Request access</a></div>
+        <p class="g-meta">Nepal Glance is shared with invited family and friends. The admin approves each request.</p>
+        <!-- GUEST_TODAY -->
+        <div class="g-guest-cols">
+            <section class="g-section" aria-labelledby="news-title"><h2 class="g-section-h" id="news-title">Recent news</h2><!-- GUEST_NEWS --></section>
+            <section class="g-section" aria-labelledby="parliament-title"><h2 class="g-section-h" id="parliament-title">Parliament</h2><!-- GUEST_PARLIAMENT --><h2 class="g-section-h g-guest-h" id="nepse-title">NEPSE</h2><!-- GUEST_NEPSE --></section>
         </div>
-    </header>
-    <main class="wrap">
-        <section class="hero" aria-labelledby="hero-title">
-            <p class="eyebrow">Your view of Nepal</p>
-            <h1 id="hero-title">Nepal news, Parliament and NEPSE, at a glance</h1>
-            <p class="hero-copy">Stay close to what is happening. Nepal Glance brings together news, Parliament updates, and market information in one place. Take a look at the public highlights below, or sign in for your personal dashboard.</p>
-            <div class="hero-actions">
-                <a class="button light" href="/login?next=/">Sign in to your dashboard</a>
-                <span>New here? <a href="/signup" style="color:inherit;font-weight:700">Create an account</a></span>
-            </div>
-        </section>
-        <section class="intro" aria-labelledby="about-title">
-            <p class="section-kicker">What you can follow</p>
-            <h2 id="about-title">A useful starting point, with more after sign in.</h2>
-            <p class="intro-copy">Browse a snapshot of public information here. Your signed in dashboard adds the widgets and choices you use most.</p>
-            <div class="features">
-                <article class="feature"><span class="feature-mark" aria-hidden="true">N</span><h3>News</h3><p>Catch up on recent stories from available sources.</p></article>
-                <article class="feature"><span class="feature-mark" aria-hidden="true">P</span><h3>Parliament</h3><p>See recent sittings and bill updates.</p></article>
-                <article class="feature"><span class="feature-mark" aria-hidden="true">₨</span><h3>Markets</h3><p>Check the latest stored NEPSE end of day index.</p></article>
-            </div>
-        </section>
-        <section class="updates" aria-labelledby="updates-title">
-            <p class="section-kicker">Public highlights</p>
-            <h2 id="updates-title">The latest in one view</h2>
-            <p class="updates-copy">These are stored updates. Publication and report dates are shown so you can tell how recent they are.</p>
-            <div class="data-grid">
-                <article class="data-card" aria-labelledby="news-title">
-                    <div class="card-head"><div><h3 id="news-title">Recent news</h3><p>Selected public stories</p></div><span class="card-tag">News</span></div>
-                    <!-- GUEST_NEWS -->
-                </article>
-                <article class="data-card" aria-labelledby="parliament-title">
-                    <div class="card-head"><div><h3 id="parliament-title">Parliament</h3><p>Sittings and bills</p></div><span class="card-tag">Public</span></div>
-                    <!-- GUEST_PARLIAMENT -->
-                </article>
-                <article class="data-card market-card" aria-labelledby="nepse-title">
-                    <div class="card-head"><div><h3 id="nepse-title">NEPSE at a glance</h3><p>Stored market report</p></div><span class="card-tag">End of day</span></div>
-                    <!-- GUEST_NEPSE -->
-                </article>
-            </div>
-        </section>
     </main>
-    <footer class="site-footer"><div class="wrap footer-inner"><span>Nepal Glance · Public overview</span><span>Want your own dashboard? <a href="/login?next=/">Sign in</a></span></div></footer>
+    <footer class="g-guest-foot"><p class="g-meta">Nepal Glance gathers public Nepali sources. NEPSE figures are unofficial and not investment advice.</p></footer>
 </body>
 </html>

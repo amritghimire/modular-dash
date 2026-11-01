@@ -146,7 +146,27 @@ pub const FEEDS: &[Feed] = &[
     feed!("rest_of_world", "Rest of World", "https://restofworld.org/feed/latest/", "technology", false),
     feed!("the_verge", "The Verge", "https://www.theverge.com/rss/index.xml", "technology", false),
     feed!("wired", "Wired", "https://www.wired.com/feed/rss", "technology", false),
+    // Market outlets each reader turns on for themselves; see OPT_IN_SOURCES.
+    feed!("merolagani", "Merolagani", "https://merolagani.com/", "business", true),
+    // No RSS: stories come from the site's news-list API in fetch_nepalipaisa.
+    feed!("nepalipaisa", "Nepali Paisa", "https://nepalipaisa.com/api/GetNewsList", "business", true),
+    feed!("arthakendra", "Artha Kendra", "https://arthakendra.com/", "business", true),
+    feed!("sharesansar", "ShareSansar", "https://www.sharesansar.com/", "business", true),
+    feed!("bizpati", "Bizpati", "https://www.bizpati.com/feed", "business", true),
+    feed!("clickmandu", "Clickmandu", "https://www.clickmandu.com/feed", "business", true),
 ];
+
+/// Sources fetched for everyone but shown to a reader only after they set them to Normal or
+/// Follow, so adding one doesn't flood existing feeds.
+pub const OPT_IN_SOURCES: &[&str] = &["merolagani", "nepalipaisa", "arthakendra", "sharesansar", "bizpati", "clickmandu"];
+
+/// `OPT_IN_SOURCES` as a SQL array, for `source_key = ANY({opt_in_sql()})`.
+pub fn opt_in_sql() -> &'static str {
+    static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!("ARRAY[{}]::text[]", OPT_IN_SOURCES.iter().map(|key| format!("'{key}'")).collect::<Vec<_>>().join(","))
+    });
+    &SQL
+}
 
 /// Additional RSS URLs merged into a primary feed, keyed by its `source_key`. Some
 /// outlets split their output across several feeds — Online Khabar's main `/feed`
@@ -248,6 +268,24 @@ pub const HOMEPAGES: &[Homepage] = &[
         lead_marker: Some("breaking-news-headline"),
     },
     Homepage {
+        key: "merolagani",
+        url: "https://merolagani.com/",
+        is_article: merolagani_article,
+        lead_marker: None,
+    },
+    Homepage {
+        key: "arthakendra",
+        url: "https://arthakendra.com/",
+        is_article: arthakendra_article,
+        lead_marker: None,
+    },
+    Homepage {
+        key: "sharesansar",
+        url: "https://www.sharesansar.com/",
+        is_article: sharesansar_article,
+        lead_marker: None,
+    },
+    Homepage {
         key: "bbc_nepali",
         url: "https://www.bbc.com/nepali",
         is_article: bbc_nepali_article,
@@ -327,6 +365,26 @@ fn nayapatrika_article(url: &str) -> bool {
     };
     let id = path.split('/').next().unwrap_or("");
     id.len() >= 4 && id.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// `https://merolagani.com/NewsDetail.aspx?newsID=<id>`; the id lives in the query string.
+fn merolagani_article(url: &str) -> bool {
+    url.strip_prefix("https://merolagani.com/NewsDetail.aspx?newsID=").is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// `https://arthakendra.com/news/<id>`
+fn arthakendra_article(url: &str) -> bool {
+    numeric_last(url, "https://arthakendra.com/news/", 1)
+}
+
+/// `https://www.sharesansar.com/newsdetail/<slug>-YYYY-MM-DD`. The date suffix keeps out the
+/// years-old evergreen links in the site's menus.
+fn sharesansar_article(url: &str) -> bool {
+    let Some(slug) = url.strip_prefix("https://www.sharesansar.com/newsdetail/") else {
+        return false;
+    };
+    let parts: Vec<&str> = slug.rsplitn(4, '-').collect();
+    parts.len() == 4 && digits(parts[0], 2) && digits(parts[1], 2) && digits(parts[2], 4) && !parts[3].is_empty()
 }
 
 #[cfg(test)]
@@ -409,5 +467,27 @@ mod homepage_tests {
             "https://www.bbc.com/nepali/topics/cyx5k2yzyj6t"
         ));
         assert!(!bbc_nepali_article("https://www.bbc.com/nepali"));
+
+        assert!(merolagani_article("https://merolagani.com/NewsDetail.aspx?newsID=132190"));
+        assert!(!merolagani_article("https://merolagani.com/NewsDetail.aspx"));
+        assert!(!merolagani_article("https://merolagani.com/CompanyDetail.aspx?symbol=AMCL"));
+
+        assert!(arthakendra_article("https://arthakendra.com/news/5418"));
+        assert!(!arthakendra_article("https://arthakendra.com/category/share"));
+
+        assert!(sharesansar_article(
+            "https://www.sharesansar.com/newsdetail/sebon-introduces-6-stage-classification-for-117-pending-ipo-applications-2026-10-29"
+        ));
+        assert!(!sharesansar_article("https://www.sharesansar.com/newsdetail/capital-plan-of-commercial-bank"));
+        assert!(!sharesansar_article("https://www.sharesansar.com/category/latest"));
+    }
+
+    #[test]
+    fn opt_in_sources_are_registered_market_feeds() {
+        for key in OPT_IN_SOURCES {
+            let feed = feed_by_key(key).unwrap_or_else(|| panic!("unknown opt-in source {key}"));
+            assert_eq!(feed.desk, "business", "{key}");
+        }
+        assert_eq!(opt_in_sql().matches('\'').count(), OPT_IN_SOURCES.len() * 2);
     }
 }

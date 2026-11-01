@@ -179,8 +179,13 @@ pub struct ClusterItem {
 }
 
 fn article_key(url: &str) -> Option<&str> {
-    let path = url.split(['?', '#']).next().unwrap_or(url).trim_end_matches('/');
+    let url = url.split('#').next().unwrap_or(url);
+    let path = url.split('?').next().unwrap_or(url).trim_end_matches('/');
     let leaf = path.rsplit('/').next()?.trim();
+    // A script page (`NewsDetail.aspx?newsID=1`) names the article in its query, not its leaf.
+    if [".aspx", ".php", ".asp", ".jsp"].iter().any(|ext| leaf.ends_with(ext)) {
+        return url.rsplit('/').next().filter(|leaf_and_query| leaf_and_query.contains('?'));
+    }
     (leaf.len() >= 12 && leaf.contains('.')).then_some(leaf)
 }
 
@@ -510,6 +515,18 @@ mod tests {
             report(2, "Premier meets secretary general", "b", "politics", 3, vec![0.95, 0.31]),
         ];
         assert_eq!(super::cluster(&items, 0.62), vec![(1, 1, true), (2, 2, true)]);
+    }
+
+    #[test]
+    fn script_page_stories_from_one_outlet_stay_apart() {
+        let story = |id: i32, title: &str| ClusterItem {
+            id, title: title.into(), url: format!("https://merolagani.com/NewsDetail.aspx?newsID={id}"), translated_title: None,
+            section: "business".into(), published: 0, source: "merolagani".into(), embedding: None,
+        };
+        let items = [story(132189, "Nabil Bank profit crosses 2.5 billion"), story(132190, "Roads blocked in Kavre and Khotang")];
+        assert_eq!(super::cluster(&items, 0.62), vec![(132189, 132189, true), (132190, 132190, true)]);
+        assert_eq!(article_key("https://merolagani.com/NewsDetail.aspx?newsID=1#c"), Some("NewsDetail.aspx?newsID=1"));
+        assert_eq!(article_key("https://ekantipur.com/news/2026/08/11/oli-directive.html?utm=x"), Some("oli-directive.html"));
     }
 
     #[test]

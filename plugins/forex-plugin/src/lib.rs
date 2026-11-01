@@ -547,72 +547,30 @@ impl ForexPlugin {
             .collect();
         let min_rate = buys.iter().fold(f64::INFINITY, |a, &b| a.min(b));
         let max_rate = buys.iter().fold(f64::NEG_INFINITY, |a, &b| a.max(b));
-        // A flat week still draws a line, down the middle rather than at the floor.
-        let span = if (max_rate - min_rate).abs() < f64::EPSILON {
-            1.0
+        let (first, last) = (buys[0], buys[buys.len() - 1]);
+        let change = if first > 0.0 { (last - first) / first * 100.0 } else { 0.0 };
+        let (sign, class) = if change > 0.005 {
+            ("+", "g-up")
+        } else if change < -0.005 {
+            ("\u{2212}", "g-down")
         } else {
-            max_rate - min_rate
-        };
-        let last = buys.len().saturating_sub(1).max(1) as f64;
-        let points = buys
-            .iter()
-            .enumerate()
-            .map(|(i, rate)| {
-                let x = if buys.len() == 1 {
-                    50.0
-                } else {
-                    i as f64 / last * 100.0
-                };
-                let y = 21.0 - (rate - min_rate) / span * 18.0;
-                format!("{x:.1},{y:.1}")
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        let colour = if buys.last() >= buys.first() {
-            "#15803d"
-        } else {
-            "#b91c1c"
+            ("", "")
         };
         // Every reading stays on hover, so the detail is not lost.
         let tip = weekly_data
             .iter()
             .map(|(date, buy, sell)| {
                 format!(
-                    "{date}  buy ₨{} / sell ₨{}",
+                    "{date}  buy Rs {} / sell Rs {}",
                     format_rate_clean(*buy),
                     format_rate_clean(*sell)
                 )
             })
             .collect::<Vec<_>>()
             .join("&#10;");
-
         format!(
-            r#"
-            <div class="weekly-progression" title="{tip}">
-                <span class="progression-title">📈 Week</span>
-                <svg class="progression-spark" viewBox="0 0 100 24" preserveAspectRatio="none" aria-hidden="true">
-                    <polyline points="{points}" fill="none" stroke="{colour}" stroke-width="1.6"
-                              stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
-                </svg>
-                <span class="progression-range">₨{min_rate:.2} – ₨{max_rate:.2}</span>
-            </div>
-            <style>
-            .weekly-progression {{
-                margin: 8px 0;
-                padding: 6px 8px;
-                background: rgba(0,0,0,0.02);
-                border-radius: 6px;
-                font-size: 12px;
-                display: flex;
-                align-items: center;
-                gap: 9px;
-                cursor: help;
-            }}
-            .progression-title {{ color: #374151; font-weight: 600; flex: none; }}
-            .progression-spark {{ flex: 1; min-width: 0; height: 24px; }}
-            .progression-range {{ color: #6b7280; font-size: 10px; white-space: nowrap; flex: none; }}
-            </style>
-            "#
+            r#"<div class="weekly-progression g-kv" title="{tip}"><span class="progression-title">Buy rate, this week</span><span><span class="{class}">{sign}{pct:.2}%</span> <span class="g-meta progression-range">Rs {min_rate:.2} – Rs {max_rate:.2}</span></span></div>"#,
+            pct = change.abs(),
         )
     }
 
@@ -638,27 +596,15 @@ impl ForexPlugin {
                     <div class="forex-rates">
                         <div class="rate">
                             <div class="rate-label">Buy</div>
-                            <div class="rate-value">₨{}</div>
+                            <div class="rate-value">Rs {}</div>
                         </div>
                         <div class="rate">
                             <div class="rate-label">Sell</div>
-                            <div class="rate-value">₨{}</div>
+                            <div class="rate-value">Rs {}</div>
                         </div>
                     </div>
                 </div>
-                <style>
-                .forex-header {{
-                    display: flex;
-                    justify-content: space-between;
-                    align-items: center;
-                    margin-bottom: 8px;
-                }}
-                .forex-header .price-label {{
-                    font-size: 16px;
-                    font-weight: 600;
-                    margin: 0;
-                }}
-                </style>
+
                 {}
                 {}
                 <div class="last-updated">
@@ -675,7 +621,7 @@ impl ForexPlugin {
             None => r#"
                 <div class="forex-item">
                     <div class="price-label">USD to NPR</div>
-                    <div class="price-value" style="color: #e53e3e;">Rate unavailable</div>
+                    <div class="price-value g-meta">Rate unavailable. It appears after the next Nepal Rastra Bank update.</div>
                 </div>
                 "#.to_string()
         }
@@ -684,26 +630,21 @@ impl ForexPlugin {
     fn render_trend_indicator(&self, rate: &ForexRate) -> String {
         if let Some(change) = rate.change_percentage {
             let trend_class = match rate.trend {
-                RateTrend::Up => "up",
-                RateTrend::Down => "down",
-                RateTrend::Stable => "stable",
+                RateTrend::Up => "g-up",
+                RateTrend::Down => "g-down",
+                RateTrend::Stable => "",
             };
 
-            let arrow = match rate.trend {
-                RateTrend::Up => "📈",
-                RateTrend::Down => "📉",
-                RateTrend::Stable => "➡️",
-            };
 
             format!(
                 r#"
-                <div class="trend {}">
-                    {} {:+.2}%
-                </div>
+                <div class="trend">Since the last update <span class="{}">{}</span></div>
                 "#,
                 trend_class,
-                arrow,
-                change.to_f64().unwrap_or(0.0)
+                {
+                    let c = change.to_f64().unwrap_or(0.0);
+                    format!("{}{:.2}%", if c > 0.0 { "+" } else if c < 0.0 { "\u{2212}" } else { "" }, c.abs())
+                }
             )
         } else {
             "".to_string()

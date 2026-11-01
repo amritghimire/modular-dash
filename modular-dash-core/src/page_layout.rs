@@ -59,6 +59,15 @@ impl PageLayout {
     }
 }
 
+/// The saved section order for a page, if the user changed it.
+pub async fn saved_order(pool: &sqlx::PgPool, uid: i32, page: &str) -> Vec<String> {
+    read_preference_value(pool, uid, &pref_key(page))
+        .await
+        .and_then(|v| serde_json::from_value::<PageLayout>(v).ok())
+        .and_then(|l| l.order)
+        .unwrap_or_default()
+}
+
 /// The saved state, escaped for a double-quoted `data-layout-state` attribute.
 pub async fn state_attr(pool: &sqlx::PgPool, uid: i32, page: &str) -> String {
     let layout: PageLayout = read_preference_value(pool, uid, &pref_key(page))

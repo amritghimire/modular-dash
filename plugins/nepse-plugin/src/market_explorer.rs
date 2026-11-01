@@ -120,7 +120,7 @@ fn source(pulse: &MarketPulse, fetched: DateTime<Utc>) -> String {
 
 pub(super) fn render(latest: Option<&StoredPulse>, sessions: &[StoredPulse]) -> String {
     let Some((pulse, fetched)) = latest else {
-        return "<section class=\"np-block\" id=\"market-explorer\"><h2>Explore traded companies</h2><p>Market explorer unavailable: no nonempty stored quote session.</p></section>".into();
+        return "<div id=\"market-explorer\"><p class=\"g-state\">Market explorer unavailable: no stored session has company quotes yet.</p></div>".into();
     };
     let equities: Vec<_> = pulse.quotes.iter().filter(|q| is_equity(q)).collect();
     let mut sectors: BTreeMap<&str, SectorFacts> = BTreeMap::new();
@@ -162,8 +162,8 @@ pub(super) fn render(latest: Option<&StoredPulse>, sessions: &[StoredPulse]) -> 
             histogram[band] += 1;
         }
     }
-    let mut out = format!("<section class=\"np-block\" id=\"market-explorer\"><h2>Explore traded companies</h2><p class=\"np-note\">{} traded equities in the source session. These are not all listed companies. {}. Sector colours use the median company move, not market-cap weighting.</p>", equities.len(), source(pulse, *fetched));
-    out.push_str("<div class=\"np-sector-tiles\" role=\"group\" aria-label=\"Filter by sector\"><button type=\"button\" data-sector=\"\" aria-pressed=\"true\">All sectors</button>");
+    let mut out = format!("<div id=\"market-explorer\"><p class=\"g-meta\">{} traded equities in the source session, not every listed company. {}.</p>", equities.len(), source(pulse, *fetched));
+    let mut sector_rows = String::new();
     for (name, facts) in &mut sectors {
         facts.changes.sort_by(|a, b| a.total_cmp(b));
         let median = if facts.changes.is_empty() {
@@ -177,21 +177,21 @@ pub(super) fn render(latest: Option<&StoredPulse>, sessions: &[StoredPulse]) -> 
             })
         };
         let count = facts.up + facts.down + facts.unchanged + facts.unknown;
-        let tone = if median.unwrap_or(0.0) > 0.0 {
-            "up"
-        } else if median.unwrap_or(0.0) < 0.0 {
-            "down"
-        } else {
-            "flat"
+        let tone = match median {
+            Some(m) if m > 0.0 => "g-up",
+            Some(m) if m < 0.0 => "g-down",
+            _ => "",
         };
-        out.push_str(&format!("<button type=\"button\" data-sector=\"{}\" data-tone=\"{}\" aria-pressed=\"false\"><strong>{}</strong><span>{} traded · {} up · {} down · {} flat{} · median {}%</span></button>", html_escape(name), tone, html_escape(name), count, facts.up, facts.down, facts.unchanged, if facts.unknown > 0 { format!(" · {} no change data", facts.unknown) } else { String::new() }, number(median, 2)));
+        let med = median.map(|m| format!("{}{}%", if m > 0.0 { "+" } else if m < 0.0 { "\u{2212}" } else { "" }, number(Some(m.abs()), 2))).unwrap_or_else(|| "—".into());
+        sector_rows.push_str(&format!("<tr><td>{}</td><td class=\"n\">{}</td><td class=\"n\">{}</td><td class=\"n\">{}</td><td class=\"n\">{}</td><td class=\"n {}\">{}</td></tr>", html_escape(name), count, facts.up, facts.down, facts.unchanged, tone, med));
     }
-    out.push_str("</div><h3>Daily move distribution</h3><p class=\"np-note\">Raw quote changes; possible bonus or rights adjustments remain in the table. ");
+    out.push_str(&format!("<details class=\"g-disclose\" id=\"market-sectors\"><summary>By sector</summary><div class=\"g-scroll\"><table class=\"g-table\"><thead><tr><th>Sector</th><th class=\"n\">Traded</th><th class=\"n\">Up</th><th class=\"n\">Down</th><th class=\"n\">Flat</th><th class=\"n\">Median move</th></tr></thead><tbody>{sector_rows}</tbody></table></div><p class=\"g-meta\">Median company move, not weighted by market cap.</p></details>"));
+    out.push_str("<details class=\"g-disclose\" id=\"market-distribution\"><summary>Daily move distribution</summary><p class=\"g-meta\">Raw quote changes; possible bonus or rights adjustments remain in the table. ");
     out.push_str(&format!(
-        "{} out-of-band quotes beyond ±10% excluded.</p><div class=\"np-histogram\">",
+        "{} out-of-band quotes beyond ±10% excluded.</p><div class=\"g-scroll\"><table class=\"g-table np-histogram\"><thead><tr>",
         excluded
     ));
-    for (label, count) in [
+    let bands = [
         "<−5",
         "−5 to −3",
         "−3 to −1",
@@ -201,23 +201,22 @@ pub(super) fn render(latest: Option<&StoredPulse>, sessions: &[StoredPulse]) -> 
         "1 to 3",
         "3 to 5",
         ">5",
-    ]
-    .iter()
-    .zip(histogram)
-    {
-        out.push_str(&format!(
-            "<div><span>{}</span><strong>{}</strong></div>",
-            label.replace('<', "&lt;"),
-            count
-        ));
+    ];
+    for label in bands {
+        out.push_str(&format!("<th class=\"n\">{}%</th>", label.replace('<', "&lt;").replace('>', "&gt;")));
     }
-    out.push_str(&format!("</div><details class=\"np-explore-part\" id=\"market-breadth\"><summary><h3>Market breadth</h3> <span class=\"np-note\">{} sessions</span></summary><p class=\"np-note\">{} available distinct sessions. Exchange breadth covers a wider security universe than the traded-equity table.</p><div class=\"np-breadth-list\">", sessions.len(), sessions.len()));
+    out.push_str("</tr></thead><tbody><tr>");
+    for count in histogram {
+        out.push_str(&format!("<td class=\"n\">{count}</td>"));
+    }
+    out.push_str("</tr></tbody></table></div></details>");
+    out.push_str(&format!("<details class=\"g-disclose\" id=\"market-breadth\"><summary>Breadth by session <span class=\"g-meta\">{} sessions</span></summary><p class=\"g-meta\">Exchange breadth covers more securities than the company table.</p><div class=\"g-kvs np-breadth-list\">", sessions.len()));
     if sessions.is_empty() {
         out.push_str("<p>No dated breadth sessions available.</p>");
     }
     for (p, ts) in sessions.iter().rev() {
         out.push_str(&format!(
-            "<div><time>{}</time><span>↑{} ↓{} ={} · fetched {} UTC</span></div>",
+            "<div class=\"g-kv\"><time>{}</time><span><span class=\"g-up\">{} up</span> · <span class=\"g-down\">{} down</span> · {} flat <span class=\"g-meta\">fetched {} UTC</span></span></div>",
             session_date(p).unwrap(),
             p.advancers,
             p.decliners,
@@ -225,7 +224,7 @@ pub(super) fn render(latest: Option<&StoredPulse>, sessions: &[StoredPulse]) -> 
             ts.format("%Y-%m-%d %H:%M")
         ));
     }
-    out.push_str("</div></details><details class=\"np-explore-part\" id=\"market-companies\" open><summary><h3>Company table</h3></summary><label>Search symbol or company <input id=\"market-search\" type=\"search\"></label><label>Sector <select id=\"market-sector\"><option value=\"\">All sectors</option>");
+    out.push_str("</div></details><div id=\"market-companies\"><div class=\"g-filterbar\"><label class=\"g-sr\" for=\"market-search\">Search symbol or company</label><input class=\"g-input\" id=\"market-search\" type=\"search\" placeholder=\"Search symbol or company\"><label class=\"g-sr\" for=\"market-sector\">Sector</label><select class=\"g-input\" id=\"market-sector\"><option value=\"\">All sectors</option>");
     for name in sectors.keys() {
         out.push_str(&format!(
             "<option value=\"{}\">{}</option>",
@@ -233,7 +232,7 @@ pub(super) fn render(latest: Option<&StoredPulse>, sessions: &[StoredPulse]) -> 
             html_escape(name)
         ));
     }
-    out.push_str("</select></label><p id=\"market-count\" role=\"status\"></p><div class=\"np-market-scroll\"><table id=\"market-table\"><thead><tr>");
+    out.push_str("</select></div><p class=\"g-meta\" id=\"market-count\" role=\"status\"></p><div class=\"g-scroll np-market-scroll\"><table class=\"g-table\" id=\"market-table\"><thead><tr>");
     for (key, label) in [
         ("symbol", "Symbol"),
         ("name", "Company"),
@@ -244,18 +243,21 @@ pub(super) fn render(latest: Option<&StoredPulse>, sessions: &[StoredPulse]) -> 
         ("turnover", "Turnover NPR"),
     ] {
         out.push_str(&format!(
-            "<th scope=\"col\"><button type=\"button\" data-sort=\"{}\">{}</button></th>",
-            key, label
+            "<th scope=\"col\"{}><button type=\"button\" data-sort=\"{}\">{}</button></th>",
+            if matches!(key, "price" | "change" | "volume" | "turnover") { " class=\"n\"" } else { "" }, key, label
         ));
     }
     out.push_str("</tr></thead><tbody>");
     for q in equities {
         let price = (q.last_traded_price > 0.0 && q.last_traded_price.is_finite())
             .then_some(q.last_traded_price);
-        out.push_str(&format!("<tr data-sector=\"{}\"><td>{}</td><td>{}</td><td>{}</td><td data-value=\"{}\">{}</td><td data-value=\"{}\">{}</td><td data-value=\"{}\">{}</td><td data-value=\"{}\">{}</td></tr>",
-            html_escape(sector(q)), html_escape(&q.symbol), html_escape(&q.security_name), html_escape(sector(q)), sort_value(price), number(price,2), sort_value(change(q)), number(change(q),2), sort_value(q.total_trade_quantity), number(q.total_trade_quantity,0), sort_value(q.turnover), number(q.turnover,0)));
+        out.push_str(&format!("<tr data-sector=\"{}\"><td>{}</td><td>{}</td><td>{}</td><td class=\"n\" data-value=\"{}\">{}</td><td class=\"n {}\" data-value=\"{}\">{}</td><td class=\"n\" data-value=\"{}\">{}</td><td class=\"n\" data-value=\"{}\">{}</td></tr>",
+            html_escape(sector(q)), html_escape(&q.symbol), html_escape(&q.security_name), html_escape(sector(q)), sort_value(price), number(price,2),
+            match change(q) { Some(c) if c > 0.0 => "g-up", Some(c) if c < 0.0 => "g-down", _ => "" },
+            sort_value(change(q)),
+            match change(q) { Some(c) if c > 0.0 => format!("+{}", number(Some(c), 2)), Some(c) if c < 0.0 => format!("\u{2212}{}", number(Some(-c), 2)), other => number(other, 2) }, sort_value(q.total_trade_quantity), number(q.total_trade_quantity,0), sort_value(q.turnover), number(q.turnover,0)));
     }
-    out.push_str("</tbody></table></div><p id=\"market-empty\" hidden>No companies match these filters.</p></details></section>");
+    out.push_str("</tbody></table></div><p class=\"g-state\" id=\"market-empty\" hidden>No companies match these filters.</p></div></div>");
     out
 }
 

@@ -1,7 +1,7 @@
 //! Installable web app: manifest, service worker, icons, and the tags every page needs.
 //!
 //! Pages build their own `<head>`, so instead of editing each one, [`inject_head`] adds
-//! the manifest link, icons, theme colour, the shared mobile stylesheet and the service
+//! the manifest link, icons, theme colour, the shared stylesheet and the service
 //! worker registration to every HTML response.
 
 use axum::{
@@ -12,14 +12,15 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
-pub const THEME_COLOR: &str = "#0f172a";
+pub const THEME_COLOR: &str = "#ffffff";
 
-/// Bump when mobile.css, the icons or the service worker change, so browsers refetch them.
-const ASSET_VERSION: &str = "20261018-audio-batches-6";
+/// Changes whenever any file under `static/` changes (see build.rs), so browsers and the
+/// service worker never keep an old copy of a file under a new build.
+pub const ASSET_VERSION: &str = env!("NG_ASSET_VERSION");
 
 const HEAD_TAGS: &str = concat!(
     r#"<link rel="manifest" href="/manifest.webmanifest">"#,
-    r##"<meta name="theme-color" content="#0f172a">"##,
+    r##"<meta name="theme-color" content="#ffffff">"##,
     r#"<link rel="icon" href="/favicon.ico" sizes="any">"#,
     r#"<link rel="icon" href="/static/icons/icon.svg" type="image/svg+xml">"#,
     r#"<link rel="apple-touch-icon" href="/apple-touch-icon.png">"#,
@@ -33,7 +34,9 @@ const VIEWPORT: &str = r#"<meta name="viewport" content="width=device-width, ini
 
 fn head_snippet(has_viewport: bool) -> String {
     format!(
-        "{}{HEAD_TAGS}<link rel=\"stylesheet\" href=\"/static/mobile.css?v={ASSET_VERSION}\">\
+        "{}{HEAD_TAGS}<link rel=\"preload\" href=\"/static/fonts/mukta-latin-400-normal.woff2\" as=\"font\" type=\"font/woff2\" crossorigin>\
+         <link rel=\"stylesheet\" href=\"/static/glance.css?v={ASSET_VERSION}\">\
+         <script src=\"/static/htmx.min.js?v={ASSET_VERSION}\" defer></script>\
          <script>if('serviceWorker' in navigator){{window.addEventListener('load',function(){{navigator.serviceWorker.register('/sw.js').catch(function(){{}})}})}}</script>",
         if has_viewport { "" } else { VIEWPORT }
     )
@@ -89,12 +92,12 @@ pub async fn manifest_handler() -> Response {
         "id": "/",
         "name": "Nepal Glance",
         "short_name": "Nepal Glance",
-        "description": "Nepal's markets, news, parliament and government notices in one place.",
+        "description": "Nepal every day: news, government notices, parliament and markets in one place.",
         "start_url": "/",
         "scope": "/",
         "display": "standalone",
         "orientation": "any",
-        "background_color": "#f3f4f6",
+        "background_color": "#ffffff",
         "theme_color": THEME_COLOR,
         "icons": [
             { "src": "/static/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
@@ -122,8 +125,8 @@ pub async fn manifest_handler() -> Response {
 /// The service worker. It only caches public static files and an offline page: every
 /// page and API response is personal to the signed-in user, so none of it is stored.
 const SERVICE_WORKER: &str = r#"const CACHE = 'nepal-glance-__VERSION__';
-const PRECACHE = ['/static/icons/icon-192.png', '/static/icons/icon.svg', '/favicon.ico'];
-const OFFLINE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Offline - Nepal Glance</title><style>body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#f3f4f6;color:#1f2937;display:grid;place-items:center;min-height:100vh;margin:0;padding:24px;text-align:center}img{width:72px;height:72px;border-radius:16px}h1{font-size:20px;margin:16px 0 6px}p{color:#6b7280;margin:0 0 16px}button{padding:10px 18px;border-radius:8px;border:0;background:#6d28d9;color:#fff;font-weight:650;font-size:15px}</style></head><body><div><img src="/static/icons/icon-192.png" alt=""><h1>You're offline</h1><p>Nepal Glance needs a connection to load the latest data.</p><button onclick="location.reload()">Try again</button></div></body></html>`;
+const PRECACHE = ['/static/icons/icon-192.png', '/static/icons/icon.svg', '/favicon.ico', '/static/glance.css?v=__VERSION__', '/static/htmx.min.js?v=__VERSION__', '/static/listen.js?v=__VERSION__', '/static/icons.svg?v=__VERSION__', '/static/fonts/mukta-latin-400-normal.woff2', '/static/fonts/mukta-devanagari-400-normal.woff2', '/static/fonts/martel-latin-800-normal.woff2'];
+const OFFLINE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Offline - Nepal Glance</title><link rel="stylesheet" href="/static/glance.css?v=__VERSION__"></head><body class="g-offline"><main><img src="/static/icons/icon-192.png" alt=""><h1>You're offline</h1><p>Nepal Glance needs a connection to load today's news.</p><button class="g-btn" onclick="location.reload()">Try again</button></main></body></html>`;
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(PRECACHE)).then(() => self.skipWaiting()));
@@ -190,15 +193,35 @@ pub async fn apple_touch_icon_handler() -> Response {
     binary("image/png", include_bytes!("../../static/icons/apple-touch-icon.png"))
 }
 
-/// Icons and the mobile stylesheet under `/static/`, or `None` for anything else.
+/// Icons, fonts, the stylesheet and page scripts under `/static/`, or `None` for anything else.
 pub fn static_asset(path: &str) -> Option<Response> {
     let response = match path {
-        "mobile.css" => {
-            let mut r = include_str!("../../static/mobile.css").into_response();
+        "glance.css" => {
+            let mut r = include_str!("../../static/glance.css").into_response();
             r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/css"));
             r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=604800"));
             r
         }
+        "icons.svg" => binary("image/svg+xml", include_bytes!("../../static/icons.svg")),
+        "htmx.min.js" => binary("application/javascript", include_bytes!("../../static/htmx.min.js")),
+        "listen.js" => binary("application/javascript", include_bytes!("../../static/listen.js")),
+        "news.js" => binary("application/javascript", include_bytes!("../../static/news.js")),
+        "parliament.js" => binary("application/javascript", include_bytes!("../../static/parliament.js")),
+        "notices.js" => binary("application/javascript", include_bytes!("../../static/notices.js")),
+        "currency.js" => binary("application/javascript", include_bytes!("../../static/currency.js")),
+        "nepse.js" => binary("application/javascript", include_bytes!("../../static/nepse.js")),
+        "bank-rates.js" => binary("application/javascript", include_bytes!("../../static/bank-rates.js")),
+        "ird.js" => binary("application/javascript", include_bytes!("../../static/ird.js")),
+        "fonts/mukta-latin-400-normal.woff2" => binary("font/woff2", include_bytes!("../../static/fonts/mukta-latin-400-normal.woff2")),
+        "fonts/mukta-latin-500-normal.woff2" => binary("font/woff2", include_bytes!("../../static/fonts/mukta-latin-500-normal.woff2")),
+        "fonts/mukta-latin-700-normal.woff2" => binary("font/woff2", include_bytes!("../../static/fonts/mukta-latin-700-normal.woff2")),
+        "fonts/mukta-devanagari-400-normal.woff2" => binary("font/woff2", include_bytes!("../../static/fonts/mukta-devanagari-400-normal.woff2")),
+        "fonts/mukta-devanagari-500-normal.woff2" => binary("font/woff2", include_bytes!("../../static/fonts/mukta-devanagari-500-normal.woff2")),
+        "fonts/mukta-devanagari-700-normal.woff2" => binary("font/woff2", include_bytes!("../../static/fonts/mukta-devanagari-700-normal.woff2")),
+        "fonts/martel-latin-700-normal.woff2" => binary("font/woff2", include_bytes!("../../static/fonts/martel-latin-700-normal.woff2")),
+        "fonts/martel-latin-800-normal.woff2" => binary("font/woff2", include_bytes!("../../static/fonts/martel-latin-800-normal.woff2")),
+        "fonts/martel-devanagari-700-normal.woff2" => binary("font/woff2", include_bytes!("../../static/fonts/martel-devanagari-700-normal.woff2")),
+        "fonts/martel-devanagari-800-normal.woff2" => binary("font/woff2", include_bytes!("../../static/fonts/martel-devanagari-800-normal.woff2")),
         "icons/icon.svg" => binary("image/svg+xml", include_bytes!("../../static/icons/icon.svg")),
         "icons/icon-32.png" => binary("image/png", include_bytes!("../../static/icons/icon-32.png")),
         "icons/icon-192.png" => binary("image/png", include_bytes!("../../static/icons/icon-192.png")),

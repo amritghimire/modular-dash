@@ -3,7 +3,7 @@
 Everything the NEPSE page can do: what each tool answers, how the pieces chain into an actual
 buy or sell decision, and where the numbers stop being trustworthy.
 
-**The buttons on this page are live.** Anything marked ▶ runs the real analysis against your own
+**The buttons on this page are live.** Every Run button runs the real analysis against your own
 holdings and prints the result right here. Nothing in this guide is a screenshot.
 
 Everything below lives in the **Lookup** box on the NEPSE page: pick a kind from the dropdown,

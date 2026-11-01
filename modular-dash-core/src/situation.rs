@@ -243,7 +243,67 @@ pub async fn collect_evidence(
     counts.insert("market".to_string(), market.len() as i64);
     items.extend(market);
 
+    for item in &mut items {
+        item.title = decode_entities(&item.title);
+        item.summary = item.summary.as_deref().map(decode_entities);
+    }
     (items, counts)
+}
+
+/// Feeds hand over titles and excerpts with HTML entities still in them ("&#8211;",
+/// "&amp;"). Decode them once here so every page escapes plain text.
+pub fn decode_entities(text: &str) -> String {
+    if !text.contains('&') {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let decoded = rest[1..].find(';').filter(|&end| end <= 10).and_then(|end| {
+            let name = &rest[1..=end];
+            let ch = if let Some(num) = name.strip_prefix('#') {
+                let code = match num.strip_prefix(['x', 'X']) {
+                    Some(hex) => u32::from_str_radix(hex, 16).ok(),
+                    None => num.parse::<u32>().ok(),
+                };
+                code.and_then(char::from_u32)
+            } else {
+                match name {
+                    "amp" => Some('&'),
+                    "lt" => Some('<'),
+                    "gt" => Some('>'),
+                    "quot" => Some('"'),
+                    "apos" => Some('\''),
+                    "nbsp" => Some('\u{a0}'),
+                    "ndash" => Some('\u{2013}'),
+                    "mdash" => Some('\u{2014}'),
+                    "lsquo" => Some('\u{2018}'),
+                    "rsquo" => Some('\u{2019}'),
+                    "ldquo" => Some('\u{201c}'),
+                    "rdquo" => Some('\u{201d}'),
+                    "hellip" => Some('\u{2026}'),
+                    "laquo" => Some('\u{ab}'),
+                    "raquo" => Some('\u{bb}'),
+                    _ => None,
+                }
+            };
+            ch.map(|c| (c, end + 2))
+        });
+        match decoded {
+            Some((c, len)) => {
+                out.push(c);
+                rest = &rest[len..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Primary rows only: the news plugin already marks one row per duplicate cluster as
@@ -1140,16 +1200,22 @@ fn explain(
         .unwrap_or("an unnamed development");
     let disputed = scored.iter().filter(|e| e.disputed).count();
     let disputed_note = if disputed > 0 {
-        format!(" {disputed} event(s) have a source contradicting the others.")
+        let verb = if disputed == 1 { "has" } else { "have" };
+        format!(" {} {verb} a source contradicting the others.", plural(disputed, "event", "events"))
     } else {
         String::new()
     };
     format!(
-        "{label}: {} event(s) from {} source(s) over {window_days} days — {activity}. Heaviest \
+        "{label}: {} from {} over {window_days} days — {activity}. Heaviest \
          item: “{lead}”.{disputed_note}",
-        scored.len(),
-        sources.len()
+        plural(scored.len(), "event", "events"),
+        plural(sources.len(), "source", "sources")
     )
+}
+
+fn plural<N: std::fmt::Display + PartialEq + From<u8>>(n: N, one: &str, many: &str) -> String {
+    let word = if n == N::from(1) { one } else { many };
+    format!("{n} {word}")
 }
 
 // ─────────────────────────── persistence ───────────────────────────
@@ -1718,9 +1784,8 @@ fn deterministic_brief(
     ));
 
     for signal in signals {
-        let arrow = direction_arrow(signal.direction);
         out.push_str(&format!(
-            "### {} {arrow} {}\n\n",
+            "### {}: {}\n\n",
             dimension_label(signal.dimension),
             direction_label(signal.direction)
         ));
@@ -1757,8 +1822,8 @@ fn deterministic_brief(
                     (false, false) => "",
                 };
                 out.push_str(&format!(
-                    "- {} ({date}, {} source(s)): {sources}{flags}\n",
-                    event.title, event.source_count
+                    "- {} ({date}, {}): {sources}{flags}\n",
+                    event.title, plural(event.source_count, "source", "sources")
                 ));
             }
             out.push('\n');
@@ -1779,16 +1844,6 @@ fn deterministic_brief(
         }
     }
     out
-}
-
-pub fn direction_arrow(direction: &str) -> &'static str {
-    match direction {
-        "rising" => "▲",
-        "easing" => "▼",
-        "steady" => "▬",
-        "no_baseline" => "◆",
-        _ => "·",
-    }
 }
 
 pub fn direction_label(direction: &str) -> &'static str {
@@ -2639,6 +2694,7 @@ pub struct RunBody {
 /// reports the running run rather than queueing a duplicate.
 pub async fn situation_run_handler(
     State(state): State<AppState>,
+    _admin: crate::auth::AdminUser,
     body: Option<Json<RunBody>>,
 ) -> Response {
     if let Some(run_id) = active_run(&state.database_pool).await {
@@ -3058,9 +3114,10 @@ pub async fn situation_export_handler(
     let mut out = String::new();
     out.push_str(&format!("# Nepal situation — {start} to {end}\n\n"));
     out.push_str(&format!(
-        "Exported {} · {window_days}-day window · {total_events} event(s) recomputed from \
+        "Exported {} · {window_days}-day window · {} recomputed from \
          stored records.\n\n",
-        crate::handlers::npt_now_str()
+        crate::handlers::npt_now_str(),
+        plural(total_events, "event", "events")
     ));
 
     out.push_str("## How to read this file\n\n");
@@ -3164,7 +3221,8 @@ pub async fn situation_export_handler(
         ));
     } else {
         out.push_str(&format!(
-            "All {total_events} event(s) in the period, grouped by date, newest first.\n\n"
+            "All {} in the period, grouped by date, newest first.\n\n",
+            plural(total_events, "event", "events")
         ));
     }
 
@@ -3173,7 +3231,7 @@ pub async fn situation_export_handler(
     let mut day_buffer = String::new();
     let flush = |out: &mut String, day: Option<&str>, count: usize, body: &str| {
         if let Some(day) = day {
-            out.push_str(&format!("### {day} — {count} event(s)\n\n"));
+            out.push_str(&format!("### {day} — {}\n\n", plural(count, "event", "events")));
             out.push_str(body);
             out.push('\n');
         }
@@ -3258,8 +3316,7 @@ fn cell(value: Option<&Value>) -> String {
 pub async fn situation_widget_handler(State(state): State<AppState>) -> impl IntoResponse {
     let Some(snapshot) = latest_snapshot(&state.database_pool).await else {
         return Html(
-            "<div style=\"color:#6b7280;font-size:13px\">No situation snapshot yet. \
-             Open <a href=\"/country-situation\">Situation</a> and press Run analysis.</div>"
+            r#"<p class="g-state empty">No situation reading yet. Open <a href="/country-situation">Situation</a> and run the analysis.</p>"#
                 .to_string(),
         );
     };
@@ -3293,25 +3350,15 @@ pub async fn situation_widget_handler(State(state): State<AppState>) -> impl Int
                 .get("event_count")
                 .and_then(Value::as_i64)
                 .unwrap_or(0);
-            let colour = match direction {
-                "rising" => "#7c3aed",
-                "easing" => "#0891b2",
-                "steady" => "#4b5563",
-                "no_baseline" => "#6b7280",
-                _ => "#9ca3af",
+            // Civic ink marks a change; steady and unknown read in plain ink.
+            let area = if matches!(direction, "rising" | "easing") { r#" data-area="civic""# } else { "" };
+            let events = match events {
+                1 => "1 event".to_string(),
+                n => format!("{} events", crate::today::indian(n)),
             };
             format!(
-                "<a href=\"/country-situation\" style=\"flex:1 1 150px;display:block;\
-                 text-decoration:none;color:inherit;background:#fafafe;border:1px solid #eef0f3;\
-                 border-radius:10px;padding:9px 13px\">\
-                 <div style=\"font-size:11px;color:#6b7280;text-transform:uppercase;\
-                 letter-spacing:.3px\">{label}</div>\
-                 <div style=\"font-size:15px;font-weight:700;margin-top:3px;color:{colour}\">\
-                 {arrow} {direction_label}</div>\
-                 <div style=\"font-size:11px;color:#9ca3af;margin-top:1px\">{events} event(s) · \
-                 confidence {confidence:.0}%</div></a>",
+                r#"<li class="g-row"><div><a class="g-row-t" href="/country-situation">{label}</a><div class="g-row-s">{events} · confidence {confidence:.0}%</div></div><span class="g-row-n"{area}>{direction_label}</span></li>"#,
                 label = crate::handlers::esc_html(label),
-                arrow = direction_arrow(direction),
                 direction_label = direction_label(direction),
                 confidence = confidence * 100.0,
             )
@@ -3331,9 +3378,7 @@ pub async fn situation_widget_handler(State(state): State<AppState>) -> impl Int
     };
 
     Html(format!(
-        "<div style=\"display:flex;gap:10px;flex-wrap:wrap\">{tiles}</div>\
-         <div style=\"font-size:11px;color:#9ca3af;margin-top:8px\">Window {start} → {end} · \
-         generated {generated}{note}. Activity direction, not a judgement of the country.</div>",
+        r#"<ul class="g-list">{tiles}</ul><p class="g-meta">{start} to {end} · generated {generated}{note}. This shows the direction of activity, not a judgement of the country.</p>"#,
         start = snapshot
             .get("period_start")
             .and_then(|v| v.as_str())
@@ -3351,160 +3396,59 @@ pub async fn situation_widget_handler(State(state): State<AppState>) -> impl Int
 
 // ─────────────────────────── page ───────────────────────────
 
-pub async fn situation_page_handler() -> impl IntoResponse {
-    Html(
-        SITUATION_PAGE_HTML
-            .replace("<!--NAV-->", &crate::handlers::nav_bar("situation"))
-            .replace("/*MD_JS*/", crate::handlers::MD_JS),
-    )
+pub async fn situation_page_handler(crate::auth::CurrentUser(user): crate::auth::CurrentUser) -> Html<String> {
+    let mut body = SITUATION_PAGE_HTML
+        .replace("__ADMIN__", if user.is_admin() { "1" } else { "0" })
+        .replace("__V__", crate::pwa::ASSET_VERSION)
+        .replace("/*MD_JS*/", crate::handlers::MD_JS);
+    if !user.is_admin() {
+        if let (Some(a), Some(b)) = (body.find("<!--RUN-->"), body.find("<!--/RUN-->")) {
+            body.replace_range(a..b + "<!--/RUN-->".len(), "");
+        }
+    }
+    Html(crate::shell::page("Situation", "situation", "", &body))
 }
 
-const SITUATION_PAGE_HTML: &str = r##"<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Nepal Situation — Nepal Glance</title>
-<style>
-  body { font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; margin:0; background:#f4f5f7; color:#1f2937; }
-  .wrap { max-width:1120px; margin:0 auto; padding:18px 20px 70px; }
-  h1 { font-size:22px; margin:0; }
-  .row { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }
-  .sub { color:#6b7280; font-size:13px; margin:5px 0 14px; max-width:78ch; }
-  .card { background:#fff; border-radius:12px; padding:15px 17px; margin-bottom:14px; box-shadow:0 1px 3px rgba(0,0,0,.07); }
-  .muted { color:#6b7280; font-size:12px; }
-  a.back { color:#6d28d9; text-decoration:none; font-size:14px; }
-  .btn { background:#7c3aed; color:#fff; border:none; border-radius:9px; padding:8px 15px; font-weight:600; font-size:13px; cursor:pointer; }
-  .btn:disabled { opacity:.55; cursor:progress; }
-  .btn.ghost { background:#eef2ff; color:#4338ca; }
-  .btn.link { background:none; color:#6d28d9; padding:8px 4px; }
-  input, select { padding:8px 10px; border:1px solid #d1d5db; border-radius:8px; font-size:13px; background:#fff; color:#1f2937; }
-  .windows { display:flex; gap:6px; flex-wrap:wrap; }
-  .windows button { border:1px solid #e5e7eb; background:#fff; color:#4b5563; border-radius:999px; padding:6px 14px; font-size:13px; font-weight:600; cursor:pointer; }
-  .windows button.on { background:#7c3aed; border-color:#7c3aed; color:#fff; }
-  .status { border-left:4px solid #7c3aed; background:#faf5ff; }
-  .status.bad { border-left-color:#dc2626; background:#fef2f2; }
-  .status.warn { border-left-color:#d97706; background:#fffbeb; }
-  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:13px; }
-  .dim { background:#fff; border-radius:12px; padding:14px 16px; box-shadow:0 1px 3px rgba(0,0,0,.07); border-top:3px solid #e5e7eb; }
-  .dim h3 { margin:0; font-size:15px; }
-  .dir { font-size:13px; font-weight:700; }
-  .dir.rising { color:#7c3aed; } .dir.easing { color:#0891b2; } .dir.steady { color:#4b5563; } .dir.no_baseline { color:#6b7280; } .dir.insufficient_evidence { color:#9ca3af; }
-  .bar { height:6px; border-radius:999px; background:#eef0f3; overflow:hidden; margin:6px 0 3px; }
-  .bar > i { display:block; height:100%; background:#7c3aed; }
-  .kv { display:flex; flex-wrap:wrap; gap:4px 12px; font-size:11.5px; color:#6b7280; margin-top:6px; }
-  .limits { margin-top:9px; font-size:12px; color:#92400e; background:#fffbeb; border:1px solid #fde68a; border-radius:8px; padding:7px 9px; }
-  .limits ul { margin:3px 0 0; padding-left:17px; }
-  .ev { border-top:1px solid #f1f2f4; padding:10px 0; }
-  .ev:first-child { border-top:none; }
-  .ev-title { font-size:14px; font-weight:650; line-height:1.35; }
-  .chip { display:inline-block; border-radius:999px; padding:1px 8px; font-size:10.5px; font-weight:700; margin-right:5px; vertical-align:middle; }
-  .c-dim { background:#ede9fe; color:#5b21b6; }
-  .c-disputed { background:#fee2e2; color:#991b1b; }
-  .c-conflict { background:#fef3c7; color:#92400e; }
-  .c-watch { background:#dcfce7; color:#166534; }
-  .c-interp { background:#f3f4f6; color:#4b5563; }
-  .src { font-size:12px; margin-top:5px; display:flex; flex-wrap:wrap; gap:5px 9px; }
-  .src a, .src span.nolink { color:#4338ca; text-decoration:none; border:1px solid #e5e7eb; border-radius:7px; padding:2px 7px; background:#fbfbfe; }
-  .src .rel { color:#6b7280; font-size:10.5px; }
-  .src .official a, .src .official span.nolink { border-color:#c7d2fe; background:#eef2ff; }
-  .src .disputes a, .src .disputes span.nolink { border-color:#fecaca; background:#fef2f2; color:#991b1b; }
-  .aiwarn { font-size:12px; color:#6b7280; background:#f9fafb; border:1px dashed #e5e7eb; border-radius:8px; padding:8px 10px; margin-bottom:10px; }
-  .tools { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
-  .tag { display:inline-flex; align-items:center; gap:5px; background:#f3f4f6; border-radius:999px; padding:3px 6px 3px 10px; font-size:12px; }
-  .tag button { border:none; background:none; color:#6b7280; cursor:pointer; font-size:13px; line-height:1; }
-  .eco-sec { margin-top:12px; }
-  .eco-sec:first-child { margin-top:0; }
-  .eco-h { display:flex; justify-content:space-between; align-items:center; margin-bottom:5px; }
-  .eco-h b { font-size:13.5px; }
-  .eco-badge { color:#6d28d9; background:#f5f3ff; border-radius:999px; padding:2px 9px; font-size:10.5px; font-weight:700; }
-  .eco-t { width:100%; border-collapse:collapse; font-size:13px; }
-  .eco-t td { padding:7px 6px; border-bottom:1px solid #f1f2f4; vertical-align:top; }
-  .eco-t td.r { text-align:right; white-space:nowrap; }
-  .eco-n { color:#9ca3af; font-size:11px; }
-  .eco-blank { color:#c4c9d2; font-style:italic; }
-  .eco-tiles { display:flex; gap:9px; flex-wrap:wrap; margin-bottom:4px; }
-  .eco-tile { flex:1; min-width:112px; background:#fafafa; border-radius:9px; padding:9px 11px; }
-  .eco-tile .v { font-size:16px; font-weight:700; margin:2px 0; }
-  @media (max-width:640px){ .wrap{padding:14px 12px 60px;} }
-</style></head>
-<body>
-<!--NAV-->
-<div class="wrap">
-  <div class="row">
-    <h1>🇳🇵 Nepal Situation</h1>
-    <div class="tools">
-      <a class="btn ghost" id="export-md" href="/api/country-situation/export?format=md">⬇ Markdown</a>
-      <a class="btn ghost" id="export-json" href="/api/country-situation/export?format=json">⬇ JSON</a>
-      <a class="back" href="/">← Dashboard</a>
-    </div>
+/// The page body: markup plus its script. Kept in one string so the tests can check that
+/// every element the script touches exists in the markup.
+const SITUATION_PAGE_HTML: &str = r##"<div id="situation" data-admin="__ADMIN__" data-icons="/static/icons.svg?v=__V__">
+<div class="g-head"><div><h1>Situation</h1><p>What the stored news, government notices, parliamentary records and market reports show about Nepal, read one area at a time. There is no single national score, and an area with no records is a gap in coverage, not good news.</p></div>
+<div class="g-actions g-sit-actions"><a class="g-btn ghost sm" id="export-md" href="/api/country-situation/export?format=md">Markdown</a><a class="g-btn ghost sm" id="export-json" href="/api/country-situation/export?format=json">JSON</a><!--RUN--><button type="button" class="g-btn sm" id="run-btn" onclick="startRun()">Run analysis</button><!--/RUN--></div></div>
+
+<div class="g-values n3" id="values"><div class="g-value" data-area="civic"><div class="g-value-label"><span lang="ne">घटना</span> Events</div><span class="g-fig">—</span><div class="g-value-note">loading…</div></div></div>
+
+<div class="g-sit-period">
+  <div class="g-tabs" id="windows" role="group" aria-label="Period length"></div>
+  <div class="g-datebar">
+    <button type="button" class="g-btn ghost sm" id="prev-btn" onclick="stepPeriod(-1)" aria-label="Previous period"></button>
+    <label class="g-sr" for="period-end">Last day of the period</label><input class="g-input" id="period-end" type="date" onchange="jumpToDate()">
+    <button type="button" class="g-btn ghost sm" id="next-btn" onclick="stepPeriod(1)" aria-label="Next period"></button>
+    <button type="button" class="g-link" id="latest-btn" onclick="goLatest()">Latest</button>
   </div>
-  <div class="sub">What the stored records show about Nepal — built from news, government notices, parliamentary records and market reports the dashboard already collects. Each dimension is read separately; there is no single national score, and a dimension with no records is reported as missing coverage, not as good news. Direction describes reporting and record <em>activity</em> against the previous window of the same length.</div>
+</div>
+<p id="period-label" class="g-meta g-listcount"></p>
+<p id="status" class="g-meta" role="status">Loading the stored snapshot…</p>
 
-  <div id="status" class="card status"><span class="muted">Loading the stored snapshot…</span></div>
+<details class="g-disclose g-sit-how"><summary>How this is scored<svg class="g-ico sm" aria-hidden="true"><use href="/static/icons.svg?v=__V__#chevron-down"></use></svg></summary>
+<div class="g-prose g-sit-how-b"><p>Each area is read separately from the stored records for the period. An event's weight is its importance × recency × source confidence × how many sources corroborate it. An area's score adds up those weights; its direction compares the score with the previous period of the same length, so it describes how much is being reported and recorded, not whether things are better or worse.</p><p>Confidence rises with the number of distinct sources and the days that have any evidence. Stepping between periods recomputes the signals from stored records without re-running the analysis.</p><div id="how-run"></div></div></details>
 
-  <div class="card">
-    <div class="row" style="align-items:flex-end">
-      <div>
-        <div class="muted" style="margin-bottom:5px">Window length</div>
-        <div class="windows" id="windows"></div>
-      </div>
-      <div>
-        <div class="muted" style="margin-bottom:5px">Period</div>
-        <div class="tools">
-          <button class="btn ghost" id="prev-btn" onclick="stepPeriod(-1)" title="Previous period of the same length">←&nbsp;Previous</button>
-          <input id="period-end" type="date" title="Last day of the period" onchange="jumpToDate()">
-          <button class="btn ghost" id="next-btn" onclick="stepPeriod(1)" title="Next period of the same length">Next&nbsp;→</button>
-          <button class="btn ghost" id="latest-btn" onclick="goLatest()" title="Jump to the most recent period">Latest</button>
-        </div>
-      </div>
-      <button class="btn" id="run-btn" onclick="startRun()">⟳ Run analysis</button>
-    </div>
-    <div id="period-label" class="muted" style="margin-top:10px"></div>
-  </div>
+<section class="g-section" aria-labelledby="h-dims"><h2 class="g-section-h" id="h-dims" data-area="civic">Areas</h2><div id="dimensions" class="g-sit-dims"></div></section>
 
-  <div id="dimensions" class="grid"></div>
+<section class="g-section g-sit-brief" id="brief-card" aria-labelledby="h-brief" hidden><h2 class="g-section-h" id="h-brief">Brief <span id="brief-src" class="g-meta"></span></h2><div id="brief-warn"></div><div id="brief" class="g-prose"></div></section>
 
-  <div class="card" id="economy-card" style="display:none">
-    <div class="row"><h3 style="margin:0;font-size:16px">&#128200; Economy &mdash; measured indicators</h3>
-      <span class="muted">World Bank &middot; IMF &middot; NOC &middot; NRB</span></div>
-    <div class="muted" style="margin:6px 0 10px;max-width:78ch">Hard numbers behind the economy
-      dimension above, which is otherwise read from reporting alone. Fetched automatically;
-      anything marked <i>not tracked</i> has no automated source and is deliberately left blank
-      rather than maintained by hand. NRB figures are lifted from published prose, so a gap after
-      a reworded release is expected.</div>
-    <div id="economy"></div>
-  </div>
+<section class="g-section" id="changes-card" aria-labelledby="h-changes" hidden><h2 class="g-section-h" id="h-changes">What changed since the last snapshot</h2><div id="changes"></div></section>
 
-  <div class="card" id="brief-card" style="display:none">
-    <div class="row"><h3 style="margin:0;font-size:16px">📋 Brief</h3><span id="brief-src" class="muted"></span></div>
-    <div id="brief-warn"></div>
-    <div id="brief" style="line-height:1.62;margin-top:8px"></div>
-  </div>
+<section class="g-section" id="economy-card" aria-labelledby="h-eco" hidden><h2 class="g-section-h" id="h-eco">Economy: measured indicators <span class="g-meta">World Bank · IMF · NOC · NRB</span></h2>
+<p class="g-meta g-sit-intro">The hard numbers behind the economy reading above. Fetched automatically; “not tracked” means there is no automated source, so the value is left blank on purpose. NRB figures are read from published text, so a gap after a reworded release is expected.</p><div id="economy"></div></section>
 
-  <div class="card" id="changes-card" style="display:none">
-    <h3 style="margin:0 0 8px;font-size:16px">🔀 What changed since the last snapshot</h3>
-    <div id="changes"></div>
-  </div>
+<section class="g-section" aria-labelledby="h-watch"><h2 class="g-section-h" id="h-watch">Watchlist</h2>
+<p class="g-meta g-sit-intro">Topics, ministries, parties, districts or companies to keep an eye on. Matching events are marked below; nothing is filtered out.</p>
+<div class="g-filterbar"><label class="g-sr" for="watch-in">Add to the watchlist</label><input class="g-input" id="watch-in" placeholder="For example Ministry of Finance, Pokhara, NEA"><button type="button" class="g-btn ghost" onclick="addWatch()">Add</button></div>
+<div id="watch-list" class="g-chips"></div></section>
 
-  <div class="card">
-    <h3 style="margin:0 0 9px;font-size:16px">👁 Watchlist</h3>
-    <div class="muted" style="margin-bottom:8px">Topics, entities, ministries, parties, districts or companies to keep an eye on. Matching events are flagged below; nothing is filtered out.</div>
-    <div class="tools" style="margin-bottom:8px">
-      <input id="watch-in" placeholder="e.g. Ministry of Finance, Pokhara, NEA" style="flex:1 1 260px">
-      <button class="btn ghost" onclick="addWatch()">Add</button>
-    </div>
-    <div id="watch-list" class="tools"></div>
-  </div>
-
-  <div class="card">
-    <div class="row" style="margin-bottom:10px">
-      <h3 style="margin:0;font-size:16px">🔎 Events and evidence</h3>
-      <div class="tools">
-        <input id="q" placeholder="Search topic, entity, ministry, party, district, company, bill…" style="flex:1 1 280px" onkeydown="if(event.key==='Enter') loadEvents()">
-        <select id="dim-filter" onchange="loadEvents()"><option value="all">All dimensions</option></select>
-        <button class="btn ghost" onclick="loadEvents()">Search</button>
-      </div>
-    </div>
-    <div id="events"><span class="muted">Loading events…</span></div>
-  </div>
+<section class="g-section" aria-labelledby="h-events"><h2 class="g-section-h" id="h-events">Events and evidence</h2>
+<div class="g-filterbar"><div class="g-search-box"><svg class="g-ico sm" aria-hidden="true"><use href="/static/icons.svg?v=__V__#search"></use></svg><label class="g-sr" for="q">Search events</label><input id="q" type="search" placeholder="Topic, ministry, party, district, company, bill" onkeydown="if(event.key==='Enter') loadEvents()"></div><label class="g-sr" for="dim-filter">Area</label><select class="g-input" id="dim-filter" onchange="loadEvents()"><option value="all">All areas</option></select><button type="button" class="g-btn ghost" onclick="loadEvents()">Search</button></div>
+<div id="events"><p class="g-state">Loading events…</p></div></section>
 </div>
 <script>
 /*MD_JS*/
@@ -3516,7 +3460,12 @@ let WATCH = [];
 let POLL = null;
 let RUN_STARTED_AT = null;   // set the moment a run is requested, so the button and status
 let RUN_BASELINE = null;     // react immediately rather than waiting for the next poll
-const esc = s => String(s==null?'':s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const ROOT = document.getElementById('situation');
+const ADMIN = ROOT && ROOT.dataset.admin === '1';
+const decoder = document.createElement('textarea');
+const plain = s => { const t = String(s==null?'':s); if (t.indexOf('&') < 0) return t; decoder.innerHTML = t; return decoder.value; };
+const esc = s => plain(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const ico = name => '<svg class="g-ico sm" aria-hidden="true"><use href="' + ROOT.dataset.icons + '#' + name + '"></use></svg>';
 // A missing node must never abort a render: one null lookup used to throw and blank every
 // panel below it. These no-op instead, and each render step is isolated by `attempt`.
 const node = id => document.getElementById(id);
@@ -3527,13 +3476,15 @@ function attempt(label, fn){
   try { fn(); } catch (e) { console.error('situation: ' + label + ' failed', e); }
 }
 const pct = v => Math.round((Number(v)||0)*100) + '%';
-const num = v => (Number(v)||0).toLocaleString();
-const DIR_LABEL = { rising:'more activity', easing:'less activity', steady:'steady activity', no_baseline:'no earlier window to compare', insufficient_evidence:'not enough evidence' };
-const DIR_ARROW = { rising:'▲', easing:'▼', steady:'▬', no_baseline:'◆', insufficient_evidence:'·' };
+const num = v => (Number(v)||0).toLocaleString('en-IN');
+const cap = v => (Number(v)||0) > 99 ? '99+' : String(Number(v)||0);
+const signed = v => { const n = Number(v)||0; return n > 0 ? '+' + n : n < 0 ? '−' + Math.abs(n) : '0'; };
+const DIR_LABEL = { rising:'More activity', easing:'Less activity', steady:'Steady', no_baseline:'No earlier period to compare', insufficient_evidence:'Not enough evidence' };
+const RUN_LABEL = () => PERIOD && !PERIOD.is_latest ? 'Run analysis for this period' : 'Run analysis';
 
 function windowButtons(){
   const windows = (DATA && DATA.windows) || [1,7,30,90];
-  setHtml('windows', windows.map(w => '<button class="' + (w===WINDOW?'on':'') + '" onclick="setWindow(' + w + ')">' + (w===1 ? '24 hours' : w + ' days') + '</button>').join(''));
+  setHtml('windows', windows.map(w => '<button type="button" aria-pressed="' + (w===WINDOW) + '"' + (w===WINDOW ? ' aria-current="page"' : '') + ' onclick="setWindow(' + w + ')">' + (w===1 ? '24 hours' : w + ' days') + '</button>').join(''));
 }
 // Changing the window keeps the period's END fixed and re-reads backwards from it, so the
 // day you are looking at does not move when you widen or narrow the lens.
@@ -3555,7 +3506,7 @@ function goLatest(){ END = (PERIOD && PERIOD.latest_end) || null; loadPeriod(); 
 const fmtDay = iso => {
   if (!iso) return '—';
   const [y, m, d] = iso.split('-').map(Number);
-  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString(undefined, { timeZone:'UTC', year:'numeric', month:'short', day:'numeric' });
+  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('en-GB', { timeZone:'UTC', year:'numeric', month:'short', day:'numeric' });
 };
 
 // Every period-scoped link carries the exact period on screen, so a download matches what
@@ -3573,13 +3524,14 @@ async function loadPeriod(){
   try {
     PERIOD = await (await fetch('/api/country-situation/period?' + params)).json();
   } catch (e) {
-    setHtml('dimensions', '<div class="card"><span class="muted">Could not load this period: ' + esc(e.message) + '</span></div>');
+    setHtml('dimensions', '<p class="g-state error">Couldn’t load this period. Check your connection and try again.</p>');
     return;
   }
   END = PERIOD.period.end;
   setProp('period-end', 'value', END);
   // Isolated so a fault in the controls cannot stop the signals from rendering.
   attempt('period controls', renderPeriodControls);
+  attempt('values', renderValues);
   attempt('dimensions', renderDimensions);
   attempt('brief', renderBrief);
   loadEvents();
@@ -3587,6 +3539,8 @@ async function loadPeriod(){
 
 function renderPeriodControls(){
   const p = PERIOD.period;
+  setHtml('prev-btn', ico('arrow-left'));
+  setHtml('next-btn', ico('arrow-right'));
   setProp('prev-btn', 'disabled', !PERIOD.previous);
   setProp('next-btn', 'disabled', !PERIOD.next);
   setProp('latest-btn', 'disabled', !!PERIOD.is_latest);
@@ -3596,16 +3550,25 @@ function renderPeriodControls(){
     if (bounds.earliest) input.min = bounds.earliest;
     input.max = PERIOD.latest_end || '';
   }
-
-  const step = p.window_days === 1 ? 'day' : p.window_days + ' days';
-  let note = 'Showing <b>' + fmtDay(p.start) + ' – ' + fmtDay(p.end) + '</b> · ' + num(PERIOD.event_count) + ' stored event(s) in this period · Previous/Next move by ' + step + '.';
-  if (!PERIOD.is_latest) note += ' <b>This is not the most recent period.</b>';
-  note += ' Signals are recomputed from stored records, so stepping through periods does not re-run the analysis.';
+  let note = 'Showing <b>' + fmtDay(p.start) + ' – ' + fmtDay(p.end) + '</b>';
+  if (!PERIOD.is_latest) note += '. This is not the most recent period.';
   setHtml('period-label', note);
-
   setProp('export-md', 'href', '/api/country-situation/export?' + periodParams({ format:'md' }));
   setProp('export-json', 'href', '/api/country-situation/export?' + periodParams({ format:'json' }));
-  if (!RUN_STARTED_AT) setText('run-btn', PERIOD.is_latest ? '⟳ Run analysis' : '⟳ Run analysis for this period');
+  if (!RUN_STARTED_AT) setText('run-btn', RUN_LABEL());
+}
+
+function value(ne, en, fig, note){
+  return '<div class="g-value" data-area="civic"><div class="g-value-label"><span lang="ne">' + ne + '</span> ' + en + '</div><span class="g-fig">' + fig + '</span><div class="g-value-note">' + note + '</div></div>';
+}
+function renderValues(){
+  const dims = currentDimensions();
+  const names = list => list.length ? list.slice(0, 2).map(d => esc(d.label)).join(', ') + (list.length > 2 ? ' and ' + (list.length - 2) + ' more' : '') : 'no area';
+  const up = dims.filter(d => d.direction === 'rising'), down = dims.filter(d => d.direction === 'easing');
+  setHtml('values',
+    value('घटना', 'Events', cap(PERIOD.event_count), 'grouped from stored records') +
+    value('बढ्दो', 'More activity', String(up.length), names(up)) +
+    value('घट्दो', 'Less activity', String(down.length), names(down)));
 }
 
 async function load(){
@@ -3613,7 +3576,7 @@ async function load(){
     const res = await fetch('/api/country-situation?window=' + WINDOW);
     DATA = await res.json();
   } catch (e) {
-    document.getElementById('status').innerHTML = '<b>Could not reach the server.</b> <span class="muted">' + esc(e.message) + '</span>';
+    setHtml('status', 'Couldn’t reach Nepal Glance. Check your connection and reload the page.');
     return;
   }
   WATCH = DATA.watchlist || [];
@@ -3641,131 +3604,110 @@ async function load(){
 }
 
 function renderStatus(){
-  const el = node('status');
-  if (!el) return;
   const snap = DATA.snapshot;
   const run = DATA.latest_run;
   const ok = DATA.last_successful_run;
-  const parts = [];
-  let cls = 'card status';
+  let line;
   if (DATA.generating || RUN_STARTED_AT) {
     const secs = RUN_STARTED_AT ? Math.round((Date.now() - RUN_STARTED_AT) / 1000) : null;
-    parts.push('<b>⏳ Analysis running' + (secs !== null ? ' (' + secs + 's)' : '') + '…</b> It usually takes about a minute. Everything below stays readable until it finishes.');
+    line = '<b>Analysis running' + (secs !== null ? ', ' + secs + ' s' : '') + '.</b> It usually takes about a minute; everything below stays readable.';
   } else if (run && run.status === 'failed') {
-    cls = 'card status bad';
-    parts.push('<b>⚠️ Last run failed.</b> ' + esc(run.error || 'No reason recorded.'));
-    parts.push(ok ? 'Last successful run: ' + esc(ok.completed_at_npt || ok.started_at_npt) + '.' : 'No run has ever succeeded.');
+    line = '<b>The last analysis didn’t finish.</b> ' + (ok ? 'Showing the one from ' + esc(ok.completed_at_npt || ok.started_at_npt) + '.' : 'No analysis has finished yet.');
   } else if (run && run.status === 'partial') {
-    cls = 'card status warn';
-    parts.push('<b>Partial run.</b> The records were analysed, but the AI step did not run: ' + esc(run.error || 'unknown reason') + '. The brief below is built from the stored records only.');
+    line = 'Analysed ' + esc(snap ? snap.created_at_npt : run.completed_at_npt) + '. The AI step didn’t run, so the brief is built from the stored records only.';
   } else if (snap) {
-    parts.push('<b>✅ Snapshot ready.</b>');
+    line = 'Analysed ' + esc(snap.created_at_npt) + '.';
   } else {
-    parts.push('<b>No snapshot yet.</b> Press <b>Run analysis</b> to build the first one.');
+    line = ADMIN ? 'No analysis yet. Press Run analysis to build the first one.' : 'No analysis yet. The first one runs automatically.';
   }
+  if (snap && PERIOD && PERIOD.matches_snapshot === false) line += ' The brief belongs to another period; the areas below are recomputed for the period on screen.';
+  setHtml('status', line);
+
+  // Engine detail lives behind "How this is scored".
+  const how = [];
   if (snap) {
-    // This block describes the last ANALYSIS RUN, which is not necessarily the period on
-    // screen. Label it as such: an unqualified "Window …" above cards covering a different
-    // range reads as if it described them.
-    parts.push('<span class="muted">Last analysis run covered <b>' + esc(snap.period_start) + '</b> → <b>' + esc(snap.period_end) + '</b> (evidence collected from ' + esc(snap.collection_start) + '), generated ' + esc(snap.created_at_npt) + '. It is what the brief describes.</span>');
+    how.push('The last analysis covered ' + esc(fmtDay(snap.period_start)) + ' – ' + esc(fmtDay(snap.period_end)) + ', with evidence collected from ' + esc(fmtDay(snap.collection_start)) + '.');
     const counts = (snap.summary && snap.summary.input_counts) || {};
-    const kinds = Object.keys(counts).filter(k => k !== 'events').map(k => esc(k) + ': ' + num(counts[k])).join(' · ');
-    if (kinds) parts.push('<span class="muted">That run read — ' + kinds + ' · grouping them into ' + num(counts.events || 0) + ' events.</span>');
-    if (snap.prompt_version) parts.push('<span class="muted">Prompt version ' + esc(snap.prompt_version) + (snap.model ? ' · model ' + esc(snap.model) : '') + '.</span>');
-    // Say plainly when the cards below are NOT the run's own window.
-    if (PERIOD && PERIOD.matches_snapshot === false) {
-      parts.push('<b>You are viewing ' + fmtDay(PERIOD.period.start) + ' – ' + fmtDay(PERIOD.period.end) + '</b>, a different range. The signals below are recomputed for it from stored records; the counts in this box belong to the run above.');
-    }
+    const kinds = Object.keys(counts).filter(k => k !== 'events').map(k => esc(k) + ' ' + num(counts[k])).join(', ');
+    if (kinds) how.push('It read ' + kinds + ' records and grouped them into ' + num(counts.events || 0) + ' events.');
+    if (ADMIN) how.push('Admin: prompt ' + esc(snap.prompt_version || '—') + (snap.model ? ', model ' + esc(snap.model) : '') + '.' + (run && run.error ? ' Last run error: ' + esc(run.error) : ''));
   }
-  el.className = cls;
-  el.innerHTML = parts.map(p => '<div style="margin:3px 0">' + p + '</div>').join('');
+  if (PERIOD) how.push('This period holds ' + num(PERIOD.event_count) + ' stored events.');
+  setHtml('how-run', how.map(t => '<p>' + t + '</p>').join(''));
   const busy = !!(DATA.generating || RUN_STARTED_AT);
   setProp('run-btn', 'disabled', busy);
-  if (!busy && PERIOD) setText('run-btn', PERIOD.is_latest ? '⟳ Run analysis' : '⟳ Run analysis for this period');
+  if (!busy && PERIOD) setText('run-btn', RUN_LABEL());
 }
 
 function currentDimensions(){ return (PERIOD && PERIOD.dimensions) || []; }
 
 function renderDimensions(){
-  const el = document.getElementById('dimensions');
+  const el = node('dimensions');
   const dims = currentDimensions();
   if (!dims.length) {
-    el.innerHTML = '<div class="card"><span class="muted">No stored records fall in this period. That is a gap in coverage, not a finding about the country — try a longer window or step to another period.</span></div>';
+    el.innerHTML = '<p class="g-state empty">No stored records fall in this period. That is a gap in coverage, not a finding about the country. Try a longer period or step to another one.</p>';
     return;
   }
   el.innerHTML = dims.map(d => {
     const cov = d.coverage || {};
     const limits = cov.limitations || [];
-    const top = (d.top_events || []).slice(0, 4).map(e => {
-      const c = e.components || {};
-      return '<li style="margin:3px 0">' + esc(e.title) +
-        ' <span class="muted">(' + esc(e.event_date || 'date unknown') + ', ' + e.source_count + ' source(s), weight ' + e.weight + ')</span>' +
-        (e.disputed ? ' <span class="chip c-disputed">disputed</span>' : '') +
-        (e.date_conflict ? ' <span class="chip c-conflict">date conflict</span>' : '') +
-        '<div class="muted" style="font-size:11px">importance ' + c.importance + ' × recency ' + c.recency_decay + ' × source confidence ' + c.source_confidence + ' × corroboration ' + c.corroboration_factor + '</div></li>';
-    }).join('');
-    return '<div class="dim">' +
-      '<div class="row"><h3>' + esc(d.label) + '</h3><span class="dir ' + esc(d.direction) + '">' + DIR_ARROW[d.direction] + ' ' + (DIR_LABEL[d.direction] || d.direction) + '</span></div>' +
-      '<div class="bar" title="Confidence"><i style="width:' + pct(d.confidence) + '"></i></div>' +
-      '<div class="kv"><span>confidence ' + pct(d.confidence) + '</span><span>score ' + d.score + ' vs ' + d.previous_score + ' previous</span><span>' + d.event_count + ' events</span><span>' + d.evidence_count + ' source rows</span><span>' + (cov.source_count || 0) + ' distinct sources</span><span>' + (cov.days_with_evidence || 0) + '/' + (cov.window_days || WINDOW) + ' days covered</span></div>' +
-      '<div style="font-size:12.5px;color:#4b5563;margin-top:7px">' + esc(d.explanation) + '</div>' +
-      (top ? '<ul style="margin:7px 0 0;padding-left:18px;font-size:12.5px">' + top + '</ul>' : '') +
-      (limits.length ? '<div class="limits"><b>Coverage limits</b><ul>' + limits.map(l => '<li>' + esc(l) + '</li>').join('') + '</ul></div>' : '') +
-      '</div>';
+    const top = (d.top_events || []).slice(0, 4);
+    const items = top.map(e =>
+      '<li>' + esc(e.title) + ' <span class="g-meta">' + esc(e.event_date || 'date unknown') + ' · ' + e.source_count + ' ' + (e.source_count === 1 ? 'source' : 'sources') + '</span>' +
+      (e.disputed ? ' <span class="g-tag">disputed</span>' : '') + (e.date_conflict ? ' <span class="g-tag">dates disagree</span>' : '') + '</li>').join('');
+    const formulas = top.map(e => { const c = e.components || {}; return '<li>' + esc(e.title).slice(0, 80) + ': weight ' + e.weight + ' = importance ' + c.importance + ' × recency ' + c.recency_decay + ' × source confidence ' + c.source_confidence + ' × corroboration ' + c.corroboration_factor + '</li>'; }).join('');
+    const dirCls = d.direction === 'rising' ? ' up' : d.direction === 'easing' ? ' down' : '';
+    return '<article class="g-sit-dim">' +
+      '<h3>' + esc(d.label) + '</h3>' +
+      '<p class="g-sit-dir' + dirCls + '"><b>' + (DIR_LABEL[d.direction] || esc(d.direction)) + '</b> <span class="g-meta">· confidence ' + pct(d.confidence) + ' · ' + cap(d.event_count) + ' events</span></p>' +
+      '<p class="g-sit-expl">' + esc(d.explanation) + '</p>' +
+      (items ? '<ul class="g-sit-top">' + items + '</ul>' : '') +
+      (limits.length ? '<div class="g-note"><b>Coverage gaps</b><ul>' + limits.map(l => '<li>' + esc(l) + '</li>').join('') + '</ul></div>' : '') +
+      '<details class="g-how"><summary>How this is scored</summary><p>Score ' + d.score + ' against ' + d.previous_score + ' in the previous period, from ' + num(d.evidence_count) + ' source rows across ' + (cov.source_count || 0) + ' distinct sources, with evidence on ' + (cov.days_with_evidence || 0) + ' of ' + (cov.window_days || WINDOW) + ' days.</p>' + (formulas ? '<ul>' + formulas + '</ul>' : '') + '</details>' +
+      '</article>';
   }).join('');
 }
 
 function renderBrief(){
   const snap = DATA && DATA.snapshot;
-  const card = document.getElementById('brief-card');
-  if (!snap || !snap.brief) { card.style.display = 'none'; return; }
-  card.style.display = '';
+  const card = node('brief-card');
+  if (!snap || !snap.brief) { card.hidden = true; return; }
+  card.hidden = false;
   // A brief describes the period it was written for. When the page is showing a different
   // period, say so and withhold it rather than let it read as a description of this one.
   if (PERIOD && PERIOD.matches_snapshot === false) {
     const sp = PERIOD.snapshot_period;
-    document.getElementById('brief-src').textContent = 'Not available for this period';
-    document.getElementById('brief-warn').innerHTML = '<div class="aiwarn">The stored brief covers <b>' +
-      (sp ? fmtDay(sp.start) + ' – ' + fmtDay(sp.end) : 'another period') +
-      '</b>, not the period on screen, so it is not shown here. The signals and events above are recomputed for this period; press <b>Run analysis for this period</b> to generate a brief for it.</div>';
-    document.getElementById('brief').innerHTML = '';
+    setText('brief-src', 'not for this period');
+    setHtml('brief-warn', '<p class="g-note">The stored brief covers ' + (sp ? fmtDay(sp.start) + ' – ' + fmtDay(sp.end) : 'another period') + ', not the period on screen, so it isn’t shown. The areas and events are recomputed for this period.' + (ADMIN ? ' Run analysis for this period to write a brief for it.' : '') + '</p>');
+    setHtml('brief', '');
     return;
   }
-  document.getElementById('brief-src').textContent = snap.brief_source === 'ollama'
-    ? 'AI synthesis of the linked records'
-    : 'Built from the stored records, no AI';
-  document.getElementById('brief-warn').innerHTML = snap.brief_source === 'ollama'
-    ? '<div class="aiwarn">This narrative is written by a local model from the selected evidence only. It is an interpretation — the linked sources are the record. Claims without a source link should be treated as unverified.</div>'
-    : '<div class="aiwarn">Written directly from the stored records, with no model involved. Every line is a count or a linked source.</div>';
-  document.getElementById('brief').innerHTML = mdToHtml(snap.brief);
+  setText('brief-src', snap.brief_source === 'ollama' ? 'AI, from the linked records' : 'from the stored records, no AI');
+  setHtml('brief-warn', snap.brief_source === 'ollama'
+    ? '<p class="g-ai">' + ico('sparkles') + ' Written by AI from the selected evidence only. It is an interpretation; the linked sources are the record. Treat claims without a source link as unverified.</p>'
+    : '<p class="g-ai">Written straight from the stored records, with no AI. Every line is a count or a linked source.</p>');
+  setHtml('brief', mdToHtml(snap.brief));
 }
 
 function renderChanges(){
   const snap = DATA.snapshot;
   const changes = snap && snap.summary && snap.summary.changes;
-  const card = document.getElementById('changes-card');
-  if (!changes) { card.style.display = 'none'; return; }
-  card.style.display = '';
-  if (!changes.available) {
-    document.getElementById('changes').innerHTML = '<span class="muted">' + esc(changes.reason || 'Nothing to compare yet.') + '</span>';
-    return;
-  }
-  const moves = (changes.dimension_moves || []).map(m => {
-    const delta = Number(m.delta) || 0;
-    const sign = delta > 0 ? '+' : '';
-    const colour = delta > 0 ? '#7c3aed' : (delta < 0 ? '#0891b2' : '#6b7280');
-    return '<li style="margin:3px 0">' + esc(m.label) + ': <b style="color:' + colour + '">' + sign + delta + '</b> <span class="muted">(' + m.previous_score + ' → ' + m.score + ')</span></li>';
-  }).join('');
+  const card = node('changes-card');
+  if (!changes) { card.hidden = true; return; }
+  card.hidden = false;
+  if (!changes.available) { setHtml('changes', '<p class="g-state empty">' + esc(changes.reason || 'Nothing to compare yet.') + '</p>'); return; }
+  const moves = (changes.dimension_moves || []).map(m =>
+    '<li class="g-kv"><span>' + esc(m.label) + ' <span class="g-meta">' + m.previous_score + ' to ' + m.score + '</span></span><b>' + signed(m.delta) + '</b></li>').join('');
   const fresh = (changes.new_events || []).map(e =>
-    '<li style="margin:3px 0">' + esc(e.title) + ' <span class="muted">(' + esc(e.dimension_label || '') + ', ' + esc(e.event_date || 'date unknown') + ')</span></li>').join('');
-  document.getElementById('changes').innerHTML =
-    '<div class="muted" style="margin-bottom:6px">Compared with the snapshot generated ' + esc(changes.compared_with || 'earlier') + '. Score moves track record and reporting activity only.</div>' +
-    (moves ? '<b style="font-size:13px">Activity moves</b><ul style="margin:4px 0 10px;padding-left:18px;font-size:13px">' + moves + '</ul>' : '') +
-    (fresh ? '<b style="font-size:13px">Events not in the previous snapshot</b><ul style="margin:4px 0 0;padding-left:18px;font-size:13px">' + fresh + '</ul>' : '<span class="muted">No new events since the previous snapshot.</span>');
+    '<li class="g-row"><span>' + esc(e.title) + '<span class="g-row-s"> ' + esc(e.dimension_label || '') + ' · ' + esc(e.event_date || 'date unknown') + '</span></span><span></span></li>').join('');
+  setHtml('changes',
+    '<p class="g-meta">Compared with the snapshot from ' + esc(changes.compared_with || 'earlier') + '. Moves count reporting and record activity only.</p>' +
+    (moves ? '<h3 class="g-sit-h3">Activity moves</h3><ul class="g-list g-kvs g-sit-moves">' + moves + '</ul>' : '') +
+    (fresh ? '<h3 class="g-sit-h3">Events not in the previous snapshot</h3><ul class="g-list">' + fresh + '</ul>' : '<p class="g-state empty">No new events since the previous snapshot.</p>'));
 }
 
 function fillDimensionFilter(){
-  const el = document.getElementById('dim-filter');
+  const el = node('dim-filter');
   if (el.options.length > 1 || !DATA.dimensions) return;
   DATA.dimensions.forEach(d => {
     const opt = document.createElement('option');
@@ -3781,63 +3723,42 @@ function watchHit(event){
   return WATCH.some(term => hay.includes(term.toLowerCase()));
 }
 
-// Measured macro indicators, shown under the dimensions so the economy reading has numbers
+// Measured macro indicators, shown under the areas so the economy reading has numbers
 // behind it. Independent of the analysis run: these come from their own fetch schedule, so a
 // failed or stale analysis never blanks them, and vice versa.
 async function loadEconomy(){
   let eco;
-  try {
-    const res = await fetch('/api/economy');
-    eco = await res.json();
-  } catch (e) { return; }
-
+  try { eco = await (await fetch('/api/economy')).json(); } catch (e) { return; }
   const sections = (eco.sections || []).filter(s => (s.metrics || []).length);
   const fuel = eco.fuel || null;
   const hasAnyValue = sections.some(s => s.metrics.some(m => m.value)) || (fuel && fuel.petrol != null);
   if (!hasAnyValue) return;
-
   let html = '';
   if (fuel) {
-    const tiles = [['Petrol', fuel.petrol, 'per litre'], ['Diesel', fuel.diesel, 'per litre'],
-                   ['Kerosene', fuel.kerosene, 'per litre'], ['LP Gas', fuel.lpg, 'per cylinder']]
+    const rows = [['Petrol', fuel.petrol, 'per litre'], ['Diesel', fuel.diesel, 'per litre'], ['Kerosene', fuel.kerosene, 'per litre'], ['LP gas', fuel.lpg, 'per cylinder']]
       .filter(t => t[1] != null)
-      .map(t => '<div class="eco-tile"><div class="eco-n">' + esc(t[0]) + '</div>' +
-                '<div class="v">NPR ' + Number(t[1]).toLocaleString() + '</div>' +
-                '<div class="eco-n">' + esc(t[2]) + '</div></div>').join('');
-    if (tiles) {
-      const when = fuel.effective_bs
-        ? 'Effective ' + esc(fuel.effective_bs) + ' BS' + (fuel.effective_ad ? ' (' + esc(fuel.effective_ad) + ')' : '')
-        : 'Nepal Oil Corporation';
-      html += '<div class="eco-sec"><div class="eco-h"><b>Fuel prices</b><span class="eco-badge">NOC</span></div>' +
-              '<div class="eco-tiles">' + tiles + '</div><div class="eco-n">' + when + '</div></div>';
+      .map(t => '<tr><td>' + esc(t[0]) + '</td><td class="n"><b>Rs ' + Number(t[1]).toLocaleString('en-IN') + '</b></td><td>' + esc(t[2]) + '</td></tr>').join('');
+    if (rows) {
+      const when = fuel.effective_bs ? 'Effective <span lang="ne">' + esc(fuel.effective_bs) + '</span> BS' + (fuel.effective_ad ? ' (' + esc(fuel.effective_ad) + ')' : '') : 'Nepal Oil Corporation';
+      html += '<h3 class="g-sit-h3">Fuel prices <span class="g-meta">NOC · ' + when + '</span></h3><div class="g-scroll"><table class="g-table"><tbody>' + rows + '</tbody></table></div>';
     }
   }
-
   for (const section of sections) {
-    const rows = section.metrics.map(m => {
-      const value = m.value
-        ? '<b>' + esc(m.value) + '</b>'
-        : '<span class="eco-blank">not tracked</span>';
-      const prov = m.source
-        ? esc(m.source) + (m.as_of ? ' &middot; ' + esc(m.as_of) : '')
-        : '&mdash;';
-      return '<tr><td>' + esc(m.label) + '<div class="eco-n">' + esc(m.note || '') + '</div></td>' +
-             '<td class="r">' + value + '</td><td class="eco-n">' + prov + '</td></tr>';
-    }).join('');
-    html += '<div class="eco-sec"><div class="eco-h"><b>' + esc(section.label) + '</b>' +
-            '<span class="eco-badge">' + esc(section.badge) + '</span></div>' +
-            '<table class="eco-t"><tbody>' + rows + '</tbody></table></div>';
+    const rows = section.metrics.map(m =>
+      '<tr><td>' + esc(m.label) + (m.note ? '<div class="g-cell-s">' + esc(m.note) + '</div>' : '') + '</td>' +
+      '<td class="n">' + (m.value ? '<b>' + esc(m.value) + '</b>' : '<span class="g-meta">not tracked</span>') + '</td>' +
+      '<td class="g-cell-s">' + (m.source ? esc(m.source) + (m.as_of ? ' · ' + esc(m.as_of) : '') : '') + '</td></tr>').join('');
+    html += '<h3 class="g-sit-h3">' + esc(section.label) + ' <span class="g-meta">' + esc(section.badge) + '</span></h3><div class="g-scroll"><table class="g-table"><tbody>' + rows + '</tbody></table></div>';
   }
-
   setHtml('economy', html);
-  document.getElementById('economy-card').style.display = '';
+  node('economy-card').hidden = false;
 }
 
 async function loadEvents(){
-  const box = document.getElementById('events');
-  const q = document.getElementById('q').value.trim();
-  const dim = document.getElementById('dim-filter').value;
-  box.innerHTML = '<span class="muted">Searching…</span>';
+  const box = node('events');
+  const q = node('q').value.trim();
+  const dim = node('dim-filter').value;
+  box.innerHTML = '<p class="g-state">Searching…</p>';
   let payload;
   try {
     const params = periodParams({ limit: '60' });
@@ -3845,67 +3766,56 @@ async function loadEvents(){
     if (dim && dim !== 'all') params.set('dimension', dim);
     payload = await (await fetch('/api/country-situation/events?' + params)).json();
   } catch (e) {
-    box.innerHTML = '<span class="muted">Could not load events: ' + esc(e.message) + '</span>';
+    box.innerHTML = '<p class="g-state error">Couldn’t load the events. <button type="button" class="g-link" onclick="loadEvents()">Try again</button></p>';
     return;
   }
   const events = payload.events || [];
   if (!events.length) {
-    box.innerHTML = '<span class="muted">No stored events match. An empty result means no records were matched — not that nothing happened.</span>';
+    box.innerHTML = '<p class="g-state empty">No stored events match. That means no records matched, not that nothing happened.</p>';
     return;
   }
-  box.innerHTML = events.map(e => {
+  box.innerHTML = '<p class="g-meta g-listcount">Showing ' + events.length + ' events, most important first</p><ul class="g-list">' + events.map(e => {
     const sources = (e.evidence || []).map(v => {
-      const cls = (v.relation === 'official_record' ? 'official' : (v.relation === 'disputes' ? 'disputes' : ''));
-      const label = esc(v.source_name || v.kind) + ' <span class="rel">' + esc(v.relation) + '</span>';
-      const inner = v.url ? '<a href="' + esc(v.url) + '" target="_blank" rel="noopener">' + label + '</a>'
-                          : '<span class="nolink">' + label + '</span>';
-      return '<span class="' + cls + '">' + inner + '</span>';
+      const label = esc(v.source_name || v.kind) + (v.relation === 'official_record' ? ' (official)' : v.relation === 'disputes' ? ' (disputes)' : '');
+      return v.url ? '<a href="' + esc(v.url) + '" target="_blank" rel="noopener">' + label + '</a>' : '<span>' + label + '</span>';
     }).join('');
-    return '<div class="ev">' +
-      '<div class="ev-title">' +
-        '<span class="chip c-dim">' + esc(e.dimension_label) + '</span>' +
-        (e.disputed ? '<span class="chip c-disputed">disputed by a source</span>' : '') +
-        (e.date_conflict ? '<span class="chip c-conflict">sources disagree on the date</span>' : '') +
-        (watchHit(e) ? '<span class="chip c-watch">watchlist</span>' : '') +
-        esc(e.title) +
-      '</div>' +
-      (e.summary ? '<div style="font-size:12.5px;color:#4b5563;margin-top:3px">' + esc(e.summary) +
-        (e.summary_is_interpretation ? ' <span class="chip c-interp">AI interpretation</span>' : '') + '</div>' : '') +
-      '<div class="muted" style="margin-top:3px">' + esc(e.event_date || 'date unknown') + ' · importance ' + e.importance + ' · record confidence ' + e.confidence + '</div>' +
-      '<div class="src">' + sources + '</div>' +
-    '</div>';
-  }).join('');
+    return '<li class="g-row"><div><span class="g-row-t g-row-t-sm">' + esc(e.title) + '</span>' +
+      (e.summary ? '<div class="g-row-s">' + esc(e.summary) + (e.summary_is_interpretation ? ' <span class="g-tag">AI interpretation</span>' : '') + '</div>' : '') +
+      '<div class="g-row-s">' + esc(e.dimension_label) + ' · ' + esc(e.event_date || 'date unknown') + '</div>' +
+      '<div class="g-tags">' + (watchHit(e) ? '<span class="g-tag civic">Watchlist</span>' : '') + (e.disputed ? '<span class="g-tag">disputed by a source</span>' : '') + (e.date_conflict ? '<span class="g-tag">sources disagree on the date</span>' : '') + '</div>' +
+      (sources ? '<div class="g-row-x g-sit-src">' + sources + '</div>' : '') +
+      '</div><span></span></li>';
+  }).join('') + '</ul>';
 }
 
 function renderWatch(){
-  const el = document.getElementById('watch-list');
-  el.innerHTML = WATCH.length
-    ? WATCH.map((t, i) => '<span class="tag">' + esc(t) + '<button title="Remove" onclick="removeWatch(' + i + ')">×</button></span>').join('')
-    : '<span class="muted">Nothing on the watchlist yet.</span>';
+  setHtml('watch-list', WATCH.length
+    ? WATCH.map((t, i) => '<span class="g-chip">' + esc(t) + '<button type="button" class="g-chip-x" aria-label="Remove ' + esc(t) + '" onclick="removeWatch(' + i + ')">' + ico('x') + '</button></span>').join('')
+    : '<span class="g-meta">Nothing on the watchlist yet.</span>');
 }
 async function saveWatch(){
-  await fetch('/api/country-situation/watchlist', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ terms: WATCH }) });
+  await fetch('/api/country-situation/watchlist', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ terms: WATCH }) }).catch(() => {});
   renderWatch();
   loadEvents();
 }
 function addWatch(){
-  const input = document.getElementById('watch-in');
+  const input = node('watch-in');
   const term = input.value.trim();
   if (!term || WATCH.includes(term)) { input.value = ''; return; }
   WATCH.push(term); input.value = ''; saveWatch();
 }
 function removeWatch(index){ WATCH.splice(index, 1); saveWatch(); }
 
-function startPolling(){ if (!POLL) POLL = setInterval(load, 5000); }
+function startPolling(){ if (!POLL) POLL = setInterval(() => { if (!document.hidden) load(); }, 5000); }
 function stopPolling(){ if (POLL) { clearInterval(POLL); POLL = null; } }
 
 async function startRun(){
   const btn = node('run-btn');
-  if (btn) { btn.disabled = true; btn.textContent = '⏳ Running…'; }
+  if (btn) { btn.disabled = true; btn.textContent = 'Running…'; }
   // Remember which snapshot was on screen so we can tell when a new one replaces it.
   RUN_BASELINE = (DATA && DATA.snapshot && DATA.snapshot.created_at) || null;
   RUN_STARTED_AT = Date.now();
-  setHtml('status', '<div style="margin:3px 0"><b>⏳ Analysis starting…</b> This takes around a minute. The snapshot below stays readable until the new one is ready.</div>');
+  setHtml('status', '<b>Analysis starting.</b> It takes about a minute; everything below stays readable.');
   // Analysing the period on screen. A run always collects the full 90 days of evidence so
   // the previous-window comparison holds; `start` is left open unless this is a short
   // period the user deliberately stepped to.
@@ -3914,21 +3824,29 @@ async function startRun(){
     : { start: null, end: null };
   try {
     const res = await (await fetch('/api/country-situation/run', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) })).json();
-    if (res.error) { RUN_STARTED_AT = null; alert(res.error); }
-  } catch (e) { RUN_STARTED_AT = null; alert('Could not start the run: ' + e.message); }
+    if (res.error) { RUN_STARTED_AT = null; setHtml('status', 'Couldn’t start the analysis: ' + esc(res.error)); }
+  } catch (e) { RUN_STARTED_AT = null; setHtml('status', 'Couldn’t start the analysis. Check your connection and try again.'); }
   startPolling();
   load();
 }
 
-document.getElementById('watch-in').addEventListener('keydown', e => { if (e.key === 'Enter') addWatch(); });
+node('watch-in').addEventListener('keydown', e => { if (e.key === 'Enter') addWatch(); });
 load();
 loadPeriod();
 </script>
-</body></html>"##;
+"##;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feed_entities_are_decoded_to_plain_text() {
+        assert_eq!(decode_entities("Budget 2082&#8211;83 &amp; the IMF"), "Budget 2082\u{2013}83 & the IMF");
+        assert_eq!(decode_entities("&#x2019;s &ldquo;quote&rdquo;&hellip;"), "\u{2019}s \u{201c}quote\u{201d}\u{2026}");
+        assert_eq!(decode_entities("Tom & Jerry &unknown; &#;"), "Tom & Jerry &unknown; &#;");
+        assert_eq!(decode_entities("&lt;b&gt;"), "<b>");
+    }
 
     fn news(id: &str, title: &str, section: &str, date: (i32, u32, u32)) -> Evidence {
         let day = NaiveDate::from_ymd_opt(date.0, date.1, date.2).unwrap();

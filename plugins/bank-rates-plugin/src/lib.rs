@@ -169,21 +169,8 @@ impl BankRatesPlugin {
             r#"{headline}
             <div class="br-rows">{rows}</div>
             {savings}
-            <div class="br-foot"><a href="/bank-rates">Choose banks ›</a><span>{age}</span></div>
-            <style>
-            .br-headline {{ display:flex; align-items:baseline; gap:8px; margin-bottom:10px; }}
-            .br-avg {{ font-size:26px; font-weight:700; color:#6d28d9; font-variant-numeric:tabular-nums; }}
-            .br-avg-label {{ font-size:12px; color:#6b7280; }}
-            .br-rows {{ display:grid; grid-template-columns:repeat(auto-fill, minmax(240px, 1fr)); gap:0 22px; }}
-            .br-row {{ display:flex; justify-content:space-between; gap:10px; padding:6px 0; border-bottom:1px solid #f3f4f6; font-size:13px; }}
-            .br-bank {{ color:#1f2937; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
-            .br-rate {{ color:#6d28d9; font-weight:650; font-variant-numeric:tabular-nums; flex:none; }}
-            .br-empty {{ color:#6b7280; font-size:12.5px; padding:6px 0; }}
-            .br-savings {{ margin-top:10px; padding-top:9px; border-top:1px solid #f3f4f6; display:grid; grid-template-columns:repeat(auto-fill, minmax(240px, 1fr)); gap:0 22px; }}
-            .br-savings-head {{ grid-column:1/-1; font-size:11.5px; text-transform:uppercase; letter-spacing:.03em; color:#9ca3af; margin-bottom:2px; }}
-            .br-foot {{ display:flex; justify-content:space-between; align-items:center; margin-top:10px; font-size:12px; color:#9ca3af; }}
-            .br-foot a {{ color:#7c3aed; text-decoration:none; font-weight:600; }}
-            </style>"#
+            <div class="br-foot"><a href="/bank-rates">Choose banks</a><span>{age}</span></div>
+            "#
         )
     }
 }

@@ -1,26 +1,54 @@
 // Render saved Markdown as text and basic structure; never interpret model HTML.
 window.renderSavedReport = function(container, markdown) {
     container.replaceChildren();
-    container.style.cssText = 'line-height:1.65;overflow-wrap:anywhere;margin-top:16px';
+    container.classList.add('g-report');
+    // **bold** becomes <strong>; everything else stays literal text.
+    const appendText = (element, text) => text.split(/\*\*([^*\n]+)\*\*/).forEach((part, i) => {
+        if (!part) return;
+        if (i % 2) { const strong = document.createElement('strong'); strong.textContent = part; element.appendChild(strong); }
+        else element.append(document.createTextNode(part));
+    });
     for (const block of String(markdown).split(/\n\s*\n/)) {
         const heading = block.match(/^(#{1,6})\s+([^\n]+)$/);
         const element = document.createElement(heading ? 'h' + Math.min(heading[1].length + 1, 6) : 'p');
-        element.style.whiteSpace = 'pre-wrap';
         const text = heading ? heading[2] : block;
         // Make only HTTP(S) source URLs clickable, leaving other text literal.
         let offset = 0;
         for (const match of text.matchAll(/https?:\/\/[^\s<>]+/g)) {
-            element.append(document.createTextNode(text.slice(offset, match.index)));
+            appendText(element, text.slice(offset, match.index));
             const link = document.createElement('a'); link.href = match[0]; link.textContent = match[0];
             link.target = '_blank'; link.rel = 'noopener noreferrer'; element.appendChild(link);
             offset = match.index + match[0].length;
         }
-        element.append(document.createTextNode(text.slice(offset)));
+        appendText(element, text.slice(offset));
         container.appendChild(element);
     }
 };
 
 // ModularDash Client-side JavaScript
+
+// Every poll pauses while the tab is hidden. ngPoll runs fn every ms while the page is
+// visible, and once on return when a turn was skipped. htmx "every" triggers are skipped
+// the same way and fire once when the tab comes back.
+window.ngPoll = (fn, ms) => {
+    let missed = false;
+    const id = setInterval(() => { if (document.hidden) missed = true; else fn(); }, ms);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && missed) { missed = false; fn(); } });
+    return id;
+};
+document.addEventListener('htmx:beforeRequest', event => {
+    const el = event.detail.elt;
+    if (!document.hidden || !/\bevery\b/.test(el.getAttribute?.('hx-trigger') || '')) return;
+    event.preventDefault();
+    el.dataset.ngMissed = '1';
+});
+document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    document.querySelectorAll('[data-ng-missed]').forEach(el => {
+        delete el.dataset.ngMissed;
+        window.htmx?.ajax('GET', el.getAttribute('hx-get'), { source: el });
+    });
+});
 
 // The server writes instants as <time datetime data-local> with NPT text; show them in the
 // viewer's own time zone, including in fragments that htmx or fetch swap in later.
@@ -40,96 +68,37 @@ new MutationObserver(ms => ms.forEach(m => m.addedNodes.forEach(formatLocalTimes
 document.addEventListener('DOMContentLoaded', function() {
     console.log('ModularDash dashboard initialized');
 
-    // Initialize dashboard functionality
-    initializeLiveEvents();
+    // Initialize dashboard functionality. Live events wait until the page has loaded so
+    // they never hold up the first screen.
+    const startLive = () => setTimeout(initializeLiveEvents, 3000);
+    if (document.readyState === 'complete') startLive(); else window.addEventListener('load', startLive, { once: true });
     initializeErrorHandling();
     initializePerformanceMonitoring();
     initializeSharedShell();
-    initializeInstallHint();
 });
 
-// One-time card explaining how to install the app in this browser. Chromium browsers can
-// show their own install prompt; everywhere else the card lists the menu steps.
-var INSTALL_HINT_KEY = 'md-install-hint';
-var INSTALL_STEPS = [
-    [ua => /FBAN|FBAV|Instagram|Line\/|Messenger|Viber/i.test(ua), 'Open this page in your browser', ['Tap the ⋯ menu', 'Choose “Open in browser”', 'Install it from there']],
-    [ua => /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1), 'Add Nepal Glance to your Home Screen', ['Tap the Share button (the square with an arrow)', 'Scroll and tap “Add to Home Screen”', 'Tap “Add”']],
-    [ua => /Macintosh/.test(ua) && /Safari/.test(ua) && !/Chrome|Chromium|Edg\/|Firefox/.test(ua), 'Add Nepal Glance to your Dock', ['In the menu bar, choose File → “Add to Dock”', 'Click “Add”']],
-    [ua => /SamsungBrowser/.test(ua), 'Add Nepal Glance to your Home screen', ['Tap the ☰ menu', 'Tap “Add page to” → “Home screen”']],
-    [ua => /Firefox/.test(ua) && /Android/.test(ua), 'Add Nepal Glance to your Home screen', ['Tap the ⋮ menu', 'Tap “Install” or “Add to Home screen”']],
-    [ua => /Firefox/.test(ua), 'Use Nepal Glance like an app', ['Firefox can’t install web apps yet', 'Bookmark this page, or open it in Chrome, Edge or Safari to install it']],
-    [ua => /Edg\//.test(ua), 'Install Nepal Glance', ['Click the “App available” icon in the address bar', 'Or open the ⋯ menu → Apps → “Install this site as an app”']],
-    [ua => /Android/.test(ua), 'Add Nepal Glance to your Home screen', ['Tap the ⋮ menu', 'Tap “Add to Home screen” → “Install”']],
-    [ua => /Chrome|Chromium/.test(ua), 'Install Nepal Glance', ['Click the install icon at the right of the address bar', 'Or open the ⋮ menu → “Cast, save and share” → “Install page as app”']],
-    [() => true, 'Install Nepal Glance', ['Open your browser’s menu', 'Look for “Install” or “Add to Home screen”']],
-];
-var INSTALL_HINT_CSS = `
-.md-install { position: fixed; right: 20px; bottom: 20px; z-index: 8000; width: min(360px, calc(100vw - 32px)); box-sizing: border-box; background: #fff; color: #1f2937; border: 1px solid #e5e7eb; border-left: 4px solid #7c3aed; border-radius: 14px; box-shadow: 0 12px 32px rgba(15,23,42,.18); padding: 16px 18px 14px; font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-.md-install strong { display: block; font-size: 15px; margin-right: 24px; }
-.md-install p { margin: 4px 0 8px; color: #4b5563; }
-.md-install ol { margin: 0 0 12px; padding-left: 20px; }
-.md-install li { margin: 2px 0; }
-.md-install-x { position: absolute; top: 8px; right: 10px; border: 0; background: none; font-size: 22px; line-height: 1; color: #6b7280; cursor: pointer; padding: 4px; }
-.md-install-actions { display: flex; gap: 8px; justify-content: flex-end; }
-.md-install-actions button { border-radius: 999px; padding: 7px 16px; font-weight: 600; cursor: pointer; border: 1px solid #e5e7eb; background: #f3f4f6; color: #374151; }
-.md-install-actions .md-install-go { background: #7c3aed; border-color: #7c3aed; color: #fff; }
-@media (max-width: 640px) {
-    .md-install { left: 12px; right: 12px; bottom: 12px; width: auto; padding-bottom: calc(14px + env(safe-area-inset-bottom)); }
-}`;
+// Installing is offered from the welcome card on Today (and later from You), never as a
+// pop-up. Chromium browsers hand over their own prompt; iOS needs the Share menu.
 var deferredInstallPrompt = deferredInstallPrompt || null;
 window.addEventListener('beforeinstallprompt', event => {
     event.preventDefault();
     deferredInstallPrompt = event;
     document.dispatchEvent(new Event('md-install-available'));
 });
-
-function initializeInstallHint() {
-    if (document.documentElement.dataset.mdInstallHint === 'true') return;
-    document.documentElement.dataset.mdInstallHint = 'true';
-    const installed = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
-    let dismissed = true;
-    try { dismissed = localStorage.getItem(INSTALL_HINT_KEY) === '1'; } catch (_) { /* storage blocked: stay quiet */ }
-    if (installed || dismissed) return;
-
-    setTimeout(() => {
-        const [, title, steps] = INSTALL_STEPS.find(([test]) => test(navigator.userAgent));
-        const card = document.createElement('section');
-        card.className = 'md-install';
-        card.setAttribute('role', 'dialog');
-        card.setAttribute('aria-live', 'polite');
-        card.setAttribute('aria-label', title);
-        const close = () => {
-            try { localStorage.setItem(INSTALL_HINT_KEY, '1'); } catch (_) { /* nothing to remember */ }
-            card.remove();
-        };
-        const x = Object.assign(document.createElement('button'), { type: 'button', className: 'md-install-x', textContent: '×', onclick: close });
-        x.setAttribute('aria-label', 'Close');
-        const list = document.createElement('ol');
-        steps.forEach(step => list.appendChild(Object.assign(document.createElement('li'), { textContent: step })));
-        const actions = Object.assign(document.createElement('div'), { className: 'md-install-actions' });
-        const gotIt = Object.assign(document.createElement('button'), { type: 'button', className: 'md-install-later', textContent: 'Got it', onclick: close });
-        const showInstall = () => {
-            if (!deferredInstallPrompt || actions.querySelector('.md-install-go')) return;
-            const go = Object.assign(document.createElement('button'), { type: 'button', className: 'md-install-go', textContent: 'Install' });
-            go.onclick = async () => {
-                const prompt = deferredInstallPrompt;
-                deferredInstallPrompt = null;
-                prompt.prompt();
-                try { await prompt.userChoice; } catch (_) { /* either answer closes the card */ }
-                close();
-            };
-            actions.prepend(go);
-        };
-        actions.append(gotIt);
-        card.append(x, Object.assign(document.createElement('strong'), { textContent: '📲 ' + title }),
-            Object.assign(document.createElement('p'), { textContent: 'Open Nepal Glance straight from your screen, like any other app.' }), list, actions);
-        document.head.appendChild(Object.assign(document.createElement('style'), { textContent: INSTALL_HINT_CSS }));
-        document.body.appendChild(card);
-        showInstall();
-        document.addEventListener('md-install-available', showInstall);
-        window.addEventListener('appinstalled', close);
-    }, 2000);
-}
+window.ngInstall = {
+    installed: () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true,
+    phone: () => window.matchMedia('(max-width: 760px)').matches || /Android|iPhone|iPod/.test(navigator.userAgent),
+    ios: () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1),
+    canPrompt: () => Boolean(deferredInstallPrompt),
+    async prompt() {
+        const prompt = deferredInstallPrompt;
+        if (!prompt) return false;
+        deferredInstallPrompt = null;
+        prompt.prompt();
+        try { return (await prompt.userChoice).outcome === 'accepted'; } catch (_) { return false; }
+    },
+};
+try { localStorage.removeItem('md-install-hint'); localStorage.removeItem('md-firstrun'); } catch (_) { /* nothing to tidy */ }
 
 function initializeSharedShell() {
     if (document.documentElement.dataset.mdShellReady === 'true') return;
@@ -171,10 +140,9 @@ function initializeSharedShell() {
             list.className = 'md-notification-list';
             data.items.forEach(item => {
                 const card = document.createElement('article');
-                card.style.cssText = 'padding:12px;border-bottom:1px solid #e5e7eb';
                 const title = document.createElement('strong'); title.textContent = item.title; card.appendChild(title);
-                const body = document.createElement('p'); body.textContent = item.body; body.style.cssText = 'margin:5px 0;color:#64748b;font-size:13px'; card.appendChild(body);
-                const actions = document.createElement('div'); actions.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap';
+                const body = document.createElement('p'); body.textContent = item.body; card.appendChild(body);
+                const actions = document.createElement('div'); actions.className = 'md-nf-actions';
                 const act = async (action, minutes) => { await fetch('/api/notifications/' + item.id + '/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,snooze_minutes:minutes})}); await loadNotifications(); };
                 if (item.target_url) { const link = document.createElement('a'); link.href=item.kind==='court_case'?'/api/notifications/'+item.id+'/open':item.target_url; link.textContent=item.kind==='routine_complete'?'View result':'Open'; link.className='nf'; link.addEventListener('click', async (event) => { if(item.kind!=='court_case'||event.metaKey||event.ctrlKey||event.shiftKey||event.button!==0)return; event.preventDefault(); try { const response=await fetch('/api/notifications/'+item.id+'/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'read'})}); if(!response.ok)throw Error('Could not mark this alert read. Try again.'); await loadNotifications(); location.href=item.target_url; } catch(error) { const p=document.createElement('p');p.textContent=error.message;p.setAttribute('role','alert');card.appendChild(p); } }); actions.appendChild(link); }
                 [['read',item.read?'Unread':'Read'],['snooze','Snooze 1h'],['dismiss','Dismiss']].forEach(([action,label]) => { const button=document.createElement('button');button.type='button';button.className='nf';button.textContent=label;button.onclick=()=>act(action==='read'&&item.read?'unread':action,60);actions.appendChild(button); });
@@ -263,13 +231,12 @@ function initializeSharedShell() {
         }
     });
     const researchPanel = document.createElement('section');
-    researchPanel.style.cssText = 'margin-top:16px;border-top:1px solid #e5e7eb;padding-top:12px';
     researchPanel.setAttribute('aria-label', 'Research reports');
     researchPanel.className = 'md-research';
     const historyLabel = document.createElement('label');
     historyLabel.textContent = 'Research history ';
     const history = document.createElement('select');
-    history.style.cssText = 'max-width:100%;display:block;margin:8px 0';
+    history.className = 'g-input';
     history.setAttribute('aria-label', 'Saved research');
     historyLabel.appendChild(history);
     const reportOutput = document.createElement('div');
@@ -342,7 +309,8 @@ function initializeSharedShell() {
             if (selectedResearch) await showResearch(selectedResearch);
             if (wasActive && !activeResearch) loadNotifications();
         } catch (error) { reportOutput.textContent = error.message; }
-        historyTimer = setTimeout(refreshResearch, activeResearch ? 3000 : 30000);
+        // History refreshes only while the Ask dialog is open.
+        if (!assistant.hidden) historyTimer = setTimeout(refreshResearch, activeResearch ? 3000 : 30000);
     }
     history.onchange = () => { if (history.value) showResearch(history.value); };
     research?.addEventListener('click', async () => {
@@ -358,12 +326,13 @@ function initializeSharedShell() {
     });
     const openResearchLink = () => {
         const match = location.hash.match(/^#research-([a-f0-9-]{36})$/i);
-        if (match) { selectedResearch = match[1]; open(assistant, document.querySelector('[data-md-assistant-open]')); showResearch(selectedResearch); }
+        if (match) { selectedResearch = match[1]; open(assistant, document.querySelector('[data-md-assistant-open]')); refreshResearch(); }
     };
     window.addEventListener('hashchange', openResearchLink);
     openResearchLink();
-    if (research) refreshResearch();
-    setInterval(loadNotifications, 30000);
+    if (research) document.querySelectorAll('[data-md-assistant-open]').forEach(button => button.addEventListener('click', refreshResearch));
+    document.addEventListener('keydown', event => { if (research && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') refreshResearch(); });
+    (window.ngPoll || setInterval)(loadNotifications, 30000);
     loadNotifications();
 }
 
@@ -377,14 +346,17 @@ window.readerSpeech = (() => {
     function notify(next) {
         snapshot = next;
         const target = next.target;
-        if (target) target.textContent = next.message || {playing:'⏸ Pause', paused:'▶ Resume', loading:'Preparing audio…', ready:'▶ Play audio'}[next.state] || target.dataset?.speechIdleLabel || '🔊 Listen';
+        if (target) {
+            const label = target.querySelector?.('[data-label]') || target;
+            label.textContent = next.message || {playing:'Pause', paused:'Resume', loading:'Preparing audio…', ready:'Play audio'}[next.state] || target.dataset?.speechIdleLabel || 'Listen';
+        }
         const overlay = document.getElementById('news-reader-overlay');
         if (overlay && target === overlay.querySelector('[data-reader-listen]')) {
             target.disabled = next.state === 'loading';
             const status = overlay.querySelector('[data-tts-status]');
             if (status) status.textContent = (next.message || (next.state === 'playing' ? 'बज्दैछ / Playing' : next.state === 'paused' ? 'विराम / Paused' : '')) + (next.warning ? ' ' + next.warning : '');
             const toggle = overlay.querySelector('[data-tts-toggle]');
-            if (toggle) { toggle.disabled = next.state === 'loading'; toggle.textContent = next.state === 'playing' ? '⏸ विराम / Pause' : '▶ बजाउनुहोस् / Play'; }
+            if (toggle) { toggle.disabled = next.state === 'loading'; toggle.textContent = next.state === 'playing' ? 'विराम / Pause' : 'बजाउनुहोस् / Play'; }
         }
         listeners.forEach(listener => listener(next));
     }
@@ -438,6 +410,7 @@ window.readerSpeech = (() => {
         if (listen) listen.hidden = !capable || !enabled();
     });
     return {get available() { return capable && enabled(); }, prepare, toggle, stop, getState:() => snapshot,
+        progress:() => player?.progress?.() || null, nextStory:() => player?.nextStory?.(),
         subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); }};
 })();
 
@@ -445,26 +418,59 @@ window.openNewsReader = async function(id, originalUrl, retry = false) {
     window.dispatchEvent(new Event('news-reader-open'));
     let overlay = document.getElementById('news-reader-overlay');
     if (!overlay) {
+        const ico = name => '<svg class="g-ico sm" aria-hidden="true"><use href="' + (document.querySelector('.g-shell use')?.getAttribute('href') || '/static/icons.svg#').replace(/#.*$/, '#' + name) + '"></use></svg>';
         overlay = document.createElement('div');
         overlay.id = 'news-reader-overlay';
-        overlay.style.cssText = 'position:fixed;inset:0;z-index:9000;background:rgba(15,23,42,.72);padding:3vh 12px;overflow:auto';
-        overlay.innerHTML = '<article style="max-width:820px;margin:auto;background:#fff;border-radius:16px;min-height:90vh;padding:22px"><div style="display:flex;gap:8px;align-items:center;position:sticky;top:0;z-index:2;background:#fff;padding:8px 0;border-bottom:1px solid #e5e7eb;flex-wrap:wrap"><button type="button" data-reader-close class="nf">← Back</button><a data-reader-original class="nf" target="_blank" rel="noopener">Open original ↗</a><button type="button" data-reader-up class="nf" title="More like this">👍</button><button type="button" data-reader-down class="nf" title="Less like this">👎</button><button type="button" data-reader-listen class="nf" title="Read this article aloud" hidden>🔊 Listen</button><button type="button" data-reader-background class="nf" title="Prepare one audio track for background listening" hidden>☾ Background</button><button type="button" data-reader-save class="nf" style="margin-left:auto">Save</button><button type="button" data-reader-ask class="nf">Ask about this</button><button type="button" data-reader-summary class="nf">Summarize</button><button type="button" data-reader-regenerate class="nf" hidden>Regenerate</button></div><div data-reader-status class="state">Loading article…</div><div data-reader-content style="max-width:680px;margin:30px auto;font:17px/1.75 Georgia,serif"></div><div data-reader-summary-output style="max-width:680px;margin:20px auto;padding:16px;background:#f5f3ff;border-radius:10px;white-space:pre-wrap" hidden></div></article>';
+        overlay.className = 'g-reader';
+        overlay.setAttribute('role', 'dialog');
+        overlay.setAttribute('aria-modal', 'true');
+        overlay.setAttribute('aria-label', 'Story');
+        overlay.innerHTML = '<article class="g-reader-page"><div class="g-reader-bar">' +
+            '<button type="button" data-reader-close class="g-btn ghost sm">' + ico('arrow-left') + 'Back</button>' +
+            '<button type="button" data-reader-listen class="g-btn sm" title="Read this story aloud" hidden>Listen</button>' +
+            '<button type="button" data-reader-background class="g-btn ghost sm" title="Prepare one audio track you can play with the screen locked" hidden>Background</button>' +
+            '<span class="g-reader-gap"></span>' +
+            '<button type="button" data-reader-save class="g-btn ghost sm" aria-pressed="false">' + ico('bookmark') + '<span data-label>Save</span></button>' +
+            '<button type="button" data-reader-summary class="g-btn ghost sm">' + ico('sparkles') + '<span data-label>Summarize</span></button>' +
+            '<button type="button" data-reader-regenerate class="g-btn ghost sm" hidden>Write the summary again</button>' +
+            '<button type="button" data-reader-ask class="g-btn ghost sm" aria-label="Ask about this story">Ask</button>' +
+            '<button type="button" data-reader-up class="g-btn ghost sm" aria-pressed="false" aria-label="More like this" title="More like this">' + ico('thumbs-up') + '</button>' +
+            '<button type="button" data-reader-down class="g-btn ghost sm" aria-pressed="false" aria-label="Less like this" title="Less like this">' + ico('thumbs-down') + '</button>' +
+            '<a data-reader-original class="g-btn ghost sm" target="_blank" rel="noopener">' + ico('external-link') + 'Original</a>' +
+            '</div><div data-reader-status class="g-state">Loading the story…</div>' +
+            '<div data-reader-summary-output class="g-answer g-reader-summary" hidden></div>' +
+            '<div data-reader-content class="g-reader-body"></div>' +
+            '<nav class="g-reader-next" data-reader-next aria-label="Next story" hidden><span class="g-meta">Next story</span><a href="#"></a></nav></article>';
         document.body.appendChild(overlay);
-        const close = () => { readerSpeech.stop(); overlay.hidden = true; document.body.style.overflow = ''; if (overlay._dwellTimer) { clearInterval(overlay._dwellTimer); overlay._dwellTimer = null; } };
+        const close = () => { readerSpeech.stop(); overlay.hidden = true; document.body.classList.remove('md-overlay-open'); if (overlay._dwellTimer) { clearInterval(overlay._dwellTimer); overlay._dwellTimer = null; } };
         overlay.querySelector('[data-reader-close]').onclick = close;
         overlay.addEventListener('click', event => { if (event.target === overlay) close(); });
         document.addEventListener('keydown', event => { if (event.key === 'Escape' && !overlay.hidden) close(); });
     }
     overlay.hidden = false;
-    document.body.style.overflow = 'hidden';
+    overlay.scrollTop = 0;
+    document.body.classList.add('md-overlay-open');
     overlay.querySelector('[data-reader-original]').href = originalUrl;
     const status = overlay.querySelector('[data-reader-status]');
     const content = overlay.querySelector('[data-reader-content]');
     const summary = overlay.querySelector('[data-reader-summary-output]');
     const save = overlay.querySelector('[data-reader-save]');
     const regenerate = overlay.querySelector('[data-reader-regenerate]');
-    status.style.display = 'block'; status.textContent = 'Loading article…';
-    content.replaceChildren(); summary.hidden = true; regenerate.hidden = true; save.textContent = 'Save';
+    status.hidden = false; status.textContent = 'Loading the story…';
+    content.replaceChildren(); content.classList.remove('wide'); summary.hidden = true; regenerate.hidden = true;
+    const saveLabel = save.querySelector('[data-label]');
+    const showSaved = saved => { save.dataset.saved = String(saved); save.setAttribute('aria-pressed', String(saved)); saveLabel.textContent = saved ? 'Saved' : 'Save'; };
+    showSaved(false);
+    const next = overlay.querySelector('[data-reader-next]');
+    const list = Array.isArray(window.ngStoryList) ? window.ngStoryList : [];
+    const after = list[list.findIndex(item => item.id === Number(id)) + 1];
+    next.hidden = !after || list.findIndex(item => item.id === Number(id)) < 0;
+    if (!next.hidden) {
+        const link = next.querySelector('a');
+        link.textContent = after.title; link.href = after.url;
+        link.onclick = event => { event.preventDefault(); window.openNewsReader(after.id, after.url); };
+    }
+    overlay.querySelectorAll('[data-reader-up], [data-reader-down]').forEach(b => b.setAttribute('aria-pressed', 'false'));
     const listen = overlay.querySelector('[data-reader-listen]');
     readerSpeech.stop();
     listen.hidden = true;
@@ -480,8 +486,8 @@ window.openNewsReader = async function(id, originalUrl, retry = false) {
         background.hidden = true;
         listen.onclick = null;
         summaryButton.disabled = true;
-        status.style.display = 'block';
-        status.textContent = 'Showing the original page. If it cannot be displayed here, use Open original. ';
+        status.hidden = false;
+        status.textContent = 'Showing the original page. If it does not appear, use Original. ';
         const link = overlay.querySelector('[data-reader-original]');
         let url;
         try { url = new URL(link.href); } catch (_) { return; }
@@ -490,16 +496,14 @@ window.openNewsReader = async function(id, originalUrl, retry = false) {
         frame.title = 'Original article';
         frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox');
         frame.referrerPolicy = 'no-referrer';
-        frame.style.cssText = 'width:100%;height:75vh;border:0;background:white';
         frame.src = url.href;
-        content.style.maxWidth = '100%';
+        content.classList.add('wide');
         content.appendChild(frame);
     };
-    content.style.maxWidth = '680px';
     const feedback = action => fetch('/api/news/items/' + id + '/feedback', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action})}).catch(() => {});
-    overlay.querySelector('[data-reader-up]').onclick = event => { feedback('up'); event.currentTarget.textContent = '👍 ✓'; overlay.querySelector('[data-reader-down]').textContent = '👎'; };
+    overlay.querySelector('[data-reader-up]').onclick = event => { feedback('up'); event.currentTarget.setAttribute('aria-pressed', 'true'); overlay.querySelector('[data-reader-down]').setAttribute('aria-pressed', 'false'); };
     overlay.querySelector('[data-reader-original]').onclick = () => feedback('original');
-    overlay.querySelector('[data-reader-down]').onclick = event => { feedback('down'); event.currentTarget.textContent = '👎 ✓'; overlay.querySelector('[data-reader-up]').textContent = '👍'; };
+    overlay.querySelector('[data-reader-down]').onclick = event => { feedback('down'); event.currentTarget.setAttribute('aria-pressed', 'true'); overlay.querySelector('[data-reader-up]').setAttribute('aria-pressed', 'false'); };
     save.onclick = async () => {
         save.disabled = true;
         const currentlySaved = save.dataset.saved === 'true';
@@ -513,25 +517,29 @@ window.openNewsReader = async function(id, originalUrl, retry = false) {
             const response = await fetch('/api/news/items/' + id + '/save', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(currentlySaved ? {action:'unsave'} : {folder})});
             const data = await response.json();
             if (!response.ok) throw new Error(data.error || 'Could not update saved news.');
-            save.dataset.saved = String(data.saved); save.dataset.folder = data.folder || '';
-            save.textContent = data.saved ? 'Saved ✓' : 'Save';
-        } catch (error) { save.textContent = error.message || 'Try again'; }
+            save.dataset.folder = data.folder || '';
+            showSaved(Boolean(data.saved));
+        } catch (_) { saveLabel.textContent = 'Couldn\'t save. Try again'; }
         finally { save.disabled = false; }
     };
     overlay.querySelector('[data-reader-ask]').onclick = () => {
-        readerSpeech.stop(); overlay.hidden = true; document.body.style.overflow = '';
+        readerSpeech.stop(); overlay.hidden = true; document.body.classList.remove('md-overlay-open');
         document.querySelector('[data-md-assistant-open]')?.click();
         const input = document.querySelector('[data-md-assistant-input]');
         if (input) { input.dataset.contextType = 'news_item'; input.dataset.contextId = String(id); input.placeholder = 'Ask about this article…'; input.focus(); }
     };
     const summarize = async (button, regenerateRequested) => {
-        button.disabled = true; button.textContent = 'Summarizing…';
-        summary.hidden = false; summary.textContent = 'Reading and summarizing this article…';
+        const label = button.querySelector('[data-label]') || button;
+        button.disabled = true; label.textContent = 'Summarizing…';
+        summary.hidden = false; summary.textContent = 'Reading and summarizing this story…';
         try {
             const response = await fetch('/api/news/items/' + id + '/summary', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({regenerate:Boolean(regenerateRequested)})});
-            const data = await response.json(); summary.textContent = data.success ? data.summary.text : (data.error || 'Summary failed.'); regenerate.hidden = !data.success;
-        } catch (_) { summary.textContent = 'Could not reach the summary service.'; }
-        finally { button.disabled = false; button.textContent = regenerateRequested ? 'Regenerate' : 'Summarize'; }
+            const data = await response.json();
+            if (data.success) summary.textContent = data.summary.text;
+            else summary.textContent = response.status === 403 ? 'No summary of this story yet.' : 'The summary isn\'t available right now. Try again later.';
+            regenerate.hidden = !data.success;
+        } catch (_) { summary.textContent = 'The summary isn\'t available right now. Try again later.'; }
+        finally { button.disabled = false; label.textContent = regenerateRequested ? 'Write the summary again' : 'Summarize'; }
     };
     overlay.querySelector('[data-reader-summary]').onclick = event => summarize(event.currentTarget, false);
     regenerate.onclick = event => summarize(event.currentTarget, true);
@@ -540,20 +548,21 @@ window.openNewsReader = async function(id, originalUrl, retry = false) {
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || 'This article could not be opened.');
         if (data.original_url) overlay.querySelector('[data-reader-original]').href = data.original_url;
-        status.style.display = 'none'; save.dataset.saved = String(Boolean(data.saved)); save.dataset.folder = data.folder || ''; save.textContent = data.saved ? 'Saved ✓' : 'Save';
+        status.hidden = true; save.dataset.folder = data.folder || ''; showSaved(Boolean(data.saved));
         if (data.partial) {
             showOriginal();
             return;
         }
-        const heading = document.createElement('h1'); heading.textContent = data.title || 'Article'; content.appendChild(heading);
+        const heading = document.createElement('h1'); heading.textContent = data.title || 'Story'; content.appendChild(heading);
+        const source = [data.source_name, data.published_at && new Intl.DateTimeFormat('en', {day:'numeric', month:'short', year:'numeric', hour:'numeric', minute:'2-digit', timeZone:'Asia/Kathmandu'}).format(new Date(data.published_at)) + ' NPT'].filter(Boolean).join(' · ');
+        if (source) { const line = document.createElement('p'); line.className = 'g-reader-source'; line.textContent = source; content.appendChild(line); }
         const safeTags = new Set(['p', 'h2', 'h3', 'h4', 'h5', 'h6', 'strong', 'b', 'em', 'i', 'u', 's', 'sub', 'sup', 'ul', 'ol', 'li', 'blockquote', 'br', 'code', 'pre', 'span']);
         const renderFormatted = (node, depth = 0) => {
             if (!node || depth > 40) return document.createTextNode('');
             if (typeof node.text === 'string') return document.createTextNode(node.text);
             const element = document.createElement(safeTags.has(node.tag) ? node.tag : 'span');
             if (node.tag === 'ol' && Number.isSafeInteger(node.start)) element.start = node.start;
-            if (node.tag === 'pre') { element.style.whiteSpace = 'pre-wrap'; element.style.overflowWrap = 'anywhere'; }
-            if (Array.isArray(node.children)) node.children.forEach(child => element.appendChild(renderFormatted(child, depth + 1)));
+                        if (Array.isArray(node.children)) node.children.forEach(child => element.appendChild(renderFormatted(child, depth + 1)));
             return element;
         };
         (data.blocks || []).forEach(block => {
@@ -568,7 +577,7 @@ window.openNewsReader = async function(id, originalUrl, retry = false) {
         listen.onclick = () => readerSpeech.toggle(listen, transcript);
         background.onclick = () => readerSpeech.toggle(listen, transcript, {background:true});
         background.hidden = !readerSpeech.available;
-        listen.dataset.speechIdleLabel = /[ऀ-ॿ]/.test(content.textContent) ? '🔊 समाचार सुन्नुहोस्' : '🔊 Listen';
+        listen.dataset.speechIdleLabel = /[ऀ-ॿ]/.test(content.textContent) ? 'समाचार सुन्नुहोस्' : 'Listen';
         listen.textContent = listen.dataset.speechIdleLabel;
         listen.hidden = !readerSpeech.available;
         document.dispatchEvent(new Event('news-state-changed'));
@@ -578,8 +587,8 @@ window.openNewsReader = async function(id, originalUrl, retry = false) {
         overlay._dwellTimer = setInterval(() => { if (!overlay.hidden && document.visibilityState === 'visible') fetch('/api/news/items/' + id + '/feedback', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'dwell',seconds:30})}).catch(() => {}); }, 30000);
     } catch (error) {
         showOriginal();
-        status.appendChild(document.createTextNode((error.message || 'This article could not be opened.') + ' '));
-        const retry = document.createElement('button'); retry.textContent = 'Retry'; retry.className = 'nf'; retry.onclick = () => window.openNewsReader(id, originalUrl, true); status.appendChild(retry);
+        status.appendChild(document.createTextNode((error.message || 'This story could not be opened.') + ' '));
+        const retry = document.createElement('button'); retry.type = 'button'; retry.textContent = 'Retry'; retry.className = 'g-link'; retry.onclick = () => window.openNewsReader(id, originalUrl, true); status.appendChild(retry);
     }
 };
 
@@ -630,20 +639,24 @@ function initializeLiveEvents() {
     poll();
 }
 
-function showAlertToast(text) {
+function toastWrap() {
     let wrap = document.getElementById('md-toasts');
     if (!wrap) {
         wrap = document.createElement('div');
         wrap.id = 'md-toasts';
-        wrap.style.cssText = 'position:fixed;top:16px;right:16px;z-index:9999;display:flex;flex-direction:column;gap:8px;';
+        wrap.className = 'g-toasts';
         document.body.appendChild(wrap);
     }
+    return wrap;
+}
+
+function showAlertToast(text) {
     const toast = document.createElement('div');
+    toast.className = 'g-toast';
     toast.setAttribute('role', 'status');
-    toast.style.cssText = 'background:#fef3c7;color:#92400e;border:1px solid #fcd34d;border-radius:8px;padding:10px 14px;font-weight:600;box-shadow:0 2px 8px rgba(0,0,0,.15);max-width:340px;cursor:pointer;';
     toast.textContent = text;
     toast.onclick = () => toast.remove();
-    wrap.appendChild(toast);
+    toastWrap().appendChild(toast);
     setTimeout(() => toast.remove(), 30000);
 }
 
@@ -663,12 +676,14 @@ function handlePluginEvent(message) {
             break;
 
         case 'TargetReached':
-            showAlertToast('🔔 ' + event.asset + ' ' + event.condition + ' ' + event.target_price + ' reached (now ' + event.current_price + ')');
+            showAlertToast(event.asset + ' ' + event.condition + ' ' + event.target_price + ' reached (now ' + event.current_price + ')');
             window.refreshDashboardNotifications?.();
             break;
 
         case 'DataFetchError':
-            showNotification(`Data fetch error for ${event.plugin}: ${event.error}`, 'error');
+            // Background fetches retry on their own and the reader can't act on them; raw
+            // errors (tracebacks, hosts) stay in the console, never on screen.
+            console.warn('Background fetch failed:', event.plugin, event.error);
             break;
     }
 }
@@ -751,45 +766,12 @@ function initializePerformanceMonitoring() {
 // Show notification messages
 function showNotification(message, type = 'info') {
     const notification = document.createElement('div');
-    notification.className = `notification notification-${type}`;
-    notification.innerHTML = `
-        <span>${message}</span>
-        <button onclick="this.parentElement.remove()" style="float: right; background: none; border: none; font-size: 1.2em;">&times;</button>
-    `;
-
-    // Add notification styles if not already present
-    if (!document.querySelector('#notification-styles')) {
-        const styles = document.createElement('style');
-        styles.id = 'notification-styles';
-        styles.textContent = `
-            .notification {
-                position: fixed;
-                top: 50px;
-                right: 20px;
-                padding: 15px 20px;
-                border-radius: 4px;
-                box-shadow: 0 4px 8px rgba(0,0,0,0.1);
-                z-index: 10000;
-                max-width: 400px;
-                animation: slideIn 0.3s ease;
-            }
-            .notification-info { background: #d1ecf1; color: #0c5460; border-left: 4px solid #17a2b8; }
-            .notification-success { background: #d4edda; color: #155724; border-left: 4px solid #28a745; }
-            .notification-error { background: #f8d7da; color: #721c24; border-left: 4px solid #dc3545; }
-            .notification-warning { background: #fff3cd; color: #856404; border-left: 4px solid #ffc107; }
-            @keyframes slideIn { from { transform: translateX(100%); } to { transform: translateX(0); } }
-        `;
-        document.head.appendChild(styles);
-    }
-
-    document.body.appendChild(notification);
-
-    // Auto-remove after 5 seconds
-    setTimeout(() => {
-        if (notification.parentElement) {
-            notification.remove();
-        }
-    }, 5000);
+    notification.className = 'g-toast' + (type === 'error' ? ' error' : '');
+    notification.setAttribute('role', type === 'error' ? 'alert' : 'status');
+    notification.textContent = message;
+    notification.onclick = () => notification.remove();
+    toastWrap().appendChild(notification);
+    setTimeout(() => notification.remove(), 5000);
 }
 
 // Utility functions for widgets

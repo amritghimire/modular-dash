@@ -318,19 +318,7 @@ impl NepsePlugin {
                 )),
             }
         }
-        format!(
-            r#"<div class="np-sec np-watch"><h4>Watchlist</h4>{rows}</div>
-<style>
-.nepse-widget .np-watch {{ margin-top:12px; }}
-.np-stock {{ padding:7px 0; border-bottom:1px solid #f0f0f0; }}
-.np-stk-head {{ display:flex; gap:8px; align-items:center; }}
-.np-ticker {{ font-weight:700; font-size:14px; color:#111827; }}
-.np-chip {{ color:#fff; font-size:11px; font-weight:600; padding:1px 7px; border-radius:10px; }}
-.np-stk-exec {{ margin-top:3px; line-height:1.35; }}
-.np-stk-why {{ color:#6b7280; font-size:12px; margin-top:2px; }}
-.np-stk-pending {{ color:#6b7280; font-style:italic; margin-left:8px; }}
-</style>"#
-        )
+        format!(r#"<div class="np-sec np-watch"><h4>Watchlist</h4>{rows}</div>"#)
     }
 }
 
@@ -1074,33 +1062,22 @@ fn render_pulse(
     let c = &r.confidence;
 
     // Portfolio summary banner (value / invested / P&L / daily / cash) when present.
-    let cash_suffix = cash
-        .map(|c| format!(r#" · cash <b>NPR {}</b>"#, group_plain(c)))
+    let cash_row = cash
+        .map(|c| format!(r#"<div class="g-kv"><span>Investable cash</span><b>Rs {}</b></div>"#, group_plain(c)))
         .unwrap_or_default();
     let pf_banner = match pf {
-        Some((value, cost, pl, pl_pct, daily, daily_pct)) => {
-            let color = if pl >= 0.0 { "#16a34a" } else { "#dc2626" };
-            let dcolor = if daily >= 0.0 { "#16a34a" } else { "#dc2626" };
-            let daily_html = format!(
-                r#" · today <span style="color:{dcolor}">{ds} ({dp:+.2}%)</span>"#,
-                dcolor = dcolor,
-                ds = group(daily),
-                dp = daily_pct,
-            );
-            format!(
-                r#"<div class="np-pf">Portfolio <b>NPR {v}</b> · invested NPR {c} · P/L <span style="color:{color}">{pls} ({pp:+.1}%)</span>{daily_html}{cash_suffix}</div>"#,
-                v = group_plain(value),
-                c = group_plain(cost),
-                color = color,
-                pls = group(pl),
-                pp = pl_pct,
-                daily_html = daily_html,
-                cash_suffix = cash_suffix,
-            )
-        }
-        None if cash.is_some() => {
-            format!(r#"<div class="np-pf">Investable cash <b>NPR {}</b></div>"#, group_plain(cash.unwrap()))
-        }
+        Some((value, cost, pl, pl_pct, daily, daily_pct)) => format!(
+            r#"<div class="np-pf g-kvs"><div class="g-kv"><span>Your portfolio</span><b>Rs {v}</b></div><div class="g-kv"><span>Today</span><span class="{dt}">{ds} ({dp})</span></div><div class="g-kv"><span>Profit or loss on Rs {c} invested</span><span class="{pt}">{pls} ({pp})</span></div>{cash_row}</div>"#,
+            v = group_plain(value),
+            c = group_plain(cost),
+            dt = tone(daily),
+            ds = group(daily),
+            dp = pct(daily_pct, 2),
+            pt = tone(pl),
+            pls = group(pl),
+            pp = pct(pl_pct, 1),
+        ),
+        None if cash.is_some() => format!(r#"<div class="np-pf g-kvs">{cash_row}</div>"#),
         None => String::new(),
     };
 
@@ -1125,30 +1102,8 @@ fn render_pulse(
             findings.push(f.clone());
         }
     }
-    let index_banner = index_line
-        .map(|line| {
-            let color = if line.contains("(-") {
-                "#dc2626"
-            } else if line.contains("(+") {
-                "#16a34a"
-            } else {
-                "#6b7280"
-            };
-            format!(
-                r#"<div class="np-index" style="border-left:5px solid {color}">{}</div>"#,
-                html_escape(line)
-            )
-        })
-        .unwrap_or_default();
-
-    let badges = format!(
-        r#"<div class="np-badges">{}{}{}{}</div>"#,
-        badge("Market evidence", evidence_label(&c.market_confidence), conf_color(&c.market_confidence)),
-        badge("Stance", stance_label(&c.capital_deployment), stance_color(stance_label(&c.capital_deployment))),
-        badge("Opportunity", opportunity_label(&c.opportunity_confidence), conf_color(&c.opportunity_confidence)),
-        badge("Investment risk", "Not assessed", "#6b7280"),
-    );
-
+    let index_banner = index_line.map(index_banner).unwrap_or_default();
+    let badges = badges(c);
     let warn = warnings_html(&r.data_warnings);
 
     let qa = render_harness(r);
@@ -1159,7 +1114,7 @@ fn render_pulse(
         // Collapsed by default so the widget's first glance stays the index +
         // badges; expand to read the 9-question market breakdown.
         format!(
-            r#"<details class="np-cqbox"><summary class="np-cqbox-sum">🔎 Full market read <span class="np-cqbox-n">({n} questions)</span></summary><div class="np-cqflow">{body}</div></details>"#,
+            r#"<details class="np-cqbox"><summary class="np-cqbox-sum">Full market read <span class="np-cqbox-n">{n} questions</span></summary><div class="np-cqflow">{body}</div></details>"#,
             n = core.len(),
             body = render_core_questions(&core),
         )
@@ -1178,51 +1133,10 @@ fn render_pulse(
     {index_banner}
     {pf_banner}
     {badges}
-    {warn}
     {body}
-    <details class="np-details"><summary>Supporting questions ({nq})</summary><div class="np-qalist">{qa}</div></details>
-    <div class="np-foot"><a class="np-more" href="/nepse">Full analysis →</a> · MIH · {command} · {ts}</div>
-</div>
-<style>
-.nepse-widget .np-wrap {{ font-size:13px; color:#1f2937; }}
-.np-index {{ font-size:17px; font-weight:700; color:#111827; background:#f9fafb; padding:8px 12px; border-radius:6px; margin-bottom:10px; }}
-.np-pf {{ font-size:14px; color:#374151; background:#f9fafb; padding:8px 12px; border-radius:6px; margin-bottom:10px; }}
-.np-badges {{ display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px; }}
-.np-badge {{ flex:1 1 auto; min-width:110px; border-radius:8px; padding:8px 10px; color:#fff; }}
-.np-badge .np-blabel {{ font-size:10px; text-transform:uppercase; letter-spacing:.04em; opacity:.9; }}
-.np-badge .np-bval {{ font-size:15px; font-weight:700; }}
-.np-cqflow {{ margin-top:4px; }}
-.np-cqbox {{ margin-top:6px; border:1px solid #ede9fe; border-radius:8px; background:#faf8ff; padding:2px 12px; }}
-.np-cqbox > summary.np-cqbox-sum {{ cursor:pointer; font-weight:700; color:#6d28d9; padding:9px 0; list-style:none; }}
-.np-cqbox > summary.np-cqbox-sum::-webkit-details-marker {{ display:none; }}
-.np-cqbox > summary.np-cqbox-sum::before {{ content:"\25B8  "; }}
-.np-cqbox[open] > summary.np-cqbox-sum::before {{ content:"\25BE  "; }}
-.np-cqbox-n {{ font-weight:500; color:#8b5cf6; }}
-.np-cq {{ border-bottom:1px solid #eef0f3; }}
-.np-cq > summary.np-cq-q {{ cursor:pointer; font-weight:700; color:#111827; padding:9px 0; list-style:none; }}
-.np-cq > summary.np-cq-q::-webkit-details-marker {{ display:none; }}
-.np-cq > summary.np-cq-q::before {{ content:"\25B8  "; color:#7c3aed; }}
-.np-cq[open] > summary.np-cq-q::before {{ content:"\25BE  "; }}
-.np-cq-body {{ padding:0 0 10px 16px; }}
-.np-cq-a {{ line-height:1.4; }}
-.np-cq-sup {{ margin:6px 0 0; padding-left:18px; color:#6b7280; font-size:12px; }}
-.np-cq-sup li {{ margin:2px 0; }}
-.np-exec {{ margin:6px 0 10px; line-height:1.4; }}
-.np-sec {{ margin-top:10px; }}
-.np-sec h4 {{ margin:0 0 4px; font-size:12px; text-transform:uppercase; letter-spacing:.03em; color:#6b7280; }}
-.np-sec ul {{ margin:0; padding-left:18px; }}
-.np-sec li {{ margin:2px 0; line-height:1.35; }}
-.np-details {{ margin-top:10px; }}
-.np-details summary {{ cursor:pointer; font-weight:600; color:#7c3aed; }}
-.np-qalist {{ margin-top:6px; }}
-.np-qa {{ display:flex; gap:8px; padding:5px 0; border-bottom:1px solid #f0f0f0; }}
-.np-dot {{ flex:0 0 auto; width:14px; height:14px; border-radius:50%; margin-top:3px; color:#fff; font:700 10px/14px sans-serif; text-align:center; }}
-.np-good {{ background:#16a34a; }} .np-good::before {{ content:'✓'; }} .np-info {{ background:#6b7280; }} .np-info::before {{ content:'·'; }} .np-warnc {{ background:#dc2626; }} .np-warnc::before {{ content:'!'; }}
-.np-qtext {{ line-height:1.35; }}
-.np-rat {{ display:block; color:#6b7280; font-size:12px; }}
-.np-warn {{ background:#fef3c7; color:#92400e; padding:6px 8px; border-radius:6px; margin-bottom:8px; font-size:12px; }}
-.np-foot {{ margin-top:10px; font-size:11px; color:#6b7280; }}
-</style>"#,
+    <details class="np-details"><summary>How this is worked out</summary>{warn}<p class="g-meta">Supporting questions ({nq})</p><div class="np-qalist">{qa}</div><p class="g-meta">MIH engine · {command} · {ts}</p></details>
+    <p class="np-foot"><a class="np-more" href="/nepse">Full analysis</a></p>
+</div>"#,
         index_banner = index_banner,
         pf_banner = pf_banner,
         badges = badges,
@@ -1251,13 +1165,13 @@ fn render_harness(r: &IntelligenceReport) -> String {
     let mut out = String::new();
     for g in &order {
         out.push_str(&format!(
-            r#"<div class="np-qgroup" style="margin:10px 0 2px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:#6b7280;">{}</div>"#,
+            r#"<div class="np-qgroup">{}</div>"#,
             html_escape(g)
         ));
         for q in &groups[g] {
             let na = matches!(q.answer.as_str(), "unknown" | "tbd" | "n/a");
             let chip = if na {
-                r#" <span style="font-size:10px;background:#eef2ff;color:#4f46e5;border-radius:10px;padding:1px 6px;">not assessed</span>"#
+                r#" <span class="g-tag">not assessed</span>"#
             } else {
                 ""
             };
@@ -1300,21 +1214,20 @@ fn render_confidence_breakdown(r: &IntelligenceReport) -> String {
         }
         let total = (good + warn).max(1);
         let gpc = good * 100 / total;
-        let wpc = 100 - gpc;
         rows.push_str(&format!(
-            r#"<div style="display:flex;align-items:center;gap:8px;margin:3px 0;font-size:12px;"><span style="width:92px;color:#374151;">{label}</span><span style="flex:1;height:8px;border-radius:5px;background:#eef0f3;overflow:hidden;display:flex;"><span style="width:{gpc}%;background:#16a34a;"></span><span style="width:{wpc}%;background:#dc2626;"></span></span><span style="color:#6b7280;white-space:nowrap;">{good}✓ / {warn}!</span></div>"#,
-            label = label, gpc = gpc, wpc = wpc, good = good, warn = warn,
+            r#"<div class="g-kv"><span>{label}</span><span>{good} confirming · {warn} caution <span class="g-meta">({gpc}% confirming)</span></span></div>"#,
+            label = label, gpc = gpc, good = good, warn = warn,
         ));
     }
     if rows.is_empty() {
         return String::new();
     }
-    format!(r#"<div class="np-sec" style="margin-top:10px;"><h4>Evidence by dimension</h4>{rows}</div>"#)
+    format!(r#"<div class="np-sec"><h4>Evidence by dimension</h4><div class="g-kvs">{rows}</div></div>"#)
 }
 
 /// Small severity legend.
 fn render_legend() -> String {
-    r#"<div style="display:flex;gap:14px;flex-wrap:wrap;font-size:11px;color:#6b7280;margin:6px 0;"><span><span class="np-dot np-good" style="display:inline-block;vertical-align:middle;"></span> confirming</span><span><span class="np-dot np-info" style="display:inline-block;vertical-align:middle;"></span> neutral / not assessed</span><span><span class="np-dot np-warnc" style="display:inline-block;vertical-align:middle;"></span> risk / caution</span></div>"#.to_string()
+    r#"<p class="np-legend"><span><span class="np-dot np-good"></span> confirming</span><span><span class="np-dot np-info"></span> neutral or not assessed</span><span><span class="np-dot np-warnc"></span> risk or caution</span></p>"#.to_string()
 }
 
 /// Sector rotation table (5/20-session momentum + rank change), for EOD/EOW reports.
@@ -1331,23 +1244,19 @@ fn render_sector_rotation(r: &IntelligenceReport) -> String {
     if !has_signal {
         return String::new();
     }
-    let fmt = |v: Option<f64>| v.map(|x| format!("{x:+.2}%")).unwrap_or_else(|| "—".to_string());
-    let col = |v: Option<f64>| match v {
-        Some(x) if x > 0.0 => "#16a34a",
-        Some(x) if x < 0.0 => "#dc2626",
-        _ => "#6b7280",
-    };
+    let fmt = |v: Option<f64>| v.map(|x| pct(x, 2)).unwrap_or_else(|| "—".to_string());
+    let col = |v: Option<f64>| tone(v.unwrap_or(0.0));
     let rows: String = r
         .sector_momentum
         .iter()
         .map(|s| {
             let (arrow, acol) = match s.trend.as_str() {
-                "improving" => ("▲ improving", "#16a34a"),
-                "weakening" => ("▼ weakening", "#dc2626"),
-                _ => ("→ steady", "#6b7280"),
+                "improving" => ("Improving", "g-up"),
+                "weakening" => ("Weakening", "g-down"),
+                _ => ("Steady", ""),
             };
             format!(
-                r#"<tr><td class="np-sym">{name}</td><td class="np-num" style="color:{c1}">{d1}</td><td class="np-num" style="color:{c5}">{d5}</td><td class="np-num" style="color:{c20}">{d20}</td><td style="color:{acol}">{arrow}</td></tr>"#,
+                r#"<tr><td class="np-sym">{name}</td><td class="n {c1}">{d1}</td><td class="n {c5}">{d5}</td><td class="n {c20}">{d20}</td><td class="{acol}">{arrow}</td></tr>"#,
                 name = html_escape(&s.name),
                 c1 = col(s.d1), d1 = fmt(s.d1),
                 c5 = col(s.d5), d5 = fmt(s.d5),
@@ -1358,7 +1267,7 @@ fn render_sector_rotation(r: &IntelligenceReport) -> String {
         .collect();
     let note = "Ranked by 5-session momentum; trend = rank change vs ~5 sessions ago. Leadership change is a rotation candidate — it needs confirmation across further sessions.";
     format!(
-        r#"<section class="np-block"><h2>🔁 Sector rotation</h2><div class="np-tablewrap"><table class="np-holdings"><thead><tr><th>Sector</th><th class="np-num">Today</th><th class="np-num">5-session</th><th class="np-num">20-session</th><th>Trend</th></tr></thead><tbody>{rows}</tbody></table></div><p class="np-note">{note}</p></section>"#
+        r#"<div class="np-sec"><h4>Sector rotation</h4><div class="g-scroll"><table class="g-table"><thead><tr><th>Sector</th><th class="n">Today</th><th class="n">5 sessions</th><th class="n">20 sessions</th><th>Trend</th></tr></thead><tbody>{rows}</tbody></table></div><p class="g-meta">{note}</p></div>"#
     )
 }
 
@@ -1387,10 +1296,10 @@ fn render_discipline_panel(r: &IntelligenceReport) -> String {
         // Dashain/Tihar multipliers are exactly what the validation suite exists to reject.
         "Seasonality — the history to measure it now exists, but no seasonal effect has been          tested or confirmed (L11).",
     ] {
-        lis.push_str(&format!(r#"<li style="color:#6b7280;">{gap}</li>"#));
+        lis.push_str(&format!(r#"<li class="g-meta">{gap}</li>"#));
     }
     format!(
-        r#"<details class="np-sec" style="margin-top:10px;"><summary style="cursor:pointer;font-size:12px;text-transform:uppercase;letter-spacing:.03em;color:#6b7280;font-weight:700;">What we can't conclude yet</summary><ul style="margin:6px 0;padding-left:18px;font-size:12px;line-height:1.4;">{lis}</ul></details>"#
+        r#"<details class="np-details np-limits"><summary>What we can't conclude yet</summary><ul>{lis}</ul></details>"#
     )
 }
 
@@ -1401,63 +1310,79 @@ fn render_header(r: &IntelligenceReport) -> String {
         .key_findings
         .iter()
         .find(|f| is_index_line(f))
-        .map(|line| {
-            let color = if line.contains("(-") {
-                "#dc2626"
-            } else if line.contains("(+") {
-                "#16a34a"
-            } else {
-                "#6b7280"
-            };
-            format!(
-                r#"<div class="np-index" style="border-left:5px solid {color}">{}</div>"#,
-                html_escape(line)
-            )
-        })
+        .map(|line| index_banner(line))
         .unwrap_or_default();
-    let badges = format!(
-        r#"<div class="np-badges">{}{}{}{}</div>"#,
-        badge("Market evidence", evidence_label(&c.market_confidence), conf_color(&c.market_confidence)),
-        badge("Stance", stance_label(&c.capital_deployment), stance_color(stance_label(&c.capital_deployment))),
-        badge("Opportunity", opportunity_label(&c.opportunity_confidence), conf_color(&c.opportunity_confidence)),
-        badge("Investment risk", "Not assessed", "#6b7280"),
-    );
-    let warn = warnings_html(&r.data_warnings);
-    format!("{index_banner}{badges}{warn}")
+    let notes = benign_notes(&r.data_warnings);
+    format!("{index_banner}{}{notes}", badges(c))
 }
 
-/// Render data-quality warnings, separating benign "market closed" after-hours
-/// notes (shown calmly, blue) from genuinely degraded ones (amber, ⚠). An empty
-/// live feed while the market is closed is expected, not a data problem.
-fn warnings_html(warnings: &[String]) -> String {
-    if warnings.is_empty() {
+fn is_benign_warning(w: &str) -> bool {
+    let w = w.to_lowercase();
+    w.contains("market closed") || w.contains("proxy") || w.contains("not yet available")
+        || w.contains("before today's open")
+}
+
+/// Calm notes a reader should see (market closed, weekly proxy), one plain line each.
+fn benign_notes(warnings: &[String]) -> String {
+    warnings
+        .iter()
+        .filter(|w| is_benign_warning(w))
+        .map(|w| format!(r#"<p class="g-meta np-calm">{}</p>"#, html_escape(w)))
+        .collect()
+}
+
+/// Data-quality notes from the engine. These are for the curious, so they sit inside
+/// "How this is worked out" rather than as a banner over the figures.
+fn data_notes(warnings: &[String]) -> String {
+    let real: Vec<&str> = warnings.iter().filter(|w| !is_benign_warning(w)).map(String::as_str).collect();
+    if real.is_empty() {
         return String::new();
     }
-    // Informational caveats (market closed, weekly-proxy note, "not yet available")
-    // are expected — show them calmly, not as an alarming "Degraded data" banner.
-    let is_benign = |w: &str| {
-        let w = w.to_lowercase();
-        w.contains("market closed") || w.contains("proxy") || w.contains("not yet available")
-            || w.contains("before today's open")
+    format!(
+        r#"<p class="np-datanote">Some inputs were incomplete, so parts of this read are less certain: {}</p>"#,
+        html_escape(&real.join("; "))
+    )
+}
+
+/// Benign notes in plain view, engine data notes behind a disclosure.
+fn warnings_html(warnings: &[String]) -> String {
+    let notes = data_notes(warnings);
+    let how = if notes.is_empty() {
+        String::new()
+    } else {
+        format!(r#"<details class="np-details"><summary>How this is worked out</summary>{notes}</details>"#)
     };
-    let (benign, real): (Vec<&String>, Vec<&String>) =
-        warnings.iter().partition(|w| is_benign(w));
-    let mut out = String::new();
-    if !real.is_empty() {
-        let joined = real.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("; ");
-        out.push_str(&format!(
-            r#"<div class="np-warn">⚠ Degraded data: {}</div>"#,
-            html_escape(&joined)
-        ));
-    }
-    if !benign.is_empty() {
-        let joined = benign.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("; ");
-        out.push_str(&format!(
-            r#"<div class="np-warn" style="background:#eff6ff;color:#1e40af">ℹ️ {}</div>"#,
-            html_escape(&joined)
-        ));
-    }
-    out
+    format!("{}{how}", benign_notes(warnings))
+}
+
+/// The headline index line, its change in gain or loss ink.
+fn index_banner(line: &str) -> String {
+    let t = if line.contains("(-") {
+        "g-down"
+    } else if line.contains("(+") {
+        "g-up"
+    } else {
+        ""
+    };
+    let (name, rest) = line.split_once(": ").unwrap_or((line, ""));
+    let (value, change) = rest.split_once(' ').unwrap_or((rest, ""));
+    format!(
+        r#"<div class="np-index g-kv"><span>{}:</span><span><b>{}</b> <span class="{t}">{}</span></span></div>"#,
+        html_escape(name),
+        html_escape(value),
+        html_escape(&change.replace('-', "\u{2212}"))
+    )
+}
+
+/// The engine's read in words: evidence, stance, opportunity. Plain key-value rows; the
+/// words carry the meaning, so there is no colour coding.
+fn badges(c: &models::Confidence) -> String {
+    format!(
+        r#"<div class="np-badges g-kvs">{}{}{}</div>"#,
+        badge("Market evidence", evidence_label(&c.market_confidence)),
+        badge("Stance", stance_label(&c.capital_deployment)),
+        badge("Opportunity", opportunity_label(&c.opportunity_confidence)),
+    )
 }
 
 /// Full report for the details page: the 9 core answers + a Next-Session block,
@@ -1541,8 +1466,9 @@ pub fn render_full_report(r: &IntelligenceReport, prev: Option<&IntelligenceRepo
         s.push_str(&section("Opportunities", &r.opportunities));
         s.push_str(&section("Risks", &r.risks));
         if !r.stocks_requiring_further_analysis.is_empty() {
-            s.push_str("<h3>Stocks to research</h3>");
+            s.push_str(r#"<div class="np-sec"><h4>Stocks to research</h4>"#);
             s.push_str(&stock_followup_links(&r.stocks_requiring_further_analysis));
+            s.push_str("</div>");
         }
         s.push_str(&section("Recommended next actions", &r.recommended_next_actions));
         s
@@ -1550,7 +1476,7 @@ pub fn render_full_report(r: &IntelligenceReport, prev: Option<&IntelligenceRepo
         // The 9-answer market read, collapsed by default so the page stays scannable —
         // the header (index + confidence badges) already gives the at-a-glance state.
         format!(
-            r#"<details class="np-cqbox"><summary class="np-cqbox-sum">🔎 The 9-question market read</summary><div class="np-sec">{core_html}</div></details>{next_html}"#
+            r#"<details class="np-cqbox"><summary class="np-cqbox-sum">The market in nine questions</summary><div class="np-sec">{core_html}</div></details>{next_html}"#
         )
     };
 
@@ -1563,9 +1489,9 @@ pub fn render_full_report(r: &IntelligenceReport, prev: Option<&IntelligenceRepo
 {discipline}
 {holdings_table}
 {risk_table}
-<details class="np-details"><summary>Details &amp; evidence</summary>{legend}{evidence}<h4>Supporting questions ({nq})</h4><div class="np-qalist">{qa}</div></details>
-<div class="np-foot">MIH · {command}{subject}</div>
+<details class="np-details"><summary>How this is worked out</summary>{notes}{legend}{evidence}<h4>Supporting questions ({nq})</h4><div class="np-qalist">{qa}</div><p class="g-meta">MIH engine · {command}{subject}</p></details>
 </div>"#,
+        notes = data_notes(&r.data_warnings),
         header = render_header(r),
         breakdown = render_confidence_breakdown(r),
         content = content,
@@ -1592,7 +1518,7 @@ fn stock_followup_links(symbols: &[String]) -> String {
         let candidate = raw.split(|c: char| c.is_whitespace() || c == '(' || c == ':' || c == ',').next().unwrap_or(raw);
         let symbol: String = candidate.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
         if symbol.is_empty() { return None; }
-        Some(format!("<li><a class=\"np-stock-followup\" href=\"/nepse?stock={0}#research-tools\" data-stock-followup=\"{0}\">Read {0} properly →</a></li>", html_escape(&symbol)))
+        Some(format!("<li><a class=\"np-stock-followup\" href=\"/nepse?stock={0}#research-tools\" data-stock-followup=\"{0}\">Look up {0}</a></li>", html_escape(&symbol)))
     }).collect::<String>();
     format!("<ul>{links}</ul>")
 }
@@ -1611,7 +1537,7 @@ fn pulse_is_live(p: &MarketPulse, ts: DateTime<Utc>) -> bool {
     p.market_open == Some(true) && in_trading_window(ts)
 }
 
-const PRE_OPEN_NOTE: &str = "Read before today's open. Live figures are in 📊 Market above.";
+const PRE_OPEN_NOTE: &str = "Read before today's open. Live figures are under Market above.";
 
 /// "Intraday" while the read was taken with the market open, "EOD" once it covers a closed
 /// session. Old rows without `market_open` go by the trading window at save time.
@@ -1641,8 +1567,25 @@ fn group(n: f64) -> String {
         cnt += 1;
     }
     let mut out: String = digits.chars().rev().collect();
-    out.insert(0, if neg { '-' } else { '+' });
+    out.insert(0, if neg { '\u{2212}' } else { '+' });
     out
+}
+
+/// A signed percentage: "+1.25%" for a gain, "\u{2212}0.20%" for a loss.
+fn pct(v: f64, digits: usize) -> String {
+    let s = format!("{v:+.digits$}%");
+    s.replacen('-', "\u{2212}", 1)
+}
+
+/// The gain or loss class for a change; no class when nothing moved.
+fn tone(v: f64) -> &'static str {
+    if v > 0.0 {
+        "g-up"
+    } else if v < 0.0 {
+        "g-down"
+    } else {
+        ""
+    }
 }
 
 // ── market dashboard (pulse) ────────────────────────────────────────────────────
@@ -1677,6 +1620,18 @@ fn group2(n: f64) -> String {
     )
 }
 
+/// Two decimals with a sign: "+12.30", "\u{2212}5.45".
+fn signed2(n: f64) -> String {
+    let body = group2(n.abs());
+    if n > 0.0 {
+        format!("+{body}")
+    } else if n < 0.0 {
+        format!("\u{2212}{body}")
+    } else {
+        body
+    }
+}
+
 /// Compact NPR amount for session aggregates (4.36B, 4.40T, …).
 fn compact_num(n: f64) -> String {
     let abs = n.abs();
@@ -1690,16 +1645,6 @@ fn compact_num(n: f64) -> String {
         format!("{:.1}K", n / 1e3)
     } else {
         format!("{n:.0}")
-    }
-}
-
-fn sign_color(v: f64) -> &'static str {
-    if v > 0.0 {
-        "#16a34a"
-    } else if v < 0.0 {
-        "#dc2626"
-    } else {
-        "#6b7280"
     }
 }
 
@@ -1722,9 +1667,9 @@ fn ranked_table(title: &str, metric_head: &str, rows: &[(&PulseQuote, String, &'
     }
     let body: String = rows
         .iter()
-        .map(|(q, metric, color)| {
+        .map(|(q, metric, tone)| {
             format!(
-                r#"<tr><td class="np-sym" title="{name}">{sym}</td><td class="np-num">{ltp}</td><td class="np-num" style="color:{color}">{metric}</td></tr>"#,
+                r#"<tr><td class="np-sym" title="{name}">{sym}</td><td class="n">{ltp}</td><td class="n {tone}">{metric}</td></tr>"#,
                 name = html_escape(&q.security_name),
                 sym = html_escape(&q.symbol),
                 ltp = group2(q.last_traded_price),
@@ -1732,7 +1677,7 @@ fn ranked_table(title: &str, metric_head: &str, rows: &[(&PulseQuote, String, &'
         })
         .collect();
     format!(
-        r#"<div class="np-rank"><h4>{title}</h4><table class="np-holdings"><thead><tr><th>Symbol</th><th class="np-num">LTP</th><th class="np-num">{metric_head}</th></tr></thead><tbody>{body}</tbody></table></div>"#
+        r#"<div class="np-rank"><h3>{title}</h3><table class="g-table"><thead><tr><th>Symbol</th><th class="n">Price</th><th class="n">{metric_head}</th></tr></thead><tbody>{body}</tbody></table></div>"#
     )
 }
 
@@ -1740,37 +1685,43 @@ fn ranked_table(title: &str, metric_head: &str, rows: &[(&PulseQuote, String, &'
 /// session aggregates, breadth counts, ranked gainer/loser/turnover/volume
 /// tables and the sector index board — all factual, no AI interpretation.
 fn render_market_pulse(p: &MarketPulse, ts: DateTime<Utc>) -> String {
-    // Index cards.
+    // Index board: one row per index, change in gain or loss ink.
     let cards: String = p
         .indices
         .iter()
         .filter(|i| i.current_value.is_some())
         .map(|i| {
             let chg = i.change.unwrap_or(0.0);
-            let color = sign_color(chg);
             let chg_line = match (i.change, i.per_change) {
-                (Some(c), Some(pc)) => format!("{} ({pc:+.2}%)", group(c)),
-                (Some(c), None) => group(c),
+                (Some(c), Some(pc)) => format!("{} ({})", signed2(c), pct(pc, 2)),
+                (Some(c), None) => signed2(c),
                 _ => "—".to_string(),
             };
             let day = match (i.low, i.high) {
-                (Some(l), Some(h)) => format!("Day {} – {}", group2(l), group2(h)),
-                _ => String::new(),
+                (Some(l), Some(h)) => format!("{} – {}", group2(l), group2(h)),
+                _ => "—".to_string(),
             };
-            let wk52 = match (i.fifty_two_week_low, i.fifty_two_week_high, i.current_value) {
+            let (wk52, off) = match (i.fifty_two_week_low, i.fifty_two_week_high, i.current_value) {
                 (Some(l), Some(h), Some(v)) if h > 0.0 => {
-                    let off = (v - h) / h * 100.0;
-                    format!("52wk {} – {} · {off:.1}% vs high", group2(l), group2(h))
+                    (format!("{} – {}", group2(l), group2(h)), pct((v - h) / h * 100.0, 1))
                 }
-                _ => String::new(),
+                _ => ("—".to_string(), "—".to_string()),
             };
             format!(
-                r#"<div class="np-ixcard" style="border-top:3px solid {color}"><div class="np-ixname">{name}</div><div class="np-ixval">{val}</div><div class="np-ixchg" style="color:{color}">{chg_line}</div><div class="np-ixmeta">{day}</div><div class="np-ixmeta">{wk52}</div></div>"#,
+                r#"<tr><td class="np-sym">{name}</td><td class="n"><b>{val}</b></td><td class="n {tone}">{chg_line}</td><td class="n">{day}</td><td class="n">{wk52}</td><td class="n">{off}</td></tr>"#,
                 name = html_escape(&i.name),
                 val = i.current_value.map(group2).unwrap_or_else(|| "—".into()),
+                tone = tone(chg),
             )
         })
         .collect();
+    let cards = if cards.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<div class="g-scroll"><table class="g-table np-ix"><thead><tr><th>Index</th><th class="n">Value</th><th class="n">Change</th><th class="n">Day range</th><th class="n">52wk range</th><th class="n">From 52wk high</th></tr></thead><tbody>{cards}</tbody></table></div>"#
+        )
+    };
 
     // Session aggregates.
     let s = &p.summary;
@@ -1778,15 +1729,13 @@ fn render_market_pulse(p: &MarketPulse, ts: DateTime<Utc>) -> String {
         match v {
             Some(v) => {
                 let shown = if money {
-                    format!("NPR {}", compact_num(v))
+                    format!("Rs {}", compact_num(v))
                 } else if v >= 1e6 {
                     compact_num(v)
                 } else {
                     group_digits(v.round() as i64)
                 };
-                format!(
-                    r#"<div class="np-mchip"><span class="np-mchip-l">{label}</span><span class="np-mchip-v">{shown}</span></div>"#
-                )
+                format!(r#"<div class="g-kv"><span>{label}</span><b>{shown}</b></div>"#)
             }
             None => String::new(),
         }
@@ -1801,27 +1750,19 @@ fn render_market_pulse(p: &MarketPulse, ts: DateTime<Utc>) -> String {
         chip("Float cap", s.total_float_market_cap, true),
     );
 
-    // Breadth counts bar.
-    let total = (p.advancers + p.decliners + p.unchanged).max(1) as f64;
-    let (ga, gd) = (
-        (p.advancers as f64 / total * 100.0).round(),
-        (p.decliners as f64 / total * 100.0).round(),
-    );
+    // Breadth counts, in words.
     let breadth = format!(
-        r#"<div class="np-breadth"><span style="color:#16a34a">▲ {a} advanced</span><span style="color:#dc2626">▼ {d} declined</span><span style="color:#6b7280">• {u} unchanged</span><span class="np-bbar"><span style="width:{ga}%;background:#16a34a"></span><span style="width:{gu}%;background:#d1d5db"></span><span style="width:{gd}%;background:#dc2626"></span></span></div>"#,
+        r#"<span class="g-up">{a} advanced</span> · <span class="g-down">{d} declined</span> · {u} unchanged"#,
         a = p.advancers,
         d = p.decliners,
         u = p.unchanged,
-        ga = ga,
-        gd = gd,
-        gu = (100.0 - ga - gd).max(0.0),
     );
 
     // Ranked tables (top 8 each). Gainers/losers are companies only.
     let pct_cell = |q: &PulseQuote| -> (String, &'static str) {
         match q.percentage_change {
-            Some(c) => (format!("{c:+.2}%"), sign_color(c)),
-            None => ("—".to_string(), "#6b7280"),
+            Some(c) => (pct(c, 2), tone(c)),
+            None => ("—".to_string(), ""),
         }
     };
     let equities: Vec<&PulseQuote> = p.quotes.iter().filter(|q| is_equity(q)).collect();
@@ -1868,21 +1809,21 @@ fn render_market_pulse(p: &MarketPulse, ts: DateTime<Utc>) -> String {
     let gain_rows = take(&gainers, &pct_cell);
     let lose_rows = take(&losers, &pct_cell);
     let turn_rows = take(&by_turnover, &|q| {
-        (compact_num(q.turnover.unwrap_or(0.0)), "#374151")
+        (compact_num(q.turnover.unwrap_or(0.0)), "")
     });
     let vol_rows = take(&by_volume, &|q| {
-        (compact_num(q.total_trade_quantity.unwrap_or(0.0)), "#374151")
+        (compact_num(q.total_trade_quantity.unwrap_or(0.0)), "")
     });
     let has_turnover = !turn_rows.is_empty();
     let tables = format!(
         "{}{}{}{}",
-        ranked_table("▲ Top gainers", "Change", &gain_rows),
-        ranked_table("▼ Top losers", "Change", &lose_rows),
-        ranked_table("💰 Top turnover", "Turnover", &turn_rows),
-        ranked_table("📦 Top volume", "Shares", &vol_rows),
+        ranked_table("Top gainers", "Change", &gain_rows),
+        ranked_table("Top losers", "Change", &lose_rows),
+        ranked_table("Top turnover", "Turnover", &turn_rows),
+        ranked_table("Top volume", "Shares", &vol_rows),
     );
     let turnover_note = if !has_turnover && !p.quotes.is_empty() {
-        r#"<p class="np-note-sm">Per-symbol turnover unavailable from the fallback feed this session.</p>"#
+        r#"<p class="g-meta">Turnover per company isn't available from the backup feed this session.</p>"#
     } else {
         ""
     };
@@ -1894,15 +1835,12 @@ fn render_market_pulse(p: &MarketPulse, ts: DateTime<Utc>) -> String {
         .map(|sx| {
             let pc = sx.per_change.unwrap_or(0.0);
             format!(
-                r#"<tr><td class="np-sym">{name}</td><td class="np-num">{val}</td><td class="np-num" style="color:{color}">{pct}</td><td class="np-num" style="color:{color}">{chg}</td></tr>"#,
+                r#"<tr><td class="np-sym">{name}</td><td class="n">{val}</td><td class="n {tone}">{pct}</td><td class="n {tone}">{chg}</td></tr>"#,
                 name = html_escape(&sx.name),
                 val = sx.current_value.map(group2).unwrap_or_else(|| "—".into()),
-                color = sign_color(pc),
-                pct = sx
-                    .per_change
-                    .map(|c| format!("{c:+.2}%"))
-                    .unwrap_or_else(|| "—".into()),
-                chg = sx.change.map(group).unwrap_or_else(|| "—".into()),
+                tone = tone(pc),
+                pct = sx.per_change.map(|c| pct(c, 2)).unwrap_or_else(|| "—".into()),
+                chg = sx.change.map(signed2).unwrap_or_else(|| "—".into()),
             )
         })
         .collect();
@@ -1910,50 +1848,32 @@ fn render_market_pulse(p: &MarketPulse, ts: DateTime<Utc>) -> String {
         String::new()
     } else {
         format!(
-            r#"<details class="np-details"><summary>Sector indices ({n})</summary><div class="np-tablewrap"><table class="np-holdings"><thead><tr><th>Sector</th><th class="np-num">Value</th><th class="np-num">% change</th><th class="np-num">Change</th></tr></thead><tbody>{sector_rows}</tbody></table></div></details>"#,
+            r#"<details class="g-disclose" id="sector-indices"><summary>{chev}Sector indices <span class="g-meta">{n}</span></summary><div class="g-scroll"><table class="g-table"><thead><tr><th>Sector</th><th class="n">Value</th><th class="n">Change %</th><th class="n">Change</th></tr></thead><tbody>{sector_rows}</tbody></table></div></details>"#,
+            chev = CHEVRON,
             n = p.sectors.len(),
         )
     };
 
     let session = html_escape(p.session_date.as_deref().unwrap_or("unknown"));
     let closed_note = if p.market_open == Some(false) {
-        format!(r#"<span class="np-mkclosed">Market closed — last session {session}</span>"#)
+        format!(r#"<b>Market closed</b>, last session {session}."#)
     } else if pulse_is_live(p, ts) {
-        format!(r#"<span class="np-mklive">Live — session {session}</span>"#)
+        format!(r#"<b class="np-live">Live — session {session}</b>."#)
     } else {
         String::new()
     };
 
     format!(
         r#"<div class="np-pulsewrap">
-{warn}
-<div class="np-pulsehead">{closed_note}{breadth}</div>
-<div class="np-ixgrid">{cards}</div>
-<div class="np-mchips">{chips}</div>
+<p class="np-breadth">{closed_note} {breadth}</p>
+{cards}
+<div class="np-mstats g-kvs">{chips}</div>
 <div class="np-rankgrid">{tables}</div>
 {turnover_note}
 {sectors_html}
-<div class="np-foot">Exact exchange data via MIH · fetched {ts}</div>
-</div>
-<style>
-.np-pulsehead {{ display:flex; gap:14px; align-items:center; flex-wrap:wrap; margin-bottom:10px; }}
-.np-mkclosed {{ background:#eff6ff; color:#1e40af; border-radius:6px; padding:4px 10px; font-size:12px; font-weight:600; }}
-.np-mklive {{ background:#dcfce7; color:#166534; border-radius:6px; padding:4px 10px; font-size:12px; font-weight:600; }}
-.np-breadth {{ display:flex; gap:12px; align-items:center; flex-wrap:wrap; font-size:12px; font-weight:600; }}
-.np-bbar {{ display:flex; width:160px; height:8px; border-radius:5px; overflow:hidden; background:#eef0f3; }}
-.np-ixgrid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:10px; }}
-.np-ixcard {{ background:#f9fafb; border-radius:8px; padding:10px 12px; }}
-.np-ixname {{ font-size:11px; text-transform:uppercase; letter-spacing:.03em; color:#6b7280; font-weight:700; }}
-.np-ixval {{ font-size:20px; font-weight:800; color:#111827; line-height:1.25; }}
-.np-ixchg {{ font-size:13px; font-weight:700; }}
-.np-ixmeta {{ font-size:11px; color:#6b7280; margin-top:2px; }}
-.np-mchips {{ display:flex; gap:8px; flex-wrap:wrap; margin:12px 0; }}
-.np-mchip {{ background:#f3f4f6; border-radius:8px; padding:6px 10px; display:flex; flex-direction:column; min-width:96px; }}
-.np-mchip-l {{ font-size:10px; text-transform:uppercase; letter-spacing:.03em; color:#6b7280; font-weight:600; }}
-.np-mchip-v {{ font-size:14px; font-weight:700; color:#111827; font-variant-numeric:tabular-nums; }}
-.np-rankgrid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:14px; margin-top:4px; }}
-.np-rank h4 {{ margin:0 0 4px; font-size:12px; text-transform:uppercase; letter-spacing:.03em; color:#6b7280; }}
-</style>"#,
+{warn}
+<p class="g-meta">Exchange data via MIH · fetched {ts}</p>
+</div>"#,
         warn = warnings_html(&p.data_warnings),
         closed_note = closed_note,
         breadth = breadth,
@@ -1974,7 +1894,7 @@ fn render_risk_metrics(metrics: &[models::RiskMetric]) -> String {
     }
     let num = |v: Option<f64>, suffix: &str| match v {
         Some(x) => format!("{x:.2}{suffix}"),
-        None => "<span style=\"color:#c4c9d2\">—</span>".to_string(),
+        None => "<span class=\"g-meta\">—</span>".to_string(),
     };
     let mut rows = String::new();
     for m in metrics {
@@ -1986,9 +1906,9 @@ fn render_risk_metrics(metrics: &[models::RiskMetric]) -> String {
         };
         rows.push_str(&format!(
             r#"<tr><td><b>{sym}</b><div class="np-sub">{sector}</div></td>
-<td class="r">{vol}</td><td class="r">{dd}</td><td class="r">{sharpe}</td>
-<td class="r">{sortino}</td><td class="r">{beta}<div class="np-sub">{note}</div></td>
-<td class="r">{corr}</td><td class="r">{atr}</td><td class="np-sub">{sessions}</td></tr>"#,
+<td class="n">{vol}</td><td class="n">{dd}</td><td class="n">{sharpe}</td>
+<td class="n">{sortino}</td><td class="n">{beta}<div class="np-sub">{note}</div></td>
+<td class="n">{corr}</td><td class="n">{atr}</td><td class="np-sub">{sessions}</td></tr>"#,
             sym = html_escape(&m.symbol),
             sector = html_escape(m.sector.as_deref().unwrap_or("")),
             vol = num(m.volatility_pct, "%"),
@@ -2022,18 +1942,18 @@ fn render_risk_metrics(metrics: &[models::RiskMetric]) -> String {
             .to_string(),
     };
     format!(
-        r#"<section class="np-block"><h2>📉 Measured risk</h2>
-<div class="np-tablewrap"><table class="np-table">
-<thead><tr><th>Holding</th><th class="r" title="Annualised standard deviation of daily returns, on 240 NEPSE sessions">Volatility</th>
-<th class="r" title="Deepest peak-to-trough fall in the window">Max drawdown</th>
-<th class="r" title="Excess return per unit of total volatility">Sharpe</th>
-<th class="r" title="Like Sharpe, but only downside moves count as risk">Sortino</th>
-<th class="r" title="Sensitivity to NEPSE: 1.0 moves with the index, higher amplifies it">Beta</th>
-<th class="r" title="How reliably it follows the index, -1 to 1">Corr</th>
-<th class="r" title="Average session range as a share of price, gaps included">ATR</th>
+        r#"<div class="np-sec"><h4>Measured risk</h4>
+<div class="g-scroll"><table class="g-table">
+<thead><tr><th>Holding</th><th class="n" title="Annualised standard deviation of daily returns, on 240 NEPSE sessions">Volatility</th>
+<th class="n" title="Deepest peak-to-trough fall in the window">Max drawdown</th>
+<th class="n" title="Excess return per unit of total volatility">Sharpe</th>
+<th class="n" title="Like Sharpe, but only downside moves count as risk">Sortino</th>
+<th class="n" title="Sensitivity to NEPSE: 1.0 moves with the index, higher amplifies it">Beta</th>
+<th class="n" title="How reliably it follows the index, -1 to 1">Corr</th>
+<th class="n" title="Average session range as a share of price, gaps included">ATR</th>
 <th title="Sessions of history the metrics were computed from">Sessions</th></tr></thead>
 <tbody>{rows}</tbody></table></div>
-<p class="np-note">{footer}</p></section>"#
+<p class="g-meta">{footer}</p></div>"#
     )
 }
 
@@ -2045,7 +1965,7 @@ fn render_holdings_table(holdings: &[HoldingRow]) -> String {
     let mut daily_total = 0.0;
     let mut daily_known = false;
     for h in holdings {
-        let plc = sign_color(h.pl_pct);
+        let plc = tone(h.pl_pct);
         // Daily gain amount needs both LTP and the previous close; a missing
         // previous close renders as an em dash, never a fake zero.
         let today = match (h.price, h.previous_close) {
@@ -2053,11 +1973,12 @@ fn render_holdings_table(holdings: &[HoldingRow]) -> String {
                 let amt = h.quantity * (ltp - prev);
                 daily_total += amt;
                 daily_known = true;
-                let pct = h.percentage_change.unwrap_or((ltp - prev) / prev * 100.0);
+                let pct_v = h.percentage_change.unwrap_or((ltp - prev) / prev * 100.0);
                 format!(
-                    r#"<span style="color:{col}">{amt} ({pct:+.2}%)</span>"#,
-                    col = sign_color(amt),
+                    r#"<span class="{col}">{amt} ({pct})</span>"#,
+                    col = tone(amt),
                     amt = group(amt),
+                    pct = pct(pct_v, 2),
                 )
             }
             _ => "—".to_string(),
@@ -2102,7 +2023,7 @@ fn render_holdings_table(holdings: &[HoldingRow]) -> String {
             format!(r#"<div class="np-note-sm">{}</div>"#, html_escape(&h.note))
         };
         rows.push_str(&format!(
-            r#"<tr><td class="np-sym">{sym}</td><td>{sector}</td><td class="np-num">{qty:.0}</td><td class="np-num">{cost:.2}</td><td class="np-num">{prev}</td><td class="np-num">{ltp}</td><td class="np-num">{invest}</td><td class="np-num">{value}</td><td class="np-num">{today}</td><td class="np-num" style="color:{plc}">{pl} ({plpct:+.1}%)</td><td class="np-num">{wt:.1}%</td><td>{signal}{note}</td></tr>"#,
+            r#"<tr><td class="np-sym">{sym}</td><td>{sector}</td><td class="n">{qty:.0}</td><td class="n">{cost:.2}</td><td class="n">{prev}</td><td class="n">{ltp}</td><td class="n">{invest}</td><td class="n">{value}</td><td class="n">{today}</td><td class="n {plc}">{pl} ({plpct})</td><td class="n">{wt:.1}%</td><td>{signal}{note}</td></tr>"#,
             sym = html_escape(&h.symbol),
             sector = html_escape(&h.sector),
             qty = h.quantity,
@@ -2114,7 +2035,7 @@ fn render_holdings_table(holdings: &[HoldingRow]) -> String {
             today = today,
             plc = plc,
             pl = group(h.pl),
-            plpct = h.pl_pct,
+            plpct = pct(h.pl_pct, 1),
             wt = h.weight_pct,
             signal = signal,
             note = note,
@@ -2133,15 +2054,15 @@ fn render_holdings_table(holdings: &[HoldingRow]) -> String {
     }
     let daily_line = if daily_known {
         format!(
-            r#"<p class="np-note-sm">Day's gain (priced holdings): <b style="color:{col}">{amt}</b></p>"#,
-            col = sign_color(daily_total),
+            r#"<p class="np-note-sm">Day's gain (priced holdings): <b class="{col}">{amt}</b></p>"#,
+            col = tone(daily_total),
             amt = group(daily_total),
         )
     } else {
         String::new()
     };
     format!(
-        r#"<div class="np-sec"><h4>Holdings ({n})</h4><div class="np-tablewrap"><table class="np-holdings"><thead><tr><th>Symbol</th><th>Sector</th><th>Qty</th><th>Cost</th><th>Prev&nbsp;close</th><th>LTP</th><th>Investment</th><th>Value</th><th>Today</th><th>P/L</th><th>Weight</th><th>Signal</th></tr></thead><tbody>{rows}</tbody></table></div>{daily_line}{footnotes}</div>"#,
+        r#"<div class="np-sec"><h4>Holdings ({n})</h4><div class="g-scroll"><table class="g-table np-holdings"><thead><tr><th>Symbol</th><th>Sector</th><th class="n">Qty</th><th class="n">Cost</th><th class="n">Prev&nbsp;close</th><th class="n">LTP</th><th class="n">Investment</th><th class="n">Value</th><th class="n">Today</th><th class="n">P/L</th><th class="n">Weight</th><th>Signal</th></tr></thead><tbody>{rows}</tbody></table></div>{daily_line}{footnotes}</div>"#,
         n = holdings.len(),
         rows = rows,
         daily_line = daily_line,
@@ -2170,6 +2091,49 @@ pub async fn eod_version(pool: &PgPool) -> i64 {
     ).fetch_one(pool).await.unwrap_or(0)
 }
 
+/// A plain-language stand-in for an engine failure. The error itself goes to the log.
+const LOOKUP_FAILED: &str = r#"<p class="g-state error">This analysis couldn't run right now. Try again in a minute.</p>"#;
+
+const CHEVRON: &str = r#"<svg class="g-ico sm" aria-hidden="true"><use href="/static/icons.svg#chevron-down"></use></svg>"#;
+
+/// The NEPSE index and the session's breadth, for the Money value row.
+pub struct MarketHeadline {
+    pub index: f64,
+    pub change: Option<f64>,
+    pub per_change: Option<f64>,
+    pub advancers: i64,
+    pub decliners: i64,
+    pub turnover: Option<f64>,
+    pub session_date: Option<String>,
+    pub market_open: Option<bool>,
+}
+
+pub async fn market_headline(pool: &PgPool) -> Option<MarketHeadline> {
+    let (pulse, _) = latest_pulse(pool).await?;
+    let ix = pulse
+        .indices
+        .iter()
+        .find(|i| i.name.eq_ignore_ascii_case("NEPSE Index"))
+        .or_else(|| pulse.indices.first())?;
+    Some(MarketHeadline {
+        index: ix.current_value?,
+        change: ix.change,
+        per_change: ix.per_change,
+        advancers: pulse.advancers,
+        decliners: pulse.decliners,
+        turnover: pulse.summary.total_turnover,
+        session_date: pulse.session_date.clone(),
+        market_open: pulse.market_open,
+    })
+}
+
+/// Every traded company with sector filters and the move distribution. Heavy (one row per
+/// company), so `/nepse` loads it only when the reader opens "All stocks".
+pub async fn market_explorer_body(pool: &PgPool) -> String {
+    let (latest, sessions) = market_explorer::stored_sessions(pool).await;
+    market_explorer::render(latest.as_ref(), &sessions)
+}
+
 static DETAILS_BODY: VersionedCache<String> = VersionedCache::new();
 static MARKET_BODY: VersionedCache<String> = VersionedCache::new();
 
@@ -2181,14 +2145,7 @@ pub async fn market_body(pool: &PgPool) -> Arc<String> {
 
 async fn render_market_body(pool: &PgPool) -> String {
     let Some((pulse, ts)) = latest_pulse(pool).await else { return String::new() };
-    let session = pulse.session_date.as_deref()
-        .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
-        .map(|d| format!(" <span class=\"np-ts\">(session {})</span>", d))
-        .unwrap_or_else(|| " <span class=\"np-ts\">(Session date unavailable)</span>".into());
-    format!(
-        r#"<section class="np-block"><h2>📊 Market{session}</h2>{}</section>"#,
-        render_market_pulse(&pulse, ts)
-    )
+    render_market_pulse(&pulse, ts)
 }
 
 /// The EOD section is the same for every user and reads about 25 MB of stored reports to
@@ -2202,16 +2159,13 @@ pub async fn details_body(pool: &PgPool, _watchlist: &[String]) -> Arc<String> {
         Ok(body) => body,
         Err(error) => {
             warn!("nepse: details unavailable: {error:#}");
-            Arc::new(r#"<section class="np-block" id="eod-block" data-layout-title="Market — EOD"><p class="loading">Market data is temporarily unavailable. Reload in a moment.</p></section>"#.to_string())
+            Arc::new(r#"<p class="g-state error">The market read couldn't load. Reload the page in a moment.</p>"#.to_string())
         }
     }
 }
 
 async fn render_details_body(pool: &PgPool) -> Result<String> {
     let mut out = String::new();
-
-    let (latest, sessions) = market_explorer::stored_sessions(pool).await;
-    out.push_str(&market_explorer::render(latest.as_ref(), &sessions));
 
     match latest_reports(pool, DATA_TYPE, 60).await {
         Ok(reports) if !reports.is_empty() => {
@@ -2236,7 +2190,7 @@ async fn render_details_body(pool: &PgPool) -> Result<String> {
                 .find(|(r, saved)| session_day(r, *saved) != cur_day)
                 .map(|(r, _)| r);
             out.push_str(&format!(
-                r#"<section class="np-block" id="eod-block"><h2>Market — {label} · session {day} <span class="np-ts">(read {read})</span></h2>{body}</section>"#,
+                r#"<p class="g-meta">{label} read · session {day} · read {read}</p>{body}"#,
                 label = report_label(&cur, *ts),
                 day = html_escape(&cur_day),
                 read = time_tag(*ts),
@@ -2244,7 +2198,7 @@ async fn render_details_body(pool: &PgPool) -> Result<String> {
             ));
         }
         Ok(_) => out.push_str(
-            r#"<section class="np-block" id="eod-block" data-layout-title="Market — EOD"><p class="loading">No EOD report stored yet.</p></section>"#,
+            r#"<p class="g-state">The first market read appears after the next close.</p>"#,
         ),
         Err(error) => return Err(error),
     }
@@ -2266,7 +2220,7 @@ pub async fn details_watchlist_body(pool: &PgPool, watchlist: &[String]) -> Arc<
     let mut out = String::new();
     if let Ok(Some((eow, ts))) = latest_report(pool, EOW_DATA_TYPE).await {
         out.push_str(&format!(
-            r#"<section class="np-block" id="eow-block"><h2>Market — EOW · week to session {} <span class="np-ts">(read {})</span></h2>{}</section>"#,
+            r#"<section class="np-block" id="eow-block"><h3>This week</h3><p class="g-meta">Week to session {} · read {}</p>{}</section>"#,
             html_escape(&session_day(&eow, ts)),
             time_tag(ts),
             render_full_report(&eow, None)
@@ -2275,10 +2229,10 @@ pub async fn details_watchlist_body(pool: &PgPool, watchlist: &[String]) -> Arc<
     for ticker in watchlist {
         let body = match latest_report(pool, &stock_data_type(ticker)).await {
             Ok(Some((r, _))) => render_full_report(&r, None),
-            _ => r#"<p class="loading">No report stored yet.</p>"#.to_string(),
+            _ => r#"<p class="g-state">No read for this stock yet. It appears after the next refresh.</p>"#.to_string(),
         };
         out.push_str(&format!(
-            r#"<section class="np-block" id="stock-{0}"><h2>Stock — {0}</h2>{1}</section>"#,
+            r#"<section class="np-block" id="stock-{0}"><h3>{0}</h3>{1}</section>"#,
             html_escape(ticker),
             body
         ));
@@ -2532,7 +2486,7 @@ pub async fn lookup_fragment(
         }
         "history" => vec!["store".into(), "status".into(), "--json".into()],
         _ => {
-            return r#"<div class="error">Enter a ticker or sector to look up.</div>"#.to_string()
+            return r#"<p class="g-state error">Enter a ticker or sector to look up.</p>"#.to_string()
         }
     };
     let argv: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -2550,19 +2504,18 @@ pub async fn lookup_fragment(
                 render_backtest(&value, requested)
             }
             Ok(value) => render_history(&value),
-            Err(e) => format!(
-                r#"<div class="error">{} failed: {}</div>"#,
-                html_escape(kind),
-                html_escape(&e.to_string())
-            ),
+            Err(e) => {
+                warn!("nepse: {kind} lookup failed: {e:#}");
+                LOOKUP_FAILED.to_string()
+            }
         };
     }
     match mih_client::run_mih(permit, &argv, &mode).await {
         Ok(report) => render_full_report(&report, None),
-        Err(e) => format!(
-            r#"<div class="error">Lookup failed: {}</div>"#,
-            html_escape(&e.to_string())
-        ),
+        Err(e) => {
+            warn!("nepse: {kind} lookup failed: {e:#}");
+            LOOKUP_FAILED.to_string()
+        }
     }
 }
 
@@ -2595,9 +2548,9 @@ fn render_backtest(value: &serde_json::Value, requested_signal: &str) -> String 
         .unwrap_or_default();
 
     let banner = if passed {
-        r#"<div style="background:#ecfdf5;border:1px solid #a7f3d0;color:#065f46;border-radius:9px;padding:10px 13px;font-weight:700">Nothing flagged — which is not the same as an edge.</div>"#.to_string()
+        r#"<p class="g-note"><b>Nothing flagged, which is not the same as an edge.</b></p>"#.to_string()
     } else {
-        r#"<div style="background:#fef2f2;border:1px solid #fecaca;color:#991b1b;border-radius:9px;padding:10px 13px;font-weight:700">Do not trade this.</div>"#.to_string()
+        r#"<p class="g-note"><b>Do not trade this.</b></p>"#.to_string()
     };
 
     let exits: String = summary["exit_reasons"]
@@ -2624,18 +2577,18 @@ fn render_backtest(value: &serde_json::Value, requested_signal: &str) -> String 
 
     format!(
         r#"<div class="np-report"><section class="np-block">
-<h2>🧪 Backtest — {signal}</h2>
+<h2>Backtest: {signal}</h2>
 <p class="np-note">{start} to {end} · {sessions} sessions · MIH's own rules, tested against the stored history.</p>
 {banner}
-<h4 style="margin-top:14px">Why you should not believe the return</h4>
+<h4>Why you should not believe the return</h4>
 <ul class="np-list">{verdict}</ul>
-<div class="np-tablewrap"><table class="np-table"><tbody>
-<tr><td>Return</td><td class="r"><b>{ret}</b></td><td class="np-sub">buy-and-hold NEPSE {bench}</td></tr>
-<tr><td>Deflated Sharpe</td><td class="r"><b>{dsr}</b></td><td class="np-sub">Sharpe {sharpe}, corrected for {trials} configurations tried. Near zero means luck.</td></tr>
-<tr><td>Random baseline</td><td class="r">—</td><td class="np-sub">{random}</td></tr>
-<tr><td>Walk-forward</td><td class="r">—</td><td class="np-sub">{walk} (fixed parameters replayed, not re-fitted)</td></tr>
-<tr><td>Max drawdown</td><td class="r">{dd}</td><td class="np-sub">deepest peak-to-trough fall</td></tr>
-<tr><td>Trades</td><td class="r">{trades}</td><td class="np-sub">win rate {win}% · costs paid NPR {costs}</td></tr>
+<div class="g-scroll"><table class="g-table"><tbody>
+<tr><td>Return</td><td class="n"><b>{ret}</b></td><td class="np-sub">buy-and-hold NEPSE {bench}</td></tr>
+<tr><td>Deflated Sharpe</td><td class="n"><b>{dsr}</b></td><td class="np-sub">Sharpe {sharpe}, corrected for {trials} configurations tried. Near zero means luck.</td></tr>
+<tr><td>Random baseline</td><td class="n">—</td><td class="np-sub">{random}</td></tr>
+<tr><td>Walk-forward</td><td class="n">—</td><td class="np-sub">{walk} (fixed parameters replayed, not re-fitted)</td></tr>
+<tr><td>Max drawdown</td><td class="n">{dd}</td><td class="np-sub">deepest peak-to-trough fall</td></tr>
+<tr><td>Trades</td><td class="n">{trades}</td><td class="np-sub">win rate {win}% · costs paid NPR {costs}</td></tr>
 </tbody></table></div>
 <p class="np-note">{exits}</p>
 <p class="np-note">Usage: type <code>signal from to</code> in the box — e.g. <code>trend 2022-01-01 2024-12-31</code>.
@@ -2678,17 +2631,20 @@ fn render_history(value: &serde_json::Value) -> String {
     let mut notes = String::new();
     if thin > 0 {
         notes.push_str(&format!(
-            "<li>{thin} symbol(s) cover under half the sessions — too thin for a long backtest window.</li>"
+            "<li>{thin} {} under half the sessions — too thin for a long backtest window.</li>",
+            if thin == 1 { "symbol covers" } else { "symbols cover" }
         ));
     }
     if pending > 0 {
         notes.push_str(&format!(
-            "<li>{pending} symbol(s) awaiting a clean re-fetch after the vendor re-based their series.</li>"
+            "<li>{pending} {} a clean re-fetch after the vendor re-based their series.</li>",
+            if pending == 1 { "symbol is awaiting" } else { "symbols are awaiting" }
         ));
     }
     if gaps > 0 {
         notes.push_str(&format!(
-            "<li>{gaps} overnight move(s) beyond 25% — usually an unadjusted corporate action.</li>"
+            "<li>{gaps} overnight {} beyond 25% — usually an unadjusted corporate action.</li>",
+            if gaps == 1 { "move" } else { "moves" }
         ));
     }
     if notes.is_empty() {
@@ -2697,15 +2653,15 @@ fn render_history(value: &serde_json::Value) -> String {
 
     format!(
         r#"<div class="np-report"><section class="np-block">
-<h2>🗄 Price history</h2>
-<div class="np-tablewrap"><table class="np-table"><tbody>
-<tr><td>Rows</td><td class="r"><b>{rows}</b></td></tr>
-<tr><td>Symbols</td><td class="r"><b>{symbols}</b></td></tr>
-<tr><td>Covers</td><td class="r"><b>{start} → {end}</b></td></tr>
-<tr><td>Trading sessions</td><td class="r"><b>{sessions}</b></td></tr>
-<tr><td>Last sync</td><td class="r">{synced}</td></tr>
+<h2>Price history</h2>
+<div class="g-scroll"><table class="g-table"><tbody>
+<tr><td>Rows</td><td class="n"><b>{rows}</b></td></tr>
+<tr><td>Symbols</td><td class="n"><b>{symbols}</b></td></tr>
+<tr><td>Covers</td><td class="n"><b>{start} to {end}</b></td></tr>
+<tr><td>Trading sessions</td><td class="n"><b>{sessions}</b></td></tr>
+<tr><td>Last sync</td><td class="n">{synced}</td></tr>
 </tbody></table></div>
-<h4 style="margin-top:12px">Data quality</h4>
+<h4>Data quality</h4>
 <ul class="np-list">{notes}</ul>
 <p class="np-note">Everything above is measured from the stored history, which is what
 <b>Risk</b> and <b>Backtest</b> read. Top it up with <code>mih store sync</code>.</p>
@@ -2723,19 +2679,18 @@ fn render_history(value: &serde_json::Value) -> String {
 fn render_stock_row(ticker: &str, r: &IntelligenceReport) -> String {
     let opp = &r.confidence.opportunity_confidence;
     let risk = &r.confidence.risk_level;
-    let why = qa_answer(r, "why_now").unwrap_or("");
+    // Engine codes such as "watch_only" are not sentences; only show a real answer.
+    let why = qa_answer(r, "why_now").filter(|w| w.contains(' ')).unwrap_or("");
     let why_html = if why.is_empty() {
         String::new()
     } else {
         format!(r#"<div class="np-stk-why">{}</div>"#, html_escape(why))
     };
     format!(
-        r#"<div class="np-stock"><div class="np-stk-head"><span class="np-ticker">{ticker}</span><span class="np-chip" style="background:{opp_c}">Opp {opp}</span><span class="np-chip" style="background:{risk_c}">Risk {risk}</span></div><div class="np-stk-exec">{exec}</div>{why_html}</div>"#,
+        r#"<div class="np-stock"><div class="np-stk-head"><span class="np-ticker">{ticker}</span><span class="g-tag">Opp {opp}</span><span class="g-tag">Risk {risk}</span></div><div class="np-stk-exec">{exec}</div>{why_html}</div>"#,
         ticker = html_escape(ticker),
         opp = html_escape(opp),
         risk = html_escape(risk),
-        opp_c = conf_color(opp),
-        risk_c = risk_color(risk),
         exec = html_escape(&r.executive_summary),
         why_html = why_html,
     )
@@ -2771,7 +2726,7 @@ fn bullets(items: &[String]) -> String {
     format!("<ul>{}</ul>", lis)
 }
 
-fn badge(label: &str, value: &str, color: &str) -> String {
+fn badge(label: &str, value: &str) -> String {
     let shown = if value.is_empty() { "—" } else { value };
     let tip = match label {
         "Market evidence" => "How strong today's market trend/breadth signals are",
@@ -2780,32 +2735,11 @@ fn badge(label: &str, value: &str, color: &str) -> String {
         _ => "",
     };
     format!(
-        r#"<div class="np-badge" style="background:{color}" title="{tip}"><div class="np-blabel">{label}</div><div class="np-bval">{value}</div></div>"#,
-        color = color,
+        r#"<div class="np-badge g-kv" title="{tip}"><span class="np-blabel">{label}</span><b class="np-bval">{value}</b></div>"#,
         tip = html_escape(tip),
         label = html_escape(label),
         value = html_escape(shown),
     )
-}
-
-/// High = green, Medium = amber, Low = red (for confidence dimensions).
-fn conf_color(v: &str) -> &'static str {
-    match v.to_ascii_lowercase().as_str() {
-        "high" => "#16a34a",
-        "medium" => "#d97706",
-        "low" => "#dc2626",
-        _ => "#6b7280",
-    }
-}
-
-/// Risk is inverted: Low risk = green, High risk = red.
-fn risk_color(v: &str) -> &'static str {
-    match v.to_ascii_lowercase().as_str() {
-        "low" => "#16a34a",
-        "medium" => "#d97706",
-        "high" => "#dc2626",
-        _ => "#6b7280",
-    }
 }
 
 /// Market stance (NOT capital deployment — too early in the lessons for allocation).
@@ -2817,16 +2751,6 @@ fn stance_label(deploy: &str) -> &'static str {
         "conservative" => "Cautious",
         "wait" => "Defensive",
         _ => "Selective",
-    }
-}
-
-fn stance_color(stance: &str) -> &'static str {
-    match stance.to_ascii_lowercase().as_str() {
-        "favorable" => "#16a34a",
-        "selective" => "#0d9488",
-        "cautious" => "#d97706",
-        "defensive" => "#6b7280",
-        _ => "#6b7280",
     }
 }
 
@@ -3224,11 +3148,28 @@ mod tests {
     }
 
     #[test]
-    fn stance_and_risk_colors_are_distinct() {
+    fn stance_reads_in_words_without_colour() {
         assert_eq!(stance_label("Aggressive"), "Favorable");
         assert_eq!(stance_label("Wait"), "Defensive");
-        assert_ne!(stance_color("Favorable"), stance_color("Defensive"));
-        assert_ne!(risk_color("Low"), risk_color("High"));
-        assert_eq!(conf_color("HIGH"), conf_color("high")); // case-insensitive
+        let html = badges(&fixture().confidence);
+        assert!(html.contains("Stance") && !html.contains("style="));
+    }
+
+    #[test]
+    fn engine_data_notes_sit_behind_how_this_is_worked_out() {
+        let html = warnings_html(&["market closed".to_string(), "floorsheet feed empty".to_string()]);
+        let (plain, how) = html.split_once("How this is worked out").expect("disclosure");
+        assert!(plain.contains("market closed"));
+        assert!(!plain.contains("floorsheet"));
+        assert!(how.contains("floorsheet"));
+        assert!(!html.contains("Degraded data"));
+    }
+
+    #[test]
+    fn losses_carry_a_true_minus_sign() {
+        assert_eq!(pct(-0.2, 2), "\u{2212}0.20%");
+        assert_eq!(pct(1.25, 2), "+1.25%");
+        assert_eq!(signed2(-5.45), "\u{2212}5.45");
+        assert_eq!(tone(-1.0), "g-down");
     }
 }
