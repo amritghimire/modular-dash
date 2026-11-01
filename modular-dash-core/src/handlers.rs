@@ -171,8 +171,29 @@ pub(crate) async fn gov_last_seen(pool: &sqlx::PgPool, uid: i32) -> chrono::Date
 pub struct NoticeQuery {
     ministry: Option<String>,
     q: Option<String>,
+    status: Option<String>,
     limit: Option<i64>,
     offset: Option<i64>,
+}
+
+/// The ministry and title-search filters shared by the notices list and "Mark these read".
+fn notice_filter(ministry: Option<String>, q: Option<String>) -> (Option<String>, Option<String>) {
+    (
+        ministry.filter(|m| !m.is_empty() && m != "all"),
+        q.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+    )
+}
+
+/// The user's unread notices across all time, for the Unread figure.
+pub(crate) async fn gov_unread_count(pool: &sqlx::PgPool, uid: i32) -> i64 {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM government_notices n
+         WHERE NOT EXISTS (SELECT 1 FROM gov_notice_reads r WHERE r.notice_id = n.id AND r.user_id = $1)",
+    )
+    .bind(uid)
+    .fetch_one(pool)
+    .await
+    .unwrap_or(0)
 }
 
 /// JSON list of notices (optionally filtered by ministry), plus the ministry
@@ -187,8 +208,8 @@ pub async fn gov_notices_list_handler(
     // Paginated like the news page: a page is `limit` at `offset`.
     let limit = q.limit.unwrap_or(100).clamp(1, 500);
     let offset = q.offset.unwrap_or(0).max(0);
-    let ministry = q.ministry.filter(|m| !m.is_empty() && m != "all");
-    let search = q.q.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let (ministry, search) = notice_filter(q.ministry, q.q);
+    let unread_only = q.status.as_deref() == Some("unread");
 
     let notices: Result<Vec<serde_json::Value>, sqlx::Error> = sqlx::query(
         r#"SELECT n.ministry_key, n.ministry_name, n.title, n.url, n.ad_date, n.bs_date,
@@ -197,6 +218,7 @@ pub async fn gov_notices_list_handler(
            LEFT JOIN gov_notice_reads r ON r.notice_id = n.id AND r.user_id = $2
            WHERE ($3::text IS NULL OR n.ministry_key = $3)
              AND ($6::text IS NULL OR n.title ILIKE '%' || $6 || '%')
+             AND (NOT $7 OR r.notice_id IS NULL)
            ORDER BY n.ad_date DESC NULLS LAST, n.id DESC LIMIT $4 OFFSET $5"#,
     )
     .bind(since)
@@ -205,6 +227,7 @@ pub async fn gov_notices_list_handler(
     .bind(limit)
     .bind(offset)
     .bind(search.as_deref())
+    .bind(unread_only)
     .fetch_all(&state.database_pool)
     .await
     .map(|rows| {
@@ -226,6 +249,22 @@ pub async fn gov_notices_list_handler(
             })
             .collect()
     });
+
+    let total: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM government_notices n
+         LEFT JOIN gov_notice_reads r ON r.notice_id = n.id AND r.user_id = $1
+         WHERE ($2::text IS NULL OR n.ministry_key = $2)
+           AND ($3::text IS NULL OR n.title ILIKE '%' || $3 || '%')
+           AND (NOT $4 OR r.notice_id IS NULL)",
+    )
+    .bind(uid)
+    .bind(ministry.as_deref())
+    .bind(search.as_deref())
+    .bind(unread_only)
+    .fetch_one(&state.database_pool)
+    .await
+    .unwrap_or(0);
+    let unread = gov_unread_count(&state.database_pool, uid).await;
 
     // True per-ministry counts (all-time) so the sidebar lists every ministry.
     let count_rows = sqlx::query(
@@ -253,6 +292,7 @@ pub async fn gov_notices_list_handler(
                 "success": true,
                 "ministries": ministries,
                 "notices": notices,
+                "total": total, "unread": unread,
                 "offset": offset, "limit": limit, "has_more": has_more,
             }))
             .into_response()
@@ -320,9 +360,81 @@ pub async fn gov_notices_read_handler(
     .await;
 
     match res {
-        Ok(_) => Json(json!({ "success": true })).into_response(),
+        Ok(_) => Json(json!({ "success": true, "unread": gov_unread_count(&state.database_pool, uid).await })).into_response(),
         Err(e) => {
             error!("Failed to mark notice read: {}", e);
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response()
+        }
+    }
+}
+
+/// Mark a single notice unread again.
+pub async fn gov_notices_unread_handler(
+    State(state): State<AppState>,
+    Uid(uid): Uid,
+    Json(body): Json<MarkReadBody>,
+) -> Response {
+    let res = sqlx::query(
+        "DELETE FROM gov_notice_reads r USING government_notices n
+         WHERE r.user_id = $1 AND r.notice_id = n.id AND n.url = $2",
+    )
+    .bind(uid)
+    .bind(&body.url)
+    .execute(&state.database_pool)
+    .await;
+
+    match res {
+        Ok(_) => Json(json!({ "success": true, "unread": gov_unread_count(&state.database_pool, uid).await })).into_response(),
+        Err(e) => {
+            error!("Failed to mark notice unread: {}", e);
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response()
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct NoticeReadAllBody {
+    ministry: Option<String>,
+    q: Option<String>,
+}
+
+/// Mark every notice matching the current ministry and search filters as read.
+pub async fn gov_notices_read_all_handler(
+    State(state): State<AppState>,
+    Uid(uid): Uid,
+    Json(body): Json<NoticeReadAllBody>,
+) -> Response {
+    let (ministry, search) = notice_filter(body.ministry, body.q);
+    let res = sqlx::query(
+        "INSERT INTO gov_notice_reads (user_id, notice_id)
+         SELECT $1, n.id FROM government_notices n
+         WHERE ($2::text IS NULL OR n.ministry_key = $2)
+           AND ($3::text IS NULL OR n.title ILIKE '%' || $3 || '%')
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(uid)
+    .bind(ministry.as_deref())
+    .bind(search.as_deref())
+    .execute(&state.database_pool)
+    .await;
+
+    match res {
+        Ok(r) => Json(json!({
+            "success": true,
+            "updated": r.rows_affected(),
+            "unread": gov_unread_count(&state.database_pool, uid).await,
+        }))
+        .into_response(),
+        Err(e) => {
+            error!("Failed to mark notices read: {}", e);
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({ "error": e.to_string() })),

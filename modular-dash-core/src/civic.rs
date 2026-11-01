@@ -39,7 +39,7 @@ async fn notice_counts(pool: &sqlx::PgPool, uid: i32) -> NoticeCounts {
         "SELECT COUNT(*) FILTER (WHERE n.first_seen_at > $1) AS new,
                 COUNT(*) FILTER (WHERE n.ad_date = $3) AS today,
                 COUNT(*) FILTER (WHERE n.ad_date BETWEEN $4 AND $3) AS week,
-                COUNT(*) FILTER (WHERE r.notice_id IS NULL AND n.ad_date >= $5) AS unread
+                COUNT(*) FILTER (WHERE r.notice_id IS NULL) AS unread
          FROM government_notices n
          LEFT JOIN gov_notice_reads r ON r.notice_id = n.id AND r.user_id = $2",
     )
@@ -47,7 +47,6 @@ async fn notice_counts(pool: &sqlx::PgPool, uid: i32) -> NoticeCounts {
     .bind(uid)
     .bind(today)
     .bind(today - Duration::days(6))
-    .bind(today - Duration::days(29))
     .fetch_one(pool)
     .await;
     match row {
@@ -110,20 +109,24 @@ pub async fn notices_page_handler(State(state): State<AppState>, Uid(uid): Uid) 
         value("नयाँ", "New", &cap_count(counts.new), "since your last visit"),
         value("आज", "Today", &cap_count(counts.today), "notices dated today"),
         value("यो हप्ता", "This week", &cap_count(counts.week), "dated in the last 7 days"),
-        value("नपढेका", "Unread", &cap_count(counts.unread), "from the last 30 days"),
     ]
-    .concat();
+    .concat()
+        + &format!(
+            r#"<a class="g-value" data-area="civic" href="?unread=1" data-notices-unread-link><div class="g-value-label"><span lang="ne">नपढेका</span> Unread</div><span class="g-fig" data-notices-unread>{}</span><div class="g-value-note">not opened yet</div></a>"#,
+            cap_count(counts.unread)
+        );
     let note = format!(
         r#"<span data-notices-updated>{updated}</span> · <button type="button" class="g-link" data-notices-check>Check now</button>"#
     );
     let body = format!(
         r#"{head}<div class="g-values">{values}</div>
-<form class="g-filterbar" role="search" data-notices-filter><label class="g-sr" for="notice-ministry">Ministry</label><select class="g-input" id="notice-ministry">{options}</select><label class="g-sr" for="notice-q">Search notice titles</label><div class="g-search-box">{search}<input id="notice-q" type="search" autocomplete="off" placeholder="Search notice titles"></div></form>
-<p class="g-meta g-listcount" data-notices-count aria-live="polite">{total} notices</p>
+<form class="g-filterbar" role="search" data-notices-filter><label class="g-sr" for="notice-ministry">Ministry</label><select class="g-input" id="notice-ministry">{options}</select><label class="g-sr" for="notice-q">Search notice titles</label><div class="g-search-box">{search}<input id="notice-q" type="search" autocomplete="off" placeholder="Search notice titles"></div><label class="g-check"><input type="checkbox" id="notice-unread"> Unread only</label></form>
+<div class="g-listhead g-listcount"><p class="g-meta" data-notices-count aria-live="polite">{total} notices</p><span class="g-listhead-act"><button type="button" class="g-link" data-notices-read-all hidden>{check}<span>Mark all read</span></button></span></div>
 <div id="notices-list" class="g-days"><p class="g-state">Loading notices…</p></div>
 <script src="/static/notices.js?v={ASSET_VERSION}" defer></script>"#,
         head = head("Notices", &note, ""),
         search = icon("search", "sm"),
+        check = icon("check", "sm"),
     );
     Html(page("Notices", "gov", "", &body))
 }

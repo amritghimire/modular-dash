@@ -471,6 +471,9 @@ body.md-overlay-open{overflow:hidden}
 .g-notice .g-unread{align-self:start;margin-top:10px;background:var(--area)}
 .g-notice .g-row-t{overflow-wrap:anywhere}
 .g-notice.read .g-row-t{color:var(--ink-2)}
+.g-notice-toggle{margin-left:var(--s3);min-height:24px;font-size:var(--t-small)}
+.g-notice-toggle:disabled{cursor:progress}
+.g-filterbar>.g-check{min-height:44px}
 
 /* Civic: Parliament and shared detail views */
 .g-values.n2{--n:2}
