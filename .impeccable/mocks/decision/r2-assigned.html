@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Stamp Ink · Today</title>
+<link href="https://fonts.googleapis.com/css2?family=Martel:wght@400;700;800&family=Mukta:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{--ink:#1A1A1A;--ink2:#4D4D4D;--ground:#FFFFFF;--rule:#E6E6E6;--ver:#B8321F;--pru:#1D4E89;--bot:#2E6B3F;--sep:#7A4A21}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:1440px;height:900px;overflow:hidden}
+body{background:var(--ground);color:var(--ink);font:16px/1.55 Mukta,system-ui,sans-serif}
+header{height:64px;display:flex;align-items:center;gap:32px;padding:0 48px;border-bottom:1px solid var(--rule)}
+header b{font:800 22px Martel;margin-right:24px}
+header a{font-size:16px;font-weight:500;color:var(--ink2)}
+header a.on{color:var(--ink);font-weight:700}
+header a.on:after{content:"";display:block;height:3px;background:var(--ver);margin-top:2px}
+header .sp{flex:1}
+.wrap{padding:36px 48px;display:grid;grid-template-columns:1fr 360px;gap:56px}
+.vals{grid-column:1/-1;display:grid;grid-template-columns:repeat(4,1fr);gap:24px;align-items:end}
+.val .l{font-size:14px;color:var(--ink2)}
+.val .l span{font-family:Martel}
+.val .n{font:800 56px/1 Martel;margin-top:6px}
+.val .s{font-size:14px;color:var(--ink2);margin-top:6px}
+.v1 .n{color:var(--ver)}.v2 .n{color:var(--pru)}.v3 .n{color:var(--bot)}.v4 .n{color:var(--sep)}
+h2{font:800 24px/1.2 Martel;margin-bottom:4px}
+.meta{font-size:14px;color:var(--ink2);margin-bottom:10px}
+.brief p{font-size:19px;max-width:64ch}
+.listen{display:inline-flex;gap:10px;align-items:center;margin-top:16px;background:var(--ink);color:#fff;padding:11px 20px;font-weight:700;font-size:16px;border-radius:4px}
+.brief{margin-bottom:36px}
+.st{display:grid;grid-template-columns:1fr auto;gap:20px;padding:13px 0;border-top:1px solid var(--rule);align-items:baseline}
+.st .t{font-size:20px;font-weight:500;line-height:1.35}
+.st .t.lead{font-size:24px;font-weight:700}
+.st .s{font-size:14px;color:var(--ink2)}
+.st .o{font-size:14px;color:var(--pru);font-weight:700}
+.more{display:block;margin-top:14px;font-weight:700;color:var(--pru)}
+aside h3{font:800 18px Martel;margin-bottom:6px}
+aside p{font-size:17px;line-height:1.4}
+aside .src{font-size:14px;color:var(--ink2);margin:4px 0 28px}
+aside .r{display:flex;justify-content:space-between;padding:9px 0;border-top:1px solid var(--rule)}
+aside .r b{font-family:Martel;font-weight:700}
+.up{color:var(--bot);font-weight:700}.dn{color:var(--ver);font-weight:700}
+</style></head><body>
+<header><b>Nepal Glance</b><a class="on">Today</a><a>News</a><a>Civic</a><a>Money</a><span class="sp"></span><a>Ask ⌘K</a><a>You</a></header>
+<div class="wrap">
+  <div class="vals">
+    <div class="val v1"><div class="l"><span>आज</span> Today</div><div class="n">१४ कात्तिक</div><div class="s">Saturday 31 Oct 2026 · updated 7:42</div></div>
+    <div class="val v2"><div class="l"><span>समाचार</span> News</div><div class="n">12</div><div class="s">new since last night</div></div>
+    <div class="val v3"><div class="l"><span>सूचना</span> Civic</div><div class="n">3</div><div class="s">ministry notices</div></div>
+    <div class="val v4"><div class="l"><span>नेप्से</span> NEPSE</div><div class="n">2,741</div><div class="s">+0.4% · your portfolio −0.7%</div></div>
+  </div>
+  <main>
+    <div class="brief"><h2>Daily Brief</h2><div class="meta">8:02 PM last night · AI summary of 41 sources · check before acting</div>
+      <p>Heavy snow and rain closed the Korala road in Mustang and the BP Highway is blocked again. The RSP called its secretariat. Gold rose while silver fell. Two of your holdings report results this week.</p>
+      <span class="listen">▶ Listen to today · 18 min</span></div>
+    <h2>Five stories</h2>
+    <div class="st"><div><div class="t lead">भारी हिमपात र वर्षाले मुस्ताङको जनजीवन प्रभावित, कोरला सडक अवरुद्ध</div><div class="s">Desh Sanchar</div></div><span class="o">8 outlets</span></div>
+    <div class="st"><div><div class="t">बीपी राजमार्ग अवरुद्ध</div><div class="s">Himal Press</div></div><span class="o">5 outlets</span></div>
+    <div class="st"><div><div class="t">रास्वपाले बोलायो सचिवालय बैठक</div><div class="s">Himal Press</div></div><span class="o">5 outlets</span></div>
+    <a class="more">All news</a>
+  </main>
+  <aside>
+    <h3 style="color:var(--bot)">Civic</h3><p>सतर्कता एवं पूर्वतयारी सम्बन्धमा – स्थानीय तहहरु (सबै)</p><div class="src">Ministry of Federal Affairs · १३ कात्तिक</div>
+    <h3 style="color:var(--sep)">Money</h3>
+    <div class="r"><span>Your portfolio</span><span><b>Rs 4.82L</b> <span class="dn">−0.7%</span></span></div>
+    <div class="r"><span>Gold per tola</span><b>Rs 2,31,400</b></div>
+    <div class="r"><span>USD sell</span><b>141.72</b></div>
+  </aside>
+</div>
+</body></html>

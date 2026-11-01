@@ -51,15 +51,16 @@ async fn run_checks(state:&AppState,uid:i32) {
     if admin {
         sync_pending_signups_logged(&state.database_pool).await;
     }
-    // Clear an active source-failure notification as soon as that source has
-    // recovered. The source status table is the authority; this keeps the
-    // inbox from showing stale warnings after a successful retry.
-    let _=sqlx::query("UPDATE notifications n SET dismissed_at=NOW(),updated_at=NOW() FROM news_source_status s WHERE n.user_id=$1 AND n.kind='source_failure' AND n.dismissed_at IS NULL AND n.stable_key='source_failure:'||s.source_key AND s.consecutive_failures=0").bind(uid).execute(&state.database_pool).await;
-    let failures=sqlx::query("SELECT source_key,consecutive_failures,error_category FROM news_source_status WHERE consecutive_failures>=3").fetch_all(&state.database_pool).await.unwrap_or_default();
-    for row in failures {
-        let key:String=row.get("source_key"); let count:i32=row.get("consecutive_failures"); let category:Option<String>=row.get("error_category");
-        let _=sqlx::query("INSERT INTO notifications(user_id,stable_key,kind,severity,title,body,target_url,action_kind,action_payload) VALUES($1,$2,'source_failure','warning',$3,$4,'/settings#news-sources','open',jsonb_build_object('source_key',$5::text)) ON CONFLICT(user_id,stable_key) DO UPDATE SET title=$3,body=$4,severity='warning',dismissed_at=NULL,updated_at=NOW()").bind(uid)
-            .bind(format!("source_failure:{key}")).bind(format!("{key} needs attention")).bind(format!("{count} consecutive refresh failures ({})",category.unwrap_or_else(||"fetch_failed".into()))).bind(&key).execute(&state.database_pool).await;
+    // Source failures are an admin concern. Clear them for everyone else, and for
+    // sources that recovered, were muted by this user, or were disabled by an admin.
+    let _=sqlx::query("UPDATE notifications n SET dismissed_at=NOW(),updated_at=NOW() WHERE n.user_id=$1 AND n.kind='source_failure' AND n.dismissed_at IS NULL AND (NOT $2 OR NOT EXISTS (SELECT 1 FROM news_source_status s WHERE n.stable_key='source_failure:'||s.source_key AND s.consecutive_failures>0) OR EXISTS (SELECT 1 FROM news_source_preferences p WHERE p.user_id=n.user_id AND p.muted AND n.stable_key='source_failure:'||p.source_key) OR EXISTS (SELECT 1 FROM news_source_admin a WHERE NOT a.enabled AND n.stable_key='source_failure:'||a.source_key))").bind(uid).bind(admin).execute(&state.database_pool).await;
+    if admin {
+        let failures=sqlx::query("SELECT s.source_key,s.consecutive_failures,s.error_category FROM news_source_status s WHERE s.consecutive_failures>=3 AND NOT EXISTS (SELECT 1 FROM news_source_preferences p WHERE p.user_id=$1 AND p.source_key=s.source_key AND p.muted) AND NOT EXISTS (SELECT 1 FROM news_source_admin a WHERE a.source_key=s.source_key AND NOT a.enabled)").bind(uid).fetch_all(&state.database_pool).await.unwrap_or_default();
+        for row in failures {
+            let key:String=row.get("source_key"); let count:i32=row.get("consecutive_failures"); let category:Option<String>=row.get("error_category");
+            let _=sqlx::query("INSERT INTO notifications(user_id,stable_key,kind,severity,title,body,target_url,action_kind,action_payload) VALUES($1,$2,'source_failure','warning',$3,$4,'/settings#news-sources','open',jsonb_build_object('source_key',$5::text)) ON CONFLICT(user_id,stable_key) DO UPDATE SET title=$3,body=$4,severity='warning',dismissed_at=NULL,updated_at=NOW()").bind(uid)
+                .bind(format!("source_failure:{key}")).bind(format!("{key} needs attention")).bind(format!("{count} consecutive refresh failures ({})",category.unwrap_or_else(||"fetch_failed".into()))).bind(&key).execute(&state.database_pool).await;
+        }
     }
     if let Some(snapshot) = nepse_plugin::quote_snapshot() {
         if chrono::Utc::now() - snapshot.as_of > chrono::Duration::hours(36) {

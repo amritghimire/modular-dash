@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Painted Route Boards · Today</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Anek+Devanagari:wdth,wght@75..100,500..800&family=Mukta:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{--red:#D7261E;--blue:#1F4FBF;--green:#0F7A4A;--yellow:#F2B400;--ink:#161616;--ink2:#4A4A46;--ground:#FAFAF7;--rule:#E4E2DA}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:1440px;height:900px;overflow:hidden}
+body{background:var(--ground);color:var(--ink);font:16px/1.5 Mukta,system-ui,sans-serif}
+.disp{font-family:"Anek Devanagari",sans-serif;font-stretch:80%}
+header.nav{height:64px;display:flex;align-items:stretch;background:var(--ink);padding:0 32px;gap:4px}
+.brand{display:flex;align-items:center;gap:10px;color:#fff;margin-right:28px}
+.brand b{font-family:"Anek Devanagari";font-stretch:75%;font-weight:800;font-size:26px;letter-spacing:.01em}
+.plate{display:flex;align-items:center;padding:0 20px;color:#fff;font-weight:700;font-size:16px;border-top:6px solid transparent}
+.plate.today{background:var(--red)}
+.plate.news{border-top-color:var(--blue)}.plate.civic{border-top-color:var(--green)}.plate.money{border-top-color:var(--yellow)}
+.nav .sp{flex:1}
+.nav .tool{display:flex;align-items:center;color:#fff;font-size:15px;padding:0 12px}
+.band{background:var(--red);color:#fff;padding:28px 32px 26px;display:flex;align-items:flex-end;gap:32px}
+.band .day{font-size:104px;line-height:1;font-weight:800;margin-bottom:-14px}
+.band .d2{font-size:30px;font-weight:700;line-height:1.05}
+.band .ad{font-size:18px;opacity:.95;margin-top:6px}
+.band .listen{margin-left:auto;background:#fff;color:var(--ink);border:0;border-radius:6px;padding:14px 22px;font:700 18px Mukta;display:flex;gap:12px;align-items:center}
+.band .listen i{width:0;height:0;border-left:14px solid var(--red);border-top:9px solid transparent;border-bottom:9px solid transparent}
+.band .listen span{font-weight:500;color:var(--ink2)}
+main{display:grid;grid-template-columns:1fr 400px;gap:32px;padding:28px 32px}
+h2{font-family:"Anek Devanagari";font-stretch:80%;font-weight:800;font-size:28px;line-height:1.1}
+.brief{border-left:8px solid var(--red);padding:4px 0 4px 20px;margin-bottom:28px}
+.brief .meta{font-size:14px;color:var(--ink2);margin:4px 0 10px}
+.brief p{font-size:18px;max-width:68ch}
+.ed-h{display:flex;align-items:baseline;gap:12px;margin-bottom:8px}
+.ed-h small{font-size:15px;color:var(--ink2)}
+.story{display:grid;grid-template-columns:12px 1fr auto;gap:16px;align-items:center;padding:12px 0;border-top:1px solid var(--rule)}
+.story .tag{width:12px;height:36px}
+.story .t{font-size:20px;font-weight:500;line-height:1.3}
+.story.w3 .t{font-size:24px;font-weight:700}
+.story .src{font-size:14px;color:var(--ink2)}
+.story .n{font-size:14px;color:var(--ink2);text-align:right;white-space:nowrap}
+.more{margin-top:12px;font-weight:700;color:var(--ink);font-size:16px;text-decoration:underline;text-underline-offset:4px}
+aside .box{border-top:6px solid;padding:14px 0 18px;margin-bottom:8px}
+aside .k{font-family:"Anek Devanagari";font-stretch:80%;font-weight:800;font-size:22px}
+aside .civ{border-color:var(--green)}.civ .k{color:var(--green)}
+aside .mon{border-color:var(--yellow)}
+aside .row{display:flex;justify-content:space-between;align-items:baseline;padding:8px 0;border-bottom:1px solid var(--rule);font-size:16px}
+aside .row b{font-family:"Anek Devanagari";font-stretch:85%;font-size:24px}
+.up{color:var(--green);font-weight:700}.dn{color:var(--red);font-weight:700}
+aside p{font-size:17px;line-height:1.35;margin-top:6px}
+aside .s{font-size:14px;color:var(--ink2)}
+</style></head><body>
+<header class="nav">
+  <div class="brand"><b>Nepal Glance</b></div>
+  <a class="plate today">Today</a><a class="plate news">News</a><a class="plate civic">Civic</a><a class="plate money">Money</a>
+  <div class="sp"></div>
+  <span class="tool">Ask ⌘K</span><span class="tool">You</span>
+</header>
+<section class="band">
+  <div class="day disp">१४</div>
+  <div><div class="d2 disp">कात्तिक २०८३, शनिबार</div><div class="ad">Saturday, 31 October 2026 · Updated 7:42 AM</div></div>
+  <button class="listen"><i></i>Listen to today <span>12 stories · 18 min</span></button>
+</section>
+<main>
+  <div>
+    <div class="brief">
+      <h2>Daily Brief</h2>
+      <div class="meta">Last night, 8:02 PM · AI summary of 41 sources · check details before acting</div>
+      <p>Heavy snow and rain closed the Korala road in Mustang and the BP Highway is blocked again. The RSP called its secretariat. Gold rose while silver fell. Two of your holdings report results this week.</p>
+    </div>
+    <div class="ed-h"><h2>Today's edition</h2><small>5 stories</small></div>
+    <div class="story w3"><span class="tag" style="background:var(--blue)"></span><div><div class="t">भारी हिमपात र वर्षाले मुस्ताङको जनजीवन प्रभावित, कोरला सडक अवरुद्ध</div><div class="src">Desh Sanchar</div></div><div class="n">8 outlets</div></div>
+    <div class="story"><span class="tag" style="background:var(--blue)"></span><div><div class="t">बीपी राजमार्ग अवरुद्ध</div><div class="src">Himal Press</div></div><div class="n">5 outlets</div></div>
+    <div class="story"><span class="tag" style="background:var(--green)"></span><div><div class="t">रास्वपाले बोलायो सचिवालय बैठक</div><div class="src">Himal Press</div></div><div class="n">5 outlets</div></div>
+    <div class="story"><span class="tag" style="background:var(--yellow)"></span><div><div class="t">सुनको मूल्य बढ्यो, चाँदीको घट्यो</div><div class="src">Nagarik News</div></div><div class="n">5 outlets</div></div>
+    <div class="story"><span class="tag" style="background:var(--blue)"></span><div><div class="t">मनास्लुको स्याउ गोदाममै थन्कियो</div><div class="src">Sidhakura</div></div><div class="n">5 outlets</div></div>
+    <div class="more">More news</div>
+  </div>
+  <aside>
+    <div class="box civ"><div class="k">Civic</div><p>सतर्कता एवं पूर्वतयारी सम्बन्धमा – स्थानीय तहहरु (सबै)</p><div class="s">Ministry of Federal Affairs · १३ कात्तिक</div></div>
+    <div class="box mon"><div class="k">Money</div>
+      <div class="row"><span>NEPSE</span><span><b>2,741.3</b> <span class="up">+0.4%</span></span></div>
+      <div class="row"><span>Your portfolio</span><span><b>Rs 4.82L</b> <span class="dn">−0.7%</span></span></div>
+      <div class="row"><span>Gold, per tola</span><span><b>Rs 2,31,400</b></span></div>
+      <div class="row"><span>USD buy / sell</span><span><b>141.12</b> / 141.72</span></div>
+    </div>
+  </aside>
+</main>
+</body></html>
