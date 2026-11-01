@@ -31,6 +31,7 @@ pub struct NewsSourcePreferenceBody {
 #[derive(Default, Deserialize)]
 pub struct NewsQuery {
     source: Option<String>,
+    desk: Option<String>,
     section: Option<String>,
     limit: Option<i64>,
     offset: Option<i64>,
@@ -47,6 +48,7 @@ pub struct NewsQuery {
 struct Filter {
     uid: i32,
     source: Option<String>,
+    desk: Option<&'static str>,
     section: Option<String>,
     pattern: Option<String>,
     status: String,
@@ -62,6 +64,10 @@ impl Filter {
                 .as_ref()
                 .filter(|s| !s.is_empty() && *s != "all")
                 .cloned()
+        };
+        let desk = match selected(&q.desk).as_deref() {
+            None => None,
+            Some(key) => Some(["nepal", "business", "world", "technology"].into_iter().find(|d| *d == key).ok_or("Unknown news desk")?),
         };
         let section = selected(&q.section);
         if section.as_deref().is_some_and(|key| {
@@ -100,6 +106,7 @@ impl Filter {
         Ok(Self {
             uid,
             source: selected(&q.source),
+            desk,
             section,
             pattern,
             status: status.into(),
@@ -140,14 +147,20 @@ impl Filter {
     }
 
     fn push_where<'a>(&'a self, sql: &mut QueryBuilder<'a, Postgres>, with_status: bool) {
-        sql.push(" WHERE is_primary = TRUE AND NOT EXISTS (SELECT 1 FROM news_source_preferences nsp WHERE nsp.user_id = ")
+        // Muted, or opt-in and never switched on.
+        sql.push(" WHERE is_primary = TRUE AND NOT COALESCE((SELECT nsp.muted FROM news_source_preferences nsp WHERE nsp.user_id = ")
             .push_bind(self.uid)
-            .push(" AND nsp.source_key = news_items.source_key AND nsp.muted)")
+            .push(" AND nsp.source_key = news_items.source_key), news_items.source_key = ANY(")
+            .push(news_plugin::opt_in_sql())
+            .push("))")
             .push(" AND news_items.source_key NOT IN ")
             .push(news_plugin::HIDDEN_SOURCES);
         self.push_window(sql);
         if let Some(source) = &self.source {
             sql.push(" AND source_key = ").push_bind(source);
+        }
+        if let Some(desk) = self.desk {
+            sql.push(" AND desk = ").push_bind(desk);
         }
         if let Some(section) = &self.section {
             sql.push(" AND section = ").push_bind(section);
@@ -243,8 +256,8 @@ async fn sources(pool: &PgPool, filter: &Filter) -> Result<Vec<Value>, sqlx::Err
     let switches = news_plugin::source_switches(pool).await;
     Ok(news_plugin::FEEDS
         .iter()
-        .filter(|f| switches.get(f.key).copied().unwrap_or(false))
-        .map(|f| json!({ "key": f.key, "name": f.name, "count": counts.get(f.key).copied().unwrap_or(0) }))
+        .filter(|f| switches.get(f.key).copied().unwrap_or(false) && filter.desk.is_none_or(|desk| desk == f.desk))
+        .map(|f| json!({ "key": f.key, "name": f.name, "desk": f.desk, "count": counts.get(f.key).copied().unwrap_or(0) }))
         .collect())
 }
 
@@ -322,12 +335,14 @@ pub async fn news_sources_handler(State(state): State<AppState>, CurrentUser(use
     let values = rows.into_iter().map(|row| (row.get::<String, _>("source_key"), row)).collect::<std::collections::HashMap<_, _>>();
     let sources = news_plugin::FEEDS.iter().filter(|feed| admin || switches.get(feed.key).copied().unwrap_or(false)).map(|feed| {
         let row = values.get(feed.key);
+        let opt_in = news_plugin::OPT_IN_SOURCES.contains(&feed.key);
         json!({
             "key": feed.key, "name": feed.name, "desk": feed.desk, "url": feed.url,
             "enabled": switches.get(feed.key).copied().unwrap_or(false),
             "can_toggle": admin,
             "followed": row.and_then(|r| r.get::<Option<bool>, _>("followed")).unwrap_or(false),
-            "muted": row.and_then(|r| r.get::<Option<bool>, _>("muted")).unwrap_or(false),
+            "muted": row.and_then(|r| r.get::<Option<bool>, _>("muted")).unwrap_or(opt_in),
+            "opt_in": opt_in,
             "last_attempt_at": row.and_then(|r| r.get::<Option<DateTime<Utc>>, _>("last_attempt_at")),
             "last_success_at": row.and_then(|r| r.get::<Option<DateTime<Utc>>, _>("last_success_at")),
             "latest_article_at": row.and_then(|r| r.get::<Option<DateTime<Utc>>, _>("latest_article_at")),
@@ -998,6 +1013,27 @@ mod tests {
         for id in [351,354,355,356,357] { assert!(!ids.contains(&id), "unexpected story {id}"); }
         assert!(rows.iter().find(|r| r.get::<i32,_>("id") == 353).unwrap().get::<bool,_>("is_read"));
         assert!(briefing_rows(&pool, 2, now).await.unwrap().iter().any(|r|r.get::<i32,_>("id") == 356));
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires NEWS_TEST_DATABASE_URL; creates only connection-local temporary tables"]
+    async fn opt_in_sources_stay_hidden_until_the_reader_turns_them_on() {
+        let pool = fixture().await;
+        let now = Utc::now();
+        sqlx::query("INSERT INTO news_items(id,title,url,source_key,source_name,published_at,first_seen_at,desk) VALUES
+            (361,'Merolagani market story','https://example.com/361','merolagani','Merolagani',$1 - INTERVAL '1 hour',$1,'business'),
+            (362,'Setopati national story','https://example.com/362','setopati','Setopati',$1 - INTERVAL '1 hour',$1,'nepal')")
+            .bind(now).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO news_source_preferences(user_id,source_key,muted) VALUES (2,'merolagani',false)").execute(&pool).await.unwrap();
+        let ids = |rows: Vec<PgRow>| rows.iter().map(|r| r.get::<i32, _>("id")).collect::<Vec<_>>();
+        let reader = ids(briefing_rows(&pool, 1, now).await.unwrap());
+        assert!(reader.contains(&362) && !reader.contains(&361), "opt-in source hidden by default: {reader:?}");
+        assert!(ids(briefing_rows(&pool, 2, now).await.unwrap()).contains(&361), "shown once the reader turns it on");
+
+        let market = Filter::new(&NewsQuery { desk: Some("business".into()), ..Default::default() }, now, 2).unwrap();
+        assert_eq!(ids(list_rows(&pool, &market, 10, 0, Some("latest")).await.unwrap().0), vec![361]);
+        assert!(Filter::new(&NewsQuery { desk: Some("sports".into()), ..Default::default() }, now, 2).is_err());
         pool.close().await;
     }
 

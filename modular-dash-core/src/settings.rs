@@ -58,7 +58,7 @@ fn setup() -> String {
 }
 
 fn news_sources(admin: bool) -> String {
-    let desks = options(&[("", "All desks"), ("nepal", "Nepal"), ("business", "Business"), ("world", "World"), ("technology", "Technology")], "");
+    let desks = options(&[("", "All desks"), ("nepal", "National"), ("business", "Market"), ("world", "World"), ("technology", "Technology")], "");
     let mut shows = vec![("", "Every source"), ("followed", "Following"), ("muted", "Muted"), ("failing", "Needs attention")];
     if admin {
         shows.push(("off", "Switched off"));

@@ -10,7 +10,10 @@
     };
     const TABS = ['top', 'for-you', 'developing', 'saved', 'all'];
     const params = new URLSearchParams(location.search);
-    let tab = TABS.includes(params.get('tab')) ? params.get('tab') : TABS.includes(store.get('mdNewsTab')) ? store.get('mdNewsTab') : 'top';
+    const urlTab = TABS.includes(params.get('tab')) ? params.get('tab') : null;
+    let tab = urlTab || 'top';
+    const DESKS = ['all', 'nepal', 'business', 'world', 'technology'];
+    let desk = DESKS.includes(store.get('mdNewsDesk')) ? store.get('mdNewsDesk') : 'all';
 
     let ALL = [], SOURCES = [], TOPICS = [], COUNTS = {all: 0, unread: 0, new: 0};
     let active = 'all', readFilter = 'unread', offset = 0, hasMore = false, searchQ = '', newSince = '', newsWindow = '30d';
@@ -37,21 +40,18 @@
         const el = $('[data-news-count="' + key + '"]');
         if (el && Number.isFinite(n)) el.textContent = cap(n);
     }
+    // Resolves with the 30-day counts as soon as they arrive; saved and developing fill in later.
     async function loadOverview() {
+        let counts = null;
         try {
             const d = await (await fetch('/api/news?status=unread&limit=1&window=30d')).json();
-            if (d.counts) { setCount('new', d.counts.new); setCount('unread', d.counts.unread); }
+            if (d.counts) { counts = d.counts; setCount('new', d.counts.new); setCount('unread', d.counts.unread); }
             if (d.sources && !SOURCES.length) { SOURCES = d.sources; renderSources(); }
             if (!newSince && d.since) newSince = d.since;
         } catch (_) { /* the figures stay as dashes */ }
-        try {
-            const d = await (await fetch('/api/news/saved?limit=1')).json();
-            setCount('saved', (d.folders || []).reduce((sum, f) => sum + (f.count || 0), 0));
-        } catch (_) {}
-        try {
-            const d = await briefing();
-            setCount('developing', (d.items || []).filter(item => outlets(item).length >= 3).length);
-        } catch (_) {}
+        json('/api/news/saved?limit=1').then(d => setCount('saved', (d.folders || []).reduce((sum, f) => sum + (f.count || 0), 0))).catch(() => {});
+        briefing().then(d => setCount('developing', (d.items || []).filter(item => outlets(item).length >= 3).length)).catch(() => {});
+        return counts;
     }
     let briefingRequest = null;
     const briefing = () => (briefingRequest ||= json('/api/news/briefing').catch(error => { briefingRequest = null; throw error; }));
@@ -120,7 +120,6 @@
     // ── Tabs ─────────────────────────────────────────────────────────────────
     function selectTab(next, focus) {
         tab = next;
-        store.set('mdNewsTab', tab);
         $$('[data-news-tab]').forEach(button => {
             const on = button.dataset.newsTab === tab;
             button.setAttribute('aria-selected', String(on));
@@ -130,6 +129,8 @@
         panel.setAttribute('aria-labelledby', 'tab-' + tab);
         $('[data-news-filters]').hidden = tab !== 'all';
         if (tab !== 'all') $('[data-news-filters]').open = false;
+        $('[data-news-desks]').hidden = tab !== 'all';
+        renderDeskNote();
         loadTab();
     }
     async function loadTab() {
@@ -218,9 +219,23 @@
         $('#news-unread').checked = readFilter !== 'all';
         $$('[data-sort]').forEach(input => { input.checked = input.dataset.sort === newsSort; });
         $$('[data-view]').forEach(input => { input.checked = input.dataset.view === viewMode; });
+        $$('[data-desk]').forEach(chip => chip.setAttribute('aria-pressed', String(chip.dataset.desk === desk)));
         const changed = (active !== 'all') + (newsWindow !== '30d') + (readFilter === 'all');
         const badge = $('[data-filter-count]');
         badge.hidden = !changed; badge.textContent = changed ? String(changed) : '';
+    }
+
+    // Opt-in market sources the reader has not turned on yet, fetched the first time Market is picked.
+    let offMarketSources = null;
+    async function renderDeskNote() {
+        const note = $('[data-desk-note]');
+        const show = () => tab === 'all' && desk === 'business';
+        if (!show()) { note.hidden = true; return; }
+        try { offMarketSources ||= ((await json('/api/news/sources')).sources || []).filter(s => s.desk === 'business' && s.opt_in && s.muted).map(s => s.name); } catch (_) { return; }
+        note.hidden = !show() || !offMarketSources.length;
+        if (note.hidden) return;
+        note.innerHTML = 'More market sources are available: ' + esc(new Intl.ListFormat('en').format(offMarketSources)) +
+            '. Turn them on in <a href="/settings#news-sources">Settings</a>.';
     }
 
     function fmtDay(d) {
@@ -299,6 +314,7 @@
         const total = viewMode === 'topics' ? TOPICS.reduce((sum, topic) => sum + topic.count, 0) : (COUNTS[readFilter] || 0);
         const what = {unread: 'unread', new: 'new', all: ''}[readFilter];
         const parts = [plural(total, (what ? what + ' ' : '') + 'story', (what ? what + ' ' : '') + 'stories')];
+        if (desk !== 'all') parts.push(esc($('[data-desk="' + desk + '"]').textContent));
         if (active !== 'all') parts.push(esc((SOURCES.find(s => s.key === active) || {}).name || active));
         parts.push(newsWindow === 'all' ? 'full archive' : 'last 30 days');
         const newLink = readFilter === 'new' ? ' <button type="button" class="g-link" data-show-unread>Show all unread</button>' : '';
@@ -366,6 +382,7 @@
         const p = new URLSearchParams({status: readFilter});
         p.set('sort', newsSort);
         p.set('window', newsWindow);
+        if (desk !== 'all') p.set('desk', desk);
         if (active !== 'all') p.set('source', active);
         if (searchQ) p.set('q', searchQ);
         if (newSince) p.set('since', newSince);
@@ -438,7 +455,7 @@
             if (!reset) p.set('metadata', 'false');
         }
         panel.setAttribute('aria-busy', 'true');
-        const cacheKey = JSON.stringify([viewMode, active, readFilter, newsSort, newsWindow, searchQ, newSince]);
+        const cacheKey = JSON.stringify([viewMode, desk, active, readFilter, newsSort, newsWindow, searchQ, newSince]);
         try {
             const cached = useCache && reset && pageCache.get(cacheKey);
             let d;
@@ -451,13 +468,13 @@
             if (version !== requestVersion) return;
             if (reset && generation === cacheGeneration) {
                 if (pageCache.size >= 8) pageCache.delete(pageCache.keys().next().value);
-                pageCache.set(JSON.stringify([viewMode, active, readFilter, newsSort, newsWindow, searchQ, newSince || d.since || '']),
+                pageCache.set(JSON.stringify([viewMode, desk, active, readFilter, newsSort, newsWindow, searchQ, newSince || d.since || '']),
                     {at: cached && Date.now() - cached.at < 15000 ? cached.at : Date.now(), data: structuredClone(d)});
             }
             if (d.sources) { SOURCES = d.sources; renderSources(); }
             if (d.counts) {
                 COUNTS = d.counts;
-                if (active === 'all' && !searchQ && newsWindow === '30d') { setCount('new', COUNTS.new); setCount('unread', COUNTS.unread); }
+                if (desk === 'all' && active === 'all' && !searchQ && newsWindow === '30d') { setCount('new', COUNTS.new); setCount('unread', COUNTS.unread); }
             }
             if (!newSince && d.since) newSince = d.since;
             if (firstLoad && readFilter === 'unread' && (COUNTS.unread || 0) === 0 && d.counts) {
@@ -576,6 +593,15 @@
     filters.addEventListener('click', event => {
         if (!event.target.closest('[data-filters-reset]')) return;
         active = 'all'; newsWindow = '30d'; readFilter = 'unread';
+        fetchPage(true, true);
+    });
+    $('[data-news-desks]').addEventListener('click', event => {
+        const chip = event.target.closest('[data-desk]');
+        if (!chip || chip.dataset.desk === desk) return;
+        desk = chip.dataset.desk;
+        store.set('mdNewsDesk', desk);
+        if (desk !== 'all' && active !== 'all' && (SOURCES.find(s => s.key === active) || {}).desk !== desk) active = 'all';
+        renderDeskNote();
         fetchPage(true, true);
     });
     const closeMenu = el => { const menu = el.closest('.g-more'); if (menu) menu.open = false; };
@@ -725,9 +751,16 @@
         window.ngListen.start({scope: next.dataset.queueSwitch});
     });
 
-    selectTab(tab);
-    // Count what is new first, then move "last visit" to now.
-    loadOverview().finally(() => fetch('/api/news/seen', {method: 'POST'}).catch(() => {}));
+    if (urlTab) selectTab(urlTab);
+    const openingVersion = tabVersion;
+    // Count what is new first, then move "last visit" to now. Without ?tab=, open on the
+    // unread backlog by section, ranked, when there is one, and on Top when there isn't.
+    loadOverview().then(counts => {
+        fetch('/api/news/seen', {method: 'POST'}).catch(() => {});
+        if (urlTab || tabVersion !== openingVersion) return;
+        if (counts && counts.unread > 0) { readFilter = 'unread'; newsSort = 'top'; viewMode = 'topics'; firstLoad = false; selectTab('all'); }
+        else selectTab('top');
+    });
     const articleId = Number(params.get('article'));
     if (articleId > 0) window.openNewsReader(articleId, '');
 })();

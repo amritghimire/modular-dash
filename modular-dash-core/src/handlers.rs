@@ -2084,10 +2084,12 @@ pub(crate) async fn read_news_section(pool: &sqlx::PgPool) -> String {
 
 async fn render_news_section(pool: &sqlx::PgPool) -> Result<String, sqlx::Error> {
     use sqlx::Row;
-    let items = sqlx::query(
+    let items = sqlx::query(&format!(
         "SELECT source_name, title, url FROM news_items WHERE is_primary = TRUE AND source_key NOT IN (SELECT source_key FROM news_source_admin WHERE NOT enabled)
+           AND source_key <> ALL({})
          ORDER BY COALESCE(published_at, first_seen_at) DESC LIMIT 8",
-    )
+        news_plugin::opt_in_sql()
+    ))
     .fetch_all(pool)
     .await?;
     if items.is_empty() {

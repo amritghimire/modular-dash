@@ -154,6 +154,7 @@
 
     // ── News sources ──────────────────────────────────────────────────────────
     let sources = [];
+    const DESKS = { nepal: 'National', business: 'Market', world: 'World', technology: 'Technology' };
     function ago(iso) {
         if (!iso) return 'never';
         const minutes = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
@@ -187,7 +188,7 @@
             const toggle = s.can_toggle ? `<label class="g-check"><input type="checkbox" data-src-on${s.enabled ? ' checked' : ''}> On<span class="g-sr"> for everyone: ${esc(s.name)}</span></label>` : '';
             const refresh = s.can_toggle ? `<button type="button" class="g-btn ghost sm" data-src-refresh aria-label="Refresh ${esc(s.name)} now">${ico('refresh-cw')}</button>` : '';
             const dim = s.muted || !s.enabled ? ' class="g-stale"' : '';
-            return `<li data-source="${esc(s.key)}"><div${dim}><span class="g-set-t">${esc(s.name)}</span><span class="g-meta">${esc(s.desk[0].toUpperCase() + s.desk.slice(1))} · ${sourceState(s)}</span></div><div class="g-set-ctl">${toggle}${select}${refresh}</div></li>`;
+            return `<li data-source="${esc(s.key)}"><div${dim}><span class="g-set-t">${esc(s.name)}</span><span class="g-meta">${esc(DESKS[s.desk] || s.desk)} · ${s.opt_in && s.muted ? 'Opt-in, choose Normal or Follow to see it · ' : ''}${sourceState(s)}</span></div><div class="g-set-ctl">${toggle}${select}${refresh}</div></li>`;
         }).join('') : '<li class="g-state">No sources match. Clear the search or pick another desk.</li>';
     }
     async function loadSources() {

@@ -44,6 +44,68 @@ const filter = async (page, selector, checked = true) => {
     await page.keyboard.press('Escape');
 };
 
+// Without ?tab= the page opens on the unread backlog by section, ranked, or on Top when
+// nothing is unread. Picking a desk narrows the All requests.
+async function openingChecks(browser, unread) {
+    const page = await newPage(browser);
+    const errors = [], order = [], deskRequests = [], statuses = [];
+    let marketEmpty = false;
+    page.on('pageerror', error => errors.push(error.message));
+    await page.route('**/api/**', async route => {
+        const request = route.request();
+        const url = new URL(request.url());
+        const send = value => route.fulfill({ json: value });
+        if (request.method() !== 'GET') { order.push(url.pathname); return send({ success: true }); }
+        if (url.pathname === '/api/news/sources') {
+            return send({ sources: [
+                { key: 'merolagani', name: 'Merolagani', desk: 'business', opt_in: true, muted: true },
+                { key: 'sharesansar', name: 'ShareSansar', desk: 'business', opt_in: true, muted: false },
+                { key: 'setopati', name: 'Setopati', desk: 'nepal', opt_in: false, muted: false },
+            ] });
+        }
+        if (url.pathname === '/api/news/topics' || url.pathname === '/api/news') {
+            if (url.searchParams.get('limit') === '1') order.push('counts');
+            else { deskRequests.push(url.searchParams.get('desk')); statuses.push(url.searchParams.get('status')); }
+            const none = marketEmpty && url.searchParams.get('desk') === 'business';
+            return send({ ...payload(unread && !none ? topics : []), counts: { ...counts, unread: none ? 0 : unread }, items: [] });
+        }
+        if (url.pathname === '/api/nepse/parliament-live') return route.fulfill({ body: '' });
+        return send({});
+    });
+    await page.goto(origin + '/news');
+    if (!unread) {
+        await page.locator('#tab-top[aria-selected="true"]').waitFor();
+        assert.ok(await page.locator('[data-news-desks]').isHidden());
+        assert.deepEqual(errors, []);
+        await page.close();
+        return;
+    }
+    await page.locator('#tab-all[aria-selected="true"]').waitFor();
+    await page.locator('#section-sports .g-story').waitFor();
+    assert.equal(await page.locator('[data-view="topics"]:checked').count(), 1);
+    assert.equal(await page.locator('[data-sort="top"]:checked').count(), 1);
+    assert.ok(await page.locator('#news-unread').isChecked());
+    assert.equal(await page.evaluate(() => localStorage.getItem('mdNewsView')), null, 'the opening view is not saved');
+    assert.ok(order.indexOf('counts') >= 0 && order.indexOf('counts') < order.indexOf('/api/news/seen'), 'seen moves after counting');
+    assert.equal(deskRequests.at(-1), null);
+    await page.locator('[data-desk="business"]').click();
+    await page.waitForFunction(() => document.querySelector('[data-desk="business"]').getAttribute('aria-pressed') === 'true');
+    await page.getByText('More market sources are available: Merolagani.').waitFor();
+    assert.equal(deskRequests.at(-1), 'business');
+    assert.equal(await page.locator('[data-desk-note] a').getAttribute('href'), '/settings#news-sources');
+    await page.reload();
+    await page.locator('[data-desk="business"][aria-pressed="true"]').waitFor();
+    await page.locator('#section-sports .g-story').waitFor();
+    assert.equal(deskRequests.at(-1), 'business', 'the desk is kept on the opening view');
+    marketEmpty = true;
+    statuses.length = 0;
+    await page.reload();
+    await page.getByText('No unread stories').waitFor();
+    assert.deepEqual([...new Set(statuses)], ['unread'], 'a desk with nothing unread keeps Unread when other desks have some');
+    assert.deepEqual(errors, []);
+    await page.close();
+}
+
 (async () => {
     const browser = await chromium.launch({ headless: true, executablePath: process.env.NEWS_BROWSER_EXECUTABLE });
     try {
@@ -132,6 +194,9 @@ const filter = async (page, selector, checked = true) => {
         assert.deepEqual(errors, []);
         await page.close();
         console.log('News page fixture checks passed: sections, pagination, read IDs, stale responses, search, timeline, mobile controls.');
+        await openingChecks(browser, 303);
+        await openingChecks(browser, 0);
+        console.log('Opening checks passed: unread opens All by section ranked, none opens Top, desks narrow requests.');
 
         const live = await newPage(browser, { viewport: { width: 1280, height: 900 } });
         live.on('pageerror', error => errors.push(error.message));

@@ -25,7 +25,7 @@ pub mod ranking;
 pub mod sections;
 mod sources;
 
-pub use sources::{feed_by_key, source_switches, Feed, Homepage, EXTRA_FEED_URLS, FEEDS, HIDDEN_SOURCES, HOMEPAGES};
+pub use sources::{feed_by_key, opt_in_sql, source_switches, Feed, Homepage, EXTRA_FEED_URLS, FEEDS, HIDDEN_SOURCES, HOMEPAGES, OPT_IN_SOURCES};
 
 #[cfg(test)]
 mod fetch_limit_tests {
@@ -365,6 +365,9 @@ impl NewsPlugin {
         }
         if feed.key == "nepal_gov" {
             return Self::fetch_nepal_gov(client, feed).await;
+        }
+        if feed.key == "nepalipaisa" {
+            return Self::fetch_nepalipaisa(client, feed).await;
         }
         // YouTube retired the legacy `/feeds/videos.xml` endpoint (it now
         // returns a 404 even for valid channels). Keep Parliament coverage by
@@ -727,6 +730,12 @@ impl NewsPlugin {
     async fn fetch_nepal_gov(client: &reqwest::Client, feed: &'static Feed) -> Result<Vec<Item>> {
         let raw = read_capped(client.get(feed.url).send().await?, MAX_FEED_BYTES).await?;
         parse_nepal_gov_updates(&raw, feed)
+    }
+
+    async fn fetch_nepalipaisa(client: &reqwest::Client, feed: &'static Feed) -> Result<Vec<Item>> {
+        let body = serde_json::json!({"dateType": "", "dateFrom": "", "dateTo": "", "sectors": [], "companies": [], "categoryId": 0, "subCategoryId": 0, "pageNo": 1, "itemsPerPage": 30, "pagePerDisplay": 10, "newsType": "latest", "sectorGroup": ""});
+        let response = client.post(feed.url).json(&body).send().await?.error_for_status()?;
+        parse_nepalipaisa(&read_capped(response, MAX_FEED_BYTES).await?, feed, Utc::now())
     }
 
     /// The scrape loop already caps how many of these run at once, so a feed that finds the
@@ -1162,9 +1171,19 @@ impl NewsPlugin {
             .iter()
             .filter_map(|(cid, ids)| ids.iter().filter_map(|m| lead_ranks.get(m)).min().map(|rank| (*cid, *rank)))
             .collect();
+        // Only the lead report is listed, so an opt-in outlet leading a story would hide it from
+        // everyone who hasn't turned that outlet on. The earliest always-on report leads instead.
+        let opt_in: std::collections::HashSet<i32> = rows
+            .iter()
+            .filter(|row| OPT_IN_SOURCES.contains(&row.get::<String, _>("source_key").as_str()))
+            .map(|row| row.get("id"))
+            .collect();
+        let leads: std::collections::HashMap<i32, i32> =
+            members.iter().map(|(cid, ids)| (*cid, cluster_lead(*cid, ids, &opt_in))).collect();
         let mut updates = Vec::with_capacity(assignments.len());
-        for (id, cid, is_primary) in &assignments {
-            let also: Option<serde_json::Value> = if *is_primary {
+        for (id, cid, _) in &assignments {
+            let is_primary = leads.get(cid) == Some(id);
+            let also: Option<serde_json::Value> = if is_primary {
                 // Preserve every report URL, including duplicates from the same outlet.
                 let mut seen = std::collections::BTreeSet::new();
                 let mut list: Vec<serde_json::Value> = Vec::new();
@@ -1183,7 +1202,7 @@ impl NewsPlugin {
             } else {
                 None
             };
-            updates.push((*id, *cid, *is_primary, also, cluster_rank.get(cid).copied()));
+            updates.push((*id, *cid, is_primary, also, cluster_rank.get(cid).copied()));
         }
         let mut changed = 0;
         for batch in updates.chunks(1000) {
@@ -1561,17 +1580,20 @@ fn ekantipur_article_date(url: &str) -> Option<(i32, u32, u32)> {
 /// Query strings and fragments are dropped so tracking params can't defeat URL dedup.
 /// Relative links (Naya Patrika) are joined to the homepage's origin first.
 fn homepage_article_url(hp: &Homepage, href: &str) -> Option<String> {
-    let path = href.split(['?', '#']).next().unwrap_or(href).trim();
-    let url = if path.starts_with('/') && !path.starts_with("//") {
-        let origin_end = hp.url.match_indices('/').nth(2).map_or(hp.url.len(), |(i, _)| i);
-        format!("{}{path}", &hp.url[..origin_end])
-    } else {
-        path.to_string()
+    let absolute = |path: &str| {
+        if path.starts_with('/') && !path.starts_with("//") {
+            let origin_end = hp.url.match_indices('/').nth(2).map_or(hp.url.len(), |(i, _)| i);
+            format!("{}{path}", &hp.url[..origin_end])
+        } else {
+            path.to_string()
+        }
     };
-    if !(url.starts_with("https://") || url.starts_with("http://")) || !(hp.is_article)(&url) {
-        return None;
-    }
-    Some(url)
+    let without_fragment = href.split('#').next().unwrap_or(href).trim();
+    // Prefer the URL without tracking queries; keep the query only where it names the article.
+    [without_fragment.split('?').next().unwrap_or(without_fragment), without_fragment]
+        .into_iter()
+        .map(absolute)
+        .find(|url| (url.starts_with("https://") || url.starts_with("http://")) && (hp.is_article)(url))
 }
 
 fn parse_homepage_items(html: &str, hp: &Homepage, feed: &'static Feed) -> Vec<Item> {
@@ -1614,6 +1636,40 @@ fn parse_homepage_items(html: &str, hp: &Homepage, feed: &'static Feed) -> Vec<I
         });
     }
     items
+}
+
+fn cluster_lead(cid: i32, ids: &[i32], opt_in: &std::collections::HashSet<i32>) -> i32 {
+    if !opt_in.contains(&cid) {
+        return cid;
+    }
+    ids.iter().copied().find(|id| !opt_in.contains(id)).unwrap_or(cid)
+}
+
+/// Nepali Paisa's news list: days, each with its stories. It gives a date but no time.
+fn parse_nepalipaisa(raw: &[u8], feed: &'static Feed, collected_at: DateTime<Utc>) -> Result<Vec<Item>> {
+    let body: serde_json::Value = serde_json::from_slice(raw)?;
+    let days = body["result"]["data"].as_array().ok_or_else(|| anyhow::anyhow!("nepalipaisa: no result.data"))?;
+    Ok(days
+        .iter()
+        .flat_map(|day| day["newsData"].as_array().into_iter().flatten())
+        .filter_map(|story| {
+            let id = story["newsId"].as_i64()?;
+            let title = clean(story["newsTitle"].as_str()?);
+            let date = chrono::NaiveDate::parse_from_str(story["newsDate"].as_str()?, "%Y-%m-%d").ok()?;
+            (title.chars().count() >= 8).then(|| Item {
+                source_key: feed.key,
+                source_name: feed.name,
+                title,
+                url: format!("https://nepalipaisa.com/news-detail/{id}"),
+                excerpt: story["overview"].as_str().map(strip_html).filter(|s| !s.is_empty()),
+                published_at: date_at_collection_time(date, collected_at),
+                published_time_is_estimated: true,
+                comments_url: None,
+                from_homepage: false,
+                lead_rank: None,
+            })
+        })
+        .collect())
 }
 
 fn parse_nepal_gov_updates(raw: &[u8], feed: &'static Feed) -> Result<Vec<Item>> {
@@ -2111,5 +2167,36 @@ mod parliament_date_tests {
         let (live, entry) = live_target(&entries).unwrap();
         assert_eq!((live, entry.id.as_str()), (true, "RsWRc05_H1c"));
         assert!(live_target(&entries[2..]).is_none());
+    }
+
+    #[test]
+    fn nepalipaisa_stories_link_to_their_detail_page() {
+        let feed = feed_by_key("nepalipaisa").unwrap();
+        let raw = br#"{"statusCode":200,"result":{"data":[{"newsDate":"2026-11-01","newsData":[
+            {"newsId":96125,"newsDate":"2026-11-01","newsTitle":"\u092a\u0939\u093f\u0932\u094b \u0924\u094d\u0930\u0948\u092e\u093e\u0938\u092e\u093e \u090f\u092d\u0930\u0947\u0937\u094d\u091f \u092c\u0948\u0902\u0915","overview":""},
+            {"newsId":96124,"newsDate":"2026-11-01","newsTitle":"short","overview":""}]}]}}"#;
+        let collected = "2026-11-01T04:15:00Z".parse::<DateTime<Utc>>().unwrap();
+        let items = parse_nepalipaisa(raw, feed, collected).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].url, "https://nepalipaisa.com/news-detail/96125");
+        assert_eq!(items[0].published_at, Some(collected));
+        assert!(items[0].excerpt.is_none());
+        assert!(parse_nepalipaisa(br#"{"statusCode":500,"result":null}"#, feed, collected).is_err());
+    }
+
+    #[test]
+    fn homepage_keeps_a_query_only_when_it_names_the_article() {
+        let hp = HOMEPAGES.iter().find(|h| h.key == "merolagani").unwrap();
+        assert_eq!(homepage_article_url(hp, "/NewsDetail.aspx?newsID=132190#top").as_deref(), Some("https://merolagani.com/NewsDetail.aspx?newsID=132190"));
+        let setopati = HOMEPAGES.iter().find(|h| h.key == "setopati").unwrap();
+        assert_eq!(homepage_article_url(setopati, "https://www.setopati.com/politics/398281?utm=x").as_deref(), Some("https://www.setopati.com/politics/398281"));
+    }
+
+    #[test]
+    fn opt_in_report_leads_only_when_no_always_on_outlet_covers_the_story() {
+        let opt_in = std::collections::HashSet::from([1, 4]);
+        assert_eq!(cluster_lead(1, &[1, 4, 2, 3], &opt_in), 2);
+        assert_eq!(cluster_lead(1, &[1, 4], &opt_in), 1);
+        assert_eq!(cluster_lead(5, &[5, 1], &opt_in), 5);
     }
 }
