@@ -97,12 +97,15 @@ pub async fn serve(path: &str) -> Response {
                 "sherpa-runtime.js"
                     | "sherpa-bindings.js"
                     | "sherpa.wasm"
+                    | "ne.data"
                     | "en.data"
                     | "phonemizer-runtime.js"
                     | "phonemizer-bindings.js"
                     | "phonemizer.wasm"
                     | "phonemizer.data"
+                    | "ne-MODEL_CARD"
                     | "en-MODEL_CARD"
+                    | "model-config.json"
                     | "ort.mjs"
                     | "ort-wasm-simd-threaded.mjs"
                     | "ort-wasm-simd-threaded.wasm"
@@ -186,7 +189,7 @@ mod tests {
         for path in [
             "../.env",
             "assets/../.env",
-            "assets/.hidden/en.data",
+            "assets/.hidden/ne.data",
             "assets/v1/../../.env",
             "assets/v1/private.txt",
             "licenses/../../.env",

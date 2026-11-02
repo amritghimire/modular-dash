@@ -2,11 +2,11 @@
 
 ## Behavior
 
-Article Listen reads the displayed headline and full body. Nepali articles show **🔊 समाचार सुन्नुहोस्**; English articles show **Listen**. The compact player provides pause/resume, stop, 0.75×/1×/1.25×/1.5× speed, and two Nepali styles: News (default) and Audiobook. Nepali uses the Shruti 0.9.0 models; English uses a separate single-speaker Piper voice. A saved speaker from the old 18-voice model resets to News.
+Article Listen reads the displayed headline and full body. Nepali articles show **🔊 समाचार सुन्नुहोस्**; English articles show **Listen**. The compact player provides pause/resume, stop, 0.75×/1×/1.25×/1.5× speed, and 20 Nepali voices. Nepali Voice 1–18 are the Piper `ne_NP-google-x_low` speakers; Voice 1 is the default. The last two are Shruti 0.9.0's News and Audiobook styles: clearer, but about five times slower to prepare, so they are opt-in. English uses a separate single-speaker Piper voice.
 
 **Listen to unread** prepares and plays 20 stories at a time, while preparing at most the next 20. It collects sections in the existing server's Top order and stories in Top order within each section. It speaks **section name → source → title → excerpt**, paginating each section fully before advancing. Source, search and date filters remain active. It does not request full article bodies or mark unread stories read. This grouping/ranking applies even when the visible list uses Timeline or Latest.
 
-Text is normalized without rewriting numbers, dates or abbreviations. Sentence boundaries and bounded chunks preserve reading order. The dominant script across the full story selects its voice once: Shruti with its own Nepali frontend, or the English model with the `en-us` phonemizer. Short embedded words, source names and section labels keep the story’s voice. Unread stories play Nepali first, then English, preserving section order and Top rank within each language. Numeric-only text inherits the story language. Romanized Nepali cannot be detected reliably and is treated as English. Nepali numbers, dates and abbreviations go through Shruti's Nepali frontend, which runs in Pyodide. English pronunciation depends on eSpeak. There is no translation or Hindi substitution.
+Text is normalized without rewriting numbers, dates or abbreviations. Sentence boundaries and bounded chunks preserve reading order. The dominant script across the full story selects its voice once: the chosen Nepali voice, or the English model with the `en-us` phonemizer. Short embedded words, source names and section labels keep the story’s voice. Unread stories play Nepali first, then English, preserving section order and Top rank within each language. Numeric-only text inherits the story language. Romanized Nepali cannot be detected reliably and is treated as English. Piper voices pronounce numbers, names and abbreviations through eSpeak. Shruti uses its own Nepali frontend, which runs in Pyodide. There is no translation or Hindi substitution.
 
 ## Nepali pronunciation labels
 
@@ -20,7 +20,7 @@ The existing application is Rust/Axum with server-rendered HTML and plain JavaSc
 | --- | --- |
 | `static/app.js` | Small lazy player facade, audio unlocking during a click, article text extraction and lifecycle. Replaces device speech synthesis. |
 | `static/tts/player.js` | Web Audio playback, bounded buffering, pause/resume/stop, speed and compact controls. |
-| `static/tts/worker.js` | Model downloads and integrity checks, WASM initialization, English phonemization and inference. Loads Shruti for Nepali and Sherpa only when English is needed. |
+| `static/tts/worker.js` | Model downloads and integrity checks, WASM initialization, Nepali/English phonemization and inference. Loads Shruti only when a Shruti voice is chosen. |
 | `static/tts/shruti.js` | Shruti Nepali inference: ONNX Runtime sessions, the Pyodide Nepali frontend, long-text splitting and silence trimming. |
 | `static/tts/pronunciation.js` | Nepali section labels and source-name pronunciations for speech only. |
 | `static/tts/text.js` | Unicode-preserving sentence chunks and story language selection. |
@@ -43,23 +43,25 @@ No Cargo or npm production dependency was added. The browser artifacts depend on
 
 ## Model and asset sizes
 
-Nepali uses Shruti 0.9.0. Its files come from `vendor/shruti-0.9.0.zip`, a copy of the Chrome extension's runtime and models, pinned by SHA-256. English still uses Sherpa-ONNX with Piper `en_US-ljspeech-high`, pinned to the official release archives.
+The default Nepali voice and English use Sherpa-ONNX with Piper models, pinned to the official release archives. The optional Shruti 0.9.0 voice comes from `vendor/shruti-0.9.0.zip`, a copy of the Chrome extension's runtime and models, pinned by SHA-256.
 
 | Asset | Bytes | Download behavior |
 | --- | ---: | --- |
-| Shruti models (`shruti-front/acoustic/decoder.onnx`) | 20,146,840 | Only when Nepali is requested. 24 kHz output. |
-| Shruti frontend and vocabulary | 891,062 | Only when Nepali is requested. |
-| ONNX Runtime web (`ort*.mjs`, `ort-wasm-simd-threaded.wasm`) | 14,036,189 | Only when Nepali is requested. |
-| Pyodide runtime and standard library | 13,848,106 | Only when Nepali is requested. Runs the Nepali text frontend. |
-| First Nepali use | about 48.9 MB | Before compression. Was 59.7 MB with the old Piper voice. |
+| Nepali `ne_NP-google-x_low` model and tokens (`ne.data`) | 27,694,093 | Default Nepali voice; 18 speakers, 16 kHz. |
+| First Piper Nepali use, including shared Sherpa assets | about 59.7 MB | Before compression. |
+| Shruti models (`shruti-front/acoustic/decoder.onnx`) | 20,146,840 | Only when a Shruti voice is chosen. 24 kHz output. |
+| Shruti frontend and vocabulary | 891,062 | Only with Shruti. |
+| ONNX Runtime web (`ort*.mjs`, `ort-wasm-simd-threaded.wasm`) | 14,036,189 | Only with Shruti. |
+| Pyodide runtime and standard library | 13,848,106 | Only with Shruti. Runs its Nepali text frontend. |
+| First Shruti use | about 48.9 MB | Before compression. Does not need the Sherpa assets. |
 | English `en_US-ljspeech-high` quantized ONNX and tokens (`en.data`) | 38,108,057 | Only when English is requested. 22.05 kHz. |
-| Sherpa inference WASM, phonemizer WASM and eSpeak data | 31,800,606 | Only when English is requested. |
+| Sherpa inference WASM, phonemizer WASM and eSpeak data | 31,800,606 | Shared by Piper Nepali and English. |
 | First English use | about 70.2 MB | Before compression. |
 | eSpeak and Piper phonemizer source archives | 27,817,463 | Served for redistribution/source access, never loaded for inference. |
 
-The manifest records every generated asset's size and hash. Shruti and Sherpa can both be resident in one worker when the unread queue reads Nepali then English.
+The manifest records every generated asset's size and hash. Shruti and Sherpa can both be resident in one worker when a Shruti voice reads Nepali and the queue then reads English.
 
-Without cross-origin isolation, ONNX Runtime runs Shruti on one thread. On an M4 Max that took about 4.5 seconds for a 9.8-second paragraph, roughly 0.46 seconds of work per second of audio. The earlier comparison benchmark used four threads with isolation enabled, so its 1.26-second figure does not apply here. It still runs faster than playback, but first audio takes longer.
+Without cross-origin isolation, ONNX Runtime runs Shruti on one thread. On an M4 Max, Shruti needed about 0.44 seconds of work per second of audio, against 0.07 for Piper. Preparing the first three unread stories took about 20 seconds with Shruti and 4 seconds with Piper. Four threads brought Shruti to about 6.5 seconds, but isolation needs COOP/COEP headers that would block the news images and YouTube embeds, so the app does not set them.
 
 ## Build and run
 
@@ -93,7 +95,7 @@ A previously downloaded model can work without network access. Reading an uncach
 
 ## Background listening on phones
 
-Choose **Listen to unread** to prepare the first 20 stories, then play them as one uninterrupted WAV track. Playback starts automatically where the browser permits it; otherwise tap Play once when ready. During that track, the worker prepares only the next 20 stories. Batches advance in order automatically when the next track is ready, waiting if necessary. The final batch contains the remainder. Source, title and excerpt remain the only unread transcript content. Section headings repeat at batch boundaries for context and do not count toward the 20-story limit.
+Choose **Listen to unread** to prepare the first story, then play it while the next batches are prepared. Batches grow as 1, 3, 6 and 12 stories, then 20, and each plays as one uninterrupted WAV track. Playback starts automatically where the browser permits it; otherwise tap Play once when ready. During that track, the worker prepares only the next 20 stories. Batches advance in order automatically when the next track is ready, waiting if necessary. The final batch contains the remainder. Source, title and excerpt remain the only unread transcript content. Section headings repeat at batch boundaries for context and do not count toward the 20-story limit.
 
 An article's **Background** button still prepares its complete text as one track. Both modes use an HTML audio element with native seeking, duration and speed. Media Session handlers provide play, pause, stop and seeking where supported, and Audio Session requests the playback category where available. Each complete track can play without synthesis or JavaScript chunk handoffs within that track. Unread retains the current batch and one upcoming batch, with a 64 MiB PCM limit per batch (128 MiB total), rather than generating the entire feed before starting. Audio stays in memory and is released on Stop or navigation. Stop also cancels pending preparation. A failed next batch leaves the current track usable and offers retry at the boundary.
 
@@ -121,7 +123,7 @@ The browser tests require Playwright and an installed browser. Existing page tes
 
 The proof of concept used the requested Nepali paragraph and generated real PCM with the exact Nepali model before UI work. All speaker IDs 0–17 produced finite, non-silent 16 kHz audio in Chromium, Firefox and WebKit. The user listened to the generated paragraph and confirmed the pronunciation was understandable.
 
-The switch to Shruti was checked in headless Chromium only: both Nepali styles and English produced finite, non-silent audio, Nepali → English → Nepali works in one worker, and Nepali text with English words, abbreviations, money and percentages synthesized without errors. The batch test crashes the whole browser on installed Chrome 156 headless, with either engine; it passes on Playwright's bundled Chromium. Firefox and WebKit were not rerun for Shruti.
+Shruti was checked in headless Chromium only: both styles produced finite, non-silent audio, a Shruti voice and English work in one worker, and the default Nepali voice downloads no Shruti files. Nepali text with English words, abbreviations, money and percentages synthesized without errors. The batch test crashes the whole browser on installed Chrome 156 headless, with either engine; it passes on Playwright's bundled Chromium. Firefox and WebKit were not rerun.
 
 Real browser integration checks cover both languages and switching between them, all exposed speakers, every speed option, pause/resume/stop, mobile control width, no initial TTS download, language-specific lazy models, page reload with model network requests refused by the fixture server, cache removal, preserved unrelated caches, bounded long-article buffering, responsive main-thread heartbeat and Stop cancellation. Model network failure is simulated by the server rather than browser interception, to avoid changing WebKit cache behavior during the test.
 

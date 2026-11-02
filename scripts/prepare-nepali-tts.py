@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare pinned, self-hosted Shruti (Nepali) and Sherpa/Piper (English) assets. No inference runs on the server."""
+"""Prepare pinned, self-hosted Sherpa/Piper (Nepali and English) and Shruti (optional Nepali) assets. No inference runs on the server."""
 import argparse
 import hashlib
 import json
@@ -12,14 +12,16 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-wasm-simd-1.13.8-vits-piper-en_US-libritts_r-medium.tar.bz2'
+MODEL = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-ne_NP-google-x_low.tar.bz2'
 INPUTS = {
     'espeak-source.zip': ('https://github.com/csukuangfj/espeak-ng/archive/ed530aa113046142eb5115cf2fc9157854d0ffe1.zip', 'e4e262cbe34f7fe21f91f1ba3397f2728e1f30eafbae7853f2b753a9ed13f0dd'),
     'phonemizer-source.zip': ('https://github.com/csukuangfj/piper-phonemize/archive/f3ff95afc03640bc1399e113e83361192a2fafb4.zip', 'd9cca4e2bdc7d6dd8dffb96a4668283dbd3f77a9c194a3e530c1e8eba9406a5d'),
     'runtime.tar.bz2': (RUNTIME, '86b3ba0f730a09cc0f301ae3072ffd1877055beaeebbf30b665417805295b461'),
     'english-ljspeech.tar.bz2': ('https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-ljspeech-high-int8.tar.bz2', '916b2526d4ea191f9710bd2753698ac97926ec38eade867408d3f5fd422ca285'),
+    'nepali.tar.bz2': (MODEL, '135690fa3b6d43fe8c5f270c7bbb3fa927eed0a98d6ac07494a7ec70e7607ede'),
 }
 MODEL_REVISION = 'c10ece1aade47bb51c153c893d14e5bf8e5b7117'
-VERSION = 'shruti-0.9.0-sherpa-1.13.8-1'
+VERSION = 'sherpa-1.13.8-shruti-0.9.0-1'
 # Files taken from the Shruti 0.9.0 Chrome extension (njdmeclhldchoimojpiecalebabdhcig).
 SHRUTI = ROOT / 'vendor/shruti-0.9.0.zip'
 SHRUTI_SHA256 = 'c244960ee33b12843a1e6749940746a8ca0d3713f9c07593572c0803cf6a6d4d'
@@ -83,6 +85,7 @@ def main():
     models = {}
     model_assets = {}
     for language, archive_name, model_name, speaker_ids, rate, voice in [
+        ('ne', 'nepali.tar.bz2', 'ne_NP-google-x_low.onnx', list(range(18)), 16000, 'ne'),
         ('en', 'english-ljspeech.tar.bz2', 'en_US-ljspeech-high.onnx', [0], 22050, 'en-us'),
     ]:
         with tarfile.open(args.downloads / archive_name) as archive:
@@ -102,8 +105,8 @@ def main():
         if digest(shruti[f'shruti-{part}.onnx']) != info['sha256']:
             raise RuntimeError(f'Shruti {part} model does not match its export metadata')
     model_assets.update(shruti)
-    # Speakers are Shruti's styles: 0 news, 1 audiobook.
-    models['ne'] = {'engine': 'shruti', 'speakers': [0, 1], 'sampleRate': 24000, 'name': 'shruti-0.9.0'}
+    # Optional Nepali voice. Speakers 18 and 19 are Shruti's styles 0 (news) and 1 (audiobook).
+    shruti_voice = {'speakers': [18, 19], 'sampleRate': 24000, 'name': 'shruti-0.9.0'}
     glue = runtime_file('sherpa-onnx-wasm-main-tts.js').decode()
     # Start with an empty MEMFS. Load one language at a time using exported FS methods.
     glue, count = re.subn(r'loadPackage\(\{files:.*?remote_package_size:\d+\}\)',
@@ -126,10 +129,17 @@ def main():
                                   '\nreturn { initialize: piperPhonemizeInitialize, phonemize: piperPhonemize };\n};').encode(),
         **model_assets,
     }
+    config_path = args.downloads / 'model-config.json'
+    if not config_path.exists():
+        download(f'https://huggingface.co/rhasspy/piper-voices/resolve/{MODEL_REVISION}/ne/ne_NP/google/x_low/ne_NP-google-x_low.onnx.json', config_path)
+    config = json.loads(config_path.read_text())
+    if config['num_speakers'] != 18 or config['espeak']['voice'] != 'ne' or config['audio']['sample_rate'] != 16000:
+        raise RuntimeError('Unexpected model configuration')
+    assets['model-config.json'] = config_path.read_bytes()
     for source in ['espeak-source.zip', 'phonemizer-source.zip']:
         assets[source] = (args.downloads / source).read_bytes()
     manifest = {'version': args.version, 'modelRevision': MODEL_REVISION, 'runtimeVersion': '1.13.8',
-                'models': models, 'assets': {}}
+                'models': models, 'shruti': shruti_voice, 'assets': {}}
     for name, content in assets.items():
         (out / name).write_bytes(content)
         manifest['assets'][name] = {'bytes': len(content), 'sha256': digest(content)}

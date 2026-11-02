@@ -4,8 +4,8 @@
 (() => {
     const KEY = 'ngListenQueue';
     const BATCH = 20, PER_SECTION = 20, MAX_STORIES = 300;
-    // Play after three stories are ready; prepare the rest in growing batches meanwhile.
-    const RAMP = [3, 6, 12];
+    // Play once the first story is ready; prepare the rest in growing batches meanwhile.
+    const RAMP = [1, 3, 6, 12];
     const SCOPE_KEY = 'ngListenScope', DAY = 86400000;
     // A voice reads about 14 characters a second at normal speed; good enough for "about n min".
     const CHARS_PER_SECOND = 14;

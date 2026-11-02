@@ -1,7 +1,8 @@
 import {storageInfo, clearStorage} from './storage.js';
-// Nepali Shruti styles, sent to the model as its `product` input.
-export const SPEAKERS = [0, 1];
-export const SPEAKER_NAMES = ['समाचार / News', 'कथा / Audiobook'];
+// 0–17 are the Piper Nepali voices. 18 and 19 are Shruti's news and audiobook styles:
+// clearer, but about five times slower to prepare.
+export const SPEAKERS = Array.from({length:20}, (_, id) => id);
+export const SPEAKER_NAMES = SPEAKERS.map(id => id < 18 ? 'Nepali Voice ' + (id + 1) : 'Shruti ' + (id === 18 ? 'News' : 'Audiobook') + ' (clearer, slower)');
 export const SPEEDS = [0.75, 1, 1.25, 1.5];
 // Which stories the unread queue reads: Nepali, English or both. Set from the welcome card.
 export const LANGUAGES = ['ne', 'en', 'both'];
@@ -21,7 +22,7 @@ export function savePreferences(values) {
 }
 export async function cacheStatus() {
     const {available, entries, persistent} = await storageInfo();
-    return {available, persistent, nepali:entries.some(entry=>entry.url.endsWith('/shruti-decoder.onnx')), english:entries.some(entry=>entry.url.endsWith('/en.data')), bytes:entries.reduce((sum,entry)=>sum+entry.bytes,0)};
+    return {available, persistent, nepali:entries.some(entry=>/\/(ne\.data|shruti-decoder\.onnx)$/.test(entry.url)), english:entries.some(entry=>entry.url.endsWith('/en.data')), bytes:entries.reduce((sum,entry)=>sum+entry.bytes,0)};
 }
 export async function clearCache() {
     window.dispatchEvent(new Event('tts-cache-cleared'));

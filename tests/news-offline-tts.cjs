@@ -1,4 +1,4 @@
-// Uses real Shruti (Nepali) and Sherpa/Piper (English) WASM and Web Audio. Prepare assets before running.
+// Uses real Sherpa/Piper and Shruti WASM and Web Audio. Prepare assets before running.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -54,10 +54,11 @@ async function run(browser) {
         await listen.click();
         await page.waitForFunction(()=>['playing','error'].includes(readerSpeech.getState().state),null,{timeout:180000});
         assert.equal(await page.evaluate(()=>readerSpeech.getState().state),'playing',await listen.textContent());
-        assert.equal(requests.filter(p=>p.endsWith('/shruti-decoder.onnx')).length,1);
+        assert.equal(requests.filter(p=>p.endsWith('/ne.data')).length,1);
         assert.equal(requests.filter(p=>p.endsWith('/en.data')).length,0,'Nepali must not download the English model');
+        assert.equal(requests.filter(p=>p.includes('/shruti-')).length,0,'The default Nepali voice must not download Shruti');
         assert.ok(await page.evaluate(()=>window.ticks)>5,'Main thread heartbeat continues during inference');
-        assert.equal(await page.locator('[data-tts-speaker] option').count(),2);
+        assert.equal(await page.locator('[data-tts-speaker] option').count(),20);
         if (process.env.TTS_SCREENSHOT) {
             await page.setViewportSize({width:390,height:844});
             const width=await page.locator('[data-tts-controls]').evaluate(el=>el.getBoundingClientRect().width);
@@ -172,21 +173,21 @@ async function run(browser) {
             };
             try {
                 const ready=await send('init',{type:'init',language:'ne'}), results=[];
-                for(let sid=0;sid<2;sid++) {
+                for(const sid of [0,17,18,19]) {
                     const start=performance.now();
                     const audio=await send(sid,{type:'synthesize',id:sid,language:'ne',speaker:sid,text:sid===0?sample:'नमस्कार, नेपालको मुख्य समाचार।'});
                     results.push({speaker:sid,language:audio.language,sampleRate:audio.sampleRate,samples:audio.samples.length,finite:audio.samples.every(Number.isFinite),peak:audio.samples.reduce((p,n)=>Math.max(p,Math.abs(n)),0),ms:Math.round(performance.now()-start)});
                 }
-                const en=await send(2,{type:'synthesize',id:2,language:'en',speaker:0,text:'Welcome to the news. Education and health are improving.'});
+                const en=await send(20,{type:'synthesize',id:20,language:'en',speaker:0,text:'Welcome to the news. Education and health are improving.'});
                 results.push({speaker:0,language:en.language,sampleRate:en.sampleRate,samples:en.samples.length,finite:en.samples.every(Number.isFinite),peak:en.samples.reduce((p,n)=>Math.max(p,Math.abs(n)),0)});
-                const back=await send(3,{type:'synthesize',id:3,language:'ne',speaker:1,text:'नेपालको समाचार।'});
+                const back=await send(21,{type:'synthesize',id:21,language:'ne',speaker:18,text:'नेपालको समाचार।'});
                 const mod=await import('/static/tts/text.js');
                 return {version:ready.version,results,switchedBack:back.sampleRate,mixed:mod.textChunks('नेपालको आर्थिक अवस्था र स्वास्थ्यसम्बन्धी education समाचार।')};
             } finally {worker.terminate();}
         },SAMPLE);
         for (const audio of result.results) {
             assert.ok(audio.samples>1000);assert.equal(audio.finite,true);assert.ok(audio.peak>0.001);
-            assert.equal(audio.sampleRate,audio.language==='ne'?24000:22050);
+            assert.equal(audio.sampleRate,audio.language==='en'?22050:audio.speaker>=18?24000:16000);
         }
         assert.equal(result.switchedBack,24000);
         assert.deepEqual(result.mixed.map(c=>c.language),['ne']);
@@ -198,11 +199,11 @@ async function run(browser) {
         const englishContext=await browser.newContext();
         try {
             const english=await englishContext.newPage(); await english.goto(origin); await english.locator('#en').click();
-            const neBefore=requests.filter(p=>p.endsWith('/shruti-decoder.onnx')).length;
+            const neBefore=requests.filter(p=>p.endsWith('/ne.data')).length;
             await english.locator('[data-reader-listen]').click();
             await english.waitForFunction(()=>['playing','error'].includes(readerSpeech.getState().state),null,{timeout:180000});
             assert.equal(await english.evaluate(()=>readerSpeech.getState().state),'playing');
-            assert.equal(requests.filter(p=>p.endsWith('/shruti-decoder.onnx')).length,neBefore);
+            assert.equal(requests.filter(p=>p.endsWith('/ne.data')).length,neBefore);
             await english.locator('[data-tts-stop]').click();
         } finally {await englishContext.close();}
         console.log(JSON.stringify({browser:browser.browserType().name(),...result},null,2));

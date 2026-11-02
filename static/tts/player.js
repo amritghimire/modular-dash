@@ -66,7 +66,7 @@ export class NewsPlayer {
                 if (data.stage === 'storage-unavailable') this.storageWarning = true;
                 if (data.stage === 'cached') this.usedCachedAssets = true;
                 if (!this.backgroundTrack && this.state !== 'paused' && this.state !== 'playing') {
-                    const assetLabel = data.name === 'ne.data' ? 'नेपाली / Nepali voice' : data.name === 'en.data' ? 'English voice' : 'Speech runtime';
+                    const assetLabel = data.name === 'ne.data' || data.name?.startsWith('shruti-') ? 'नेपाली / Nepali voice' : data.name === 'en.data' ? 'English voice' : 'Speech runtime';
                     const percent = data.total ? Math.round(data.loaded / data.total * 100) + '%' : '';
                     this.emit('loading', data.stage === 'download' ? 'डाउनलोड हुँदैछ… / Downloading ' + assetLabel + '… ' + percent : this.usedCachedAssets ? 'सुरक्षित आवाज लोड हुँदैछ… / Loading saved voice…' : 'आवाज तयार हुँदैछ… / Preparing voice…');
                 }
@@ -80,7 +80,7 @@ export class NewsPlayer {
             if (data.type === 'error') pending.reject(new Error(data.message));
             else pending.resolve(data);
         };
-        await this.request({type:'init', language}, 'init'); this.ready = true;
+        await this.request({type:'init', language, speaker:preferences().speaker}, 'init'); this.ready = true;
     }
     async generate(chunk, speaker = preferences().speaker) {
         const id = this.nextId++;

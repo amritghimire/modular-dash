@@ -75,7 +75,6 @@ async function withTimeout(promise) {
     const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('WASM initialization timed out')), 90000); });
     try { return await Promise.race([promise, timeout]); } finally { clearTimeout(timer); }
 }
-// English only. Nepali uses Shruti, so its runtime loads when the first English story needs it.
 function loadSherpa() {
     sherpaLoading ||= (async () => {
         for (const name of ['sherpa-runtime.js', 'sherpa-bindings.js', 'phonemizer-runtime.js', 'phonemizer-bindings.js']) await script(name);
@@ -98,10 +97,12 @@ function loadShruti() {
     })().catch(error => { shrutiLoading = null; throw error; });
     return shrutiLoading;
 }
-async function languageModel(language) {
+// Shruti is an optional Nepali voice: it sounds better but takes about five times longer.
+const usesShruti = (language, speaker) => language === 'ne' && Boolean(manifest.shruti?.speakers.includes(speaker));
+async function languageModel(language, speaker) {
     const config = manifest.models[language];
     if (!config) throw new Error('Unsupported language');
-    if (config.engine === 'shruti') return loadShruti();
+    if (usesShruti(language, speaker)) return loadShruti();
     if (activeLanguage === language) return;
     progress('model', {language});
     await loadSherpa();
@@ -122,18 +123,18 @@ async function handle(data) {
         const simd = new Uint8Array([0,97,115,109,1,0,0,0,1,4,1,96,0,0,3,2,1,0,10,23,1,21,0,253,12,...new Array(16).fill(0),26,11]);
         if (!WebAssembly.validate(simd)) throw new Error('Update your browser: WASM SIMD is required');
         await loadManifest();
-        await languageModel(data.language || 'ne');
+        await languageModel(data.language || 'ne', data.speaker);
         self.postMessage({type:'ready', models:manifest.models, version:manifest.version});
     } else if (data.type === 'synthesize') {
-        const model = await languageModel(data.language);
-        const config = manifest.models[data.language];
         const speaker = data.language === 'ne' ? data.speaker : 0;
-        if (!config.speakers.includes(speaker)) throw new Error('Invalid speaker');
-        if (config.engine === 'shruti') {
-            const audio = await model.generate(data.text, speaker);
+        const model = await languageModel(data.language, speaker);
+        const config = manifest.models[data.language];
+        if (usesShruti(data.language, speaker)) {
+            const audio = await model.generate(data.text, manifest.shruti.speakers.indexOf(speaker));
             self.postMessage({type:'audio', id:data.id, language:data.language, speaker, samples:audio.samples, sampleRate:audio.sampleRate}, [audio.samples.buffer]);
             return;
         }
+        if (!config.speakers.includes(speaker)) throw new Error('Invalid speaker');
         const phonemes = phonemizer.phonemize(data.text, config.phonemeVoice)?.filter(sentence => sentence.length);
         if (!phonemes?.length) throw new Error('No phonemes');
         const audio = engine.generateWithConfig('', {phonemeCodepoints:phonemes, sid:speaker, speed:1});
