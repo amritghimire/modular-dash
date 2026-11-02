@@ -393,7 +393,7 @@ window.readerSpeech = (() => {
         if (!player) {
             notify({target,state:'loading',message:'आवाज तयार हुँदैछ… / Preparing audio…'});
             try {
-                modulePromise ||= import('/static/tts/player.js?v=1');
+                modulePromise ||= import('/static/tts/player.js?v=2');
                 const module = await modulePromise;
                 if (token !== generation) return;
                 player ||= new module.NewsPlayer(context, notify);

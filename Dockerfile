@@ -81,6 +81,7 @@ RUN pip install --no-cache-dir -e '.[live,build]' && bash scripts/build-binary.s
 FROM python:3.12-slim-bookworm as tts-assets
 WORKDIR /prepare
 COPY scripts/prepare-nepali-tts.py ./scripts/prepare-nepali-tts.py
+COPY vendor/shruti-0.9.0.zip ./vendor/shruti-0.9.0.zip
 RUN python3 scripts/prepare-nepali-tts.py --output /tts-assets
 
 # Runtime stage

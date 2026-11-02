@@ -1,4 +1,4 @@
-import {preferences, savePreferences, SPEAKERS, SPEEDS} from './preferences.js';
+import {preferences, savePreferences, SPEAKERS, SPEAKER_NAMES, SPEEDS} from './preferences.js';
 import {textChunks, storyChunks, storyBatches} from './text.js';
 import {BackgroundTrack, BatchPlaylist, pcm16, MAX_BACKGROUND_BYTES, BACKGROUND_RATE} from './background.js';
 import {handleCacheRequest, requestPersistentStorage} from './storage.js';
@@ -219,7 +219,7 @@ export function mountArticleControls(overlay, player) {
     overlay.querySelector('[data-reader-content]').before(controls);
     const speed = controls.querySelector('[data-tts-speed]'), speaker = controls.querySelector('[data-tts-speaker]');
     SPEEDS.forEach(value => speed.add(new Option(value + '×', value)));
-    SPEAKERS.forEach(id => speaker.add(new Option('Nepali Voice ' + (id + 1), id)));
+    SPEAKERS.forEach(id => speaker.add(new Option(SPEAKER_NAMES[id], id)));
     const prefs = preferences(); speed.value = prefs.speed; speaker.value = prefs.speaker;
     speed.onchange = () => { savePreferences({speed:Number(speed.value)}); player.setSpeed(Number(speed.value)); };
     speaker.onchange = () => {

@@ -24,6 +24,10 @@ pub async fn serve(path: &str) -> Response {
             "application/javascript",
             include_str!("../../static/tts/worker.js"),
         )),
+        "shruti.js" => Some((
+            "application/javascript",
+            include_str!("../../static/tts/shruti.js"),
+        )),
         "storage.js" => Some((
             "application/javascript",
             include_str!("../../static/tts/storage.js"),
@@ -93,15 +97,26 @@ pub async fn serve(path: &str) -> Response {
                 "sherpa-runtime.js"
                     | "sherpa-bindings.js"
                     | "sherpa.wasm"
-                    | "ne.data"
                     | "en.data"
                     | "phonemizer-runtime.js"
                     | "phonemizer-bindings.js"
                     | "phonemizer.wasm"
                     | "phonemizer.data"
-                    | "ne-MODEL_CARD"
                     | "en-MODEL_CARD"
-                    | "model-config.json"
+                    | "ort.mjs"
+                    | "ort-wasm-simd-threaded.mjs"
+                    | "ort-wasm-simd-threaded.wasm"
+                    | "pyodide.mjs"
+                    | "pyodide.asm.js"
+                    | "pyodide.asm.wasm"
+                    | "python_stdlib.zip"
+                    | "pyodide-lock.json"
+                    | "shruti-frontend.zip"
+                    | "shruti-vocab.json"
+                    | "shruti-export.json"
+                    | "shruti-front.onnx"
+                    | "shruti-acoustic.onnx"
+                    | "shruti-decoder.onnx"
                     | "espeak-source.zip"
                     | "phonemizer-source.zip"
             ));
@@ -135,7 +150,7 @@ pub async fn serve(path: &str) -> Response {
     });
     let content_type = if relative.ends_with(".wasm") {
         "application/wasm"
-    } else if relative.ends_with(".js") {
+    } else if relative.ends_with(".js") || relative.ends_with(".mjs") {
         "application/javascript"
     } else if relative.ends_with(".json") {
         "application/json"
@@ -171,7 +186,7 @@ mod tests {
         for path in [
             "../.env",
             "assets/../.env",
-            "assets/.hidden/ne.data",
+            "assets/.hidden/en.data",
             "assets/v1/../../.env",
             "assets/v1/private.txt",
             "licenses/../../.env",

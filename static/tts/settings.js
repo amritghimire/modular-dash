@@ -1,11 +1,11 @@
-import {preferences, savePreferences, SPEAKERS, SPEEDS, cacheStatus, clearCache} from './preferences.js';
+import {preferences, savePreferences, SPEAKERS, SPEAKER_NAMES, SPEEDS, cacheStatus, clearCache} from './preferences.js';
 const root = document.querySelector('[data-tts-settings]');
 if (root) {
     const prefs = preferences(), enabled = root.querySelector('[data-tts-enabled]');
     const speaker = root.querySelector('[data-tts-speaker]'), speed = root.querySelector('[data-tts-speed]');
     const status = root.querySelector('[data-tts-cache-status]');
     enabled.checked = prefs.enabled;
-    SPEAKERS.forEach(id => speaker.add(new Option('Nepali Voice ' + (id+1), id)));
+    SPEAKERS.forEach(id => speaker.add(new Option(SPEAKER_NAMES[id], id)));
     SPEEDS.forEach(value => speed.add(new Option(value+'×', value)));
     speaker.value = prefs.speaker; speed.value = prefs.speed;
     const save = () => savePreferences({enabled:enabled.checked, speaker:Number(speaker.value), speed:Number(speed.value)});

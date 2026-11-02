@@ -1,5 +1,7 @@
 import {storageInfo, clearStorage} from './storage.js';
-export const SPEAKERS = Array.from({length:18}, (_, id) => id);
+// Nepali Shruti styles, sent to the model as its `product` input.
+export const SPEAKERS = [0, 1];
+export const SPEAKER_NAMES = ['समाचार / News', 'कथा / Audiobook'];
 export const SPEEDS = [0.75, 1, 1.25, 1.5];
 // Which stories the unread queue reads: Nepali, English or both. Set from the welcome card.
 export const LANGUAGES = ['ne', 'en', 'both'];
@@ -19,7 +21,7 @@ export function savePreferences(values) {
 }
 export async function cacheStatus() {
     const {available, entries, persistent} = await storageInfo();
-    return {available, persistent, nepali:entries.some(entry=>entry.url.endsWith('/ne.data')), english:entries.some(entry=>entry.url.endsWith('/en.data')), bytes:entries.reduce((sum,entry)=>sum+entry.bytes,0)};
+    return {available, persistent, nepali:entries.some(entry=>entry.url.endsWith('/shruti-decoder.onnx')), english:entries.some(entry=>entry.url.endsWith('/en.data')), bytes:entries.reduce((sum,entry)=>sum+entry.bytes,0)};
 }
 export async function clearCache() {
     window.dispatchEvent(new Event('tts-cache-cleared'));

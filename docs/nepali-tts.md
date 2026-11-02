@@ -2,11 +2,11 @@
 
 ## Behavior
 
-Article Listen reads the displayed headline and full body. Nepali articles show **🔊 समाचार सुन्नुहोस्**; English articles show **Listen**. The compact player provides pause/resume, stop, 0.75×/1×/1.25×/1.5× speed, and 18 Nepali speakers labeled Nepali Voice 1–18. Speaker ID 0 is the default. English has a separate single-speaker voice.
+Article Listen reads the displayed headline and full body. Nepali articles show **🔊 समाचार सुन्नुहोस्**; English articles show **Listen**. The compact player provides pause/resume, stop, 0.75×/1×/1.25×/1.5× speed, and two Nepali styles: News (default) and Audiobook. Nepali uses the Shruti 0.9.0 models; English uses a separate single-speaker Piper voice. A saved speaker from the old 18-voice model resets to News.
 
 **Listen to unread** prepares and plays 20 stories at a time, while preparing at most the next 20. It collects sections in the existing server's Top order and stories in Top order within each section. It speaks **section name → source → title → excerpt**, paginating each section fully before advancing. Source, search and date filters remain active. It does not request full article bodies or mark unread stories read. This grouping/ranking applies even when the visible list uses Timeline or Latest.
 
-Text is normalized without rewriting numbers, dates or abbreviations. Sentence boundaries and bounded chunks preserve reading order. The dominant script across the full story selects its voice once: Nepali model/`ne` phonemizer or English model/`en-us` phonemizer. Short embedded words, source names and section labels keep the story’s voice. Unread stories play Nepali first, then English, preserving section order and Top rank within each language. Numeric-only text inherits the story language. Romanized Nepali cannot be detected reliably and is treated as English. Pronunciation of numbers, names and abbreviations depends on eSpeak and the model; there is no translation or Hindi substitution.
+Text is normalized without rewriting numbers, dates or abbreviations. Sentence boundaries and bounded chunks preserve reading order. The dominant script across the full story selects its voice once: Shruti with its own Nepali frontend, or the English model with the `en-us` phonemizer. Short embedded words, source names and section labels keep the story’s voice. Unread stories play Nepali first, then English, preserving section order and Top rank within each language. Numeric-only text inherits the story language. Romanized Nepali cannot be detected reliably and is treated as English. Nepali numbers, dates and abbreviations go through Shruti's Nepali frontend, which runs in Pyodide. English pronunciation depends on eSpeak. There is no translation or Hindi substitution.
 
 ## Nepali pronunciation labels
 
@@ -20,7 +20,8 @@ The existing application is Rust/Axum with server-rendered HTML and plain JavaSc
 | --- | --- |
 | `static/app.js` | Small lazy player facade, audio unlocking during a click, article text extraction and lifecycle. Replaces device speech synthesis. |
 | `static/tts/player.js` | Web Audio playback, bounded buffering, pause/resume/stop, speed and compact controls. |
-| `static/tts/worker.js` | Model downloads and integrity checks, WASM initialization, Nepali/English phonemization and inference. |
+| `static/tts/worker.js` | Model downloads and integrity checks, WASM initialization, English phonemization and inference. Loads Shruti for Nepali and Sherpa only when English is needed. |
+| `static/tts/shruti.js` | Shruti Nepali inference: ONNX Runtime sessions, the Pyodide Nepali frontend, long-text splitting and silence trimming. |
 | `static/tts/pronunciation.js` | Nepali section labels and source-name pronunciations for speech only. |
 | `static/tts/text.js` | Unicode-preserving sentence chunks and story language selection. |
 | `static/tts/background.js` | Single WAV track, native media playback and Media Session controls. |
@@ -42,24 +43,23 @@ No Cargo or npm production dependency was added. The browser artifacts depend on
 
 ## Model and asset sizes
 
-Models are pinned by SHA-256 to the official Sherpa release archives; the Piper configuration reference is pinned to Hugging Face revision `c10ece1aade47bb51c153c893d14e5bf8e5b7117`.
+Nepali uses Shruti 0.9.0. Its files come from `vendor/shruti-0.9.0.zip`, a copy of the Chrome extension's runtime and models, pinned by SHA-256. English still uses Sherpa-ONNX with Piper `en_US-ljspeech-high`, pinned to the official release archives.
 
 | Asset | Bytes | Download behavior |
 | --- | ---: | --- |
-| Nepali `ne_NP-google-x_low` float32 ONNX | 27,693,330 | Exact requested model; 18 speakers, 16 kHz. |
-| Nepali model and tokens (`ne.data`) | 27,694,093 | Only when Nepali is requested. |
-| English `en_US-ljspeech-high` quantized ONNX | 38,107,117 | Separate English voice, 22.05 kHz. |
-| English model and tokens (`en.data`) | 38,108,057 | Only when English is requested. |
-| Inference WASM | 13,403,088 | Shared between both models. |
-| Phonemizer WASM | 405,867 | Shared, including real Nepali and English phonemization. |
-| eSpeak/phonemizer data | 17,991,651 | Shared pronunciation resources from the matching release. |
-| Shared WASM, pronunciation data and JS combined | 32,049,969 | About 32.05 MB, only after Listen. |
-| First Nepali use, including shared assets | 59,744,062 | About 59.74 MB before compression; not just the 28 MB model. |
-| First English use, including shared assets | 70,158,026 | About 70.16 MB before compression. |
-| eSpeak corresponding source archive | 18,011,501 | Served for redistribution/source access, never loaded for inference. |
-| Piper phonemizer corresponding source archive | 9,805,962 | Served for redistribution/source access, never loaded for inference. |
+| Shruti models (`shruti-front/acoustic/decoder.onnx`) | 20,146,840 | Only when Nepali is requested. 24 kHz output. |
+| Shruti frontend and vocabulary | 891,062 | Only when Nepali is requested. |
+| ONNX Runtime web (`ort*.mjs`, `ort-wasm-simd-threaded.wasm`) | 14,036,189 | Only when Nepali is requested. |
+| Pyodide runtime and standard library | 13,848,106 | Only when Nepali is requested. Runs the Nepali text frontend. |
+| First Nepali use | about 48.9 MB | Before compression. Was 59.7 MB with the old Piper voice. |
+| English `en_US-ljspeech-high` quantized ONNX and tokens (`en.data`) | 38,108,057 | Only when English is requested. 22.05 kHz. |
+| Sherpa inference WASM, phonemizer WASM and eSpeak data | 31,800,606 | Only when English is requested. |
+| First English use | about 70.2 MB | Before compression. |
+| eSpeak and Piper phonemizer source archives | 27,817,463 | Served for redistribution/source access, never loaded for inference. |
 
-The manifest records every generated asset's size and hash. Both models share the runtime and pronunciation data. Only one ONNX engine/model is resident at once; switching languages replaces its virtual model files and engine. Speaker switching uses the same Nepali model, with no duplicate model download.
+The manifest records every generated asset's size and hash. Shruti and Sherpa can both be resident in one worker when the unread queue reads Nepali then English.
+
+Without cross-origin isolation, ONNX Runtime runs Shruti on one thread. On an M4 Max that took about 4.5 seconds for a 9.8-second paragraph, roughly 0.46 seconds of work per second of audio. The earlier comparison benchmark used four threads with isolation enabled, so its 1.26-second figure does not apply here. It still runs faster than playback, but first audio takes longer.
 
 ## Build and run
 
@@ -75,7 +75,7 @@ Use the application's existing database and environment setup described in the r
 
 Preparation downloads pinned binary/model archives once to a temporary download cache. `--downloads /path/to/cache` reuses them, including offline rebuilds after they are present. Checksums are checked before extraction, partial downloads are not accepted, and there are no pip dependencies. The matching JS/WASM artifacts come from one Sherpa release. Scoped loader factories keep the inference and phonemizer runtimes separate within one worker. Nepali ONNX weights are unchanged from that release; model/configuration/tokens and the matching phonemizer data are included.
 
-Generated files live under `static/tts/assets/` and are ignored by Git. Use `--output /path/to/assets` and `TTS_ASSET_DIR=/path/to/assets` for another deployment location. Otherwise the server uses `$STATIC_DIR/tts/assets`, with `STATIC_DIR=./static` by default. Use `--version your-new-version` when changing prepared assets; the manifest selects the version and cache identity. Update pinned archive URLs/hashes to change model/runtime versions, then rerun the real browser checks before exposing new speakers. Keep the runtime bindings and binary versions matched.
+`vendor/shruti-0.9.0.zip` must be present; the Docker asset stage copies it in. Generated files live under `static/tts/assets/` and are ignored by Git. Use `--output /path/to/assets` and `TTS_ASSET_DIR=/path/to/assets` for another deployment location. Otherwise the server uses `$STATIC_DIR/tts/assets`, with `STATIC_DIR=./static` by default. Use `--version your-new-version` when changing prepared assets; the manifest selects the version and cache identity. Update pinned archive URLs/hashes to change model/runtime versions, then rerun the real browser checks before exposing new speakers. Keep the runtime bindings and binary versions matched.
 
 ## Loading, storage and cleanup
 
@@ -121,11 +121,13 @@ The browser tests require Playwright and an installed browser. Existing page tes
 
 The proof of concept used the requested Nepali paragraph and generated real PCM with the exact Nepali model before UI work. All speaker IDs 0–17 produced finite, non-silent 16 kHz audio in Chromium, Firefox and WebKit. The user listened to the generated paragraph and confirmed the pronunciation was understandable.
 
+The switch to Shruti was checked in headless Chromium only: both Nepali styles and English produced finite, non-silent audio, Nepali → English → Nepali works in one worker, and Nepali text with English words, abbreviations, money and percentages synthesized without errors. The batch test crashes the whole browser on installed Chrome 156 headless, with either engine; it passes on Playwright's bundled Chromium. Firefox and WebKit were not rerun for Shruti.
+
 Real browser integration checks cover both languages and switching between them, all exposed speakers, every speed option, pause/resume/stop, mobile control width, no initial TTS download, language-specific lazy models, page reload with model network requests refused by the fixture server, cache removal, preserved unrelated caches, bounded long-article buffering, responsive main-thread heartbeat and Stop cancellation. Model network failure is simulated by the server rather than browser interception, to avoid changing WebKit cache behavior during the test.
 
 The prepared single-track mode generated and played real WAV audio in desktop Chromium and WebKit. Checks cover complete duration, pause/resume, native seeking, speed, Stop cleanup and no additional synthesis during playback. `tests/news-background.cjs` checks sample-rate conversion, WAV headers, clipping and cancellation during preparation. Use `TTS_BACKGROUND_TEST=1` to include the native-track checks in the real-browser suite, or add `TTS_CACHE_ONLY=1` to finish after the cache/background checks. These checks do not simulate an iPhone lock screen.
 
-Recorded per-speaker PCM statistics and inference timings are in `docs/nepali-tts-browser-results.json`. Final integration runs passed in all three desktop engines.
+Recorded per-speaker PCM statistics and inference timings for the old 18-speaker Piper voice are in `docs/nepali-tts-browser-results.json`. Final integration runs passed in all three desktop engines.
 
 The existing article display, escaping and Retry checks pass. Text/settings and unread section/rank/pagination/source/filter/cancellation/failure checks pass. The Rust application builds with cached SQLx metadata. The asset whitelist/path-traversal regression test also passes. The full production Docker image was not built locally; its asset preparation command was executed successfully outside Docker. Repository-wide formatting has existing unrelated differences and was not rewritten.
 

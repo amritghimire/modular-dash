@@ -1,5 +1,5 @@
 /* Public model assets are cached here. Article text and generated audio are never cached. */
-let manifest, base, cacheName, inference, phonemizer, engine, activeLanguage;
+let manifest, base, cacheName, inference, phonemizer, engine, activeLanguage, sherpaLoading, shrutiLoading;
 let chain = Promise.resolve();
 const progress = (stage, fields = {}) => self.postMessage({type:'progress', stage, ...fields});
 const storageRequests = new Map();
@@ -70,11 +70,41 @@ async function script(name) {
     const url = URL.createObjectURL(new Blob([bytes], {type:'application/javascript'}));
     try { importScripts(url); } finally { URL.revokeObjectURL(url); }
 }
+async function withTimeout(promise) {
+    let timer;
+    const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('WASM initialization timed out')), 90000); });
+    try { return await Promise.race([promise, timeout]); } finally { clearTimeout(timer); }
+}
+// English only. Nepali uses Shruti, so its runtime loads when the first English story needs it.
+function loadSherpa() {
+    sherpaLoading ||= (async () => {
+        for (const name of ['sherpa-runtime.js', 'sherpa-bindings.js', 'phonemizer-runtime.js', 'phonemizer-bindings.js']) await script(name);
+        const [wasm, phonemeWasm, phonemeData] = await Promise.all(['sherpa.wasm', 'phonemizer.wasm', 'phonemizer.data'].map(asset));
+        progress('initialize');
+        const [sherpa, piper] = await withTimeout(Promise.all([
+            self.createNepaliInferenceModule({wasmBinary:wasm, getPreloadedPackage:() => new ArrayBuffer(0), print:() => {}, printErr:console.warn}),
+            self.createNepaliPhonemeModule({wasmBinary:phonemeWasm, getPreloadedPackage:() => phonemeData, print:() => {}, printErr:console.warn})
+        ]));
+        inference = sherpa; phonemizer = self.createNepaliPhonemizer(piper);
+        if (phonemizer.initialize() < 0) throw new Error('Phonemizer initialization failed');
+    })().catch(error => { sherpaLoading = null; throw error; });
+    return sherpaLoading;
+}
+function loadShruti() {
+    shrutiLoading ||= (async () => {
+        importScripts(new URL('./shruti.js', self.location.href).href);
+        progress('initialize');
+        return withTimeout(self.createShrutiEngine(asset, script, base));
+    })().catch(error => { shrutiLoading = null; throw error; });
+    return shrutiLoading;
+}
 async function languageModel(language) {
-    if (activeLanguage === language) return;
     const config = manifest.models[language];
     if (!config) throw new Error('Unsupported language');
+    if (config.engine === 'shruti') return loadShruti();
+    if (activeLanguage === language) return;
     progress('model', {language});
+    await loadSherpa();
     const bytes = await asset(config.file);
     if (engine) { engine.free(); engine = null; }
     if (activeLanguage) { inference.FS_unlink('/model.onnx'); inference.FS_unlink('/tokens.txt'); }
@@ -92,27 +122,18 @@ async function handle(data) {
         const simd = new Uint8Array([0,97,115,109,1,0,0,0,1,4,1,96,0,0,3,2,1,0,10,23,1,21,0,253,12,...new Array(16).fill(0),26,11]);
         if (!WebAssembly.validate(simd)) throw new Error('Update your browser: WASM SIMD is required');
         await loadManifest();
-        for (const name of ['sherpa-runtime.js', 'sherpa-bindings.js', 'phonemizer-runtime.js', 'phonemizer-bindings.js']) await script(name);
-        const [wasm, phonemeWasm, phonemeData] = await Promise.all(['sherpa.wasm', 'phonemizer.wasm', 'phonemizer.data'].map(asset));
-        progress('initialize');
-        let timer;
-        const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('WASM initialization timed out')), 90000); });
-        const modules = Promise.all([
-            self.createNepaliInferenceModule({wasmBinary:wasm, getPreloadedPackage:() => new ArrayBuffer(0), print:() => {}, printErr:console.warn}),
-            self.createNepaliPhonemeModule({wasmBinary:phonemeWasm, getPreloadedPackage:() => phonemeData, print:() => {}, printErr:console.warn})
-        ]);
-        let resolved;
-        try { resolved = await Promise.race([modules, timeout]); } finally { clearTimeout(timer); }
-        const [sherpa, piper] = resolved;
-        inference = sherpa; phonemizer = self.createNepaliPhonemizer(piper);
-        if (phonemizer.initialize() < 0) throw new Error('Phonemizer initialization failed');
         await languageModel(data.language || 'ne');
         self.postMessage({type:'ready', models:manifest.models, version:manifest.version});
     } else if (data.type === 'synthesize') {
-        await languageModel(data.language);
+        const model = await languageModel(data.language);
         const config = manifest.models[data.language];
         const speaker = data.language === 'ne' ? data.speaker : 0;
         if (!config.speakers.includes(speaker)) throw new Error('Invalid speaker');
+        if (config.engine === 'shruti') {
+            const audio = await model.generate(data.text, speaker);
+            self.postMessage({type:'audio', id:data.id, language:data.language, speaker, samples:audio.samples, sampleRate:audio.sampleRate}, [audio.samples.buffer]);
+            return;
+        }
         const phonemes = phonemizer.phonemize(data.text, config.phonemeVoice)?.filter(sentence => sentence.length);
         if (!phonemes?.length) throw new Error('No phonemes');
         const audio = engine.generateWithConfig('', {phonemeCodepoints:phonemes, sid:speaker, speed:1});

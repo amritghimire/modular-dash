@@ -1,4 +1,4 @@
-// Uses real Sherpa/Piper WASM and Web Audio. Prepare assets before running.
+// Uses real Shruti (Nepali) and Sherpa/Piper (English) WASM and Web Audio. Prepare assets before running.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -54,10 +54,10 @@ async function run(browser) {
         await listen.click();
         await page.waitForFunction(()=>['playing','error'].includes(readerSpeech.getState().state),null,{timeout:180000});
         assert.equal(await page.evaluate(()=>readerSpeech.getState().state),'playing',await listen.textContent());
-        assert.equal(requests.filter(p=>p.endsWith('/ne.data')).length,1);
+        assert.equal(requests.filter(p=>p.endsWith('/shruti-decoder.onnx')).length,1);
         assert.equal(requests.filter(p=>p.endsWith('/en.data')).length,0,'Nepali must not download the English model');
         assert.ok(await page.evaluate(()=>window.ticks)>5,'Main thread heartbeat continues during inference');
-        assert.equal(await page.locator('[data-tts-speaker] option').count(),18);
+        assert.equal(await page.locator('[data-tts-speaker] option').count(),2);
         if (process.env.TTS_SCREENSHOT) {
             await page.setViewportSize({width:390,height:844});
             const width=await page.locator('[data-tts-controls]').evaluate(el=>el.getBoundingClientRect().width);
@@ -73,8 +73,8 @@ async function run(browser) {
         await page.waitForFunction(()=>readerSpeech.getState().state==='playing');
         await page.locator('[data-tts-stop]').click();
         assert.equal(await page.evaluate(()=>readerSpeech.getState().state),'idle');
-        await page.locator('[data-tts-speaker]').selectOption('17');
-        assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('mdOfflineTts')).speaker),17);
+        await page.locator('[data-tts-speaker]').selectOption('1');
+        assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('mdOfflineTts')).speaker),1);
         await page.locator('[data-reader-close]').click();
         await page.locator('#en').click(); await listen.waitFor({state:'visible'});
         await listen.click();
@@ -172,23 +172,23 @@ async function run(browser) {
             };
             try {
                 const ready=await send('init',{type:'init',language:'ne'}), results=[];
-                for(let sid=0;sid<18;sid++) {
+                for(let sid=0;sid<2;sid++) {
                     const start=performance.now();
                     const audio=await send(sid,{type:'synthesize',id:sid,language:'ne',speaker:sid,text:sid===0?sample:'नमस्कार, नेपालको मुख्य समाचार।'});
                     results.push({speaker:sid,language:audio.language,sampleRate:audio.sampleRate,samples:audio.samples.length,finite:audio.samples.every(Number.isFinite),peak:audio.samples.reduce((p,n)=>Math.max(p,Math.abs(n)),0),ms:Math.round(performance.now()-start)});
                 }
-                const en=await send(18,{type:'synthesize',id:18,language:'en',speaker:0,text:'Welcome to the news. Education and health are improving.'});
+                const en=await send(2,{type:'synthesize',id:2,language:'en',speaker:0,text:'Welcome to the news. Education and health are improving.'});
                 results.push({speaker:0,language:en.language,sampleRate:en.sampleRate,samples:en.samples.length,finite:en.samples.every(Number.isFinite),peak:en.samples.reduce((p,n)=>Math.max(p,Math.abs(n)),0)});
-                const back=await send(19,{type:'synthesize',id:19,language:'ne',speaker:17,text:'नेपालको समाचार।'});
+                const back=await send(3,{type:'synthesize',id:3,language:'ne',speaker:1,text:'नेपालको समाचार।'});
                 const mod=await import('/static/tts/text.js');
                 return {version:ready.version,results,switchedBack:back.sampleRate,mixed:mod.textChunks('नेपालको आर्थिक अवस्था र स्वास्थ्यसम्बन्धी education समाचार।')};
             } finally {worker.terminate();}
         },SAMPLE);
         for (const audio of result.results) {
             assert.ok(audio.samples>1000);assert.equal(audio.finite,true);assert.ok(audio.peak>0.001);
-            assert.equal(audio.sampleRate,audio.language==='ne'?16000:22050);
+            assert.equal(audio.sampleRate,audio.language==='ne'?24000:22050);
         }
-        assert.equal(result.switchedBack,16000);
+        assert.equal(result.switchedBack,24000);
         assert.deepEqual(result.mixed.map(c=>c.language),['ne']);
         assert.deepEqual(errors,[]);
         const status = await page.evaluate(async()=>{const prefs=await import('/static/tts/preferences.js');const before=await prefs.cacheStatus();const keys=await Promise.all((await caches.keys()).map(async name=>({name,urls:(await (await caches.open(name)).keys()).map(r=>r.url)})));await caches.open('unrelated-test-cache');await prefs.clearCache();const after=await prefs.cacheStatus();return {before,after,keys,other:await caches.has('unrelated-test-cache')};});
@@ -198,11 +198,11 @@ async function run(browser) {
         const englishContext=await browser.newContext();
         try {
             const english=await englishContext.newPage(); await english.goto(origin); await english.locator('#en').click();
-            const neBefore=requests.filter(p=>p.endsWith('/ne.data')).length;
+            const neBefore=requests.filter(p=>p.endsWith('/shruti-decoder.onnx')).length;
             await english.locator('[data-reader-listen]').click();
             await english.waitForFunction(()=>['playing','error'].includes(readerSpeech.getState().state),null,{timeout:180000});
             assert.equal(await english.evaluate(()=>readerSpeech.getState().state),'playing');
-            assert.equal(requests.filter(p=>p.endsWith('/ne.data')).length,neBefore);
+            assert.equal(requests.filter(p=>p.endsWith('/shruti-decoder.onnx')).length,neBefore);
             await english.locator('[data-tts-stop]').click();
         } finally {await englishContext.close();}
         console.log(JSON.stringify({browser:browser.browserType().name(),...result},null,2));

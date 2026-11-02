@@ -23,7 +23,7 @@ const SOURCES = [
     ['English OnlineKhabar','अङ्ग्रेजी अनलाईनखबर'], ['English Ratopati','अङ्ग्रेजी रातोपाटी'],
     ['Online Khabar','अनलाईनखबर'], ['onlinekhabar','अनलाईनखबर'],
     ['Artha Sarokar','अर्थ सरोकार'], ['BBC Nepali','बीबीसी नेपाली'],
-    ['Gorkhapatra','गोरखापत्र'], ['Setopati','सेतोपाटी'], ['eKantipur','ई कान्तिपुर'],
+    ['Gorkhapatra','गोरखापत्र'], ['Setopati','सेतोपाटी'], ['Merolagani','मेरोलगानी'], ['Nepali Paisa','नेपाली पैसा'], ['Artha Kendra','अर्थ केन्द्र'], ['ShareSansar','शेयरसंसार'], ['Bizpati','बिजपाटी'], ['Clickmandu','क्लिकमाण्डू'], ['eKantipur','ई कान्तिपुर'],
     ['Naya Patrika','नयाँ पत्रिका'], ['Nepal Government','नेपाल सरकार'],
     ['Sidhakura','सिधाकुरा'], ['Ratopati','रातोपाटी'], ['Shilapatra','शिलापत्र'],
     ['Parliament Bills (HoR)','प्रतिनिधि सभाका विधेयक'], ['Parliament Bills (NA)','राष्ट्रिय सभाका विधेयक'],
