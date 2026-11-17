@@ -3,7 +3,9 @@
 # runtime. (rustlang/rust:nightly-slim tracks the latest Debian — now trixie/glibc
 # 2.39 — which produced a "GLIBC_2.39 not found" crash at runtime.) The workspace is
 # edition 2021 with no nightly features, so stable is sufficient.
-FROM rust:slim-bookworm as builder
+# SQLx 0.7.4 relies on unit-type fallback removed in newer Rust releases.
+# Keep the compiler aligned with the version used for local verification.
+FROM rust:1.93.0-slim-bookworm as builder
 
 # Install system dependencies
 RUN apt-get update && apt-get install -y \
@@ -56,7 +58,7 @@ RUN echo '' > plugins/bank-rates-plugin/src/lib.rs
 RUN echo '' > plugins/macro-plugin/src/lib.rs
 
 # Build dependencies
-RUN cargo build --release --package modular-dash-core --bin modular-dash
+RUN cargo build --locked --release --package modular-dash-core --bin modular-dash
 
 # Copy source code
 COPY . .
@@ -65,7 +67,7 @@ COPY . .
 # Without this, COPY'd files can be older than the stub build's outputs and
 # cargo skips recompilation, shipping the dummy `fn main(){}` binary.
 RUN find . -path ./target -prune -o -name '*.rs' -print -exec touch {} + \
-    && cargo build --release --package modular-dash-core --bin modular-dash
+    && cargo build --locked --release --package modular-dash-core --bin modular-dash
 
 # MIH builder stage: compile the standalone `mih` binary from the in-repo MIH
 # source (mih/). Built on bookworm so its glibc matches the runtime image.

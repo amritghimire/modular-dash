@@ -8,7 +8,8 @@ COPY mih/ ./
 RUN pip install --no-cache-dir -e '.[live,build]' && bash scripts/build-binary.sh
 
 # Development Dockerfile with faster builds and hot reloading
-FROM rustlang/rust:nightly-slim
+# Match production: newer Rust releases break SQLx 0.7.4 type inference.
+FROM rust:1.93.0-slim-bookworm
 
 # Install system dependencies
 RUN apt-get update && apt-get install -y \
@@ -67,4 +68,4 @@ COPY . .
 EXPOSE 8080
 
 # Run the application directly (cargo-watch disabled for now)
-CMD ["cargo", "run", "--package", "modular-dash-core", "--bin", "modular-dash"]
+CMD ["cargo", "run", "--locked", "--package", "modular-dash-core", "--bin", "modular-dash"]
