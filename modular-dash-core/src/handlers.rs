@@ -19,10 +19,10 @@ use crate::auth::Uid;
 use crate::llm_prompt::{self, OutputFormat};
 use crate::{database, AppState};
 
-/// The latest USD sell rate from Nepal Rastra Bank, as the forex plugin last stored it.
-async fn current_usd_sell_rate(state: &AppState) -> Option<f64> {
+/// The latest USD buy rate, which values dollars being converted to rupees.
+async fn current_usd_buy_rate(state: &AppState) -> Option<f64> {
     let rate = state.plugin_manager.get_data_store().get_forex_rate("USD", "NPR").await?;
-    usable_rate(rate.sell_rate.to_f64())
+    usable_rate(rate.buy_rate.to_f64())
 }
 
 /// A rate worth showing: positive and finite. Anything else reads as "unavailable".
@@ -44,9 +44,11 @@ pub async fn currency_analysis_handler(State(state): State<AppState>, Uid(uid): 
         Ok(entries) => {
             let mut flow_entries = Vec::new();
             let mut running_usd_balance = 0.0;
-            // The latest NRB sell rate, or None until the forex plugin has fetched one.
+            // The latest NRB buy rate, or None until the forex plugin has fetched one.
             // Never a made-up number: the page says the rate is unavailable instead.
-            let current_forex_rate = current_usd_sell_rate(&state).await;
+            let current_forex_rate = current_usd_buy_rate(&state).await;
+            let today = chrono::Utc::now().with_timezone(&chrono::FixedOffset::east_opt(20700).unwrap()).date_naive();
+            let mut return_entries = Vec::new();
 
             for entry in entries.iter().rev() {  // Reverse to calculate balances chronologically
                 let amount_usd = entry.amount_usd.to_string().parse::<f64>().unwrap_or(0.0);
@@ -57,12 +59,17 @@ pub async fn currency_analysis_handler(State(state): State<AppState>, Uid(uid): 
                 let conversion_rate = entry.conversion_rate
                     .as_ref()
                     .map(|r: &sqlx::types::BigDecimal| r.to_string().parse::<f64>().unwrap_or(0.0))
-                    .or(current_forex_rate);
+                    .filter(|r| r.is_finite() && *r > 0.0);
 
                 let available_rate = entry.available_rate
                     .as_ref()
                     .map(|r: &sqlx::types::BigDecimal| r.to_string().parse::<f64>().unwrap_or(0.0))
-                    .or(current_forex_rate);
+                    .filter(|r| r.is_finite() && *r > 0.0);
+
+                let available_rate = match available_rate {
+                    Some(rate) => Some(rate),
+                    None => historical_usd_buy_rate(&state, entry.entry_date).await,
+                };
 
                 // Calculate NPR amount, handling Option type
                 let npr_amount = entry.amount_npr
@@ -74,10 +81,15 @@ pub async fn currency_analysis_handler(State(state): State<AppState>, Uid(uid): 
                 let cashflow = if entry.entry_type == "income" {
                     // For income: negative of USD amount * forex rate at that time
                     available_rate.map(|rate| -amount_usd * rate)
+                } else if entry.entry_type == "interest" {
+                    Some(0.0)
                 } else {
-                    // For conversions: positive NPR amount received
                     Some(npr_amount)
                 };
+                return_entries.push(crate::currency_returns::Entry {
+                    date: entry.entry_date, usd: amount_usd, npr: npr_amount,
+                    rate: available_rate, kind: entry.entry_type.clone(),
+                });
 
                 flow_entries.push(json!({
                     "id": entry.id,
@@ -104,13 +116,17 @@ pub async fn currency_analysis_handler(State(state): State<AppState>, Uid(uid): 
                 .map(|e| e.amount_usd.to_string().parse::<f64>().unwrap_or(0.0))
                 .sum::<f64>();
 
+            let returns = crate::currency_returns::summarize(&return_entries, current_forex_rate, today);
             Json(json!({
                 "success": true,
                 "entries": flow_entries,
+                "returns": returns,
                 "summary": {
                     "total_usd_balance": total_usd_balance,
                     "total_entries": entries.len(),
                     "current_forex_rate": current_forex_rate,
+                    "valuation_date": today.to_string(),
+                    "rate_updated_at": state.plugin_manager.get_data_store().get_forex_rate("USD", "NPR").await.map(|r| r.last_updated.to_rfc3339()),
                 }
             })).into_response()
         },
@@ -134,13 +150,16 @@ pub async fn currency_analysis_page_handler(State(_state): State<AppState>) -> i
         )
     };
     let body = format!(
-        r#"{head}<div class="g-values n3">{balance}{rate}{worth}</div>
-<form class="g-section cur-form" data-cur-form hidden aria-labelledby="h-cur-form"><h2 class="g-section-h" id="h-cur-form" data-cur-form-title>Add entry</h2><input type="hidden" name="id"><div class="cur-grid"><div class="g-field"><label for="cur-type">Type</label><select id="cur-type" name="type"><option value="income">USD income</option><option value="conversion">Converted to NPR</option></select></div><div class="g-field"><label for="cur-date">Date</label><input id="cur-date" name="date" type="date" required></div><div class="g-field"><label for="cur-usd">USD</label><input id="cur-usd" name="usd" type="number" inputmode="decimal" step="0.01" min="0.01" required></div><div class="g-field" data-conv><label for="cur-npr">NPR received</label><input id="cur-npr" name="npr" type="number" inputmode="decimal" step="0.01" min="0"></div><div class="g-field" data-conv><label for="cur-rate">Rate (NPR per USD)</label><input id="cur-rate" name="rate" type="number" inputmode="decimal" step="0.0001" min="0"></div><div class="g-field cur-note"><label for="cur-desc">Note</label><input id="cur-desc" name="desc" type="text" maxlength="200" placeholder="e.g. September salary"></div></div><div class="cur-actions"><button type="submit" class="g-btn">Save</button><button type="button" class="g-btn ghost" data-cur-cancel>Cancel</button><p class="g-meta" data-cur-status role="status"></p></div></form>
+        r#"{head}<div class="g-values n4">{balance}{worth}{earned}{returns}</div>
+<div class="cur-insights"><section class="g-section" aria-labelledby="h-cur-benefit"><h2 class="g-section-h" id="h-cur-benefit">USD currency benefit</h2><div class="g-kvs" data-cur-benefit><p class="g-state">Loading benefit summary…</p></div><p class="g-meta cur-method">Compared with converting each payment to NPR on the day it arrived. Includes rupees already converted and the value of USD still held. Interest is valued when credited; subsequent changes count as rate movement. XIRR is annualised using actual cashflow dates.</p></section>
+<section class="g-section" aria-labelledby="h-cur-scenario"><h2 class="g-section-h" id="h-cur-scenario">At another rate</h2><p class="g-meta">See what a different buy rate would mean for the dollars you still hold. Past conversions stay at their actual proceeds.</p><div class="g-field"><label for="cur-scenario-rate">Buy rate (NPR per USD)</label><input id="cur-scenario-rate" type="number" inputmode="decimal" min="0.0001" step="0.0001" aria-describedby="cur-scenario-help" disabled></div><div class="g-kvs" data-cur-scenario aria-live="polite"><p class="g-state">Loading your balance…</p></div><p class="g-meta" id="cur-scenario-help">A hypothetical value, not a rate forecast.</p></section></div>
+<form class="g-section cur-form" data-cur-form hidden aria-labelledby="h-cur-form"><h2 class="g-section-h" id="h-cur-form" data-cur-form-title>Add entry</h2><input type="hidden" name="id"><div class="cur-grid"><div class="g-field"><label for="cur-type">Type</label><select id="cur-type" name="type"><option value="income">USD income</option><option value="interest">USD interest</option><option value="conversion">Converted to NPR</option></select></div><div class="g-field"><label for="cur-date">Date</label><input id="cur-date" name="date" type="date" required></div><div class="g-field"><label for="cur-usd">USD</label><input id="cur-usd" name="usd" type="number" inputmode="decimal" step="0.01" min="0.01" required></div><div class="g-field" data-conv><label for="cur-npr">NPR received</label><input id="cur-npr" name="npr" type="number" inputmode="decimal" step="0.01" min="0"></div><div class="g-field" data-conv><label for="cur-rate">Rate (NPR per USD)</label><input id="cur-rate" name="rate" type="number" inputmode="decimal" step="0.0001" min="0"></div><div class="g-field cur-note"><label for="cur-desc">Note</label><input id="cur-desc" name="desc" type="text" maxlength="200" placeholder="e.g. September salary"></div></div><div class="cur-actions"><button type="submit" class="g-btn">Save</button><button type="button" class="g-btn ghost" data-cur-cancel>Cancel</button><p class="g-meta" data-cur-status role="status"></p></div></form>
 <section class="g-section" aria-labelledby="h-entries"><h2 class="g-section-h" id="h-entries">Entries <span class="g-meta" data-cur-count></span></h2><div id="content"><p class="g-state">Loading entries…</p></div></section>
 <script src="/static/currency.js?v={v}" defer></script>"#,
         head = crate::shell::head("Currency analysis", "Your USD income, what you converted, and what the rest is worth at today's Nepal Rastra Bank rate.", r#"<button type="button" class="g-btn" data-cur-new>Add entry</button>"#),
         balance = value("balance", "डलर", "USD held"),
-        rate = value("rate", "दर", "USD/NPR sell"),
+        earned = value("earned", "कमाइ", "Earned by holding"),
+        returns = value("xirr", "प्रतिफल", "XIRR"),
         worth = value("worth", "मूल्य", "Worth today"),
         v = crate::pwa::ASSET_VERSION,
     );
@@ -672,6 +691,14 @@ pub async fn news_seen_handler(State(state): State<AppState>, Uid(uid): Uid) -> 
 }
 
 
+async fn historical_usd_buy_rate(state: &AppState, date: chrono::NaiveDate) -> Option<f64> {
+    let value = sqlx::query_scalar::<_, serde_json::Value>(
+        "SELECT value FROM historical_data WHERE source = 'Nepal Rastra Bank'
+         AND data_type = 'USD' AND timestamp::date <= $1 ORDER BY timestamp DESC LIMIT 1"
+    ).bind(date).fetch_optional(&state.database_pool).await.ok().flatten()?;
+    usable_rate(value.get("buy_rate").and_then(|v| v.as_str().and_then(|s| s.parse().ok()).or_else(|| v.as_f64())))
+}
+
 /// Fetch historical rate from NRB API and cache in database
 async fn fetch_and_cache_historical_rate(state: &AppState, date: chrono::NaiveDate) -> Option<f64> {
     use serde::{Deserialize, Serialize};
@@ -836,6 +863,11 @@ pub async fn add_income_handler(
         .unwrap_or("USD Income")
         .to_string();
 
+    let entry_type = income_data.get("entry_type").and_then(|v| v.as_str()).unwrap_or("income");
+    if !matches!(entry_type, "income" | "interest") || !amount_usd.is_finite() || amount_usd <= 0.0 {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": "Use a positive USD amount and income or interest type"}))).into_response();
+    }
+
     let received_date = income_data
         .get("received_date")
         .and_then(|v| v.as_str())
@@ -874,7 +906,7 @@ pub async fn add_income_handler(
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"
     )
     .bind(user_id)
-    .bind("income")  // entry_type
+    .bind(entry_type)
     .bind(sqlx::types::BigDecimal::try_from(amount_usd).unwrap_or_default())  // positive amount for income
     .bind(sqlx::types::BigDecimal::try_from(0.0).unwrap()) // 0 NPR amount for income
     .bind(available_rate.map(|r| sqlx::types::BigDecimal::try_from(r).unwrap_or_default()))
@@ -921,6 +953,11 @@ pub async fn record_conversion_handler(
         .and_then(|s| s.parse::<f64>().ok())
         .unwrap_or_default();
 
+    if !amount_usd.is_finite() || amount_usd <= 0.0 || !amount_npr.is_finite()
+        || amount_npr < 0.0 || !conversion_rate.is_finite() || conversion_rate <= 0.0 {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": "Use positive USD and rate values, and nonnegative NPR"}))).into_response();
+    }
+
     let description = conversion_data
         .get("description")
         .and_then(|v| v.as_str())
@@ -933,16 +970,7 @@ pub async fn record_conversion_handler(
         .and_then(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
         .unwrap_or_else(|| chrono::Utc::now().date_naive());
 
-    // Get current forex rate for available_rate field
-    let available_rate = match state
-        .plugin_manager
-        .get_data_store()
-        .get_forex_rate("USD", "NPR")
-        .await
-    {
-        Some(rate) => rate.sell_rate.to_f64().unwrap_or(conversion_rate),
-        None => conversion_rate,
-    };
+    let available_rate = historical_usd_buy_rate(&state, conversion_date).await;
 
     match sqlx::query(
         "INSERT INTO currency_flow_entries
@@ -954,7 +982,7 @@ pub async fn record_conversion_handler(
     .bind(sqlx::types::BigDecimal::try_from(-amount_usd).unwrap_or_default())  // negative amount for conversion
     .bind(sqlx::types::BigDecimal::try_from(amount_npr).unwrap_or_default())  // positive NPR amount
     .bind(sqlx::types::BigDecimal::try_from(conversion_rate).unwrap_or_default())
-    .bind(sqlx::types::BigDecimal::try_from(available_rate).unwrap_or_default())
+    .bind(available_rate.and_then(|r| sqlx::types::BigDecimal::try_from(r).ok()))
     .bind(&description)
     .bind(conversion_date)
     .bind(chrono::Utc::now())
@@ -1049,6 +1077,13 @@ pub async fn update_entry_handler(
         .and_then(|v| v.as_str())
         .unwrap_or("income");
 
+    if !matches!(entry_type, "income" | "interest" | "conversion") || !amount_usd.is_finite()
+        || (entry_type == "conversion" && amount_usd >= 0.0)
+        || (entry_type != "conversion" && amount_usd <= 0.0) {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": "Invalid entry type or USD amount"}))).into_response();
+    }
+    let available_rate = historical_usd_buy_rate(&state, entry_date).await;
+
     // Handle conversion specific fields
     let (amount_npr, conversion_rate) = if entry_type == "conversion" {
         let npr = update_data
@@ -1065,10 +1100,15 @@ pub async fn update_entry_handler(
         (0.0, None)
     };
 
+    if !amount_npr.is_finite() || amount_npr < 0.0
+        || conversion_rate.is_some_and(|r| !r.is_finite() || r <= 0.0) {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": "Invalid NPR amount or conversion rate"}))).into_response();
+    }
+
     match sqlx::query(
         "UPDATE currency_flow_entries
          SET entry_type = $1, amount_usd = $2, amount_npr = $3, conversion_rate = $4,
-             description = $5, entry_date = $6, updated_at = $7
+             description = $5, entry_date = $6, updated_at = $7, available_rate = $10
          WHERE id = $8 AND user_id = $9",
     )
     .bind(entry_type)
@@ -1080,6 +1120,7 @@ pub async fn update_entry_handler(
     .bind(chrono::Utc::now())
     .bind(entry_id)
     .bind(user_id)
+    .bind(available_rate.and_then(|r| sqlx::types::BigDecimal::try_from(r).ok()))
     .execute(&state.database_pool)
     .await
     {
@@ -3477,36 +3518,7 @@ fn xirr(txns: &[Transaction], market_value: f64, today: chrono::NaiveDate) -> Op
         return None;
     }
     flows.push((today, market_value));
-    let t0 = flows.iter().map(|(d, _)| *d).min()?;
-    let npv = |rate: f64| -> f64 {
-        flows
-            .iter()
-            .map(|(d, a)| {
-                let yrs = d.signed_duration_since(t0).num_days() as f64 / 365.0;
-                a / (1.0 + rate).powf(yrs)
-            })
-            .sum()
-    };
-    // Need a sign change to bracket a root.
-    let (mut lo, mut hi) = (-0.9999_f64, 10.0_f64);
-    let (mut flo, fhi) = (npv(lo), npv(hi));
-    if flo * fhi > 0.0 {
-        return None;
-    }
-    for _ in 0..100 {
-        let mid = (lo + hi) / 2.0;
-        let fmid = npv(mid);
-        if fmid.abs() < 1.0 {
-            return Some(mid);
-        }
-        if flo * fmid < 0.0 {
-            hi = mid;
-        } else {
-            lo = mid;
-            flo = fmid;
-        }
-    }
-    Some((lo + hi) / 2.0)
+    crate::currency_returns::xirr_flows(&flows)
 }
 
 /// Read the stored portfolio summary and render the metrics cards for /nepse

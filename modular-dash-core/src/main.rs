@@ -26,6 +26,7 @@ use tracing_subscriber;
 
 mod civic;
 mod money;
+mod currency_returns;
 mod court;
 mod accounts;
 mod auth;

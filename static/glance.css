@@ -1185,3 +1185,11 @@ details:not(.g-pop)[open]>summary:not(:has(.g-ico))::after{transform:rotate(180d
 .g-diag-log td:nth-child(3){color:var(--ink-2);overflow-wrap:anywhere}
 .g-diag-log td:last-child{grid-column:1/-1;margin-top:var(--s1)}
 }
+
+.cur-method{max-width:70ch}
+
+.cur-insights{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s7)}
+.cur-insights .g-section{min-width:0}
+.cur-insights .g-kvs{max-width:none}
+.cur-insights .g-field{max-width:240px}
+@media(max-width:760px){.cur-insights{grid-template-columns:minmax(0,1fr);gap:0}}

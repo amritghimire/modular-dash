@@ -255,6 +255,10 @@ async fn create_plugin_tables(pool: &PgPool) -> Result<()> {
     .execute(pool)
     .await?;
 
+    sqlx::query("ALTER TABLE currency_flow_entries DROP CONSTRAINT IF EXISTS currency_flow_entries_entry_type_check,
+        ADD CONSTRAINT currency_flow_entries_entry_type_check CHECK (entry_type IN ('income', 'conversion', 'interest'))")
+        .execute(pool).await?;
+
     // Plugin configurations table
     sqlx::query(
         r#"
