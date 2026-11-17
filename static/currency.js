@@ -100,7 +100,7 @@
         '<td>' + esc(e.entry_date) + '</td>' +
         '<td>' + (income ? (e.entry_type === 'interest' ? 'USD interest' : 'USD income') : 'Converted to NPR' + (has(e.conversion_rate) ? ' at ' + fmt(e.conversion_rate) : '')) +
           (e.description ? '<div class="g-cell-s">' + esc(e.description) + '</div>' : '') + '</td>' +
-        '<td class="n">$' + fmt(e.amount_usd) + '</td>' +
+        '<td class="n">' + (Number(e.amount_usd) < 0 ? MINUS : '') + '$' + fmt(Math.abs(e.amount_usd)) + '</td>' +
         '<td class="n">' + cell(e.available_rate) + '</td>' +
         '<td class="n">' + (has(npr) ? rs(npr, 0) : '<span class="g-meta">—</span>') + '</td>' +
         '<td class="n">$' + fmt(e.running_usd_balance) + '</td>' +

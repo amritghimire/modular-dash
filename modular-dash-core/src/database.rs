@@ -259,6 +259,10 @@ async fn create_plugin_tables(pool: &PgPool) -> Result<()> {
         ADD CONSTRAINT currency_flow_entries_entry_type_check CHECK (entry_type IN ('income', 'conversion', 'interest'))")
         .execute(pool).await?;
 
+    // An older edit form saved conversions with positive USD, which added them to the balance.
+    sqlx::query("UPDATE currency_flow_entries SET amount_usd = -amount_usd WHERE entry_type = 'conversion' AND amount_usd > 0")
+        .execute(pool).await?;
+
     // Plugin configurations table
     sqlx::query(
         r#"

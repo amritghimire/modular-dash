@@ -30,6 +30,11 @@ fn usable_rate(rate: Option<f64>) -> Option<f64> {
     rate.filter(|r| r.is_finite() && *r > 0.0)
 }
 
+/// USD always leaves the balance on a conversion, whatever sign the row was saved with.
+fn signed_usd(entry_type: &str, usd: f64) -> f64 {
+    if entry_type == "conversion" { -usd.abs() } else { usd }
+}
+
 /// Get currency analysis data
 pub async fn currency_analysis_handler(State(state): State<AppState>, Uid(uid): Uid,) -> Response {
     match sqlx::query!(
@@ -51,7 +56,7 @@ pub async fn currency_analysis_handler(State(state): State<AppState>, Uid(uid): 
             let mut return_entries = Vec::new();
 
             for entry in entries.iter().rev() {  // Reverse to calculate balances chronologically
-                let amount_usd = entry.amount_usd.to_string().parse::<f64>().unwrap_or(0.0);
+                let amount_usd = signed_usd(&entry.entry_type, entry.amount_usd.to_string().parse::<f64>().unwrap_or(0.0));
                 running_usd_balance += amount_usd;
 
                 let npr_current_value = current_forex_rate.map(|rate| running_usd_balance.max(0.0) * rate);
@@ -112,9 +117,7 @@ pub async fn currency_analysis_handler(State(state): State<AppState>, Uid(uid): 
 
             flow_entries.reverse();  // Show newest first in response
 
-            let total_usd_balance = entries.iter()
-                .map(|e| e.amount_usd.to_string().parse::<f64>().unwrap_or(0.0))
-                .sum::<f64>();
+            let total_usd_balance = running_usd_balance;
 
             let returns = crate::currency_returns::summarize(&return_entries, current_forex_rate, today);
             Json(json!({
