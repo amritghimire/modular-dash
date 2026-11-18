@@ -124,15 +124,27 @@ impl Filter {
     fn push_read_expr<'a>(&self, sql: &mut QueryBuilder<'a, Postgres>) {
         sql.push("(news_items.first_seen_at <= COALESCE((SELECT (value #>> '{}')::timestamptz FROM user_preferences WHERE user_id = ")
             .push_bind(self.uid)
-            .push(" AND key = 'news_read_before'), 'epoch'::timestamptz) OR EXISTS (SELECT 1 FROM news_item_reads r WHERE r.user_id = ")
+            .push(" AND key = 'news_read_before'), 'epoch'::timestamptz) OR EXISTS (SELECT 1 FROM news_item_reads r JOIN news_items m ON m.id = r.news_item_id WHERE r.user_id = ")
             .push_bind(self.uid)
-            .push(" AND r.news_item_id = news_items.id))");
+            // Reading any report of a story reads the story, so a new lead or a later outlet
+            // joining it doesn't bring it back as unread.
+            .push(" AND (m.id = news_items.id OR m.cluster_id = news_items.cluster_id)))");
+    }
+
+    /// The reader has read an earlier, different story in this one's thread. Such a story is
+    /// tagged as an update and left out of the unread count.
+    fn push_update_expr<'a>(&self, sql: &mut QueryBuilder<'a, Postgres>) {
+        sql.push("EXISTS (SELECT 1 FROM news_item_reads r JOIN news_items m ON m.id = r.news_item_id WHERE r.user_id = ")
+            .push_bind(self.uid)
+            .push(" AND m.thread_id = news_items.thread_id AND m.cluster_id IS DISTINCT FROM news_items.cluster_id)");
     }
 
     fn push_fields<'a>(&self, sql: &mut QueryBuilder<'a, Postgres>) {
         sql.push(FIELDS).push(", ");
         self.push_read_expr(sql);
-        sql.push(" AS is_read");
+        sql.push(" AS is_read, ");
+        self.push_update_expr(sql);
+        sql.push(" AS is_update");
     }
 
     fn push_window<'a>(&self, sql: &mut QueryBuilder<'a, Postgres>) {
@@ -196,7 +208,7 @@ impl Filter {
     }
 }
 
-const FIELDS: &str = "id, source_key, source_name, title, url, published_at, first_seen_at, excerpt, translated_title, translated_excerpt, also_sources, comments_url, section, section_label, desk";
+const FIELDS: &str = "id, source_key, source_name, title, url, published_at, first_seen_at, excerpt, translated_title, translated_excerpt, also_sources, comments_url, section, section_label, desk, thread_id";
 const ORDER: &str = " ORDER BY COALESCE(published_at, first_seen_at) DESC, id DESC";
 const NPT_DAY: &str = "(COALESCE(published_at, first_seen_at) AT TIME ZONE 'Asia/Kathmandu')::date";
 
@@ -239,6 +251,8 @@ async fn list_rows(
 async fn counts(pool: &PgPool, filter: &Filter) -> Result<Value, sqlx::Error> {
     let mut sql = QueryBuilder::new("SELECT COUNT(*) AS all_count, COUNT(*) FILTER (WHERE NOT ");
     filter.push_read_expr(&mut sql);
+    sql.push(" AND NOT ");
+    filter.push_update_expr(&mut sql);
     sql.push(") AS unread_count, COUNT(*) FILTER (WHERE first_seen_at > ");
     sql.push_bind(filter.since)
         .push(") AS new_count FROM news_items");
@@ -320,6 +334,7 @@ fn item_json(
         "translated_excerpt": row.get::<Option<String>, _>("translated_excerpt"),
         "comments": row.get::<Option<String>, _>("comments_url"),
         "is_read": row.get::<bool, _>("is_read"), "is_new": first_seen > since,
+        "thread_id": row.get::<Option<i32>, _>("thread_id"), "is_update": row.get::<bool, _>("is_update"),
         "analyzed": matches!(source.as_str(), "bills" | "bills_na") && analyzed.contains(&code),
     })
 }
@@ -728,7 +743,7 @@ mod tests {
             section_label TEXT NOT NULL DEFAULT 'Needs classification', section_locked BOOLEAN NOT NULL DEFAULT FALSE,
             translated_title TEXT, translated_excerpt TEXT,
             also_sources JSONB, comments_url TEXT, desk TEXT NOT NULL DEFAULT 'nepal',
-            lead_rank SMALLINT, cluster_lead_rank SMALLINT, cluster_id INTEGER)").execute(&pool).await.unwrap();
+            lead_rank SMALLINT, cluster_lead_rank SMALLINT, cluster_id INTEGER, thread_id INTEGER)").execute(&pool).await.unwrap();
         sqlx::query("CREATE TEMP TABLE news_source_preferences (user_id INTEGER, source_key TEXT, muted BOOLEAN NOT NULL DEFAULT FALSE)")
             .execute(&pool).await.unwrap();
         sqlx::query("CREATE TEMP TABLE user_preferences (user_id INTEGER, key TEXT, value JSONB)")
@@ -875,6 +890,35 @@ mod tests {
             assert_eq!(rows.len() as i64, expected);
             assert!(!more);
         }
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires NEWS_TEST_DATABASE_URL; creates only connection-local temporary tables"]
+    async fn reading_any_report_reads_the_whole_story() {
+        let pool = fixture().await;
+        // 400 leads a story that 401 also reported; the reader opened 401 before 400 became lead.
+        sqlx::query("INSERT INTO news_items(id, title, url, source_key, source_name, published_at, first_seen_at, is_primary, cluster_id)
+            VALUES (400, 'Budget passed', 'https://example.com/400', 'storytest', 'A', NOW(), NOW(), TRUE, 400),
+                   (401, 'Budget passed today', 'https://example.com/401', 'storytest', 'B', NOW(), NOW(), FALSE, 400),
+                   (402, 'Unrelated story', 'https://example.com/402', 'storytest', 'A', NOW(), NOW(), TRUE, 402)")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO news_item_reads(user_id, news_item_id) VALUES (1, 401)").execute(&pool).await.unwrap();
+        let query = NewsQuery { source: Some("storytest".into()), status: Some("unread".into()), window: Some("all".into()), ..Default::default() };
+        let (rows, _) = list_rows(&pool, &Filter::new(&query, Utc::now(), 1).unwrap(), 50, 0, Some("latest")).await.unwrap();
+        assert_eq!(rows.iter().map(|r| r.get::<i32, _>("id")).collect::<Vec<_>>(), vec![402]);
+        // 403 is a later development in 400's thread: listed as an update, not counted.
+        sqlx::query("INSERT INTO news_items(id, title, url, source_key, source_name, published_at, first_seen_at, is_primary, cluster_id, thread_id)
+            VALUES (403, 'Budget takes effect', 'https://example.com/403', 'storytest', 'A', NOW(), NOW(), TRUE, 403, 400)").execute(&pool).await.unwrap();
+        sqlx::query("UPDATE news_items SET thread_id = 400 WHERE id IN (400, 401)").execute(&pool).await.unwrap();
+        let filter = Filter::new(&query, Utc::now(), 1).unwrap();
+        let (rows, _) = list_rows(&pool, &filter, 50, 0, Some("latest")).await.unwrap();
+        let update = rows.iter().find(|r| r.get::<i32, _>("id") == 403).unwrap();
+        assert!(update.get::<bool, _>("is_update"));
+        assert_eq!(counts(&pool, &filter).await.unwrap()["unread"], 1);
+        // Another reader's read doesn't count.
+        let (rows, _) = list_rows(&pool, &Filter::new(&query, Utc::now(), 2).unwrap(), 50, 0, Some("latest")).await.unwrap();
+        assert_eq!(rows.len(), 3);
         pool.close().await;
     }
 

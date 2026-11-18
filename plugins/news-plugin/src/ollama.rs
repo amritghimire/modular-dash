@@ -12,6 +12,11 @@ use serde_json::json;
 /// sit at ~0.30, so this lands in the wide gap between them. Overridable via
 /// the OLLAMA_SIM_THRESHOLD env var when tuning or swapping models.
 pub const DEFAULT_SIM_THRESHOLD: f32 = 0.62;
+/// How long after a story's first report a near copy from another outlet still joins it.
+/// Matches the recluster window, so the first report is still loaded.
+const LATE_REPEAT_SECS: u64 = 72 * 3600;
+/// Similarity a late, non-identical headline needs on top of a strong headline match.
+const LATE_REPEAT_SIMILARITY: f32 = 0.85;
 
 /// How long Ollama keeps the translation model loaded after a call. Covers the gaps *within*
 /// a batch while letting the weights unload between batches.
@@ -409,7 +414,10 @@ fn pair_decision(item: Side, other: Side, other_latest: i64, threshold: f32) -> 
         && article_key(&item.url) == article_key(&other.url)
         && item.published.abs_diff(other.published) <= 36 * 3600;
     if !item_parties.is_empty() && !other_parties.is_empty() && item_parties.is_disjoint(other_parties) { return Err(Reject::PartiesDisjoint); }
-    if item.published.abs_diff(other.published) > 36 * 3600 { return Err(Reject::TooFar); }
+    let gap = item.published.abs_diff(other.published);
+    if gap >= LATE_REPEAT_SECS { return Err(Reject::TooFar); }
+    // Past 36 h only a near copy still joins: another outlet running the same report late.
+    let late = gap > 36 * 3600;
     if (recurring(&item.title) || recurring(&other.title))
         && (item.published + 20700).div_euclid(86400) != (other.published + 20700).div_euclid(86400) { return Err(Reject::RecurringOtherDay); }
     let mut best = if same_article { TitleMatch::Exact } else { TitleMatch::None };
@@ -420,6 +428,14 @@ fn pair_decision(item: Side, other: Side, other_latest: i64, threshold: f32) -> 
     }}
     let exact = best == TitleMatch::Exact;
     let vectors = item.embedding.is_some() && other.embedding.is_some();
+    if late {
+        // One outlet reruns its own headlines (daily rates), so a late copy must come from another.
+        if item.source == other.source { return Err(Reject::TooFar); }
+        if exact { return Ok(2.0); }
+        let close = best == TitleMatch::Strong
+            && matches!((&item.embedding, &other.embedding), (Some(a), Some(b)) if cosine(a, b) >= LATE_REPEAT_SIMILARITY);
+        return if close { Ok(LATE_REPEAT_SIMILARITY) } else { Err(Reject::TooFar) };
+    }
     // A strong headline match stands alone only when a vector is missing; with both vectors
     // present the cosine still decides, so clustering with embeddings is unchanged. One outlet
     // reuses its own headline templates (donor lists, daily gold prices), so it needs the vector.
@@ -536,6 +552,74 @@ pub fn cluster(items: &[ClusterItem], threshold: f32) -> Vec<(i32, i32, bool)> {
     assignments
 }
 
+/// Distinct stories that are developments of one another (a rule, the reaction, the deadline)
+/// share a thread. Each story is compared with the thread's first story only, never through a
+/// chain, and only within the same section group while the thread is still active.
+/// Takes `cluster` output and returns (cluster id, thread id) for every cluster.
+pub fn threads(items: &[ClusterItem], assignments: &[(i32, i32, bool)]) -> Vec<(i32, i32)> {
+    use std::collections::HashMap;
+    let by_id: HashMap<i32, &ClusterItem> = items.iter().map(|item| (item.id, item)).collect();
+    let mut reps: Vec<&ClusterItem> = assignments.iter().filter(|(id, cid, _)| id == cid)
+        .filter_map(|(id, _, _)| by_id.get(id).copied()).collect();
+    reps.sort_by_key(|item| (item.published, item.id));
+    // Newest report anywhere in each cluster, so a thread stays open while its stories grow.
+    let mut cluster_latest: HashMap<i32, i64> = HashMap::new();
+    for (id, cid, _) in assignments {
+        if let Some(item) = by_id.get(id) {
+            let latest = cluster_latest.entry(*cid).or_insert(item.published);
+            *latest = (*latest).max(item.published);
+        }
+    }
+    struct Root<'a> { item: &'a ClusterItem, terms: std::collections::BTreeSet<String>, parties: std::collections::BTreeSet<&'static str>, latest: i64 }
+    let terms_of = |item: &ClusterItem| {
+        let mut terms = headline(&item.title).terms;
+        if let Some(title) = item.translated_title.as_deref() { terms.extend(headline(title).terms); }
+        terms
+    };
+    let mut roots: Vec<Root> = Vec::new();
+    let mut out = Vec::with_capacity(reps.len());
+    for item in reps {
+        let terms = terms_of(item);
+        let item_parties = parties(&item.title);
+        let skip = item.section == "uncategorized" || matches!(item.source.as_str(), "parliament" | "bills" | "bills_na");
+        let mut best: Option<(usize, f32)> = None;
+        if !skip {
+            for (index, root) in roots.iter().enumerate() {
+                if section_group(&root.item.section) != section_group(&item.section) { continue; }
+                if item.published - root.latest > RELATED_GAP_SECS { continue; }
+                if !item_parties.is_empty() && !root.parties.is_empty() && item_parties.is_disjoint(&root.parties) { continue; }
+                let shared = terms.intersection(&root.terms).count();
+                if shared < 2 { continue; }
+                let score = match (&item.embedding, &root.item.embedding) {
+                    (Some(a), Some(b)) => cosine(a, b),
+                    _ if shared >= 3 => RELATED_SIMILARITY,
+                    _ => continue,
+                };
+                if score >= RELATED_SIMILARITY && best.is_none_or(|(_, previous)| score > previous) {
+                    best = Some((index, score));
+                }
+            }
+        }
+        let latest = cluster_latest.get(&item.id).copied().unwrap_or(item.published);
+        match best {
+            Some((index, _)) => {
+                roots[index].latest = roots[index].latest.max(latest);
+                out.push((item.id, roots[index].item.id));
+            }
+            None => {
+                if !skip { roots.push(Root { item, terms, parties: item_parties, latest }); }
+                out.push((item.id, item.id));
+            }
+        }
+    }
+    out
+}
+
+/// A thread stays open this long after its newest report.
+const RELATED_GAP_SECS: i64 = 72 * 3600;
+/// Below the same-story bar: related, but a different event.
+const RELATED_SIMILARITY: f32 = 0.55;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -562,6 +646,41 @@ mod tests {
             report(3, "Debris clearing continues Lokpath", "c", "disasters", 14, vec![0.9, 0.44]),
         ];
         assert_eq!(super::cluster(&items, 0.62), vec![(1, 1, true), (2, 1, false), (3, 1, false)]);
+    }
+
+    #[test]
+    fn late_near_copy_joins_but_late_loose_match_does_not() {
+        let items = [
+            report(1, "SEBON approves new IPO allotment rules for retail investors", "a", "markets", 0, vec![1.0, 0.0]),
+            // 50 h later, same headline wording from another outlet: a late repeat.
+            report(2, "SEBON approves new IPO allotment rules for retail investors", "b", "markets", 50, vec![1.0, 0.0]),
+            // 50 h later, only loosely similar: kept apart.
+            report(3, "Brokers question IPO allotment rules", "c", "markets", 50, vec![0.5, 0.866]),
+            // 80 h later: past the late-repeat window.
+            report(4, "SEBON approves new IPO allotment rules for retail investors", "d", "markets", 80, vec![1.0, 0.0]),
+        ];
+        let got = super::cluster(&items, 0.62);
+        assert_eq!(got[1], (2, 1, false));
+        assert_eq!(got[2], (3, 3, true));
+        assert_eq!(got[3], (4, 4, true));
+    }
+
+    #[test]
+    fn related_developments_share_a_thread_without_chaining() {
+        let items = [
+            report(1, "SEBON issues new IPO allotment rules", "a", "markets", 0, vec![1.0, 0.0]),
+            report(2, "Brokers object to SEBON IPO allotment rules", "b", "markets", 20, vec![0.7, 0.71]),
+            // Shares terms with story 2 but not the thread's first story: no chain.
+            report(3, "Brokers strike over commission cut", "c", "markets", 30, vec![0.6, 0.8]),
+            // Same words, different section: separate.
+            report(4, "SEBON IPO allotment rules football", "d", "sports", 25, vec![1.0, 0.0]),
+            // Back after the thread went quiet for days.
+            report(5, "SEBON IPO allotment rules take effect", "e", "markets", 200, vec![1.0, 0.0]),
+        ];
+        let assignments: Vec<_> = items.iter().map(|i| (i.id, i.id, true)).collect();
+        let mut got = super::threads(&items, &assignments);
+        got.sort();
+        assert_eq!(got, vec![(1, 1), (2, 1), (3, 3), (4, 4), (5, 5)]);
     }
 
     #[test]

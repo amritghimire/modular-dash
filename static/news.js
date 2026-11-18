@@ -87,6 +87,8 @@
             '<span class="g-src">' + esc(n.source_name || '') + '</span>',
             '<span>' + esc(n.date || when(n.published_at || n.first_seen_at)) + '</span>',
         ];
+        // A new development in a story the reader already read: shown, but not counted as unread.
+        if (n.is_update && !n.is_read) meta.unshift('<span class="g-tag" title="New development in a story you read">Update</span>');
         if (others.length) meta.push('<button type="button" class="g-link" data-outlets aria-expanded="false">' + cap(names.length) + ' outlets</button>');
         if (note) meta.push('<span>' + esc(note) + '</span>');
         if (n.comments && n.comments !== n.url) meta.push('<a href="' + esc(n.comments) + '" target="_blank" rel="noopener">Comments</a>');
@@ -108,9 +110,21 @@
             (n.excerpt ? '<p class="g-story-x">' + hl(n.excerpt) + '</p>' : '') + translation +
             '<div class="g-story-m">' + meta.join('') + '</div>' + reports + '</div></article>';
     }
+    // Related developments of one story sit under its first-listed story, collapsed.
     function storiesHtml(items, note) {
         if (!items.length) return '';
-        return '<div class="g-stories-list">' + items.map(item => storyHtml(item, note ? note(item) : '')).join('') + '</div>';
+        const threads = new Map();
+        items.forEach(item => { if (item.thread_id) threads.set(item.thread_id, (threads.get(item.thread_id) || []).concat(item)); });
+        const row = item => storyHtml(item, note ? note(item) : '');
+        const html = items.map(item => {
+            const thread = item.thread_id && threads.get(item.thread_id);
+            if (!thread || thread.length < 2) return row(item);
+            if (thread[0] !== item) return '';
+            const rest = thread.slice(1);
+            return row(item) + '<details class="g-thread"><summary>' + plural(rest.length, 'more development', 'more developments') + ' in this story</summary>' +
+                rest.map(row).join('') + '</details>';
+        }).join('');
+        return '<div class="g-stories-list">' + html + '</div>';
     }
     // The reader's "Next story" follows the list on screen.
     function publishList() {
@@ -332,6 +346,10 @@
         }
         let html = listHead() + (viewMode === 'topics' ? catchupHtml() : timelineHtml(ALL));
         if (viewMode === 'timeline' && hasMore) html += '<button type="button" id="loadmore" class="g-btn ghost g-loadmore">More stories</button>';
+        // Done reads only what's on screen; stories behind "More in …" or a closed group stay unread.
+        if (viewMode === 'topics' && readFilter === 'unread' && ALL.some(n => n.is_read === false)) {
+            html += '<div class="g-done"><button type="button" class="g-btn sm" data-done>' + icon('check') + 'Done, mark shown stories read</button></div>';
+        }
         panel.innerHTML = html;
         $$('[data-section]', panel).forEach(group => {
             group.ontoggle = () => {
@@ -414,6 +432,11 @@
         } finally {
             if (version === requestVersion) { topic.loading = false; renderList(); }
         }
+    }
+
+    function shownUnreadIds() {
+        return $$('.g-story', panel).filter(el => !$('.g-unread', el).hidden && !el.parentElement.closest('details:not([open])'))
+            .map(el => Number(el.dataset.id)).filter(Boolean);
     }
 
     async function markTopicRead(ids, btn) {
@@ -651,6 +674,8 @@
         }
         const classify = t.closest('[data-classify-id]');
         if (classify) { closeMenu(classify); await openClassificationEditor(classify); return; }
+        const done = t.closest('[data-done]');
+        if (done) { markTopicRead(shownUnreadIds(), done); return; }
         const topicRead = t.closest('[data-topic-ids]');
         if (topicRead) { markTopicRead((topicRead.dataset.topicIds || '').split(',').map(Number).filter(Boolean), topicRead); return; }
         const more = t.closest('[data-section-more]');

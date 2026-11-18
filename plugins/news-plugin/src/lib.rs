@@ -1175,7 +1175,11 @@ impl NewsPlugin {
             });
         }
 
-        let assignments = tokio::task::spawn_blocking(move || ollama::cluster(&parsed, threshold)).await?;
+        let (assignments, threads) = tokio::task::spawn_blocking(move || {
+            let assignments = ollama::cluster(&parsed, threshold);
+            let threads: std::collections::HashMap<i32, i32> = ollama::threads(&parsed, &assignments).into_iter().collect();
+            (assignments, threads)
+        }).await?;
 
         // cluster_id -> member ids
         let mut members: std::collections::HashMap<i32, Vec<i32>> =
@@ -1220,17 +1224,17 @@ impl NewsPlugin {
             } else {
                 None
             };
-            updates.push((*id, *cid, is_primary, also, cluster_rank.get(cid).copied()));
+            updates.push((*id, *cid, is_primary, also, cluster_rank.get(cid).copied(), threads.get(cid).copied().unwrap_or(*cid)));
         }
         let mut changed = 0;
         for batch in updates.chunks(1000) {
             let mut query = QueryBuilder::<Postgres>::new(
-                "UPDATE news_items AS n SET cluster_id=v.cid,is_primary=v.primary_flag,also_sources=v.also,cluster_lead_rank=v.lead FROM (",
+                "UPDATE news_items AS n SET cluster_id=v.cid,is_primary=v.primary_flag,also_sources=v.also,cluster_lead_rank=v.lead,thread_id=v.thread FROM (",
             );
-            query.push_values(batch, |mut row, (id, cid, primary, also, lead)| {
-                row.push_bind(id).push_bind(cid).push_bind(primary).push_bind(also).push_bind(lead);
+            query.push_values(batch, |mut row, (id, cid, primary, also, lead, thread)| {
+                row.push_bind(id).push_bind(cid).push_bind(primary).push_bind(also).push_bind(lead).push_bind(thread);
             });
-            query.push(") AS v(id,cid,primary_flag,also,lead) WHERE n.id=v.id AND (n.cluster_id IS DISTINCT FROM v.cid OR n.is_primary IS DISTINCT FROM v.primary_flag OR n.also_sources IS DISTINCT FROM v.also OR n.cluster_lead_rank IS DISTINCT FROM v.lead)");
+            query.push(") AS v(id,cid,primary_flag,also,lead,thread) WHERE n.id=v.id AND (n.cluster_id IS DISTINCT FROM v.cid OR n.is_primary IS DISTINCT FROM v.primary_flag OR n.also_sources IS DISTINCT FROM v.also OR n.cluster_lead_rank IS DISTINCT FROM v.lead OR n.thread_id IS DISTINCT FROM v.thread)");
             changed += query.build().execute(&mut *transaction).await?.rows_affected();
         }
         transaction.commit().await?;
@@ -1265,7 +1269,8 @@ impl NewsPlugin {
                     (n.first_seen_at > $1) AS is_new,
                     (n.first_seen_at <= COALESCE((SELECT (value #>> '{{}}')::timestamptz FROM user_preferences
                                                   WHERE user_id = $2 AND key = 'news_read_before'), 'epoch'::timestamptz)
-                     OR EXISTS (SELECT 1 FROM news_item_reads r WHERE r.user_id = $2 AND r.news_item_id = n.id)) AS is_read
+                     OR EXISTS (SELECT 1 FROM news_item_reads r JOIN news_items m ON m.id = r.news_item_id
+                                 WHERE r.user_id = $2 AND (m.id = n.id OR m.cluster_id = n.cluster_id))) AS is_read
              FROM news_items n
              WHERE n.is_primary = TRUE AND n.source_key NOT IN (SELECT source_key FROM news_source_admin WHERE NOT enabled)
              ORDER BY {} DESC, COALESCE(n.published_at, n.first_seen_at) DESC

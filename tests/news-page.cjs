@@ -153,6 +153,8 @@ async function openingChecks(browser, unread) {
         await page.waitForFunction(() => document.querySelectorAll('#section-sports .g-story').length === 3);
         assert.equal(await page.locator('#section-sports .g-day').count(), 2);
         assert.equal(await page.locator('#section-sports [data-section-more]').count(), 0);
+        // Done covers only the stories on screen, not the ones still behind "More in Politics".
+        assert.equal(await page.locator('[data-done]').count(), 1);
         await page.locator('#section-sports [data-topic-ids]').click();
         await page.waitForFunction(() => document.querySelectorAll('#section-sports .g-story').length === 1);
         const marked = writes.find(write => write.path === '/api/news/read-topic');
