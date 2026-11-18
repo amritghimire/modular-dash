@@ -51,7 +51,31 @@ pub fn parse(source: &Source, html: &str) -> Vec<RawNotice> {
         Adapter::ParliamentTable => parliament_table(&doc, source),
         Adapter::GandakiRajpatra => gandaki_rajpatra(&doc, source),
         Adapter::PokharaDrupal => pokhara_drupal(&doc, source),
+        Adapter::SebonTable => sebon_table(&doc, source),
     }
+}
+
+// SEBON links news titles directly; other sections link language attachments.
+fn sebon_table(doc: &Html, src: &Source) -> Vec<RawNotice> {
+    let row = Selector::parse("table tbody tr").unwrap();
+    let cell = Selector::parse("td").unwrap();
+    let link = Selector::parse("a[href]").unwrap();
+    let mut out = Vec::new();
+    for r in doc.select(&row) {
+        let cells: Vec<_> = r.select(&cell).collect();
+        if cells.len() < 4 { continue; }
+        let title = clean(&cells[0].text().collect::<String>());
+        let Some(a) = cells[0].select(&link).next()
+            .or_else(|| cells[3].select(&link).next())
+            .or_else(|| cells[2].select(&link).next()) else { continue };
+        let href = a.value().attr("href").unwrap_or("").trim();
+        if title.is_empty() || href.is_empty() || href == "#" { continue; }
+        let Ok(url) = reqwest::Url::parse(src.base).and_then(|base| base.join(href)) else { continue };
+        if !matches!(url.scheme(), "http" | "https") { continue; }
+        let date = clean(&cells[1].text().collect::<String>());
+        out.push(RawNotice { title, url: url.to_string(), date_raw: (!date.is_empty()).then_some(date) });
+    }
+    out
 }
 
 fn nepal_gov_updates(raw: &str) -> Vec<RawNotice> {
@@ -321,6 +345,29 @@ fn pokhara_drupal(doc: &Html, src: &Source) -> Vec<RawNotice> {
 mod tests {
     use super::*;
     use crate::sources::source_by_key;
+
+    #[test]
+    fn sebon_parses_news_and_language_attachments() {
+        let html = r##"<table><tbody>
+            <tr><td><a href="/news/policy"> New   policy </a></td><td>2026-11-05</td><td></td><td></td></tr>
+            <tr><td>द्विभाषिक सूचना</td><td>2026-11-04</td><td><a href="/uploads/en.pdf">English</a></td><td><a href="/uploads/np.pdf">Nepali</a></td></tr>
+            <tr><td>English notice</td><td></td><td><a href="https://sebon.gov.np/uploads/file.png">English</a></td><td></td></tr>
+            <tr><td>No link</td><td>2026-11-03</td><td></td><td></td></tr>
+            <tr><td> </td><td></td><td><a href="/empty.pdf">English</a></td><td></td></tr>
+            <tr><td>Invalid</td><td></td><td><a href="javascript:void(0)">English</a></td><td></td></tr>
+            <tr><td>Incomplete</td></tr>
+        </tbody></table>"##;
+        for source in crate::sources::SOURCES.iter().filter(|s| s.adapter == Adapter::SebonTable) {
+            let notices = parse(source, html);
+            assert_eq!(notices.len(), 3, "{}", source.key);
+            assert_eq!(notices[0].title, "New policy");
+            assert_eq!(notices[0].url, "https://sebon.gov.np/news/policy");
+            assert_eq!(notices[0].date_raw.as_deref(), Some("2026-11-05"));
+            assert_eq!(notices[1].url, "https://sebon.gov.np/uploads/np.pdf");
+            assert_eq!(notices[2].url, "https://sebon.gov.np/uploads/file.png");
+            assert!(notices[2].date_raw.is_none());
+        }
+    }
 
     #[test]
     fn absolutize_variants() {

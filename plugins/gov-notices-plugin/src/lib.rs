@@ -163,8 +163,8 @@ impl GovNoticesPlugin {
                     .and_then(date::parse_date)
                     .or_else(|| date::parse_date(&raw.title)),
                 // Gandaki's `englishDate` and Pokhara's `dc:date` are already
-                // Gregorian (Pokhara includes a time suffix, so take the date).
-                sources::Adapter::GandakiRajpatra | sources::Adapter::PokharaDrupal => raw
+                // Gregorian, as are SEBON dates (Pokhara includes a time suffix).
+                sources::Adapter::GandakiRajpatra | sources::Adapter::PokharaDrupal | sources::Adapter::SebonTable => raw
                     .date_raw
                     .as_deref()
                     .and_then(|s| NaiveDate::parse_from_str(&s[..s.len().min(10)], "%Y-%m-%d").ok()),
@@ -174,7 +174,7 @@ impl GovNoticesPlugin {
             // On re-scrape, refresh the title and fill in a date if we now have
             // one, but never overwrite an existing date with NULL (protects
             // rajpatra rows whose date came from a one-time detail fetch).
-            let bs_date = if src.adapter == sources::Adapter::NepalGovUpdates {
+            let bs_date = if matches!(src.adapter, sources::Adapter::NepalGovUpdates | sources::Adapter::SebonTable) {
                 None
             } else {
                 raw.date_raw.clone()

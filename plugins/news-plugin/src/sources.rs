@@ -124,7 +124,7 @@ pub const FEEDS: &[Feed] = &[
     feed!("nagarik", "Nagarik News", "https://nagariknews.nagariknetwork.com/feed", "nepal", true),
     feed!("annapurna_post", "Annapurna Post", "https://annapurnapost.com/rss", "nepal", true),
     feed!("baahrakhari", "Baahrakhari", "https://baahrakhari.com/feed", "nepal", true),
-    feed!("lokaantar", "Lokaantar", "https://lokaantar.com/feed", "nepal", true),
+    feed!("lokaantar", "Lokaantar", "https://lokaantar.com/rss", "nepal", true),
     feed!("himal_press", "Himal Press", "https://www.himalpress.com/feed/", "nepal", true),
     feed!("nepal_khabar", "Nepal Khabar", "https://nepalkhabar.com/feed", "nepal", true),
     feed!("desh_sanchar", "Desh Sanchar", "https://www.deshsanchar.com/feed", "nepal", true),

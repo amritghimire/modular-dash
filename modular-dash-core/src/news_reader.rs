@@ -13,7 +13,8 @@ use serde_json::{json, Value};
 use sqlx::{Postgres, QueryBuilder, Row};
 
 use crate::auth::Uid;
-use crate::{article_extract::extract, AppState};
+use crate::article_extract::{extract, extract_nepalipaisa, FORMAT_VERSION};
+use crate::AppState;
 
 const MAX_ARTICLE_BYTES: usize = 3 * 1024 * 1024;
 const PROMPT_VERSION: i32 = 2;
@@ -115,6 +116,15 @@ async fn stored_item(state: &AppState, id: i32) -> Result<(String, String, Strin
     Ok((row.get("title"), row.get("url"), source_key))
 }
 
+fn nepalipaisa_api_url(url: &Url) -> Option<Url> {
+    if !matches!(url.host_str(), Some("nepalipaisa.com" | "www.nepalipaisa.com")) { return None; }
+    let id = url.path().strip_prefix("/news-detail/")?.trim_end_matches('/');
+    if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_digit()) { return None; }
+    let mut api = Url::parse("https://nepalipaisa.com/api/GetNews").ok()?;
+    api.query_pairs_mut().append_pair("newsId", id);
+    Some(api)
+}
+
 async fn load_or_extract(state: &AppState, id: i32, retry: bool) -> Result<Value, Response> {
     let (fallback_title, stored_url, _) = stored_item(state, id).await?;
     let mut previous_content = None;
@@ -124,7 +134,7 @@ async fn load_or_extract(state: &AppState, id: i32, retry: bool) -> Result<Value
         let method: String = row.get("extraction_method");
         if status == "ready" {
             let cached = json!({"success":true,"cached":true,"partial":method=="fallback","id":id,"title":row.get::<Option<String>,_>("title"),"blocks":row.get::<Value,_>("blocks"),"content_hash":row.get::<Option<String>,_>("content_hash"),"fetched_at":row.get::<chrono::DateTime<chrono::Utc>,_>("fetched_at"),"original_url":stored_url});
-            if !retry && method != "legacy" && cached["blocks"].as_array().is_some_and(|blocks| !blocks.is_empty() && blocks.iter().all(|block| block["format_version"] == 2)) { return Ok(cached); }
+            if !retry && method != "legacy" && cached["blocks"].as_array().is_some_and(|blocks| !blocks.is_empty() && blocks.iter().all(|block| block["format_version"] == FORMAT_VERSION)) { return Ok(cached); }
             previous_content = Some(cached);
         } else if !retry {
             let category = row.get::<Option<String>,_>("error_category").unwrap_or_else(|| "unsupported_page".into());
@@ -156,9 +166,11 @@ async fn load_or_extract(state: &AppState, id: i32, retry: bool) -> Result<Value
                 "Could not start the article reader.",
             )
         })?;
+    let api_url = nepalipaisa_api_url(&url);
+    let original_url = url.to_string();
     let result: Result<(String, Vec<Value>, String, String, String, &'static str), String> = async {
         let response = client
-            .get(url)
+            .get(api_url.clone().unwrap_or(url))
             .send()
             .await
             .map_err(|_| "fetch_failed".to_string())?;
@@ -173,10 +185,10 @@ async fn load_or_extract(state: &AppState, id: i32, retry: bool) -> Result<Value
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
-        if !content_type.contains("text/html") {
+        if !(content_type.contains("text/html") || (api_url.is_some() && content_type.contains("application/json"))) {
             return Err("unsupported_content".into());
         }
-        let final_url = response.url().to_string();
+        let final_url = if api_url.is_some() { original_url } else { response.url().to_string() };
         let mut bytes = Vec::new();
         let mut stream = response.bytes_stream();
         while let Some(chunk) = stream.next().await {
@@ -188,7 +200,7 @@ async fn load_or_extract(state: &AppState, id: i32, retry: bool) -> Result<Value
         }
         let html = String::from_utf8_lossy(&bytes).into_owned();
         let (title, blocks, plain, hash, method) = tokio::task::spawn_blocking(move || {
-            extract(&html, &fallback_title)
+            if api_url.is_some() { extract_nepalipaisa(&html, &fallback_title) } else { extract(&html, &fallback_title) }
         }).await.map_err(|_| "extraction_failed".to_string())?.map_err(str::to_string)?;
         Ok((title, blocks, plain, hash, final_url, method))
     }
@@ -388,7 +400,16 @@ pub async fn summary_handler(
 
 #[cfg(test)]
 mod tests {
-    use super::extract;
+    use super::{extract, nepalipaisa_api_url, Url};
+
+    #[test]
+    fn nepali_paisa_api_uses_only_the_publishers_numeric_story_id() {
+        let url = Url::parse("https://nepalipaisa.com/news-detail/96628?utm_source=feed#comments").unwrap();
+        assert_eq!(nepalipaisa_api_url(&url).unwrap().as_str(), "https://nepalipaisa.com/api/GetNews?newsId=96628");
+        for url in ["https://nepalipaisa.com/news-detail/", "https://nepalipaisa.com/news-detail/1/other", "https://nepalipaisa.com/", "https://example.com/news-detail/96628", "https://nepalipaisa.com.evil.test/news-detail/96628"] {
+            assert!(nepalipaisa_api_url(&Url::parse(url).unwrap()).is_none());
+        }
+    }
 
     #[test]
     fn reader_prefers_article_body_and_drops_page_chrome() {

@@ -23,6 +23,8 @@ pub enum Adapter {
     /// Drupal news/notices listing (e.g. pokharamun.gov.np) — h2 links + a
     /// `dc:date` content attribute (AD datetime).
     PokharaDrupal,
+    /// SEBON news and document tables, with Gregorian dates.
+    SebonTable,
 }
 
 /// A scrape target.
@@ -36,7 +38,7 @@ pub struct Source {
     pub adapter: Adapter,
 }
 
-/// The full list of sources (20 URLs across 6 adapters).
+/// The full list of government notice listing URLs.
 pub const SOURCES: &[Source] = &[
     Source { key: "nepal_gov", name_en: "Nepal Government", name_np: "नेपाल सरकार", url: "https://nepal.gov.np/api/updates", base: "https://nepal.gov.np", adapter: Adapter::NepalGovUpdates },
     // ---- Shared CMS (/category/highlights-content/) -------------------------
@@ -54,6 +56,12 @@ pub const SOURCES: &[Source] = &[
     Source { key: "moics", name_en: "Ministry of Industry, Commerce & Supplies", name_np: "उद्योग, वाणिज्य तथा आपूर्ति मन्त्रालय", url: "https://moics.gov.np/category/highlights-content/", base: "https://moics.gov.np", adapter: Adapter::SharedCms },
     Source { key: "moless", name_en: "Ministry of Labour, Employment & Social Security", name_np: "श्रम, रोजगार तथा सामाजिक सुरक्षा मन्त्रालय", url: "https://www.moless.gov.np/category/highlights-content/", base: "https://www.moless.gov.np", adapter: Adapter::SharedCms },
     Source { key: "mosti", name_en: "Ministry of Science, Technology & Innovation", name_np: "विज्ञान, प्रविधि तथा नवप्रवर्तन मन्त्रालय", url: "https://www.mosti.gov.np/category/highlights-content/", base: "https://www.mosti.gov.np", adapter: Adapter::SharedCms },
+
+    Source { key: "sebon_news", name_en: "SEBON — News", name_np: "नेपाल धितोपत्र बोर्ड — समाचार", url: "https://sebon.gov.np/news", base: "https://sebon.gov.np", adapter: Adapter::SebonTable },
+    Source { key: "sebon_notices", name_en: "SEBON — Notices", name_np: "नेपाल धितोपत्र बोर्ड — सूचना", url: "https://sebon.gov.np/notices", base: "https://sebon.gov.np", adapter: Adapter::SebonTable },
+    Source { key: "sebon_press_releases", name_en: "SEBON — Press Releases", name_np: "नेपाल धितोपत्र बोर्ड — प्रेस विज्ञप्ति", url: "https://sebon.gov.np/press-releases", base: "https://sebon.gov.np", adapter: Adapter::SebonTable },
+    Source { key: "sebon_prospectus", name_en: "SEBON — Prospectus", name_np: "नेपाल धितोपत्र बोर्ड — विवरणपत्र", url: "https://sebon.gov.np/prospectus", base: "https://sebon.gov.np", adapter: Adapter::SebonTable },
+    Source { key: "sebon_activities_action", name_en: "SEBON — Activities/Action", name_np: "नेपाल धितोपत्र बोर्ड — गतिविधि/कारबाही", url: "https://sebon.gov.np/activities-action", base: "https://sebon.gov.np", adapter: Adapter::SebonTable },
 
     // ---- Outliers -----------------------------------------------------------
     Source { key: "moha", name_en: "Ministry of Home Affairs", name_np: "गृह मन्त्रालय", url: "https://www.moha.gov.np/archive", base: "https://www.moha.gov.np", adapter: Adapter::MohaArchive },

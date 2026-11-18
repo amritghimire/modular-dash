@@ -5,6 +5,9 @@ use scraper::{ElementRef, Html, Selector};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+// Bump when extraction changes so the reader refreshes previously cached bodies.
+pub const FORMAT_VERSION: u64 = 3;
+
 pub fn clean_text(value: &str) -> String {
     value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -15,7 +18,8 @@ fn noise(node: ElementRef<'_>) -> bool {
         .classes()
         .any(|class| matches!(class, "ai_summary_block" | "author-info" | "updated-time"
             | "ok-post-emoji" | "ok-conversation-section" | "nh_widget_wrap"
-            | "ok-details-adv-in-left" | "okam-ad-position-wrap"))
+            | "ok-details-adv-in-left" | "okam-ad-position-wrap" | "a-loader-error"
+            | "ok-post-tags" | "ok-trending-in-details" | "copy-ticker" | "advName" | "linkback"))
     {
         return true;
     }
@@ -27,11 +31,11 @@ fn noise(node: ElementRef<'_>) -> bool {
             | "template"
             | "nav"
             | "footer"
-            | "form"
             | "button"
             | "svg"
             | "iframe"
-    ) || el.attr("hidden").is_some()
+    ) || (el.name() == "form" && el.attr("id") != Some("aspnetForm"))
+        || el.attr("hidden").is_some()
         || el.attr("aria-hidden") == Some("true")
         || matches!(
             el.attr("role"),
@@ -55,7 +59,7 @@ fn noise(node: ElementRef<'_>) -> bool {
         .any(|attr| {
             attr.to_ascii_lowercase()
                 .split_whitespace()
-                .filter(|class| !class.contains("with-sidebar"))
+                .filter(|class| !class.contains("with-sidebar") && !class.contains("beside-sidebar") && *class != "no-sidebar")
                 .any(|class| {
                     class
                         .split(|c: char| !c.is_ascii_alphanumeric())
@@ -83,6 +87,9 @@ fn noise(node: ElementRef<'_>) -> bool {
                                     | "breadcrumbs"
                                     | "navigation"
                                     | "byline"
+                                    | "popup"
+                                    | "notification"
+                                    | "onesignal"
                             )
                         })
                 })
@@ -207,7 +214,7 @@ fn finish(
     if blocks.is_empty() {
         return Err("no_content");
     }
-    for block in &mut blocks { block["format_version"] = json!(2); }
+    for block in &mut blocks { block["format_version"] = json!(FORMAT_VERSION); }
     let plain = blocks
         .iter()
         .filter_map(|b| b["text"].as_str())
@@ -215,6 +222,21 @@ fn finish(
         .join("\n\n");
     let hash = format!("{:x}", Sha256::digest(plain.as_bytes()));
     Ok((title, blocks, plain, hash, method))
+}
+
+/// Nepali Paisa renders its story with the same public JSON API used by its website.
+pub fn extract_nepalipaisa(
+    raw: &str,
+    fallback_title: &str,
+) -> Result<(String, Vec<Value>, String, String, &'static str), &'static str> {
+    let value: Value = serde_json::from_str(raw).map_err(|_| "no_content")?;
+    if value["statusCode"] != 200 { return Err("no_content"); }
+    let story = &value["result"];
+    let descriptions = story["descriptions"].as_array().ok_or("no_content")?;
+    let html = descriptions.iter().filter_map(|part| part["description"].as_str()).collect::<Vec<_>>().join("\n");
+    let title = story["newsTitle"].as_str().map(clean_text).filter(|title| !title.is_empty()).unwrap_or_else(|| fallback_title.to_string());
+    let (_, blocks, plain, hash, _) = extract(&format!("<div itemprop='articleBody'>{html}</div>"), &title)?;
+    Ok((title, blocks, plain, hash, "publisher_api"))
 }
 
 pub fn extract(
@@ -248,7 +270,16 @@ pub fn extract(
         .unwrap_or_else(|| fallback_title.to_string());
 
     // Prefer explicit article bodies. Some sites split a story into sibling sections.
-    for selector in ["[itemprop~='articleBody']", ".entry-content, .article-body, .story-body, .story-section, .editor-box, .detail-content-paragraph"] {
+    for selector in [
+        "[itemprop~='articleBody']",
+        "#ctl00_ContentPlaceHolder1_newsOverview, #ctl00_ContentPlaceHolder1_newsDetail",
+        "#post-content, #newsdetail-content, .post-entry",
+        ".subscriber-content-check, .post-content, #storytext, [data-io-article-url]",
+        ".duet--article--article-body-component, .t-content__chapo, .t-content__body",
+        ".blog-details > p, .blog-details > h2, .blog-details > h3, .blog-details > ul, .blog-details > ol, .blog-details > blockquote",
+        "[data-component='text-block'], [data-component='subheadline-block'], [data-component='unordered-list-block'], [data-testid='rich-text']",
+        ".entry-content, .article-body, .article-html, .story-body, section.story-section, div.story-section, .editor-box, .detail-content-paragraph",
+    ] {
         let selector = Selector::parse(selector).unwrap();
         let roots = document.select(&selector).filter(|node| {
             !node.ancestors().filter_map(ElementRef::wrap).any(|parent| selector.matches(&parent))
@@ -354,6 +385,63 @@ mod tests {
     use super::*;
 
     #[test]
+    fn merolagani_keeps_the_server_form_and_both_story_sections() {
+        let html = r#"<div class="popup"><p>We'd like to send you notifications.</p></div>
+            <form id="aspnetForm"><h1>Market report</h1>
+            <div id="ctl00_ContentPlaceHolder1_newsOverview"><p>Overview.</p></div>
+            <div id="ctl00_ContentPlaceHolder1_newsDetail"><p>First paragraph.</p>
+            <div class="news-inner-ads">Advertisement.</div><p>Final paragraph.</p></div>
+            <div class="related">Another story.</div></form>"#;
+        let (title, blocks, text, _, method) = extract(html, "Fallback").unwrap();
+        assert_eq!(title, "Market report");
+        assert_eq!(text, "Overview.\n\nFirst paragraph.\n\nFinal paragraph.");
+        assert_eq!(method, "article_body");
+        assert!(blocks.iter().all(|block| block["format_version"] == FORMAT_VERSION));
+        assert!(extract("<form><p>Sign in to subscribe.</p></form><div class='popup'>Allow notifications.</div>", "Fallback").is_err());
+    }
+
+    #[test]
+    fn market_publishers_keep_the_full_body_without_navigation() {
+        // Artha Kendra, ShareSansar, Bizpati and Clickmandu's current body wrappers.
+        for wrapper in ["id='post-content'", "id='newsdetail-content'", "class='post-entry'"] {
+            let html = format!("<header>Login Latest news</header><div {wrapper}><p>First paragraph.</p><div class='ads'>Advertisement.</div><p>Final paragraph.</p></div><footer>Contact us.</footer>");
+            let (_, _, text, _, method) = extract(&html, "Report").unwrap();
+            assert_eq!(text, "First paragraph.\n\nFinal paragraph.", "{wrapper}");
+            assert_eq!(method, "article_body");
+        }
+    }
+
+    #[test]
+    fn nepali_paisa_reads_ordered_api_descriptions_and_safe_formatting() {
+        let raw = r#"{"statusCode":200,"result":{"newsTitle":"  Market report  ","descriptions":[{"description":"<p>First <strong>paragraph</strong>.</p>"},{"description":"<div class='ads'>Buy now.</div><p>Final paragraph.<script>bad()</script></p>"}]}}"#;
+        let (title, blocks, text, _, method) = extract_nepalipaisa(raw, "Fallback").unwrap();
+        assert_eq!(title, "Market report");
+        assert_eq!(text, "First paragraph.\n\nFinal paragraph.");
+        assert_eq!(blocks[0]["formatted"]["children"][1]["tag"], "strong");
+        assert_eq!(method, "publisher_api");
+        for raw in ["not JSON", "{}", r#"{"statusCode":500,"result":null}"#, r#"{"statusCode":200,"result":{"descriptions":[]}}"#] {
+            assert!(extract_nepalipaisa(raw, "Fallback").is_err(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn publisher_bodies_precede_rubrics_player_errors_and_site_notices() {
+        for (html, expected) in [
+            ("<div class='article-html'><p>First section.</p></div><div class='ads'>Ad</div><div class='article-html'><p>Final section.</p></div>", "First section.\n\nFinal section."),
+            ("<span class='story-section'>Innovation</span><div class='post-content'><p>Actual report.</p></div>", "Actual report."),
+            ("<header>Today Politics</header><span class='subscriber-content-check'><p>Short report.</p></span>", "Short report."),
+            ("<div class='t-content__with-sidebar'><div class='t-content__beside-sidebar'><div>Video player unavailable</div><p class='t-content__chapo'>Introduction.</p><div class='t-content__body'><p>Report.</p></div></div></div><div class='a-loader-error'>Page not found</div>", "Introduction.\n\nReport."),
+            ("<div data-io-article-url='/story'><p>Actual report.</p></div><div data-track='popular-stories'><p>Other stories.</p></div>", "Actual report."),
+            ("<div>Author biography.</div><div class='duet--article--article-body-component'><p>Actual report.</p></div><div>Sign up for email updates.</div>", "Actual report."),
+            ("<article><div>Download Embed player</div><div id='storytext'><p>Audio report.</p></div><div class='anti-fraud-message'>Site disclaimer.</div></article>", "Audio report."),
+            ("<main><div data-component='text-block'><p>First section.</p></div><div>Video cannot be played.</div><div data-testid='rich-text'><p>Final section.</p></div></main>", "First section.\n\nFinal section."),
+        ] {
+            let (_, _, text, _, _) = extract(html, "Report").unwrap();
+            assert_eq!(text, expected);
+        }
+    }
+
+    #[test]
     fn keeps_short_articles() {
         let (_, _, text, _, _) = extract(
             "<article><h1>Update</h1><p>It is open.</p><p>Go now.</p></article>",
@@ -415,7 +503,7 @@ mod tests {
         let encoded = serde_json::to_string(&blocks).unwrap();
         assert!(!encoded.contains("onclick"));
         assert!(!encoded.contains("bad()"));
-        assert!(blocks.iter().all(|block| block["format_version"] == 2));
+        assert!(blocks.iter().all(|block| block["format_version"] == FORMAT_VERSION));
     }
 
     #[test]
