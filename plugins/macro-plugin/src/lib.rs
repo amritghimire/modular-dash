@@ -75,8 +75,18 @@ impl MacroPlugin {
         );
         match request.send().await {
             Ok(response) if response.status().is_success() => response.text().await.ok(),
+            // NOC's Cloudflare blocks clients outside Nepal; see refresh_fuel.
+            Ok(response) if url == sources::NOC_RETAIL_URL => {
+                info!("macro: {url} returned {}", response.status());
+                None
+            }
             Ok(response) => {
                 warn!("macro: {url} returned {}", response.status());
+                None
+            }
+            // Slow or unreachable publishers are retried on the next refresh.
+            Err(error) if error.is_timeout() || error.is_connect() => {
+                info!("macro: {url} failed: {error}");
                 None
             }
             Err(error) => {

@@ -19,6 +19,17 @@ pub const ENV_VAR: &str = "MIH_INDEX_HISTORY_FILE";
 /// nothing and covers gaps where a session was missed.
 const MAX_SESSIONS: usize = 40;
 
+// The last reading of each of the newest sessions, picked without unpacking any JSON;
+// reading every stored pulse's payload took over a second.
+const LATEST_PER_DAY: &str = "WITH latest AS (
+         SELECT * FROM (
+             SELECT DISTINCT ON (1) (timestamp AT TIME ZONE 'Asia/Kathmandu')::date::text AS day, id, timestamp
+             FROM historical_data
+             WHERE source = 'MIH' AND data_type = $1
+             ORDER BY 1 DESC, timestamp DESC
+         ) d ORDER BY day DESC LIMIT $2
+     )";
+
 static SERIES: VersionedCache<Vec<(String, f64)>> = VersionedCache::new();
 
 /// Pull one index close per session, newest last. Cached until a new EOD report or pulse is
@@ -37,15 +48,15 @@ pub async fn series(pool: &PgPool) -> Result<Vec<(String, f64)>> {
 async fn load_series(pool: &PgPool) -> Result<Vec<(String, f64)>> {
     let mut closes: BTreeMap<String, f64> = BTreeMap::new();
 
-    // Oldest first in each pass, so a later row overwrites an earlier one and the
-    // last reading of a session wins.
-    let eod = sqlx::query(
-        "SELECT (timestamp AT TIME ZONE 'Asia/Kathmandu')::date::text AS day,
-                jsonb_build_object('key_findings', value->'key_findings') AS value
-         FROM historical_data
-         WHERE source = 'MIH' AND data_type = 'eod'
-         ORDER BY timestamp ASC",
-    )
+    // Oldest first in each pass, so pulse overwrites EOD for a shared session.
+    let eod = sqlx::query(&format!(
+        "{LATEST_PER_DAY}
+         SELECT latest.day, jsonb_build_object('key_findings', h.value->'key_findings') AS value
+         FROM latest JOIN historical_data h ON h.id = latest.id
+         ORDER BY latest.timestamp ASC"
+    ))
+    .bind("eod")
+    .bind(MAX_SESSIONS as i64)
     .fetch_all(pool)
     .await
     .context("nepse: could not read stored EOD reports")?;
@@ -57,13 +68,14 @@ async fn load_series(pool: &PgPool) -> Result<Vec<(String, f64)>> {
         }
     }
 
-    let pulse = sqlx::query(
-        "SELECT (timestamp AT TIME ZONE 'Asia/Kathmandu')::date::text AS day,
-                jsonb_build_object('indices', value->'indices') AS value
-         FROM historical_data
-         WHERE source = 'MIH' AND data_type = 'pulse'
-         ORDER BY timestamp ASC",
-    )
+    let pulse = sqlx::query(&format!(
+        "{LATEST_PER_DAY}
+         SELECT latest.day, jsonb_build_object('indices', h.value->'indices') AS value
+         FROM latest JOIN historical_data h ON h.id = latest.id
+         ORDER BY latest.timestamp ASC"
+    ))
+    .bind("pulse")
+    .bind(MAX_SESSIONS as i64)
     .fetch_all(pool)
     .await
     .context("nepse: could not read stored pulses")?;

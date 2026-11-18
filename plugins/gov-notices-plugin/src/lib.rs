@@ -92,6 +92,10 @@ impl GovNoticesPlugin {
                     ok += 1;
                     debug!("gov-notices: {} -> {} notices", src.key, n);
                 }
+                // Gov sites often time out; they are retried on the next scrape.
+                Err(e) if e.downcast_ref::<reqwest::Error>().is_some_and(|e| e.is_timeout() || e.is_connect()) => {
+                    info!("gov-notices: source '{}' failed: {}", src.key, e)
+                }
                 Err(e) => warn!("gov-notices: source '{}' failed: {}", src.key, e),
             }
         }

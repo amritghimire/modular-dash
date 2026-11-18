@@ -31,7 +31,7 @@ pub async fn scheduled_retry(
         match limits.try_acquire(kind) {
             Ok(permit) => return permit,
             Err(reason) => {
-                tracing::warn!(task, ?reason, "scheduled work deferred at capacity");
+                tracing::info!(task, ?reason, "scheduled work deferred at capacity");
                 tokio::time::sleep(std::time::Duration::from_secs(60)).await;
             }
         }

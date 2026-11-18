@@ -845,12 +845,11 @@ impl ForexPlugin {
                 Ok(())
             }
             Err(e) => {
-                error!("Failed to fetch fresh forex rates from NRB: {}", e);
+                warn!("Failed to fetch fresh forex rates from NRB: {}", e);
 
                 // Try to load cached rates as fallback
                 match self.load_cached_rates().await {
                     Ok(Some(cached_rates)) => {
-                        warn!("Using cached forex rates as fallback");
 
                         // Update cached rates in memory
                         for rate in &cached_rates {
