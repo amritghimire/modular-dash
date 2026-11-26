@@ -44,7 +44,7 @@ fn body() -> String {
 <label class="g-check"><input type="checkbox" id="news-unread" checked> Unread only</label>
 <div class="g-field"><label for="news-listen-scope">Listen reads out</label><select id="news-listen-scope" data-listen-scope><option value="recent">New since you last listened</option><option value="backlog">All unread, last 30 days</option></select></div>
 <fieldset class="g-seg"><legend>Order</legend><label><input type="radio" name="news-sort" value="top" data-sort="top"> Top ranked</label><label><input type="radio" name="news-sort" value="latest" data-sort="latest"> Latest</label></fieldset>
-<fieldset class="g-seg"><legend>Group</legend><label><input type="radio" name="news-view" value="topics" data-view="topics"> By section</label><label><input type="radio" name="news-view" value="timeline" data-view="timeline"> By day</label></fieldset>
+<fieldset class="g-seg"><legend>Each day</legend><label><input type="radio" name="news-view" value="topics" data-view="topics"> By section</label><label><input type="radio" name="news-view" value="timeline" data-view="timeline"> One list</label></fieldset>
 <button type="button" class="g-link" data-filters-reset>Reset filters</button></div></details></div>
 <div class="g-chips g-desks" role="group" aria-label="News desk" data-news-desks hidden>{desks}</div>
 <p class="g-meta g-desk-note" data-desk-note hidden></p>

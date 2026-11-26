@@ -4,7 +4,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use news_plugin::sections::{self, SECTIONS, UNCLASSIFIED};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -43,6 +43,8 @@ pub struct NewsQuery {
     window: Option<String>,
     /// Only stories published after this time (RFC 3339); the listening queue's "recent".
     from: Option<String>,
+    /// One Nepal day, `YYYY-MM-DD`.
+    day: Option<String>,
 }
 
 struct Filter {
@@ -55,6 +57,12 @@ struct Filter {
     since: DateTime<Utc>,
     recent_after: Option<DateTime<Utc>>,
     from: Option<DateTime<Utc>>,
+    day: Option<NaiveDate>,
+}
+
+/// Where a Nepal day starts, in UTC.
+fn npt_day_start(day: NaiveDate) -> DateTime<Utc> {
+    day.and_hms_opt(0, 0, 0).unwrap().and_utc() - chrono::Duration::minutes(5 * 60 + 45)
 }
 
 impl Filter {
@@ -103,8 +111,13 @@ impl Filter {
             Some("all") => None,
             _ => return Err("Unknown news window; use 30d or all"),
         };
+        let day = match q.day.as_deref().filter(|d| !d.is_empty()) {
+            None => None,
+            Some(d) => Some(NaiveDate::parse_from_str(d, "%Y-%m-%d").map_err(|_| "Day must look like 2026-11-26")?),
+        };
         Ok(Self {
             uid,
+            day,
             source: selected(&q.source),
             desk,
             section,
@@ -155,6 +168,12 @@ impl Filter {
         }
         if let Some(from) = self.from {
             sql.push(" AND COALESCE(published_at, first_seen_at) > ").push_bind(from);
+        }
+        if let Some(day) = self.day {
+            let start = npt_day_start(day);
+            sql.push(" AND COALESCE(published_at, first_seen_at) >= ").push_bind(start)
+                .push(" AND COALESCE(published_at, first_seen_at) < ")
+                .push_bind(start + chrono::Duration::days(1));
         }
     }
 
@@ -637,6 +656,88 @@ pub async fn news_topics_handler(
                 "sources": sources, "since": filter.since.to_rfc3339(), "strategy": "headline_sections",
                 "catalog": SECTIONS.iter().map(|s| json!({ "key": s.key, "label": s.label })).collect::<Vec<_>>() })).into_response()
         }
+        Err(error) => failure(error),
+    }
+}
+
+const DAY_PREVIEW: i64 = 5;
+const MAX_DAYS: i64 = 60;
+
+/// The days that have stories for these filters, newest first, each with its counts and
+/// its first few stories. "More" continues a day through `/api/news?day=`.
+async fn day_rows(pool: &PgPool, filter: &Filter, sort: Option<&str>) -> Result<(Vec<PgRow>, Vec<PgRow>), sqlx::Error> {
+    let mut groups = QueryBuilder::new(format!("SELECT {NPT_DAY} AS day, COUNT(*) AS count, COUNT(DISTINCT source_key) AS source_count, COUNT(*) FILTER (WHERE NOT "));
+    filter.push_read_expr(&mut groups);
+    groups.push(") AS unread FROM news_items");
+    filter.push_where(&mut groups, true);
+    groups.push(" GROUP BY 1 ORDER BY 1 DESC LIMIT ").push_bind(MAX_DAYS);
+    let groups = groups.build().fetch_all(pool).await?;
+
+    let days: Vec<NaiveDate> = groups.iter().map(|r| r.get("day")).collect();
+    let mut previews = QueryBuilder::new("SELECT ");
+    filter.push_fields(&mut previews);
+    previews.push(", selected.day FROM unnest(");
+    previews.push_bind(days).push("::date[]) AS days(day) CROSS JOIN LATERAL (SELECT id, days.day FROM news_items");
+    filter.push_where(&mut previews, true);
+    previews
+        .push(" AND COALESCE(published_at, first_seen_at) >= (days.day::timestamp AT TIME ZONE 'Asia/Kathmandu')")
+        .push(" AND COALESCE(published_at, first_seen_at) < ((days.day + 1)::timestamp AT TIME ZONE 'Asia/Kathmandu')")
+        .push(order(sort, false, filter.uid))
+        .push(" LIMIT ").push_bind(DAY_PREVIEW)
+        .push(") selected JOIN news_items USING (id)")
+        .push(order(sort, false, filter.uid));
+    let previews = previews.build().fetch_all(pool).await?;
+    Ok((groups, previews))
+}
+
+pub async fn news_days_handler(State(state): State<AppState>, Uid(uid): Uid, Query(q): Query<NewsQuery>) -> Response {
+    crate::intelligence::refresh_affinity_soon(&state.database_pool, uid);
+    let since = crate::handlers::news_last_seen(&state.database_pool, uid).await;
+    let filter = match Filter::new(&q, since, uid) {
+        Ok(filter) => filter,
+        Err(error) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))).into_response(),
+    };
+    let pool = &state.database_pool;
+    match tokio::try_join!(day_rows(pool, &filter, q.sort.as_deref()), counts(pool, &filter), sources(pool, &filter), analyzed_bills(pool)) {
+        Ok(((groups, previews), counts, sources, analyzed)) => {
+            let days: Vec<_> = groups
+                .iter()
+                .map(|group| {
+                    let day: NaiveDate = group.get("day");
+                    let count: i64 = group.get("count");
+                    let items: Vec<_> = previews
+                        .iter()
+                        .filter(|r| r.get::<NaiveDate, _>("day") == day)
+                        .map(|r| item_json(r, filter.since, &analyzed))
+                        .collect();
+                    json!({ "day": day.format("%Y-%m-%d").to_string(), "count": count,
+                        "unread": group.get::<i64, _>("unread"), "source_count": group.get::<i64, _>("source_count"),
+                        "has_more": count > items.len() as i64, "items": items })
+                })
+                .collect();
+            Json(json!({ "success": true, "days": days, "counts": counts, "sources": sources,
+                "since": filter.since.to_rfc3339() })).into_response()
+        }
+        Err(error) => failure(error),
+    }
+}
+
+/// Mark every unread story of one Nepal day read, within the same desk, source and search
+/// the reader is looking at.
+pub async fn read_day_handler(State(state): State<AppState>, Uid(uid): Uid, Query(mut q): Query<NewsQuery>) -> Response {
+    q.status = Some("unread".into());
+    let since = crate::handlers::news_last_seen(&state.database_pool, uid).await;
+    let filter = match Filter::new(&q, since, uid) {
+        Ok(filter) if filter.day.is_some() => filter,
+        Ok(_) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Choose a day to mark read" }))).into_response(),
+        Err(error) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))).into_response(),
+    };
+    let mut sql = QueryBuilder::new("INSERT INTO news_item_reads (user_id, news_item_id) SELECT ");
+    sql.push_bind(uid).push(", id FROM news_items");
+    filter.push_where(&mut sql, true);
+    sql.push(" ON CONFLICT DO NOTHING");
+    match sql.build().execute(&state.database_pool).await {
+        Ok(result) => Json(json!({ "success": true, "updated": result.rows_affected() })).into_response(),
         Err(error) => failure(error),
     }
 }
@@ -1222,6 +1323,15 @@ pub async fn read_older_handler(State(state): State<AppState>, Uid(uid): Uid, Js
 #[cfg(test)]
 mod read_older_tests {
     use super::*;
+
+    #[test]
+    fn a_nepal_day_starts_at_npt_midnight_and_bad_days_are_rejected() {
+        let day = NaiveDate::from_ymd_opt(2026, 11, 26).unwrap();
+        assert_eq!(npt_day_start(day).to_rfc3339(), "2026-11-25T18:15:00+00:00");
+        let q = |d: &str| NewsQuery { day: Some(d.into()), ..Default::default() };
+        assert_eq!(Filter::new(&q("2026-11-26"), Utc::now(), 1).unwrap().day, Some(day));
+        assert!(Filter::new(&q("26 Nov"), Utc::now(), 1).is_err());
+    }
 
     #[test]
     fn marking_older_stories_read_only_moves_the_cutoff_forward() {

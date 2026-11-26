@@ -15,12 +15,11 @@
     const DESKS = ['all', 'nepal', 'business', 'world', 'technology'];
     let desk = DESKS.includes(store.get('mdNewsDesk')) ? store.get('mdNewsDesk') : 'all';
 
-    let ALL = [], SOURCES = [], TOPICS = [], COUNTS = {all: 0, unread: 0, new: 0};
-    let active = 'all', readFilter = 'unread', offset = 0, hasMore = false, searchQ = '', newSince = '', newsWindow = '30d';
+    let ALL = [], SOURCES = [], DAYS = [], COUNTS = {all: 0, unread: 0, new: 0};
+    let active = 'all', readFilter = 'unread', searchQ = '', newSince = '', newsWindow = '30d';
     let newsSort = store.get('mdNewsSort', 'latest') === 'top' ? 'top' : 'latest';
     let viewMode = store.get('mdNewsView', 'timeline') === 'topics' ? 'topics' : 'timeline';
     let requestVersion = 0, pageController = null, firstLoad = true, tabVersion = 0;
-    const PAGE = 50;
     const pageCache = new Map();
     let cacheGeneration = 0;
     function invalidateNewsCache() { pageCache.clear(); cacheGeneration++; }
@@ -252,66 +251,83 @@
             '. Turn them on in <a href="/settings#news-sources">Settings</a>.';
     }
 
-    function fmtDay(d) {
-        if (!d || d === 'undated') return 'Undated';
+    // A day's heading: Today, Yesterday, the weekday within the week, then the date.
+    function dayTitle(d) {
         const dt = new Date(d + 'T00:00:00');
-        if (isNaN(dt)) return d;
+        if (isNaN(dt)) return {name: d, date: ''};
         const t0 = new Date(); t0.setHours(0, 0, 0, 0);
         const diff = Math.round((t0 - dt) / 86400000);
-        if (diff === 0) return 'Today';
-        if (diff === 1) return 'Yesterday';
-        return dt.toLocaleDateString('en', {weekday: 'short', month: 'short', day: 'numeric', year: 'numeric'});
+        const date = dt.toLocaleDateString('en', {month: 'short', day: 'numeric', year: dt.getFullYear() === t0.getFullYear() ? undefined : 'numeric'});
+        if (diff === 0) return {name: 'Today', date};
+        if (diff === 1) return {name: 'Yesterday', date};
+        if (diff < 7) return {name: dt.toLocaleDateString('en', {weekday: 'long'}), date};
+        return {name: dt.toLocaleDateString('en', {weekday: 'short'}) + ', ' + date, date: ''};
     }
 
-    function timelineHtml(items) {
-        const groups = [], idx = {};
-        for (const n of items) {
-            const d = n.day || 'undated';
-            if (idx[d] === undefined) { idx[d] = groups.length; groups.push({day: d, items: []}); }
-            groups[idx[d]].items.push(n);
-        }
-        return groups.map((g, gi) => {
-            const summary = '<details class="g-daygroup"' + (gi < 2 ? ' open' : '') + '><summary><h3>' + esc(fmtDay(g.day)) + '</h3><span class="g-meta">' + plural(g.items.length, 'story', 'stories') + '</span>' + icon('chevron-down') + '</summary>';
-            // Top keeps the server's ranking within each day instead of splitting it by section.
-            if (newsSort === 'top') return summary + storiesHtml(g.items) + '</details>';
-            const sections = new Map();
-            g.items.forEach(n => {
-                const key = n.section || 'uncategorized';
-                if (!sections.has(key)) sections.set(key, {label: n.section_label || 'Other', items: []});
-                sections.get(key).items.push(n);
-            });
-            return summary + [...sections.values()].map(section => '<section class="g-day-section"><h4>' + esc(section.label) +
-                ' <span class="g-meta">' + cap(section.items.length) + '</span></h4>' + storiesHtml(section.items) + '</section>').join('') + '</details>';
-        }).join('');
-    }
-
-    function topicGroupHtml(topic) {
-        let stories = '';
-        if (newsSort === 'top') stories = storiesHtml(topic.items);
+    function dayHtml(day) {
+        const {name, date} = dayTitle(day.day);
+        const id = 'day-' + day.day;
+        const facts = date ? [date] : [];
+        if (day.done) facts.push('Done, ' + plural(day.cleared, 'story', 'stories') + ' marked read');
         else {
-            const groups = new Map();
-            topic.items.forEach(n => {
-                const key = (n.day || 'undated') + '|' + n.language;
-                if (!groups.has(key)) groups.set(key, {day: n.day, language: n.language, items: []});
-                groups.get(key).items.push(n);
-            });
-            groups.forEach(group => {
-                stories += '<p class="g-day">' + esc(fmtDay(group.day)) + ' · ' + esc(group.language === 'nepali' ? 'Nepali' : 'English') + '</p>' + storiesHtml(group.items);
-            });
+            facts.push(readFilter === 'all' ? plural(day.count, 'story', 'stories') + (day.unread ? ', ' + cap(day.unread) + ' unread' : '') : cap(day.count) + ' ' + readFilter);
+            facts.push(plural(day.source_count, 'source', 'sources'));
         }
-        const ids = topic.items.map(n => n.id).join(',');
+        const markLabel = 'Mark ' + (date ? name + ', ' + date : name) + ' read';
+        const mark = day.unread && !day.done
+            ? '<button type="button" class="g-link" data-day-read="' + day.day + '" aria-label="' + esc(markLabel) + '"' + (day.marking ? ' disabled' : '') + '>' + icon('check') + (day.marking ? 'Marking…' : 'Mark day read') + '</button>'
+            : '';
+        const head = '<div class="g-dayhead"><h3><button type="button" data-day-toggle="' + day.day + '" aria-expanded="' + day.open + '" aria-controls="' + id + '">' +
+            '<span class="g-day-name">' + esc(name) + '</span><span class="g-meta">' + (day.done ? icon('check') : '') + esc(facts.join(' · ')) + '</span>' + icon('chevron-down') + '</button></h3>' + mark + '</div>';
+        const error = day.error ? '<p class="g-state error">' + esc(day.error) + '</p>' : '';
+        let inner;
+        if (viewMode === 'topics') {
+            inner = day.topicsError ? '<p class="g-state error">' + esc(day.topicsError) + ' <button type="button" class="g-link" data-day-sections="' + day.day + '">Try again</button></p>'
+                : !day.topics ? '<p class="g-state">Loading sections…</p>'
+                : day.topics.map(topic => topicGroupHtml(topic, day)).join('') + (mark ? '<div class="g-topic-foot">' + mark + '</div>' : '');
+        } else {
+            const more = day.has_more ? '<button type="button" class="g-btn ghost sm" data-day-more="' + day.day + '"' + (day.loading ? ' disabled' : '') + '>' +
+                (day.loading ? 'Loading…' : 'More from ' + esc(name)) + '</button>' : '';
+            inner = storiesHtml(day.items) + '<div class="g-topic-foot"><span class="g-meta">Showing ' + cap(day.items.length) + ' of ' + cap(day.count) + '</span>' + more + mark + '</div>';
+        }
+        const body = '<div class="g-daybody" id="' + id + '"' + (day.open ? '' : ' hidden') + '>' + inner + error + '</div>';
+        return '<section class="g-dayblock' + (day.done ? ' done' : '') + '" data-day="' + day.day + '">' + head + body + '</section>';
+    }
+
+    function daysHtml() {
+        return DAYS.map(dayHtml).join('');
+    }
+
+    // Redraws one day in place, so the rest of the list keeps its scroll and focus.
+    function renderDay(day) {
+        const el = $('[data-day="' + day.day + '"]', panel);
+        if (!el) return renderList();
+        el.outerHTML = dayHtml(day);
+        publishList();
+    }
+
+    // One section inside a day. Latest splits it by language when both appear.
+    function topicGroupHtml(topic, day) {
+        let stories = '';
+        const languages = new Map();
+        topic.items.forEach(n => {
+            if (!languages.has(n.language)) languages.set(n.language, []);
+            languages.get(n.language).push(n);
+        });
+        if (newsSort === 'top' || languages.size < 2) stories = storiesHtml(topic.items);
+        else languages.forEach((items, language) => {
+            stories += '<p class="g-day">' + (language === 'nepali' ? 'Nepali' : 'English') + '</p>' + storiesHtml(items);
+        });
+        const attrs = ' data-section-day="' + day.day + '" data-section-key="' + esc(topic.key) + '"';
         const note = topic.key === 'uncategorized' ? '<p class="g-meta">These headlines do not have a clear subject yet.</p>' : '';
         const error = topic.error ? '<p class="g-state error">' + esc(topic.error) + '</p>' : '';
-        const more = topic.has_more ? '<button type="button" class="g-btn ghost sm g-topic-more" data-section-more="' + esc(topic.key) + '"' +
+        const more = topic.has_more ? '<button type="button" class="g-btn ghost sm g-topic-more" data-section-more' + attrs +
             (topic.loading ? ' disabled' : '') + '>' + (topic.loading ? 'Loading…' : 'More in ' + esc(topic.label)) + '</button>' : '';
-        return '<details class="g-topic" id="section-' + esc(topic.key) + '" data-section="' + esc(topic.key) + '"' + (topic.open ? ' open' : '') + '>' +
-            '<summary><h3 class="g-topic-t">' + esc(topic.label) + '</h3><span class="g-meta">' + plural(topic.count, 'story', 'stories') + ' · ' + plural(topic.source_count, 'source', 'sources') + '</span>' + icon('chevron-down') + '</summary>' +
-            note + stories + '<div class="g-topic-foot"><span class="g-meta">Showing ' + cap(topic.items.length) + ' of ' + cap(topic.count) + '</span>' + more +
-            '<button type="button" class="g-link" data-topic-ids="' + ids + '">Mark these read</button></div>' + error + '</details>';
-    }
-
-    function catchupHtml() {
-        return TOPICS.map(topicGroupHtml).join('');
+        const read = topic.unread !== 0 ? '<button type="button" class="g-link" data-section-read' + attrs + (topic.marking ? ' disabled' : '') + '>' +
+            (topic.marking ? 'Marking…' : 'Mark these read') + '</button>' : '';
+        return '<details class="g-topic" id="section-' + day.day + '-' + esc(topic.key) + '"' + attrs + (topic.open ? ' open' : '') + '>' +
+            '<summary><h4 class="g-topic-t">' + esc(topic.label) + '</h4><span class="g-meta">' + plural(topic.count, 'story', 'stories') + ' · ' + plural(topic.source_count, 'source', 'sources') + '</span>' + icon('chevron-down') + '</summary>' +
+            note + stories + '<div class="g-topic-foot"><span class="g-meta">Showing ' + cap(topic.items.length) + ' of ' + cap(topic.count) + '</span>' + more + read + '</div>' + error + '</details>';
     }
 
     const weekAgo = () => new Date(Date.now() - 7 * 86400000).toLocaleDateString('en', {day: 'numeric', month: 'short'});
@@ -325,7 +341,7 @@
         } catch (_) { button.disabled = false; button.textContent = 'Couldn\'t mark them. Try again'; }
     }
     function listHead() {
-        const total = viewMode === 'topics' ? TOPICS.reduce((sum, topic) => sum + topic.count, 0) : (COUNTS[readFilter] || 0);
+        const total = COUNTS[readFilter] || 0;
         const what = {unread: 'unread', new: 'new', all: ''}[readFilter];
         const parts = [plural(total, (what ? what + ' ' : '') + 'story', (what ? what + ' ' : '') + 'stories')];
         if (desk !== 'all') parts.push(esc($('[data-desk="' + desk + '"]').textContent));
@@ -339,24 +355,17 @@
 
     function renderList() {
         if (tab !== 'all') return;
-        if (!ALL.length && !TOPICS.length) {
+        if (!DAYS.length) {
             const empty = searchQ ? 'No news matching “' + esc(searchQ) + '”.' : readFilter === 'all' ? 'No stories for these filters.' : 'No ' + readFilter + ' stories. You\'re all caught up.';
             panel.innerHTML = listHead() + '<p class="g-state empty">' + empty + '</p>';
             return;
         }
-        let html = listHead() + (viewMode === 'topics' ? catchupHtml() : timelineHtml(ALL));
-        if (viewMode === 'timeline' && hasMore) html += '<button type="button" id="loadmore" class="g-btn ghost g-loadmore">More stories</button>';
-        // Done reads only what's on screen; stories behind "More in …" or a closed group stay unread.
-        if (viewMode === 'topics' && readFilter === 'unread' && ALL.some(n => n.is_read === false)) {
+        let html = listHead() + daysHtml();
+        // Done reads only what's on screen; stories behind "More in …" or a closed day or section stay unread.
+        if (viewMode === 'topics' && readFilter === 'unread' && DAYS.some(d => !d.done && d.unread)) {
             html += '<div class="g-done"><button type="button" class="g-btn sm" data-done>' + icon('check') + 'Done, mark shown stories read</button></div>';
         }
         panel.innerHTML = html;
-        $$('[data-section]', panel).forEach(group => {
-            group.ontoggle = () => {
-                const topic = TOPICS.find(t => t.key === group.dataset.section);
-                if (topic) topic.open = group.open;
-            };
-        });
         publishList();
     }
 
@@ -407,14 +416,39 @@
         return p;
     }
 
-    async function loadSection(key) {
-        const topic = TOPICS.find(t => t.key === key);
+    const findTopic = el => {
+        const day = DAYS.find(d => d.day === el.dataset.sectionDay);
+        return [day, day && (day.topics || []).find(t => t.key === el.dataset.sectionKey)];
+    };
+
+    async function loadDayTopics(day) {
+        if (viewMode !== 'topics' || day.topics || day.topicsLoading) return;
+        const version = requestVersion;
+        day.topicsLoading = true; day.topicsError = '';
+        const p = newsParams();
+        p.set('day', day.day);
+        try {
+            const res = await fetch('/api/news/topics?' + p);
+            if (!res.ok) throw new Error();
+            const d = await res.json();
+            if (version !== requestVersion) return;
+            day.topics = (d.topics || []).map((topic, i) => ({...topic, open: i < 3, offset: topic.items.length, loading: false, marking: false, error: ''}));
+        } catch (_) {
+            if (version !== requestVersion) return;
+            day.topicsError = 'Couldn\'t load this day\'s sections.';
+        } finally {
+            if (version === requestVersion) { day.topicsLoading = false; renderDay(day); }
+        }
+    }
+
+    async function loadSection(el) {
+        const [day, topic] = findTopic(el);
         if (!topic || topic.loading || !topic.has_more) return;
         const version = requestVersion;
         topic.loading = true; topic.error = ''; topic.open = true;
-        renderList();
+        renderDay(day);
         const p = newsParams();
-        p.set('section', key); p.set('limit', '20'); p.set('offset', String(topic.offset)); p.set('metadata', 'false');
+        p.set('day', day.day); p.set('section', topic.key); p.set('limit', '20'); p.set('offset', String(topic.offset)); p.set('metadata', 'false');
         try {
             const res = await fetch('/api/news?' + p);
             if (!res.ok) throw new Error('Couldn\'t load more in this section. Try again.');
@@ -424,18 +458,21 @@
             topic.items.push(...(d.items || []).filter(n => !ids.has(n.id)));
             topic.offset += (d.items || []).length;
             topic.has_more = !!d.has_more;
-            if (d.counts) topic.count = d.counts[readFilter] || 0;
-            ALL = TOPICS.flatMap(t => t.items);
         } catch (error) {
             if (version !== requestVersion) return;
             topic.error = error.message;
         } finally {
-            if (version === requestVersion) { topic.loading = false; renderList(); }
+            if (version === requestVersion) {
+                topic.loading = false; renderDay(day);
+                const section = document.getElementById('section-' + day.day + '-' + topic.key);
+                const next = section && ($('[data-section-more]', section) || $('[data-section-read]', section));
+                if (next) next.focus();
+            }
         }
     }
 
     function shownUnreadIds() {
-        return $$('.g-story', panel).filter(el => !$('.g-unread', el).hidden && !el.parentElement.closest('details:not([open])'))
+        return $$('.g-story', panel).filter(el => !$('.g-unread', el).hidden && !el.parentElement.closest('details:not([open]), [hidden]'))
             .map(el => Number(el.dataset.id)).filter(Boolean);
     }
 
@@ -449,6 +486,94 @@
             await fetchPage(true);
             loadOverview();
         } catch (_) { btn.disabled = false; btn.textContent = 'Try marking read again'; }
+    }
+
+    // Clears one section of one day; when that was the day's last unread, the day is done.
+    async function markSectionRead(el) {
+        const [day, topic] = findTopic(el);
+        if (!topic || topic.marking) return;
+        topic.marking = true; topic.error = '';
+        renderDay(day);
+        const p = newsParams();
+        p.set('day', day.day); p.set('section', topic.key);
+        try {
+            const res = await fetch('/api/news/read-day?' + p, {method: 'POST'});
+            if (!res.ok) throw new Error();
+            const n = (await res.json()).updated || 0;
+            day.cleared = (day.cleared || 0) + n;
+            day.unread = Math.max(0, day.unread - n);
+            COUNTS.unread = Math.max(0, (COUNTS.unread || 0) - n);
+            if (readFilter === 'all') { topic.unread = 0; topic.items.forEach(item => { item.is_read = true; }); }
+            else { day.count = Math.max(0, day.count - n); day.topics = day.topics.filter(t => t !== topic); }
+            if (!day.unread) { day.done = true; day.open = false; }
+            invalidateNewsCache();
+            loadOverview();
+        } catch (_) {
+            topic.error = 'Couldn\'t mark these read. Try again.';
+        } finally {
+            topic.marking = false;
+            renderDay(day);
+            const next = $('#day-' + day.day + ' [data-section-read]', panel) || $('[data-day-toggle="' + day.day + '"]', panel);
+            if (next) next.focus();
+        }
+    }
+
+    async function loadDay(key) {
+        const day = DAYS.find(d => d.day === key);
+        if (!day || day.loading || !day.has_more) return;
+        const version = requestVersion;
+        day.loading = true; day.error = '';
+        renderDay(day);
+        const p = newsParams();
+        p.set('day', key); p.set('limit', '20'); p.set('offset', String(day.offset)); p.set('metadata', 'false');
+        try {
+            const res = await fetch('/api/news?' + p);
+            if (!res.ok) throw new Error('Couldn\'t load more from this day. Try again.');
+            const d = await res.json();
+            if (version !== requestVersion) return;
+            const ids = new Set(day.items.map(n => n.id));
+            day.items.push(...(d.items || []).filter(n => !ids.has(n.id)));
+            day.offset += (d.items || []).length;
+            day.has_more = !!d.has_more;
+            ALL = DAYS.flatMap(x => x.items);
+        } catch (error) {
+            if (version !== requestVersion) return;
+            day.error = error.message;
+        } finally {
+            if (version === requestVersion) { day.loading = false; renderDay(day); }
+        }
+    }
+
+    // Marks the day read, keeps it on screen as done and moves on to the next day.
+    async function markDayRead(key) {
+        const day = DAYS.find(d => d.day === key);
+        if (!day || day.marking) return;
+        day.marking = true; day.error = '';
+        renderDay(day);
+        const p = newsParams();
+        p.set('day', key);
+        try {
+            const res = await fetch('/api/news/read-day?' + p, {method: 'POST'});
+            if (!res.ok) throw new Error();
+            const d = await res.json();
+            day.cleared = (day.cleared || 0) + (d.updated || 0);
+            day.done = true;
+            day.unread = 0; day.open = false;
+            COUNTS.unread = Math.max(0, (COUNTS.unread || 0) - (d.updated || 0));
+            day.items.forEach(n => { n.is_read = true; });
+            invalidateNewsCache();
+            loadOverview();
+        } catch (_) {
+            day.error = 'Couldn\'t mark this day read. Try again.';
+            day.open = true;
+        } finally {
+            day.marking = false;
+            renderDay(day);
+            const next = DAYS.slice(DAYS.indexOf(day) + 1).find(d => !d.done && d.unread);
+            const target = day.error ? $('[data-day-read="' + key + '"]', panel)
+                : next ? $('[data-day-read="' + next.day + '"]', panel) : $('[data-day-toggle="' + key + '"]', panel);
+            if (target) target.focus();
+        }
     }
 
     async function markAllRead(btn) {
@@ -468,15 +593,9 @@
         if (pageController) pageController.abort();
         pageController = new AbortController();
         const version = ++requestVersion;
-        if (reset) { offset = 0; ALL = []; TOPICS = []; }
+        if (reset) { ALL = []; DAYS = []; }
         syncFilters();
         const p = newsParams();
-        const sectionsView = viewMode === 'topics';
-        if (!sectionsView) {
-            p.set('limit', String(PAGE));
-            p.set('offset', String(offset));
-            if (!reset) p.set('metadata', 'false');
-        }
         panel.setAttribute('aria-busy', 'true');
         const cacheKey = JSON.stringify([viewMode, desk, active, readFilter, newsSort, newsWindow, searchQ, newSince]);
         try {
@@ -484,7 +603,7 @@
             let d;
             if (cached && Date.now() - cached.at < 15000) d = structuredClone(cached.data);
             else {
-                const res = await fetch((sectionsView ? '/api/news/topics?' : '/api/news?') + p, {signal: pageController.signal});
+                const res = await fetch('/api/news/days?' + p, {signal: pageController.signal});
                 if (!res.ok) throw new Error();
                 d = await res.json();
             }
@@ -506,16 +625,11 @@
                 return fetchPage(true);
             }
             firstLoad = false;
-            if (sectionsView) {
-                TOPICS = (d.topics || []).map((topic, i) => ({...topic, open: i < 3, offset: topic.items.length, loading: false, error: ''}));
-                ALL = TOPICS.flatMap(topic => topic.items);
-            } else {
-                const items = d.items || [];
-                ALL = ALL.concat(items);
-                offset += items.length;
-                hasMore = !!d.has_more;
-            }
+            DAYS = (d.days || []).map((day, i) => ({...day, open: i === 0, offset: day.items.length, loading: false, marking: false, error: '',
+                topics: null, topicsLoading: false, topicsError: '', cleared: 0, done: false}));
+            ALL = DAYS.flatMap(day => day.items);
             renderList();
+            if (DAYS[0]) loadDayTopics(DAYS[0]);
         } catch (error) {
             if (error.name === 'AbortError' || version !== requestVersion || tab !== 'all') return;
             panel.innerHTML = '<p class="g-state error">Couldn\'t load the news. Check your connection, then <button type="button" class="g-link" id="news-retry">try again</button>.</p>';
@@ -676,21 +790,30 @@
         if (classify) { closeMenu(classify); await openClassificationEditor(classify); return; }
         const done = t.closest('[data-done]');
         if (done) { markTopicRead(shownUnreadIds(), done); return; }
-        const topicRead = t.closest('[data-topic-ids]');
-        if (topicRead) { markTopicRead((topicRead.dataset.topicIds || '').split(',').map(Number).filter(Boolean), topicRead); return; }
+        const sectionRead = t.closest('[data-section-read]');
+        if (sectionRead) { markSectionRead(sectionRead); return; }
         const more = t.closest('[data-section-more]');
-        if (more) { loadSection(more.dataset.sectionMore); return; }
-        const jump = t.closest('[data-section-jump]');
-        if (jump) {
-            const group = document.getElementById('section-' + jump.dataset.sectionJump);
-            if (group) { group.open = true; group.scrollIntoView({behavior: 'smooth', block: 'start'}); }
-            return;
-        }
+        if (more) { loadSection(more); return; }
+        const sectionsRetry = t.closest('[data-day-sections]');
+        if (sectionsRetry) { const day = DAYS.find(d => d.day === sectionsRetry.dataset.daySections); if (day) { day.topicsError = ''; renderDay(day); loadDayTopics(day); } return; }
         if (t.closest('#mark-all-read')) { markAllRead(t.closest('#mark-all-read')); return; }
         if (t.closest('[data-read-older]')) { const box = $('[data-read-older-confirm]', panel); box.hidden = false; $('[data-read-older-yes]', box).focus(); return; }
         if (t.closest('[data-read-older-no]')) { $('[data-read-older-confirm]', panel).hidden = true; $('[data-read-older]', panel).focus(); return; }
         if (t.closest('[data-read-older-yes]')) { readOlder(t.closest('[data-read-older-yes]')); return; }
-        if (t.closest('#loadmore')) { const lm = t.closest('#loadmore'); lm.textContent = 'Loading…'; lm.disabled = true; fetchPage(false); return; }
+        const dayToggle = t.closest('[data-day-toggle]');
+        if (dayToggle) {
+            const day = DAYS.find(d => d.day === dayToggle.dataset.dayToggle);
+            if (!day) return;
+            day.open = !day.open;
+            dayToggle.setAttribute('aria-expanded', String(day.open));
+            document.getElementById('day-' + day.day).hidden = !day.open;
+            if (day.open) loadDayTopics(day);
+            return;
+        }
+        const dayRead = t.closest('[data-day-read]');
+        if (dayRead) { markDayRead(dayRead.dataset.dayRead); return; }
+        const dayMore = t.closest('[data-day-more]');
+        if (dayMore) { loadDay(dayMore.dataset.dayMore); return; }
         if (t.closest('#news-retry')) { fetchPage(true); return; }
         if (t.closest('[data-tab-retry]')) { loadTab(); return; }
         if (t.closest('[data-show-unread]')) { readFilter = 'unread'; fetchPage(true, true); return; }
@@ -710,6 +833,12 @@
         if (t.closest('[data-reset-signals]')) { await fetch('/api/news/signals/reset', {method: 'POST'}).catch(() => {}); loadTab(); return; }
         if (t.closest('[data-reset-interests]')) { await fetch('/api/news/interests', {method: 'DELETE'}).catch(() => {}); loadTab(); }
     });
+    panel.addEventListener('toggle', event => {
+        const el = event.target;
+        if (!el.matches || !el.matches('.g-topic')) return;
+        const [, topic] = findTopic(el);
+        if (topic) topic.open = el.open;
+    }, true);
     panel.addEventListener('submit', event => {
         if (!event.target.matches('[data-saved-form]')) return;
         event.preventDefault();

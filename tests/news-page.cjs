@@ -33,6 +33,7 @@ async function newPage(browser, options = {}) {
 }
 
 // The page opens on Timeline for a new browser; these checks start from Sections.
+const SPORTS = '.g-topic[data-section-day="2025-01-01"][data-section-key="sports"]';
 const startInSections = page => page.addInitScript(() => {
     if (!localStorage.getItem('mdNewsView')) localStorage.setItem('mdNewsView', 'topics');
 });
@@ -63,11 +64,12 @@ async function openingChecks(browser, unread) {
                 { key: 'setopati', name: 'Setopati', desk: 'nepal', opt_in: false, muted: false },
             ] });
         }
-        if (url.pathname === '/api/news/topics' || url.pathname === '/api/news') {
+        if (['/api/news/topics', '/api/news/days', '/api/news'].includes(url.pathname)) {
             if (url.searchParams.get('limit') === '1') order.push('counts');
             else { deskRequests.push(url.searchParams.get('desk')); statuses.push(url.searchParams.get('status')); }
             const none = marketEmpty && url.searchParams.get('desk') === 'business';
-            return send({ ...payload(unread && !none ? topics : []), counts: { ...counts, unread: none ? 0 : unread }, items: [] });
+            const days = unread && !none ? [{ day: '2025-01-01', count: unread, unread, source_count: 1, has_more: true, items: [politics] }] : [];
+            return send({ ...payload(unread && !none ? topics : []), counts: { ...counts, unread: none ? 0 : unread }, items: [], days });
         }
         if (url.pathname === '/api/nepse/parliament-live') return route.fulfill({ body: '' });
         return send({});
@@ -81,7 +83,7 @@ async function openingChecks(browser, unread) {
         return;
     }
     await page.locator('#tab-all[aria-selected="true"]').waitFor();
-    await page.locator('#section-sports .g-story').waitFor();
+    await page.locator(SPORTS + ' .g-story').waitFor();
     assert.equal(await page.locator('[data-view="topics"]:checked').count(), 1);
     assert.equal(await page.locator('[data-sort="top"]:checked').count(), 1);
     assert.ok(await page.locator('#news-unread').isChecked());
@@ -95,7 +97,7 @@ async function openingChecks(browser, unread) {
     assert.equal(await page.locator('[data-desk-note] a').getAttribute('href'), '/settings#news-sources');
     await page.reload();
     await page.locator('[data-desk="business"][aria-pressed="true"]').waitFor();
-    await page.locator('#section-sports .g-story').waitFor();
+    await page.locator(SPORTS + ' .g-story').waitFor();
     assert.equal(deskRequests.at(-1), 'business', 'the desk is kept on the opening view');
     marketEmpty = true;
     statuses.length = 0;
@@ -122,83 +124,100 @@ async function openingChecks(browser, unread) {
             const url = new URL(request.url());
             const send = value => route.fulfill({ json: value });
             if (request.method() !== 'GET') {
-                writes.push({ path: url.pathname, body: request.postDataJSON() });
-                return send({ success: true });
+                writes.push({ path: url.pathname, params: url.searchParams });
+                return send({ success: true, updated: 3 });
+            }
+            if (url.pathname === '/api/news/days') {
+                if (url.searchParams.get('q') === 'no results') return send({ ...payload([]), days: [] });
+                return send({ ...payload([]), days: [
+                    { day: '2025-01-01', count: 303, unread: 303, source_count: 1, has_more: true, items: [politics] },
+                    { day: '2024-12-31', count: 1, unread: 1, source_count: 1, has_more: false, items: [older] },
+                ] });
             }
             if (url.pathname === '/api/news/topics') {
-                return send(payload(url.searchParams.get('q') === 'no results' ? [] : topics));
+                assert.ok(url.searchParams.get('day'), 'sections load for one day');
+                return send(payload(url.searchParams.get('day') === '2025-01-01' ? topics : [{ ...topics[0], count: 1, has_more: false, items: [older] }]));
             }
-            if (url.pathname === '/api/news') {
-                if (url.searchParams.has('section')) {
-                    assert.equal(url.searchParams.get('section'), 'sports');
-                    assert.equal(url.searchParams.get('offset'), '1');
-                    assert.equal(url.searchParams.get('status'), 'unread');
-                    const respond = () => send({ items: [extra, more], counts: { all: 3, unread: 3 }, has_more: false });
-                    if (holdSectionRequest) { delayedResponse = respond; return; }
-                    return respond();
-                }
-                return send({ ...payload([]), items: [politics, sports, older], has_more: false });
+            if (url.pathname === '/api/news' && url.searchParams.has('section')) {
+                assert.equal(url.searchParams.get('section'), 'sports');
+                assert.equal(url.searchParams.get('day'), '2025-01-01');
+                assert.equal(url.searchParams.get('offset'), '1');
+                assert.equal(url.searchParams.get('status'), 'unread');
+                const respond = () => send({ items: [extra, more], has_more: false });
+                if (holdSectionRequest) { delayedResponse = respond; return; }
+                return respond();
+            }
+            if (url.pathname === '/api/news' && url.searchParams.has('day')) {
+                assert.equal(url.searchParams.get('offset'), '1');
+                return send({ items: [sports, extra], has_more: false });
             }
             if (url.pathname === '/api/nepse/parliament-live') return route.fulfill({ body: '' });
             return send({});
         });
 
+        // By section: days on the outside, each day's sections inside.
         await page.goto(origin + '/news?tab=all');
-        await page.locator('#section-sports .g-story').waitFor();
+        await page.locator(SPORTS + ' .g-story').waitFor();
         await filter(page, '[data-sort="latest"]');
-        await page.locator('#section-sports .g-story').waitFor();
-        assert.equal(await page.locator('.g-topic').count(), 2);
-        assert.equal(await page.locator('#section-sports .g-topic-t').textContent(), 'Sports');
-        await page.locator('[data-section-more="sports"]').click();
-        await page.waitForFunction(() => document.querySelectorAll('#section-sports .g-story').length === 3);
-        assert.equal(await page.locator('#section-sports .g-day').count(), 2);
-        assert.equal(await page.locator('#section-sports [data-section-more]').count(), 0);
+        await page.locator(SPORTS + ' .g-story').waitFor();
+        assert.equal(await page.locator('#day-2025-01-01 .g-topic').count(), 2);
+        assert.equal(await page.locator(SPORTS + ' .g-topic-t').textContent(), 'Sports');
+        assert.ok(await page.locator('#day-2024-12-31').isHidden(), 'older days start closed');
+        await page.locator(SPORTS + ' [data-section-more]').click();
+        await page.waitForFunction(s => document.querySelectorAll(s + ' .g-story').length === 3, SPORTS);
+        assert.equal(await page.locator(SPORTS + ' .g-day').count(), 2, 'Nepali and English split under Latest');
+        assert.equal(await page.locator(SPORTS + ' [data-section-more]').count(), 0);
         // Done covers only the stories on screen, not the ones still behind "More in Politics".
         assert.equal(await page.locator('[data-done]').count(), 1);
-        await page.locator('#section-sports [data-topic-ids]').click();
-        await page.waitForFunction(() => document.querySelectorAll('#section-sports .g-story').length === 1);
-        const marked = writes.find(write => write.path === '/api/news/read-topic');
-        assert.deepEqual(marked.body.ids, [301, 302, 303]);
+        await page.locator(SPORTS + ' [data-section-read]').click();
+        await page.waitForFunction(s => !document.querySelector(s), SPORTS);
+        const marked = writes.find(write => write.path === '/api/news/read-day');
+        assert.equal(marked.params.get('section'), 'sports');
+        assert.equal(marked.params.get('day'), '2025-01-01');
+
+        // An older day loads its sections when opened.
+        await page.locator('[data-day-toggle="2024-12-31"]').click();
+        await page.locator('#day-2024-12-31 .g-topic').waitFor();
 
         // A section response arriving after a search must not replace the search result.
+        await page.reload();
+        await filter(page, '[data-sort="latest"]');
+        await page.locator(SPORTS + ' .g-story').waitFor();
         holdSectionRequest = true;
-        await page.locator('[data-section-more="sports"]').click();
+        await page.locator(SPORTS + ' [data-section-more]').click();
         await page.locator('#news-search').fill('no results');
         await page.getByText('No news matching “no results”.', { exact: true }).waitFor();
         assert.ok(delayedResponse);
         await delayedResponse();
         await page.getByText('No news matching “no results”.', { exact: true }).waitFor();
         assert.equal(await page.locator('.g-topic').count(), 0);
+        holdSectionRequest = false;
         await page.locator('#news-search').fill('');
-        await page.locator('#section-sports .g-story').waitFor();
+        await page.locator(SPORTS + ' .g-story').waitFor();
+
+        // One list: each day is a single list.
         await filter(page, '[data-view="timeline"]');
-        await page.locator('.g-daygroup').first().waitFor();
-        assert.equal(await page.locator('.g-topic').count(), 0);
-        assert.equal(await page.locator('.g-daygroup').count(), 2);
-        assert.equal(await page.locator('.g-daygroup').first().locator('.g-day-section').count(), 2);
-        assert.equal(await page.locator('.g-daygroup').first().locator('[data-url="https://example.com/303"]').count(), 0);
-        await filter(page, '[data-sort="top"]');
-        await page.waitForFunction(() => document.querySelector('[data-sort="top"]:checked') && document.querySelector('.g-story') && !document.querySelector('.g-day-section'));
-        // Top keeps the day groups but ranks each day as one list, without section headings.
-        assert.equal(await page.locator('.g-daygroup').count(), 2);
-        assert.equal(await page.locator('.g-day-section').count(), 0);
-        assert.equal(await page.locator('.g-story').first().getAttribute('data-url'), 'https://example.com/1');
-        await page.reload();
-        await page.locator('.g-story').first().waitFor();
-        assert.equal(await page.locator('[data-sort="top"]:checked').count(), 1);
+        await page.waitForFunction(() => !document.querySelector('.g-topic') && document.querySelector('#day-2025-01-01 .g-story'));
+        assert.equal(await page.locator('.g-dayblock').count(), 2);
+        assert.equal(await page.locator('[data-day-toggle="2025-01-01"]').getAttribute('aria-expanded'), 'true');
+        await page.locator('[data-day-more="2025-01-01"]').click();
+        await page.waitForFunction(() => document.querySelectorAll('#day-2025-01-01 .g-story').length === 3);
+        await page.locator('.g-dayhead [data-day-read="2025-01-01"]').click();
+        await page.locator('[data-day="2025-01-01"].done').waitFor();
+        assert.equal(await page.evaluate(() => document.activeElement.dataset.dayRead), '2024-12-31', 'focus moves to the next day');
         await filter(page, '[data-view="topics"]');
-        await page.locator('#section-sports .g-story').waitFor();
+        await page.locator(SPORTS).waitFor();
         await page.setViewportSize({ width: 390, height: 844 });
         // Sections are disclosures; a closed one opens from its heading.
-        await page.locator('#section-sports').evaluate(d => { d.open = false; });
-        await page.locator('#section-sports > summary').click();
-        assert.equal(await page.locator('#section-sports').getAttribute('open'), '');
+        await page.locator(SPORTS).evaluate(d => { d.open = false; });
+        await page.locator(SPORTS + ' > summary').click();
+        assert.equal(await page.locator(SPORTS).getAttribute('open'), '');
         assert.deepEqual(errors, []);
         await page.close();
-        console.log('News page fixture checks passed: sections, pagination, read IDs, stale responses, search, timeline, mobile controls.');
+        console.log('News page fixture checks passed: days with sections, section and day pagination, mark section and day read, stale responses, search, one list, mobile controls.');
         await openingChecks(browser, 303);
         await openingChecks(browser, 0);
-        console.log('Opening checks passed: unread opens All by section ranked, none opens Top, desks narrow requests.');
+        console.log('Opening checks passed: unread opens All by day and section, ranked; none opens Top; desks narrow requests.');
 
         const live = await newPage(browser, { viewport: { width: 1280, height: 900 } });
         live.on('pageerror', error => errors.push(error.message));
@@ -214,16 +233,17 @@ async function openingChecks(browser, unread) {
         ]);
         await live.locator('.g-topic').first().waitFor();
         const labels = await live.locator('.g-topic-t').allTextContents();
-        assert.ok(labels.includes('Sports'));
-        assert.ok(labels.includes('Technology and AI'));
+        assert.ok(labels.length > 0);
         assert.ok(labels.every(label => !label.startsWith('More ')));
-        await live.locator('#section-technology').evaluate(d => { d.open = true; d.scrollIntoView(); });
-        const before = await live.locator('#section-technology .g-story').count();
-        await live.locator('[data-section-more="technology"]').click();
-        await live.waitForFunction(n => document.querySelectorAll('#section-technology .g-story').length > n, before);
+        const section = live.locator('.g-topic:has([data-section-more])').first();
+        await section.evaluate(d => { d.open = true; d.scrollIntoView(); });
+        const before = await section.locator('.g-story').count();
+        await section.locator('[data-section-more]').click();
+        await live.waitForFunction(([day, key, n]) => document.querySelectorAll('.g-topic[data-section-day="' + day + '"][data-section-key="' + key + '"] .g-story').length > n,
+            [await section.getAttribute('data-section-day'), await section.getAttribute('data-section-key'), before]);
         if (process.env.NEWS_SCREENSHOT_PATH) await live.screenshot({ path: process.env.NEWS_SCREENSHOT_PATH, fullPage: true });
         assert.deepEqual(errors, []);
-        console.log(`Live page checks passed: ${labels.length} sections; technology pagination loads more stories.`);
+        console.log(`Live page checks passed: ${labels.length} sections in the newest day; a section loads more stories.`);
     } finally {
         await browser.close();
     }

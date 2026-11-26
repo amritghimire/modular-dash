@@ -23,6 +23,13 @@ const item = {id: 1, title: 'Read recent story', url: 'https://example.com/1', s
             const url = new URL(route.request().url());
             if (route.request().method() !== 'GET') return route.fulfill({json: {success: true}});
             if (url.pathname === '/api/news/briefing') { requests.push('briefing'); return route.fulfill({json: {items: [item]}}); }
+            if (url.pathname === '/api/news/days') {
+                requests.push(url.search);
+                assert.equal(url.searchParams.get('sort'), 'latest');
+                await new Promise(r => setTimeout(r, 80));
+                return route.fulfill({json: {days: [{day: item.day, count: 2, unread: 1, source_count: 1, has_more: true, items: [item]}],
+                    counts: {all: 2, unread: 1, new: 0}, sources: [], since: '2026-09-26T00:00:00Z'}});
+            }
             if (url.pathname === '/api/news') {
                 const overview = url.searchParams.get('limit') === '1';
                 if (!overview) requests.push(url.search);
@@ -58,7 +65,7 @@ const item = {id: 1, title: 'Read recent story', url: 'https://example.com/1', s
         await idle();
         assert.equal(listRequests(), 5, 'reading must invalidate cached filters');
         await page.keyboard.press('Escape');
-        await page.locator('#loadmore').click();
+        await page.locator('[data-day-more]').click();
         await page.waitForFunction(() => document.querySelectorAll('#news-panel .g-story').length === 2);
         assert.match(requests.at(-1), /metadata=false/);
         assert.ok(requests.filter(r => r === 'briefing').length <= 1, 'filters must not reload briefing');
@@ -66,9 +73,11 @@ const item = {id: 1, title: 'Read recent story', url: 'https://example.com/1', s
         await page.locator('#news-window').selectOption('all');
         await idle();
         assert.match(requests.at(-1), /window=all/);
+        const before = requests.length;
         await page.locator('#news-window').selectOption('30d');
         await idle();
-        assert.match(requests.at(-1), /window=30d/);
+        assert.equal(requests.length, before, 'the recent 30-day list is reused');
+        await page.locator('#news-panel .g-dayblock').first().waitFor();
         assert.equal(await page.locator('[data-filter-count]').isHidden(), false, 'Unread off counts as a changed filter');
         assert.deepEqual(errors, []);
         console.log('News filter cache, invalidation, lightweight pagination and the Filters menu passed.');
