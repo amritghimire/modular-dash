@@ -449,13 +449,16 @@
         renderDay(day);
         const p = newsParams();
         p.set('day', day.day); p.set('section', topic.key); p.set('limit', '20'); p.set('offset', String(topic.offset)); p.set('metadata', 'false');
+        let firstNew = null;
         try {
             const res = await fetch('/api/news?' + p);
             if (!res.ok) throw new Error('Couldn\'t load more in this section. Try again.');
             const d = await res.json();
             if (version !== requestVersion) return;
             const ids = new Set(topic.items.map(n => n.id));
-            topic.items.push(...(d.items || []).filter(n => !ids.has(n.id)));
+            const added = (d.items || []).filter(n => !ids.has(n.id));
+            firstNew = added.length ? added[0].id : null;
+            topic.items.push(...added);
             topic.offset += (d.items || []).length;
             topic.has_more = !!d.has_more;
         } catch (error) {
@@ -464,9 +467,10 @@
         } finally {
             if (version === requestVersion) {
                 topic.loading = false; renderDay(day);
+                // Focus the first new story, not the More button below them, so the page doesn't jump to the end.
                 const section = document.getElementById('section-' + day.day + '-' + topic.key);
-                const next = section && ($('[data-section-more]', section) || $('[data-section-read]', section));
-                if (next) next.focus();
+                const next = section && ($('[data-open-story="' + firstNew + '"]', section) || $('[data-section-more]', section) || $('[data-section-read]', section));
+                if (next) next.focus({preventScroll: true});
             }
         }
     }
