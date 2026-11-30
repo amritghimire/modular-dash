@@ -1,0 +1,15 @@
+# Runs the production stack on a Mac instead of the Oracle VM, reached through a Cloudflare Tunnel.
+#
+#   docker compose -p nepal-glance -f docker-compose.prod.yml -f docker-compose.local.yml up -d
+#
+# Port 8080 is often taken on a dev machine, so the app is published on 127.0.0.1:8090.
+# Caddy and firewall.sh are not needed: cloudflared connects out to Cloudflare and
+# forwards requests to app:8080 over the compose network.
+
+services:
+  app:
+    environment:
+      # Plain-http sign-in on 127.0.0.1 needs non-Secure cookies. Set true once the tunnel serves the domain.
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+    ports: !override
+      - "127.0.0.1:8090:8080"
