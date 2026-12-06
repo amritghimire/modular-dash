@@ -162,9 +162,8 @@ impl GovNoticesPlugin {
                     .as_deref()
                     .and_then(date::parse_date)
                     .or_else(|| date::parse_date(&raw.title)),
-                // Gandaki's `englishDate` and Pokhara's `dc:date` are already
-                // Gregorian, as are SEBON dates (Pokhara includes a time suffix).
-                sources::Adapter::GandakiRajpatra | sources::Adapter::PokharaDrupal | sources::Adapter::SebonTable => raw
+                // Gandaki's `englishDate` and SEBON dates are already Gregorian.
+                sources::Adapter::GandakiRajpatra | sources::Adapter::SebonTable => raw
                     .date_raw
                     .as_deref()
                     .and_then(|s| NaiveDate::parse_from_str(&s[..s.len().min(10)], "%Y-%m-%d").ok()),

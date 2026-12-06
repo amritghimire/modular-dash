@@ -1,6 +1,6 @@
-//! Nepal Rastra Bank Forex Plugin for ModularDash
+//! Forex Plugin for ModularDash
 //!
-//! Fetches forex rates from Nepal Rastra Bank (NRB) API and provides
+//! Fetches forex rates from the Mach Bank public API and provides
 //! real-time exchange rate tracking with historical analysis.
 
 use std::collections::HashMap;
@@ -13,7 +13,7 @@ use chrono::{DateTime, Utc, NaiveDate};
 use chrono_tz::Asia::Katmandu;
 use rust_decimal::{Decimal, prelude::ToPrimitive};
 use serde::{Deserialize, Serialize};
-use tracing::{debug, error, info, warn};
+use tracing::{error, info, warn};
 
 use modular_dash_plugins::*;
 use modular_dash_plugins::data_store::ForexRate as SharedForexRate;
@@ -85,19 +85,6 @@ pub enum AlertCondition {
     Equal,
 }
 
-/// NRB API response wrapper for weekly data
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct NrbApiResponse {
-    pub status: serde_json::Value,
-    pub data: NrbDataWrapper,
-}
-
-/// NRB data wrapper containing payload
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct NrbDataWrapper {
-    pub payload: Vec<NrbDayData>,
-}
-
 /// NRB day data containing rates for a specific date
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NrbDayData {
@@ -105,11 +92,40 @@ pub struct NrbDayData {
     pub rates: Vec<NrbForexRate>,
 }
 
+const MACHBANK_FOREX_URL: &str = "https://public-api.machbank.com/forex-rate/list";
+const MACHBANK_LOOKBACK_DAYS: i64 = 30;
+
+#[derive(Debug, Deserialize)]
+struct MachbankResponse {
+    data: Option<MachbankDay>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MachbankDay {
+    date: String,
+    #[serde(rename = "forexCategory")]
+    forex_category: Vec<MachbankRate>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MachbankRate {
+    unit: i32,
+    cash_buy: serde_json::Number,
+    sell: serde_json::Number,
+    item: MachbankItem,
+}
+
+#[derive(Debug, Deserialize)]
+struct MachbankItem {
+    name: String,
+    code: String,
+}
+
 impl ForexPlugin {
     pub fn new() -> Self {
         let client = reqwest::ClientBuilder::new()
             .timeout(Duration::from_secs(30))
-            .user_agent("ModularDash/1.0")
+            .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15")
             .build()
             .expect("Failed to create HTTP client");
 
@@ -121,80 +137,44 @@ impl ForexPlugin {
         }
     }
 
-    /// Fetch forex rates from Nepal Rastra Bank API
+    /// Fetch rates from Mach Bank. It only publishes on working days and answers "not
+    /// found" otherwise, so walk back a day at a time: through the past week for the
+    /// trend, and further after a long holiday until a published day turns up.
     pub async fn fetch_forex_rates(&self) -> Result<Vec<ForexRate>> {
-        // Get last week's data for better trend analysis
-        let today = chrono::Utc::now();
-        let week_ago = today - chrono::Duration::days(7);
-
-        let from_date = week_ago.format("%Y-%m-%d").to_string();
-        let to_date = today.format("%Y-%m-%d").to_string();
-
-        let response = self.client
-            .get("https://www.nrb.org.np/api/forex/v1/rates")
-            .query(&[
-                ("from", from_date.as_str()),
-                ("to", to_date.as_str()),
-                ("per_page", "50"),
-                ("page", "1")
-            ])
-            .timeout(Duration::from_secs(30))
-            .send()
-            .await?;
-
-        info!("Fetching forex rates from NRB API for last 7 days: from={}, to={}", from_date, to_date);
-
-        if !response.status().is_success() {
-            return Err(anyhow::anyhow!(
-                "HTTP error fetching NRB forex data: {}",
-                response.status()
-            ));
+        let today = Utc::now().with_timezone(&Katmandu).date_naive();
+        let mut weekly = Vec::new();
+        for back in 0..MACHBANK_LOOKBACK_DAYS {
+            if back >= 7 && !weekly.is_empty() {
+                break;
+            }
+            if let Some(day) = self.fetch_machbank_day(today - chrono::Duration::days(back)).await {
+                weekly.push(day);
+            }
         }
-
-        let text = response.text().await?;
-        debug!("Received response from NRB API ({} bytes)", text.len());
-
-        // Try to parse as weekly data structure first
-        if let Ok(api_response) = serde_json::from_str::<NrbApiResponse>(&text) {
-            return self.convert_weekly_nrb_data(api_response.data.payload).await;
-        }
-
-        // Try to parse as direct array (fallback for old API format)
-        if let Ok(nrb_rates) = serde_json::from_str::<Vec<NrbForexRate>>(&text) {
-            return self.convert_nrb_rates(nrb_rates);
-        }
-
-        // No more hardcoded fallbacks - let the caching system handle this
-        Err(anyhow::anyhow!("Could not parse NRB API response: {}", text))
+        info!("Fetched Mach Bank forex rates for {} day(s)", weekly.len());
+        self.convert_weekly_nrb_data(weekly).await
     }
 
-    /// Convert NRB API response to internal format
-    fn convert_nrb_rates(&self, nrb_rates: Vec<NrbForexRate>) -> Result<Vec<ForexRate>> {
-        let mut forex_rates = Vec::new();
-
-        for nrb_rate in nrb_rates {
-            // Parse buy and sell rates
-            let buy_rate = self.parse_rate_string(&nrb_rate.buy)?;
-            let sell_rate = self.parse_rate_string(&nrb_rate.sell)?;
-
-            // Use current date as fallback (old API format doesn't include date per rate)
-            let rate_date = Utc::now().date_naive();
-
-            // Calculate trend and change percentage
-            let (change_percentage, trend) = self.calculate_rate_change(&nrb_rate.currency.iso3, buy_rate);
-
-            forex_rates.push(ForexRate {
-                currency: nrb_rate.currency.iso3.to_uppercase(),
-                buy_rate,
-                sell_rate,
-                last_updated: Utc::now(),
-                date: rate_date,
-                change_percentage,
-                trend,
-            });
-        }
-
-        Ok(forex_rates)
+    async fn fetch_machbank_day(&self, date: NaiveDate) -> Option<NrbDayData> {
+        let date = date.format("%Y-%m-%d").to_string();
+        let response = self.client
+            .get(MACHBANK_FOREX_URL)
+            .query(&[("date", date.as_str()), ("time", "")])
+            .header("Accept", "application/json, text/plain, */*")
+            .header("Origin", "https://www.machbank.com")
+            .header("Referer", "https://www.machbank.com/forex-rates/")
+            .send()
+            .await
+            .map_err(|e| warn!("Mach Bank forex request for {date} failed: {e}"))
+            .ok()?;
+        let body: MachbankResponse = response.json().await.ok()?;
+        let day = body.data?;
+        let rates = day.forex_category.into_iter().map(|rate| NrbForexRate {
+            currency: NrbCurrency { iso3: rate.item.code, name: rate.item.name, unit: rate.unit },
+            buy: rate.cash_buy.to_string(),
+            sell: rate.sell.to_string(),
+        }).collect();
+        Some(NrbDayData { date: day.date, rates })
     }
 
     /// Convert weekly NRB API response to internal format with trend analysis
@@ -608,7 +588,7 @@ impl ForexPlugin {
                 {}
                 {}
                 <div class="last-updated">
-                    Last updated: {} · source: <a href="https://www.nrb.org.np/forex/" target="_blank" rel="noopener">Nepal Rastra Bank</a> {}
+                    Last updated: {} · source: <a href="https://www.machbank.com/forex-rates/" target="_blank" rel="noopener">Mach Bank</a> {}
                 </div>
                 "#,
                 format_rate_clean(rate.buy_rate),
@@ -621,7 +601,7 @@ impl ForexPlugin {
             None => r#"
                 <div class="forex-item">
                     <div class="price-label">USD to NPR</div>
-                    <div class="price-value g-meta">Rate unavailable. It appears after the next Nepal Rastra Bank update.</div>
+                    <div class="price-value g-meta">Rate unavailable. It appears after the next Mach Bank update.</div>
                 </div>
                 "#.to_string()
         }
@@ -1004,5 +984,21 @@ impl TryFrom<serde_json::Value> for ForexRate {
 impl Default for ForexPlugin {
     fn default() -> Self {
         Self::new()
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn machbank_day_and_not_found() {
+        let day: MachbankResponse = serde_json::from_str(r#"{"resCod":"200","data":{"date":"2026-12-03","time":"10:06:49","forexCategory":[{"unit":1,"cash_buy":148.7,"non_cash_buy":148.7,"sell":149.3,"item":{"name":"US DOLLAR","code":"USD"}}]}}"#).unwrap();
+        let day = day.data.unwrap();
+        assert_eq!(day.date, "2026-12-03");
+        assert_eq!(day.forex_category[0].cash_buy.to_string(), "148.7");
+        assert_eq!(day.forex_category[0].item.code, "USD");
+
+        let missing: MachbankResponse = serde_json::from_str(r#"{"code":400,"message":"Forex rate not found","exception":"GeneralException"}"#).unwrap();
+        assert!(missing.data.is_none());
     }
 }

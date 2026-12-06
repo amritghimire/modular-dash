@@ -50,7 +50,6 @@ pub fn parse(source: &Source, html: &str) -> Vec<RawNotice> {
         Adapter::Rajpatra => rajpatra(&doc, source),
         Adapter::ParliamentTable => parliament_table(&doc, source),
         Adapter::GandakiRajpatra => gandaki_rajpatra(&doc, source),
-        Adapter::PokharaDrupal => pokhara_drupal(&doc, source),
         Adapter::SebonTable => sebon_table(&doc, source),
     }
 }
@@ -310,37 +309,6 @@ fn gandaki_rajpatra(doc: &Html, src: &Source) -> Vec<RawNotice> {
     out
 }
 
-// -- Drupal news/notices (e.g. pokharamun.gov.np) -----------------------------
-// <div typeof="sioc:Item ...">
-//   <h2><a href="/content/<slug>">Title</a></h2>
-//   <div class="meta submitted">Submitted on:
-//     <span property="dc:date dc:created" content="2026-07-24T13:54:43+05:45">…</span>
-//   </div> ...
-// </div>
-// The date is the AD `content` attribute (handled as AD, not BS, in lib.rs).
-fn pokhara_drupal(doc: &Html, src: &Source) -> Vec<RawNotice> {
-    let row = Selector::parse(r#"[typeof~="sioc:Item"]"#).unwrap();
-    let link = Selector::parse("h2 a[href*='/content/']").unwrap();
-    let date = Selector::parse(r#"span[property~="dc:date"]"#).unwrap();
-    let mut out = Vec::new();
-    for r in doc.select(&row) {
-        let Some(a) = r.select(&link).next() else { continue };
-        let title = clean(&a.text().collect::<String>());
-        let Some(href) = a.value().attr("href") else { continue };
-        if title.is_empty() {
-            continue;
-        }
-        let date_raw = r
-            .select(&date)
-            .next()
-            .and_then(|e| e.value().attr("content"))
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        out.push(RawNotice { title, url: absolutize(src.base, href), date_raw });
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -466,17 +434,17 @@ mod tests {
     }
 
     #[test]
-    fn pokhara_parses() {
-        let html = r#"<div typeof="sioc:Item foaf:Document">
-            <h2><a href="/content/nyayik-samiti-suchana">न्यायिक समितिको सूचना।</a></h2>
-            <div class="meta submitted">Submitted on:
-              <span property="dc:date dc:created" content="2026-07-24T13:54:43+05:45">Fri, 07/24/2026 - 13:54</span>
-            </div>
-        </div>"#;
+    fn pokhara_uses_shared_cms() {
+        let html = r#"<div class="grid__card"><div class="card__details">
+            <h3 class="card__title"><a href="
+                /content/88/in-relation-to-inviting-proposals-from-non-profit/
+            "> शवदाह गृह सञ्चालन सम्बन्धमा । </a></h3>
+            <div class="post__meta"><div class="meta post__date"><p><i class="fas fa-clock"></i> १७ मंसिर, २०८३ </p></div></div>
+        </div></div>"#;
         let n = parse(source_by_key("pokhara").unwrap(), html);
         assert_eq!(n.len(), 1);
-        assert_eq!(n[0].url, "https://pokharamun.gov.np/content/nyayik-samiti-suchana");
-        assert_eq!(n[0].date_raw.as_deref(), Some("2026-07-24T13:54:43+05:45"));
+        assert_eq!(n[0].url, "https://pokharamun.gov.np/content/88/in-relation-to-inviting-proposals-from-non-profit/");
+        assert_eq!(n[0].date_raw.as_deref(), Some("१७ मंसिर, २०८३"));
     }
 
     #[test]

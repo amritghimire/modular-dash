@@ -7,8 +7,16 @@
 # forwards requests to app:8080 over the compose network.
 
 services:
+  # The prod file caps Ollama at 2 CPUs for the 4-core VM. Ollama sizes its threads to
+  # the host (16 here), not the cap, so the quota throttled them: prompts read at ~4
+  # tokens/s and every translation hit the 90 s timeout. 0 removes the cap.
+  ollama:
+    cpus: 0
+
   app:
     environment:
+      # A story queued behind the daily brief on the local model waits minutes for its turn.
+      NEWS_TRANSLATION_TIMEOUT_SECS: "240"
       # Plain-http sign-in on 127.0.0.1 needs non-Secure cookies. Set true once the tunnel serves the domain.
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
     ports: !override

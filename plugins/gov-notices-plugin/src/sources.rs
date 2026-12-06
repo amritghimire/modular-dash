@@ -20,9 +20,6 @@ pub enum Adapter {
     ParliamentTable,
     /// rajpatra.gandaki.gov.np — table with an `englishDate` attribute (AD date).
     GandakiRajpatra,
-    /// Drupal news/notices listing (e.g. pokharamun.gov.np) — h2 links + a
-    /// `dc:date` content attribute (AD datetime).
-    PokharaDrupal,
     /// SEBON news and document tables, with Gregorian dates.
     SebonTable,
 }
@@ -80,7 +77,7 @@ pub const SOURCES: &[Source] = &[
     Source { key: "gandaki_rajpatra_2", name_en: "Gandaki Province Gazette — Part 2", name_np: "गण्डकी प्रदेश राजपत्र (खण्ड ९, भाग २)", url: "https://rajpatra.gandaki.gov.np/rajpatra/khanda-9/book-type-2", base: "https://rajpatra.gandaki.gov.np", adapter: Adapter::GandakiRajpatra },
     Source { key: "gandaki_rajpatra_1", name_en: "Gandaki Province Gazette — Part 1", name_np: "गण्डकी प्रदेश राजपत्र (खण्ड ९, भाग १)", url: "https://rajpatra.gandaki.gov.np/rajpatra/khanda-9/book-type-1", base: "https://rajpatra.gandaki.gov.np", adapter: Adapter::GandakiRajpatra },
 
-    Source { key: "pokhara", name_en: "Pokhara Metropolitan City", name_np: "पोखरा महानगरपालिका", url: "https://pokharamun.gov.np/news-notices", base: "https://pokharamun.gov.np", adapter: Adapter::PokharaDrupal },
+    Source { key: "pokhara", name_en: "Pokhara Metropolitan City", name_np: "पोखरा महानगरपालिका", url: "https://pokharamun.gov.np/category/news-notice/", base: "https://pokharamun.gov.np", adapter: Adapter::SharedCms },
 ];
 
 /// Look up a source by key. Used by the adapter parse tests (and kept as a
