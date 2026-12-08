@@ -1381,7 +1381,7 @@ pub(crate) fn derive_holdings(txns: &[Transaction]) -> Vec<PortfolioHolding> {
         .collect()
 }
 
-async fn read_transactions(pool: &sqlx::PgPool, uid: i32) -> Vec<Transaction> {
+pub(crate) async fn read_transactions(pool: &sqlx::PgPool, uid: i32) -> Vec<Transaction> {
     use sqlx::Row;
     if let Ok(Some(row)) =
         sqlx::query("SELECT value FROM user_preferences WHERE user_id = $1 AND key = $2")

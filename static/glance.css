@@ -963,6 +963,16 @@ body.md-overlay-open{overflow:hidden}
 .np-alert .g-row-t{font-size:var(--t-body)}
 .np-alert.np-hit .g-row-t{color:var(--money)}
 .np-holdings .g-cell-s{white-space:nowrap}
+.np-holdings td,.np-holdings tfoot th{white-space:nowrap}
+.np-expand{border:0;background:none;padding:0 var(--s1) 0 0;color:var(--ink-2);cursor:pointer;vertical-align:middle}
+.np-expand .g-ico{transition:transform .15s}
+.np-expand[aria-expanded="true"] .g-ico{transform:rotate(90deg)}
+.np-holdings tfoot th,.np-holdings tfoot td{font-weight:700;border-top:1px solid var(--ink);border-bottom:0;padding:var(--s2) var(--s3);text-align:left}
+.np-holdings tfoot .n{text-align:right}
+.np-tx>td{background:var(--wash);padding:var(--s2) var(--s3) var(--s3) var(--s6)}
+.np-trades{width:auto;font-size:var(--t-cap)}
+.np-trades td,.np-trades th{padding:var(--s1) var(--s3)}
+@media (prefers-reduced-motion:reduce){.np-expand .g-ico{transition:none}}
 .g-disclose .g-disclose{margin:0;border-bottom:0}
 
 /* You: Settings, one section at a time with a section list (a select on phones) */

@@ -2052,20 +2052,28 @@ fn render_holdings_table(holdings: &[HoldingRow]) -> String {
             r#"<p class="np-note-sm">† no price available — shown at cost, not a current valuation.</p>"#,
         );
     }
-    let daily_line = if daily_known {
-        format!(
-            r#"<p class="np-note-sm">Day's gain (priced holdings): <b class="{col}">{amt}</b></p>"#,
-            col = tone(daily_total),
-            amt = group(daily_total),
-        )
+    let invested: f64 = holdings.iter().map(|h| h.quantity * h.cost_price).sum();
+    let worth: f64 = holdings.iter().map(|h| h.value).sum();
+    let pl: f64 = holdings.iter().map(|h| h.pl).sum();
+    let today_total = if daily_known {
+        format!(r#"<span class="{}">{}</span>"#, tone(daily_total), group(daily_total))
     } else {
-        String::new()
+        "—".to_string()
     };
+    let total_row = format!(
+        r#"<tfoot><tr><th scope="row" colspan="6">Total</th><td class="n">{inv}</td><td class="n">{worth}</td><td class="n">{today}</td><td class="n {plc}">{pl} ({plpct})</td><td class="n">100%</td><td></td></tr></tfoot>"#,
+        inv = group_plain(invested),
+        worth = group_plain(worth),
+        today = today_total,
+        plc = tone(pl),
+        pl = group(pl),
+        plpct = pct(if invested > 0.0 { pl / invested * 100.0 } else { 0.0 }, 1),
+    );
     format!(
-        r#"<div class="np-sec"><h4>Holdings ({n})</h4><div class="g-scroll"><table class="g-table np-holdings"><thead><tr><th>Symbol</th><th>Sector</th><th class="n">Qty</th><th class="n">Cost</th><th class="n">Prev&nbsp;close</th><th class="n">LTP</th><th class="n">Investment</th><th class="n">Value</th><th class="n">Today</th><th class="n">P/L</th><th class="n">Weight</th><th>Signal</th></tr></thead><tbody>{rows}</tbody></table></div>{daily_line}{footnotes}</div>"#,
+        r#"<div class="np-sec"><h4>Holdings ({n})</h4><div class="g-scroll"><table class="g-table np-holdings"><thead><tr><th>Symbol</th><th>Sector</th><th class="n">Qty</th><th class="n">Cost</th><th class="n">Prev&nbsp;close</th><th class="n">LTP</th><th class="n">Investment</th><th class="n">Value</th><th class="n">Today</th><th class="n">P/L</th><th class="n">Weight</th><th>Signal</th></tr></thead><tbody>{rows}</tbody>{total_row}</table></div>{footnotes}</div>"#,
         n = holdings.len(),
         rows = rows,
-        daily_line = daily_line,
+        total_row = total_row,
         footnotes = footnotes,
     )
 }
@@ -2959,8 +2967,8 @@ mod tests {
         assert!(html.contains("50,000"));
         // Missing previous close → em dash, not a fabricated zero.
         assert!(html.contains("—"));
-        // Table totals the day's gain across priced holdings.
-        assert!(html.contains("Day's gain"));
+        // The total row sums investment, value and the day's gain across priced holdings.
+        assert!(html.contains("<tfoot>") && html.contains("51,000") && html.contains(r#"<span class="g-up">+200</span>"#), "total row: {html}");
         // MeroShare-style headers present.
         assert!(html.contains("Prev&nbsp;close") && html.contains("Investment"));
     }

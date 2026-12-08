@@ -256,6 +256,7 @@
     const api = { fees, purchaseCosts, sale, targetPrice, dayNumber, holdingYears, cgtFor,
         depositGain, parseTenure, rateFor };
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
+    root.NepseFees = api;
     if (!root.document) return;
 
     function init() {

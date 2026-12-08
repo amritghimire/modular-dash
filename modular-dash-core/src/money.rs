@@ -125,9 +125,107 @@ fn signal_words(action: &str) -> &'static str {
 
 /// Your holdings: what each is worth now, today's move, profit or loss and the engine's
 /// signal. Built from the ledger and the last stored quotes, so it never waits on MIH.
+/// Whole rupees with a sign and full Indian grouping, for table cells: "+1,005", "−123,137".
+fn signed_indian(v: f64) -> String {
+    let n = v.round() as i64;
+    match n.signum() {
+        1 => format!("+{}", indian(n)),
+        -1 => format!("\u{2212}{}", indian(-n)),
+        _ => "0".into(),
+    }
+}
+
+/// Profit each sell booked against the running average cost, in ledger order, replaying
+/// the ledger the same way `derive_holdings` does. Gross: before fees and tax.
+fn realised_per_txn(txns: &[handlers::Transaction]) -> Vec<Option<f64>> {
+    let mut book: std::collections::HashMap<String, (f64, f64)> = std::collections::HashMap::new();
+    txns.iter()
+        .map(|t| {
+            let sym = t.symbol.trim().to_uppercase();
+            if sym.is_empty() || t.quantity <= 0.0 {
+                return None;
+            }
+            let e = book.entry(sym).or_default();
+            match t.kind.to_lowercase().as_str() {
+                "buy" => {
+                    e.0 += t.quantity;
+                    e.1 += t.quantity * t.price;
+                    None
+                }
+                "bonus" => {
+                    e.0 += t.quantity;
+                    None
+                }
+                "sell" => {
+                    let avg = if e.0 > 0.0 { e.1 / e.0 } else { 0.0 };
+                    let q = t.quantity.min(e.0);
+                    e.0 -= q;
+                    e.1 -= q * avg;
+                    if e.0 < 1e-9 {
+                        *e = (0.0, 0.0);
+                    }
+                    Some(q * (t.price - avg))
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// One holding's trades, newest first, for the row that expands under it.
+fn trades_table(symbol: &str, txns: &[handlers::Transaction], realised: &[Option<f64>]) -> String {
+    let mut mine: Vec<(&handlers::Transaction, Option<f64>)> = txns
+        .iter()
+        .zip(realised.iter().copied())
+        .filter(|(t, _)| t.symbol.trim().eq_ignore_ascii_case(symbol))
+        .collect();
+    if mine.is_empty() {
+        return r#"<p class="g-meta">No trades recorded for this holding. It comes from an imported holdings snapshot.</p>"#.into();
+    }
+    mine.sort_by(|a, b| b.0.date.cmp(&a.0.date));
+    let rows: String = mine
+        .iter()
+        .map(|(t, r)| {
+            let kind = t.kind.to_lowercase();
+            let source = match t.acquisition_type.as_str() {
+                "" | "secondary" => String::new(),
+                other => format!(r#" <span class="np-sub">{}</span>"#, esc(other)),
+            };
+            let booked = match r {
+                Some(v) => format!(r#"<td class="n {}">{}</td>"#, tone(*v), signed_indian(*v)),
+                None => r#"<td class="n">—</td>"#.into(),
+            };
+            format!(
+                r#"<tr><td>{date}</td><td>{kind}{source}</td><td class="n">{qty}</td><td class="n">{price}</td><td class="n">{amount}</td>{booked}</tr>"#,
+                date = if t.date.is_empty() { "—".into() } else { esc(&t.date) },
+                kind = esc(&kind),
+                qty = indian(t.quantity.round() as i64),
+                price = if kind == "bonus" { "—".into() } else { indian_2dp(t.price) },
+                amount = if kind == "bonus" { "—".into() } else { indian((t.quantity * t.price).round() as i64) },
+            )
+        })
+        .collect();
+    format!(
+        r#"<table class="g-table np-trades"><thead><tr><th>Date</th><th>Type</th><th class="n">Qty</th><th class="n">Price</th><th class="n">Amount</th><th class="n" title="Sells only, against the average cost at the time, before fees and tax">Realised</th></tr></thead><tbody>{rows}</tbody></table>"#
+    )
+}
+
 async fn holdings_table(state: &AppState, uid: i32, holdings: &[handlers::PortfolioHolding]) -> String {
     let pool = &state.database_pool;
-    let quotes = handlers::current_quotes(pool, uid).await;
+    let (quotes, txns) = tokio::join!(handlers::current_quotes(pool, uid), handlers::read_transactions(pool, uid));
+    let realised = realised_per_txn(&txns);
+    let realised_of = |sym: &str| -> f64 {
+        txns.iter()
+            .zip(&realised)
+            .filter(|(t, _)| t.symbol.trim().eq_ignore_ascii_case(sym))
+            .filter_map(|(_, r)| *r)
+            .sum()
+    };
+    let total_worth: f64 = holdings
+        .iter()
+        .map(|h| quotes.get(&h.symbol).map_or(h.purchase_price, |q| q.0) * h.quantity)
+        .sum();
+    let (mut t_cost, mut t_worth, mut t_today, mut t_realised, mut today_known) = (0.0, 0.0, 0.0, 0.0, false);
     let mut rows: Vec<(f64, String)> = Vec::new();
     for h in holdings {
         let quote = quotes.get(&h.symbol).copied();
@@ -136,10 +234,17 @@ async fn holdings_table(state: &AppState, uid: i32, holdings: &[handlers::Portfo
         let cost = h.purchase_price * h.quantity;
         let pl = worth - cost;
         let pl_pct = if cost > 0.0 { pl / cost * 100.0 } else { 0.0 };
+        let booked = realised_of(&h.symbol);
+        t_cost += cost;
+        t_worth += worth;
+        t_realised += booked;
         let today = match quote {
             Some((_, pct)) => {
+                let amt = worth - worth / (1.0 + pct / 100.0);
+                t_today += amt;
+                today_known = true;
                 let (t, c) = signed_pct(pct);
-                format!(r#"<td class="n {c}">{t}</td>"#)
+                format!(r#"<td class="n {c}">{} <span class="np-sub">{t}</span></td>"#, signed_indian(amt))
             }
             None => r#"<td class="n"><span class="g-meta">no price</span></td>"#.to_string(),
         };
@@ -148,23 +253,46 @@ async fn holdings_table(state: &AppState, uid: i32, holdings: &[handlers::Portfo
             .map(|(_, _, _, action, _)| signal_words(&action))
             .unwrap_or("—");
         let (pl_pct_text, pl_cls) = signed_pct(pl_pct);
+        let sym = esc(&h.symbol);
         rows.push((
             worth,
             format!(
-                r#"<tr><td><a class="g-cell-t" href="/nepse?stock={sym}">{sym}</a><div class="g-cell-s">{qty} at Rs {avg}</div></td><td class="n">{price}</td>{today}<td class="n">{worth}</td><td class="n {pl_cls}">{pl} <span class="np-sub">{pl_pct_text}</span></td><td>{signal}</td></tr>"#,
-                sym = esc(&h.symbol),
+                r#"<tr data-tx="tx-{sym}" data-sym="{sym}" data-qty="{qty_raw}" data-avg="{avg_raw}"><td><button type="button" class="np-expand" aria-expanded="false" aria-controls="tx-{sym}" aria-label="Show trades for {sym}">{chev}</button><a class="g-cell-t" href="/nepse?stock={sym}">{sym}</a><div class="g-cell-s" data-held></div></td><td class="n">{qty}</td><td class="n">{avg}</td><td class="n">{price}</td>{today}<td class="n">{invest}</td><td class="n">{worth}</td><td class="n {pl_cls}">{pl} <span class="np-sub">{pl_pct_text}</span></td><td class="n {r_cls}">{booked}</td><td class="n">{weight:.1}%</td><td class="n" data-breakeven>—</td><td>{signal}</td></tr><tr class="np-tx" id="tx-{sym}" hidden><td colspan="12">{trades}</td></tr>"#,
+                qty_raw = h.quantity,
+                avg_raw = h.purchase_price,
+                chev = icon("chevron-right", "sm"),
                 qty = indian(h.quantity.round() as i64),
                 avg = indian_2dp(h.purchase_price),
                 price = if quote.is_some() { indian_2dp(price) } else { "—".into() },
+                invest = indian(cost.round() as i64),
                 worth = indian(worth.round() as i64),
-                pl = signed_rupees(pl),
+                pl = signed_indian(pl),
+                r_cls = tone(booked),
+                booked = if booked.abs() < 0.5 { "—".into() } else { signed_indian(booked) },
+                weight = if total_worth > 0.0 { worth / total_worth * 100.0 } else { 0.0 },
+                trades = trades_table(&h.symbol, &txns, &realised),
             ),
         ));
     }
     rows.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
     let body: String = rows.into_iter().map(|(_, r)| r).collect();
+    let t_pl = t_worth - t_cost;
+    let (t_pl_pct, t_pl_cls) = signed_pct(if t_cost > 0.0 { t_pl / t_cost * 100.0 } else { 0.0 });
+    let t_today_cell = if today_known {
+        let (t, c) = signed_pct(t_today / (t_worth - t_today) * 100.0);
+        format!(r#"<td class="n {c}">{} <span class="np-sub">{t}</span></td>"#, signed_indian(t_today))
+    } else {
+        r#"<td class="n">—</td>"#.into()
+    };
+    // The breakeven and holding period are worked out in the browser with the Targets fee code. Escaping "</" keeps the JSON from closing its tag.
+    let ledger = serde_json::to_string(&txns).unwrap_or_else(|_| "[]".into()).replace("</", "<\\/");
     format!(
-        r#"<div class="g-scroll"><table class="g-table np-holdings" id="holdings-table"><thead><tr><th>Holding</th><th class="n">Price</th><th class="n">Today</th><th class="n">Value, Rs</th><th class="n">Profit or loss</th><th>Signal</th></tr></thead><tbody>{body}</tbody></table></div>"#
+        r#"<div class="g-scroll"><table class="g-table np-holdings" id="holdings-table"><thead><tr><th>Holding</th><th class="n">Qty</th><th class="n">Avg cost</th><th class="n">LTP</th><th class="n">Today</th><th class="n">Investment</th><th class="n">Value</th><th class="n">Profit or loss</th><th class="n" title="Booked by sells of the shares you still hold, before fees and tax">Realised</th><th class="n">Weight</th><th class="n" title="Sell price that nets zero after broker fees, SEBON, DP and capital gains tax">Breakeven</th><th>Signal</th></tr></thead><tbody>{body}</tbody><tfoot><tr><th scope="row">Total</th><td></td><td></td><td></td>{t_today_cell}<td class="n">{t_cost}</td><td class="n">{t_worth}</td><td class="n {t_pl_cls}">{t_pl} <span class="np-sub">{t_pl_pct}</span></td><td class="n {t_r_cls}">{t_realised}</td><td class="n">100%</td><td></td><td></td></tr></tfoot></table></div><script type="application/json" id="np-ledger">{ledger}</script>"#,
+        t_cost = indian(t_cost.round() as i64),
+        t_worth = indian(t_worth.round() as i64),
+        t_pl = signed_indian(t_pl),
+        t_r_cls = tone(t_realised),
+        t_realised = if t_realised.abs() < 0.5 { "—".into() } else { signed_indian(t_realised) },
     )
 }
 
@@ -407,6 +535,36 @@ fn indian_2dp(v: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn txn(kind: &str, quantity: f64, price: f64) -> handlers::Transaction {
+        handlers::Transaction {
+            kind: kind.into(),
+            symbol: "nabil".into(),
+            quantity,
+            price,
+            date: String::new(),
+            acquisition_type: String::new(),
+            include_dp_charge: None,
+        }
+    }
+
+    #[test]
+    fn sells_book_profit_against_the_running_average_cost() {
+        // 100 at 500 and 100 at 600 average 550; a bonus of 20 drops it to 500.
+        let ledger = [txn("buy", 100.0, 500.0), txn("buy", 100.0, 600.0), txn("bonus", 20.0, 0.0), txn("sell", 50.0, 700.0), txn("sell", 500.0, 400.0)];
+        let r = realised_per_txn(&ledger);
+        assert_eq!(r[..3], [None, None, None]);
+        assert!((r[3].unwrap() - 50.0 * 200.0).abs() < 1e-6);
+        // Overselling only books the 170 shares left.
+        assert!((r[4].unwrap() - 170.0 * -100.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn table_figures_keep_full_digits_and_sign() {
+        assert_eq!(signed_indian(-123137.4), "\u{2212}1,23,137");
+        assert_eq!(signed_indian(1005.0), "+1,005");
+        assert_eq!(signed_indian(0.2), "0");
+    }
 
     fn headline() -> nepse_plugin::MarketHeadline {
         nepse_plugin::MarketHeadline {

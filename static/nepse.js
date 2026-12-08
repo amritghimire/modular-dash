@@ -377,25 +377,57 @@
   research?.addEventListener('toggle', loadResearch);
   loadResearch();
 
-  // ── Holdings: sortable columns ───────────────────────────────────────────
+  // ── Holdings: sortable columns, trades under each row, breakeven ────────
   const tbl = $('holdings-table');
   if (tbl?.tBodies[0]) {
+    const body = tbl.tBodies[0];
+    const mains = () => [...body.rows].filter(r => r.dataset.tx);
     const num = t => parseFloat(t.replace(/−/g, '-').replace(/[^0-9.\-]/g, ''));
     [...tbl.tHead.rows[0].cells].forEach((th, i) => {
       let dir = 1;
       const b = document.createElement('button');
       b.type = 'button'; b.className = 'np-sort'; b.textContent = th.textContent;
+      if (th.title) b.title = th.title;
       th.textContent = ''; th.append(b); th.setAttribute('aria-sort', 'none');
       b.addEventListener('click', () => {
         dir = -dir;
-        const rows = [...tbl.tBodies[0].rows].sort((x, y) => {
+        const rows = mains().sort((x, y) => {
           const a = x.cells[i].textContent, c = y.cells[i].textContent, an = num(a), cn = num(c);
           return (!isNaN(an) && !isNaN(cn) ? an - cn : a.localeCompare(c)) * dir;
         });
-        tbl.tBodies[0].append(...rows);
+        // Each holding's trades row travels with it.
+        rows.forEach(r => body.append(r, $(r.dataset.tx)));
         [...tbl.tHead.rows[0].cells].forEach(h => h.setAttribute('aria-sort', 'none'));
         th.setAttribute('aria-sort', dir > 0 ? 'ascending' : 'descending');
       });
     });
+    body.addEventListener('click', e => {
+      const btn = e.target.closest('.np-expand');
+      if (!btn) return;
+      const open = btn.getAttribute('aria-expanded') !== 'true';
+      btn.setAttribute('aria-expanded', open);
+      $(btn.getAttribute('aria-controls')).hidden = !open;
+    });
+
+    const F = window.NepseFees;
+    let ledger = [];
+    try { ledger = JSON.parse($('np-ledger')?.textContent || '[]'); } catch (_) { /* table still works without it */ }
+    if (F) {
+      const holdings = mains().map(r => ({ symbol: r.dataset.sym, quantity: +r.dataset.qty, purchase_price: +r.dataset.avg }));
+      F.purchaseCosts(holdings, ledger).forEach((h, i) => {
+        const row = mains()[i], years = F.holdingYears(h.acquiredDay);
+        if (years != null) {
+          const m = Math.round(years * 12);
+          row.querySelector('[data-held]').textContent = 'held ' + (m >= 12 ? Math.floor(m / 12) + 'y ' : '') + (m % 12) + 'm';
+        }
+        if (h.invalid || !(h.quantity > 0) || !(h.purchase_price > 0)) return;
+        try {
+          const be = F.targetPrice({ quantity: h.quantity, investment: h.quantity * h.purchase_price + h.buyFees, taxPercent: F.cgtFor(years), targetPercent: 0 });
+          const cell = row.querySelector('[data-breakeven]');
+          cell.textContent = be.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+          if (h.uncertain) cell.title = 'Some purchase details are missing, so buying fees are estimated';
+        } catch (_) { /* leave the dash */ }
+      });
+    }
   }
 })();
