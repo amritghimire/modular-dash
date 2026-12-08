@@ -291,15 +291,17 @@ async fn main() -> Result<()> {
         });
     }
 
-    // Gold & forex rates: refresh once a day at ~12:00 PM Nepal time (06:15 UTC).
+    // Gold & forex rates: refresh daily at 10:15 AM Nepal time (04:30 UTC), then hourly
+    // for the rest of the Nepal day until gold fetches cleanly and forex has today's date.
     {
         let state = state.clone();
         tokio::spawn(async move {
             use chrono::{Datelike, Duration, TimeZone, Utc};
+            let npt_today = || (Utc::now() + Duration::minutes(345)).date_naive();
             loop {
                 let now = Utc::now();
                 let today_target = Utc
-                    .with_ymd_and_hms(now.year(), now.month(), now.day(), 6, 15, 0)
+                    .with_ymd_and_hms(now.year(), now.month(), now.day(), 4, 30, 0)
                     .single();
                 let next = match today_target {
                     Some(t) if t > now => t,
@@ -310,15 +312,35 @@ async fn main() -> Result<()> {
                     .to_std()
                     .unwrap_or(std::time::Duration::from_secs(3600));
                 info!(
-                    "gold/forex refresh scheduled in {}s (next 12:00 NPT)",
+                    "gold/forex refresh scheduled in {}s (next 10:15 NPT)",
                     wait.as_secs()
                 );
                 tokio::time::sleep(wait).await;
-                let _permit = work_admission::scheduled_retry(&state.work_limits, WorkKind::RatesRefresh, "rates refresh").await;
-                info!("running scheduled noon gold/forex refresh");
-                for p in ["gold-silver", "forex"] {
-                    if state.plugin_manager.is_plugin_loaded(p).await {
-                        let _ = state.plugin_manager.refresh_plugin(p).await;
+                let day = npt_today();
+                let mut pending = vec!["gold-silver", "forex"];
+                loop {
+                    let _permit = work_admission::scheduled_retry(&state.work_limits, WorkKind::RatesRefresh, "rates refresh").await;
+                    info!("running scheduled gold/forex refresh for {:?}", pending);
+                    let mut still = Vec::new();
+                    for p in pending {
+                        if !state.plugin_manager.is_plugin_loaded(p).await {
+                            continue;
+                        }
+                        let ok = state.plugin_manager.refresh_plugin(p).await.is_ok();
+                        let fresh = ok && (p != "forex" || forex_has_day(&state.database_pool, day).await);
+                        if !fresh {
+                            still.push(p);
+                        }
+                    }
+                    pending = still;
+                    drop(_permit);
+                    if pending.is_empty() || npt_today() != day {
+                        break;
+                    }
+                    info!("{:?} not updated for {day}, retrying in an hour", pending);
+                    tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+                    if npt_today() != day {
+                        break;
                     }
                 }
                 // Fundamentals also change slowly — refresh them daily alongside rates.
@@ -890,12 +912,24 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+/// The forex plugin stores each published Mach Bank day under its rate date.
+async fn forex_has_day(pool: &sqlx::PgPool, day: chrono::NaiveDate) -> bool {
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM historical_data
+         WHERE source = 'Nepal Rastra Bank' AND data_type = 'USD' AND DATE(timestamp) = $1)",
+    )
+    .bind(day)
+    .fetch_one(pool)
+    .await
+    .unwrap_or(false)
+}
+
 /// Load built-in plugins
 async fn load_builtin_plugins(plugin_manager: &PluginManager) -> Result<()> {
     info!("Loading built-in plugins...");
 
     // Per-plugin background refresh cadence. `0` disables the manager's interval loop
-    // (gold/forex are instead refreshed once a day at ~noon by a dedicated scheduler
+    // (gold/forex are instead refreshed daily at 10:15 NPT by a dedicated scheduler
     // below; nepse self-manages via NEPSE_UPDATE_INTERVAL).
     let cfg = |secs: u64| {
         Some(modular_dash_plugins::PluginConfig {
@@ -904,14 +938,14 @@ async fn load_builtin_plugins(plugin_manager: &PluginManager) -> Result<()> {
         })
     };
 
-    // Load gold/silver plugin — refreshed daily at noon (no interval loop).
+    // Load gold/silver plugin — refreshed daily at 10:15 NPT (no interval loop).
     info!("Loading gold-silver plugin...");
     let gold_silver_plugin = Box::new(gold_silver_plugin::GoldSilverPlugin::new());
     plugin_manager
         .load_plugin(gold_silver_plugin, cfg(0))
         .await?;
 
-    // Load forex plugin — refreshed daily at noon (no interval loop).
+    // Load forex plugin — refreshed daily at 10:15 NPT (no interval loop).
     info!("Loading forex plugin...");
     let forex_plugin = Box::new(forex_plugin::ForexPlugin::new());
     plugin_manager.load_plugin(forex_plugin, cfg(0)).await?;
