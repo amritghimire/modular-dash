@@ -41,6 +41,37 @@ pub struct Ollama {
     client: reqwest::Client,
     base: String,
     model: String,
+    workers_ai: Option<WorkersAi>,
+}
+
+/// Cloudflare Workers AI runs bge-m3 for servers without the RAM to host it. Set
+/// `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_AI_TOKEN` to embed there instead of Ollama.
+struct WorkersAi {
+    url: String,
+    token: String,
+}
+
+impl WorkersAi {
+    fn from_env() -> Option<Self> {
+        let account = std::env::var("CLOUDFLARE_ACCOUNT_ID").ok().filter(|v| !v.trim().is_empty())?;
+        let token = std::env::var("CLOUDFLARE_AI_TOKEN").ok().filter(|v| !v.trim().is_empty())?;
+        let model = std::env::var("WORKERS_AI_EMBED_MODEL").unwrap_or_else(|_| "@cf/baai/bge-m3".to_string());
+        Some(Self {
+            url: format!("https://api.cloudflare.com/client/v4/accounts/{}/ai/run/{model}", account.trim()),
+            token: token.trim().to_string(),
+        })
+    }
+}
+
+/// Workers AI answers `{"result": {"data": [[...]]}}` for bge models; accept `response` too.
+fn workers_ai_vector(v: &serde_json::Value) -> Vec<f32> {
+    let result = &v["result"];
+    result["data"]
+        .get(0)
+        .or_else(|| result["response"].get(0))
+        .and_then(|e| e.as_array())
+        .map(|arr| arr.iter().filter_map(|x| x.as_f64().map(|f| f as f32)).collect())
+        .unwrap_or_default()
 }
 
 impl Ollama {
@@ -52,11 +83,15 @@ impl Ollama {
             client,
             base,
             model,
+            workers_ai: WorkersAi::from_env(),
         }
     }
 
     /// Embed a single string.
     pub async fn embed(&self, text: &str) -> Result<Vec<f32>, LlmError> {
+        if let Some(workers_ai) = &self.workers_ai {
+            return self.embed_workers_ai(workers_ai, text).await;
+        }
         let body = json!({ "model": self.model, "input": text });
         let v = self.call("embed", &body, EMBED_TIMEOUT).await?;
         let vec: Vec<f32> = v["embeddings"]
@@ -64,6 +99,24 @@ impl Ollama {
             .and_then(|e| e.as_array())
             .map(|arr| arr.iter().filter_map(|x| x.as_f64().map(|f| f as f32)).collect())
             .unwrap_or_default();
+        if vec.is_empty() { Err(LlmError::BadJson) } else { Ok(vec) }
+    }
+
+    async fn embed_workers_ai(&self, workers_ai: &WorkersAi, text: &str) -> Result<Vec<f32>, LlmError> {
+        let resp = self
+            .client
+            .post(&workers_ai.url)
+            .bearer_auth(&workers_ai.token)
+            .timeout(EMBED_TIMEOUT)
+            .json(&json!({ "text": [text] }))
+            .send()
+            .await
+            .map_err(|e| if e.is_timeout() { LlmError::Timeout(EMBED_TIMEOUT.as_secs()) } else { LlmError::Unreachable })?;
+        if !resp.status().is_success() {
+            return Err(LlmError::Http(resp.status().as_u16()));
+        }
+        let v: serde_json::Value = resp.json().await.map_err(|_| LlmError::BadJson)?;
+        let vec = workers_ai_vector(&v);
         if vec.is_empty() { Err(LlmError::BadJson) } else { Ok(vec) }
     }
 
@@ -748,6 +801,15 @@ mod tests {
             ClusterItem { embedding: None, ..report(2, "Kathmandu traffic police launch helmet drive", "b", "crime", 1, vec![]) },
         ];
         assert_eq!(super::cluster(&items, 0.62), vec![(1, 1, true), (2, 2, true)]);
+    }
+
+    #[test]
+    fn workers_ai_vector_reads_data_and_response() {
+        let data = serde_json::json!({ "result": { "shape": [1, 2], "data": [[0.5, -0.25]] }, "success": true });
+        assert_eq!(workers_ai_vector(&data), vec![0.5, -0.25]);
+        let response = serde_json::json!({ "result": { "response": [[1.0, 2.0]] } });
+        assert_eq!(workers_ai_vector(&response), vec![1.0, 2.0]);
+        assert!(workers_ai_vector(&serde_json::json!({ "result": {} })).is_empty());
     }
 
     #[test]

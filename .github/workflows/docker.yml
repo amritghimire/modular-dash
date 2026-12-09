@@ -12,6 +12,9 @@ on:
 jobs:
   build-and-verify:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v4
 
@@ -73,6 +76,17 @@ jobs:
             exit 1
           fi
           echo "OK: database failure returns HTTP 503."
+
+      # The Oracle micro is too small to compile the app, so it pulls this image instead.
+      - name: Publish image to GHCR
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          image="ghcr.io/${{ github.repository }}"
+          for tag in latest "${{ github.sha }}"; do
+            docker tag modular-dash:ci "$image:$tag"
+            docker push "$image:$tag"
+          done
 
       - name: Dump logs on failure
         if: failure()

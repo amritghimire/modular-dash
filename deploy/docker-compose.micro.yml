@@ -1,0 +1,48 @@
+# Runs the production stack on an Oracle E2.1.Micro (x86, 1 GB RAM) with no local models.
+#
+#   docker compose -f docker-compose.prod.yml -f docker-compose.micro.yml pull
+#   docker compose -f docker-compose.prod.yml -f docker-compose.micro.yml --profile public up -d
+#
+# The VM cannot compile the app, so it pulls the image the docker workflow publishes to GHCR
+# (`docker login ghcr.io` once with a token that can read packages). Ollama only forwards
+# `*:cloud` models after `ollama signin`, and embeddings go to Cloudflare Workers AI, so
+# CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_AI_TOKEN must be set in deploy/.env. Add a 2 GB swap file.
+
+services:
+  postgres:
+    command:
+      - postgres
+      - -c
+      - shared_buffers=64MB
+      - -c
+      - effective_cache_size=256MB
+      - -c
+      - work_mem=2MB
+      - -c
+      - maintenance_work_mem=32MB
+      - -c
+      - max_connections=20
+    mem_limit: 384m
+
+  ollama:
+    cpus: 1
+    mem_limit: 256m
+
+  app:
+    image: ghcr.io/amritghimire/modular-dash:latest
+    build: !reset null
+    environment:
+      OLLAMA_FALLBACK_MODEL: ${OLLAMA_FALLBACK_MODEL:-gemma4:31b-cloud}
+      OLLAMA_RESEARCH_FALLBACK_MODEL: ${OLLAMA_FALLBACK_MODEL:-gemma4:31b-cloud}
+      OLLAMA_TRANSLATION_MODEL: ${OLLAMA_TRANSLATION_MODEL:-gemma4:31b-cloud}
+      CLOUDFLARE_ACCOUNT_ID: ${CLOUDFLARE_ACCOUNT_ID:?set CLOUDFLARE_ACCOUNT_ID in deploy/.env}
+      CLOUDFLARE_AI_TOKEN: ${CLOUDFLARE_AI_TOKEN:?set CLOUDFLARE_AI_TOKEN in deploy/.env}
+      DATABASE_POOL_SIZE: "4"
+      COSTLY_WORK_LIMIT: ${COSTLY_WORK_LIMIT:-2}
+      MODEL_WORK_LIMIT: ${MODEL_WORK_LIMIT:-1}
+      FEED_FETCH_LIMIT: ${FEED_FETCH_LIMIT:-2}
+      REQUEST_CONCURRENCY_LIMIT: ${REQUEST_CONCURRENCY_LIMIT:-16}
+    mem_limit: 512m
+
+  caddy:
+    mem_limit: 64m
