@@ -840,9 +840,14 @@ async fn create_indexes(pool: &PgPool) -> Result<()> {
         .await?;
 
     // Concurrent index builds must be separate statements outside a transaction.
-    for statement in include_str!("../../migrations/011_news_query_indexes.sql").split(';') {
-        if !statement.trim().is_empty() {
-            sqlx::query(statement).execute(pool).await?;
+    for migration in [
+        include_str!("../../migrations/011_news_query_indexes.sql"),
+        include_str!("../../migrations/018_news_micro_indexes.sql"),
+    ] {
+        for statement in migration.split(';') {
+            if !statement.trim().is_empty() {
+                sqlx::query(statement).execute(pool).await?;
+            }
         }
     }
 

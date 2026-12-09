@@ -2574,8 +2574,7 @@ pub(crate) async fn translation_progress(pool: &sqlx::PgPool) -> serde_json::Val
             COUNT(*) FILTER (WHERE translated_at > NOW() - INTERVAL '1 hour') AS last_hour,
             MAX(translated_at) AS last_at
          FROM news_items
-         WHERE is_primary = TRUE
-           AND (title || ' ' || COALESCE(excerpt, '')) ~ '[ऀ-ॿ]'",
+         WHERE is_primary = TRUE AND is_nepali",
     )
     .fetch_optional(pool)
     .await

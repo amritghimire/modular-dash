@@ -283,6 +283,8 @@ async fn preferred_flag(pool: &PgPool, key: &str) -> bool {
 const TRANSLATE_IDLE: Duration = Duration::from_secs(300);
 /// How often titles without a vector are embedded. Cheap when nothing is pending.
 const EMBED_EVERY: Duration = Duration::from_secs(60);
+const RECLUSTER_EVERY: Duration = Duration::from_secs(600);
+const RECLUSTER_BATCH: usize = 20;
 
 /// Settings reads this to say why translation stopped.
 pub const TRANSLATION_LAST_ERROR_KEY: &str = "news_translation_last_error";
@@ -1090,7 +1092,7 @@ impl NewsPlugin {
             "SELECT id, COALESCE(NULLIF(translated_title, ''), title) AS title FROM news_items
              WHERE embedding IS NULL AND source_key NOT IN ('parliament', 'bills', 'bills_na')
                AND first_seen_at > NOW() - INTERVAL '{WINDOW}'
-             ORDER BY id DESC LIMIT {}",
+             ORDER BY first_seen_at DESC, id DESC LIMIT {}",
             embed_cap()
         ))
         .fetch_all(pool)
@@ -1142,10 +1144,14 @@ impl NewsPlugin {
             .fetch_one(&mut *transaction).await?;
         if !locked { return Ok(()); }
         let rows = sqlx::query(&format!(
-            "SELECT id, source_key, source_name, url, title, translated_title, embedding, section, lead_rank, COALESCE(published_at,first_seen_at) AS dated_at FROM news_items
-             WHERE first_seen_at > NOW() - INTERVAL '{WINDOW}'
-                OR cluster_id IN (SELECT cluster_id FROM news_items WHERE first_seen_at > NOW() - INTERVAL '{WINDOW}' AND cluster_id IS NOT NULL)
-             ORDER BY COALESCE(published_at, first_seen_at) ASC, id ASC"
+            "WITH recent AS (SELECT id, cluster_id FROM news_items WHERE first_seen_at > NOW() - INTERVAL '{WINDOW}')
+             SELECT id, source_key, source_name, url, title, translated_title, embedding, section, lead_rank, COALESCE(published_at,first_seen_at) AS dated_at FROM news_items
+             WHERE id IN (SELECT id FROM recent)
+             UNION ALL
+             SELECT id, source_key, source_name, url, title, translated_title, embedding, section, lead_rank, COALESCE(published_at,first_seen_at) AS dated_at FROM news_items
+             WHERE first_seen_at <= NOW() - INTERVAL '{WINDOW}'
+               AND cluster_id IN (SELECT cluster_id FROM recent WHERE cluster_id IS NOT NULL)
+             ORDER BY dated_at ASC, id ASC"
         ))
         .fetch_all(&mut *transaction)
         .await?;
@@ -1436,16 +1442,23 @@ impl DashboardPlugin for NewsPlugin {
         tokio::spawn(async move {
             let ollama = ollama::Ollama::new(ollama_base(), embed_model());
             let mut ticker = tokio::time::interval(EMBED_EVERY);
+            // Reclustering loads every recent story with its vector, which is slow on a small
+            // server, so a few new titles wait for the next batch or the next interval.
+            let mut unclustered = 0;
+            let mut last_recluster: Option<tokio::time::Instant> = None;
             loop {
                 ticker.tick().await;
-                let embedded = match embed_limits.try_acquire(modular_dash_plugins::WorkKind::NewsEmbedding) {
+                unclustered += match embed_limits.try_acquire(modular_dash_plugins::WorkKind::NewsEmbedding) {
                     Ok(_permit) => NewsPlugin::embed_missing(&embed_pool, &ollama).await,
                     Err(_) => 0,
                 };
-                if embedded > 0 {
+                let due = last_recluster.is_none_or(|at| at.elapsed() >= RECLUSTER_EVERY);
+                if unclustered > 0 && (unclustered >= RECLUSTER_BATCH || due) {
                     if let Err(e) = NewsPlugin::recluster(&embed_pool, threshold).await {
                         warn!("news: reclustering embedded titles failed: {}", e);
                     }
+                    unclustered = 0;
+                    last_recluster = Some(tokio::time::Instant::now());
                 }
             }
         });
