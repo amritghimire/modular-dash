@@ -14,7 +14,7 @@ pub async fn activity(State(state):State<AppState>, Uid(uid): Uid,Query(page):Qu
 pub async fn setup(State(state):State<AppState>, Uid(uid): Uid,)->Response{
     let database=sqlx::query_scalar::<_,i32>("SELECT 1").fetch_one(&state.database_pool).await.is_ok();
     let model=crate::handlers::resolved_model(&state.database_pool).await;
-    let ollama=match reqwest::Client::builder().timeout(std::time::Duration::from_secs(3)).build(){Ok(c)=>c.get(format!("{}/api/tags",crate::handlers::ollama_url().trim_end_matches('/'))).send().await.map(|r|r.status().is_success()).unwrap_or(false),Err(_)=>false};
+    let ollama=match reqwest::Client::builder().timeout(std::time::Duration::from_secs(3)).build(){Ok(c)=>modular_dash_plugins::ollama_cloud::authorize(c.get(format!("{}/api/tags",crate::handlers::ollama_url().trim_end_matches('/')))).send().await.map(|r|r.status().is_success()).unwrap_or(false),Err(_)=>false};
     let mih=tokio::time::timeout(std::time::Duration::from_secs(3),tokio::process::Command::new("mih").arg("--help").output()).await.ok().and_then(Result::ok).map(|o|o.status.success()).unwrap_or(false);
     let enabled = news_plugin::source_switches(&state.database_pool).await.values().filter(|on| **on).count();
     let failing=sqlx::query_scalar::<_,i64>("SELECT COUNT(*) FROM news_source_status WHERE consecutive_failures>0").fetch_one(&state.database_pool).await.unwrap_or(0);

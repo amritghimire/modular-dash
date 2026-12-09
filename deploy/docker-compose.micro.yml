@@ -4,9 +4,10 @@
 #   docker compose -f docker-compose.prod.yml -f docker-compose.micro.yml --profile public up -d
 #
 # The VM cannot compile the app, so it pulls the image the docker workflow publishes to GHCR
-# (`docker login ghcr.io` once with a token that can read packages). Ollama only forwards
-# `*:cloud` models after `ollama signin`, and embeddings go to Cloudflare Workers AI, so
-# CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_AI_TOKEN must be set in deploy/.env. Add a 2 GB swap file.
+# (`docker login ghcr.io` once with a token that can read packages). Models are called on
+# ollama.com with OLLAMA_API_KEY and embeddings on Cloudflare Workers AI, so no Ollama runs
+# here. Set OLLAMA_API_KEY, CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_AI_TOKEN in deploy/.env.
+# Add a 2 GB swap file.
 
 services:
   postgres:
@@ -25,13 +26,14 @@ services:
     mem_limit: 384m
 
   ollama:
-    cpus: 1
-    mem_limit: 256m
+    profiles: ["docker-ollama"]
 
   app:
     image: ghcr.io/amritghimire/modular-dash:latest
     build: !reset null
     environment:
+      OLLAMA_URL: https://ollama.com
+      OLLAMA_API_KEY: ${OLLAMA_API_KEY:?set OLLAMA_API_KEY in deploy/.env}
       OLLAMA_FALLBACK_MODEL: ${OLLAMA_FALLBACK_MODEL:-gemma4:31b-cloud}
       OLLAMA_RESEARCH_FALLBACK_MODEL: ${OLLAMA_FALLBACK_MODEL:-gemma4:31b-cloud}
       OLLAMA_TRANSLATION_MODEL: ${OLLAMA_TRANSLATION_MODEL:-gemma4:31b-cloud}
@@ -42,6 +44,9 @@ services:
       MODEL_WORK_LIMIT: ${MODEL_WORK_LIMIT:-1}
       FEED_FETCH_LIMIT: ${FEED_FETCH_LIMIT:-2}
       REQUEST_CONCURRENCY_LIMIT: ${REQUEST_CONCURRENCY_LIMIT:-16}
+    depends_on: !override
+      postgres:
+        condition: service_healthy
     mem_limit: 512m
 
   caddy:

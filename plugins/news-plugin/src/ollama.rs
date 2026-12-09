@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use modular_dash_plugins::ollama_cloud;
 use serde_json::json;
 
 /// Default cosine threshold above which two titles are treated as the same
@@ -121,11 +122,14 @@ impl Ollama {
     }
 
     async fn call(&self, endpoint: &str, body: &serde_json::Value, timeout: Duration) -> Result<serde_json::Value, LlmError> {
-        let resp = self
-            .client
-            .post(format!("{}/api/{endpoint}", self.base.trim_end_matches('/')))
+        let mut body = body.clone();
+        if let Some(model) = body["model"].as_str() {
+            body["model"] = json!(ollama_cloud::wire_model(model));
+        }
+        let request = self.client.post(format!("{}/api/{endpoint}", self.base.trim_end_matches('/')));
+        let resp = ollama_cloud::authorize(request)
             .timeout(timeout)
-            .json(body)
+            .json(&body)
             .send()
             .await
             .map_err(|e| if e.is_timeout() { LlmError::Timeout(timeout.as_secs()) } else { LlmError::Unreachable })?;

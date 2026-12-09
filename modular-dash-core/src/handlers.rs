@@ -2464,8 +2464,8 @@ pub(crate) async fn resolved_model(pool: &sqlx::PgPool) -> String {
 pub async fn get_ollama_models_handler(State(state): State<AppState>) -> impl IntoResponse {
     let selected = resolved_model(&state.database_pool).await;
     let client = reqwest::Client::new();
-    let models: Vec<String> = match client
-        .get(format!("{}/api/tags", ollama_url().trim_end_matches('/')))
+    let request = client.get(format!("{}/api/tags", ollama_url().trim_end_matches('/')));
+    let models: Vec<String> = match modular_dash_plugins::ollama_cloud::authorize(request)
         .timeout(std::time::Duration::from_secs(10))
         .send()
         .await
@@ -2477,7 +2477,7 @@ pub async fn get_ollama_models_handler(State(state): State<AppState>) -> impl In
             .and_then(|v| v.get("models").and_then(|m| m.as_array()).cloned())
             .map(|arr| {
                 arr.iter()
-                    .filter_map(|m| m.get("name").and_then(|n| n.as_str()).map(String::from))
+                    .filter_map(|m| m.get("name").and_then(|n| n.as_str()).map(modular_dash_plugins::ollama_cloud::listed_model))
                     .filter(|name| !is_embedding_model(name))
                     .collect()
             })
@@ -2922,7 +2922,7 @@ async fn ollama_generate_once(
 ) -> Result<String, String> {
     crate::llm_guard::spend(prompt.chars().count()).await?;
     let client = reqwest::Client::new();
-    let mut body = json!({ "model": model, "prompt": prompt, "stream": false });
+    let mut body = json!({ "model": modular_dash_plugins::ollama_cloud::wire_model(model), "prompt": prompt, "stream": false });
     let thinks = thinking == Thinking::Allow && !runs_locally(model);
     if let Some(max_tokens) = options.num_predict {
         // A reasoning model spends its reasoning from the same token budget, and an answer cut
@@ -2937,8 +2937,8 @@ async fn ollama_generate_once(
         // reasoning pass. `model_payload` still covers a model that ignores the flag.
         body["think"] = json!(false);
     }
-    let resp = client
-        .post(format!("{}/api/generate", url.trim_end_matches('/')))
+    let request = client.post(format!("{}/api/generate", url.trim_end_matches('/')));
+    let resp = modular_dash_plugins::ollama_cloud::authorize(request)
         .json(&body)
         .timeout(std::time::Duration::from_secs(timeout_secs))
         .send()

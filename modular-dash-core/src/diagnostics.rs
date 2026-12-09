@@ -294,7 +294,9 @@ async fn ollama(pool: &sqlx::PgPool) -> Value {
     let base = base.trim_end_matches('/');
     let client = reqwest::Client::new();
     let get = |path: &'static str| {
-        let request = client.get(format!("{base}/api/{path}")).timeout(Duration::from_secs(3)).send();
+        let request = modular_dash_plugins::ollama_cloud::authorize(client.get(format!("{base}/api/{path}")))
+            .timeout(Duration::from_secs(3))
+            .send();
         async move {
             let started = Instant::now();
             let body = request.await.ok()?.json::<Value>().await.ok()?;
