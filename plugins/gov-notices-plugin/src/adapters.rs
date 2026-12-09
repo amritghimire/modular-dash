@@ -13,8 +13,7 @@ pub struct RawNotice {
     /// Absolute URL to the notice (dedup key).
     pub url: String,
     /// Raw date text from the listing, if the site shows one. `None` means the
-    /// date must be derived elsewhere (parliament: from title; rajpatra: from
-    /// the detail page).
+    /// date must be derived elsewhere (parliament: from title).
     pub date_raw: Option<String>,
 }
 
@@ -231,21 +230,42 @@ fn moljpa_headlines(doc: &Html, src: &Source) -> Vec<RawNotice> {
     }).collect()
 }
 
-// -- rajpatra.dop.gov.np ------------------------------------------------------
-// Table-of-contents list; date is NOT here (fetched from the detail page later).
-// <div class="list-content"><a href=".../welcome/book/?ref=26309">Title</a></div>
+// Resolve links from the index because migrated years use different URL spellings.
+pub fn rajpatra_category(src: &Source, html: &str, year: i32) -> Option<String> {
+    let doc = Html::parse_document(html);
+    let label = if src.key == "rajpatra_extra" { "अतिरिक्ताङ्क" } else { "संख्या" };
+    let expected = format!("{label} {year}");
+    doc.select(&Selector::parse("table a[href]").unwrap())
+        .find(|a| crate::date::nepali_to_ascii(&clean(&a.text().collect::<String>())) == expected)
+        .and_then(|a| a.value().attr("href"))
+        .map(|href| absolutize(src.base, href))
+        .filter(|url| url.starts_with(&format!("{}/category/", src.base)))
+}
+
+pub fn rajpatra_next_page(html: &str, current: &str) -> Option<String> {
+    let current = reqwest::Url::parse(current).ok()?;
+    let page = current.query_pairs().find(|(k, _)| k == "page")
+        .and_then(|(_, v)| v.parse::<usize>().ok()).unwrap_or(1);
+    let doc = Html::parse_document(html);
+    doc.select(&Selector::parse("a[href]").unwrap())
+        .filter_map(|a| current.join(a.value().attr("href")?.trim()).ok())
+        .find(|url| url.origin() == current.origin() && url.path() == current.path()
+            && url.query_pairs().any(|(k, v)| k == "page" && v.parse::<usize>().ok() == page.checked_add(1)))
+        .map(|url| url.to_string())
+}
+
 fn rajpatra(doc: &Html, src: &Source) -> Vec<RawNotice> {
-    let link = Selector::parse(".list-content a").unwrap();
-    let mut out = Vec::new();
-    for a in doc.select(&link) {
-        let title = clean(&a.text().collect::<String>());
-        let Some(href) = a.value().attr("href") else { continue };
-        if title.is_empty() {
-            continue;
-        }
-        out.push(RawNotice { title, url: absolutize(src.base, href), date_raw: None });
-    }
-    out
+    let row = Selector::parse("table tbody tr").unwrap();
+    let cell = Selector::parse("td").unwrap();
+    let link = Selector::parse("a.info__link[href]").unwrap();
+    let date = regex::Regex::new(r"प्रकाशित मिति\s*[:：]?\s*([०-९0-9]{4}[/.-][०-९0-9]{1,2}[/.-][०-९0-9]{1,2})").unwrap();
+    doc.select(&row).filter_map(|r| {
+        let title = clean(&r.select(&cell).nth(1)?.text().collect::<String>());
+        let href = r.select(&link).next()?.value().attr("href")?.trim();
+        if title.is_empty() || !href.starts_with("/content/") { return None; }
+        let date_raw = date.captures(&title).map(|c| c[1].to_string());
+        Some(RawNotice { title, url: absolutize(src.base, href), date_raw })
+    }).collect()
 }
 
 // -- hr.parliament.gov.np -----------------------------------------------------
@@ -410,12 +430,65 @@ mod tests {
     }
 
     #[test]
+    fn rajpatra_discovers_categories_and_pagination() {
+        let index = r#"<table><tr><td>
+          <a href="/category/Ari-2083/">अतिरिक्ताङ्क २०८३</a>
+          <a href="/category/sankhya-2083/">संख्या २०८३</a>
+          <a href="http://rajpatra.dop.gov.np/welcome/list_by_type/0/2079">अतिरिक्ताङ्क २०७९</a>
+        </td></tr></table>"#;
+        let extra = source_by_key("rajpatra_extra").unwrap();
+        assert_eq!(rajpatra_category(extra, index, 2083).as_deref(), Some("https://dop.gov.np/category/Ari-2083/"));
+        assert_eq!(rajpatra_category(source_by_key("rajpatra_regular").unwrap(), index, 2083).as_deref(), Some("https://dop.gov.np/category/sankhya-2083/"));
+        assert!(rajpatra_category(extra, index, 2084).is_none());
+        assert!(rajpatra_category(extra, index, 2079).is_none());
+        let links = r#"<a href="?page=1">1</a><a href="?page=2">2</a><a href="?page=3">3</a><a href="https://evil.example/?page=2">Other</a>"#;
+        let first = "https://dop.gov.np/category/Ari-2083/";
+        let second = rajpatra_next_page(links, first).unwrap();
+        assert_eq!(second, format!("{first}?page=2"));
+        let third = rajpatra_next_page(links, &second).unwrap();
+        assert_eq!(third, format!("{first}?page=3"));
+        assert!(rajpatra_next_page(links, &third).is_none());
+    }
+
+    #[tokio::test]
+    #[ignore = "reads the live Department of Printing website"]
+    async fn rajpatra_live() {
+        let client = crate::GovNoticesPlugin::new().client;
+        for key in ["rajpatra_extra", "rajpatra_regular"] {
+            let src = source_by_key(key).unwrap();
+            let index = crate::GovNoticesPlugin::fetch(&client, src.url).await.unwrap();
+            let mut url = rajpatra_category(src, &index, adtobs::NepaliDate::today().year()).unwrap();
+            let mut total = 0;
+            let mut pages = 0;
+            loop {
+                let html = crate::GovNoticesPlugin::fetch(&client, &url).await.unwrap();
+                let notices = parse(src, &html);
+                assert!(!notices.is_empty(), "{url}");
+                assert!(notices.iter().all(|n| n.date_raw.as_deref().and_then(crate::date::parse_date).is_some()), "missing publication date: {url}");
+                total += notices.len();
+                pages += 1;
+                assert!(pages < 100);
+                match rajpatra_next_page(&html, &url) {
+                    Some(next) => url = next,
+                    None => break,
+                }
+            }
+            println!("{key}: {total} notices across {pages} pages");
+        }
+    }
+
+    #[test]
     fn rajpatra_parses() {
-        let html = r#"<div class="list-content"><a href='http://rajpatra.dop.gov.np/welcome/book/?ref=26309'>सहकारी अध्यादेश, २०८३ </a></div>"#;
+        let html = r#"<a href="/content/unrelated/">Sidebar</a><table><tbody><tr>
+          <td>1</td><td>औषधि ऐन, २०३५ (अतिरिक्ताङ्क ५९, प्रकाशित मिति २०८३/०८/२२)</td>
+          <td>मंसिर २३, २०८३</td><td><a href="https://cdn.gov.np/a.pdf">PDF</a></td>
+          <td><a class="info__link" href=" /content/14570/notice/ ">View</a></td>
+        </tr><tr><td>invalid</td></tr></tbody></table>"#;
         let n = parse(source_by_key("rajpatra_extra").unwrap(), html);
         assert_eq!(n.len(), 1);
-        assert_eq!(n[0].url, "http://rajpatra.dop.gov.np/welcome/book/?ref=26309");
-        assert!(n[0].date_raw.is_none());
+        assert_eq!(n[0].url, "https://dop.gov.np/content/14570/notice/");
+        assert_eq!(n[0].date_raw.as_deref(), Some("२०८३/०८/२२"));
+        assert!(crate::date::parse_date(n[0].date_raw.as_deref().unwrap()).is_some());
     }
 
     #[test]

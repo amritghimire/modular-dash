@@ -5,14 +5,12 @@
 //! Sambat dates to Gregorian, and stores them in `government_notices`. The
 //! dashboard widget shows the latest few; the `/gov-notices` page shows all.
 
-use std::collections::HashSet;
 use std::time::Duration;
 
 use anyhow::Result;
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, Utc};
 use futures::future::join_all;
-use regex::Regex;
 use sqlx::PgPool;
 use tracing::{debug, info, warn};
 
@@ -39,8 +37,6 @@ const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
     AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
 /// Background re-scrape cadence.
 const SCRAPE_INTERVAL: Duration = Duration::from_secs(45 * 60);
-/// Safety cap on rajpatra detail-page fetches per source per run.
-const RAJPATRA_DETAIL_CAP: usize = 150;
 
 pub struct GovNoticesPlugin {
     client: reqwest::Client,
@@ -68,18 +64,6 @@ impl GovNoticesPlugin {
         Ok(resp.text().await?)
     }
 
-    /// rajpatra list URLs end in `/{bs_year}`; keep them on the current BS year.
-    fn effective_url(src: &Source) -> String {
-        if src.adapter == sources::Adapter::Rajpatra {
-            let bs_year = adtobs::NepaliDate::today().year();
-            return Regex::new(r"/\d{4}$")
-                .unwrap()
-                .replace(src.url, format!("/{bs_year}").as_str())
-                .into_owned();
-        }
-        src.url.to_string()
-    }
-
     /// Scrape every source concurrently; failures are isolated per source.
     async fn scrape_all(client: &reqwest::Client, pool: &PgPool) {
         info!("gov-notices: starting scrape of {} sources", SOURCES.len());
@@ -105,11 +89,29 @@ impl GovNoticesPlugin {
             sqlx::query("INSERT INTO government_notices (ministry_key,ministry_name,title,url,ad_date,first_seen_at) SELECT 'nepal_gov','Nepal Government',title,url,(published_at AT TIME ZONE 'UTC')::date,first_seen_at FROM news_items WHERE source_key='nepal_gov' ON CONFLICT(url) DO NOTHING")
                 .execute(pool).await?;
         }
-        let url = Self::effective_url(src);
-        let html = Self::fetch(client, &url).await?;
+        let mut url = src.url.to_string();
+        let mut html = Self::fetch(client, &url).await?;
+        if src.adapter == sources::Adapter::Rajpatra {
+            url = adapters::rajpatra_category(src, &html, adtobs::NepaliDate::today().year())
+                .ok_or_else(|| anyhow::anyhow!("current Rajpatra category missing for {}", src.key))?;
+            html = Self::fetch(client, &url).await?;
+        }
         // `parse` builds and drops the (non-Send) Html internally, returning
         // owned data — safe to hold across the awaits below.
         let mut raws = adapters::parse(src, &html);
+        if src.adapter == sources::Adapter::Rajpatra {
+            while let Some(next) = adapters::rajpatra_next_page(&html, &url) {
+                match Self::fetch(client, &next).await {
+                    Ok(page) => html = page,
+                    Err(error) => {
+                        warn!("gov-notices: {} pagination stopped at {}: {}", src.key, next, error);
+                        break;
+                    }
+                }
+                raws.extend(adapters::parse(src, &html));
+                url = next;
+            }
+        }
         if src.adapter == sources::Adapter::MoljpaCards {
             // Headlines are published on the homepage, separately from the notice listing.
             match Self::fetch(client, src.base).await {
@@ -129,34 +131,12 @@ impl GovNoticesPlugin {
             return Ok(0);
         }
 
-        // Known URLs for this source, to skip rajpatra detail re-fetches.
-        let existing: HashSet<String> = sqlx::query!(
-            "SELECT url FROM government_notices WHERE ministry_key = $1",
-            src.key
-        )
-        .fetch_all(pool)
-        .await?
-        .into_iter()
-        .map(|r| r.url)
-        .collect();
-
-        let mut rajpatra_fetches = 0usize;
         let mut count = 0usize;
         for raw in &raws {
             let ad_date = match src.adapter {
                 sources::Adapter::NepalGovUpdates => raw.date_raw.as_deref()
                     .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
                     .map(|value| value.with_timezone(&Utc).date_naive()),
-                sources::Adapter::Rajpatra => {
-                    if existing.contains(&raw.url) {
-                        None // already stored with its date; don't refetch
-                    } else if rajpatra_fetches < RAJPATRA_DETAIL_CAP {
-                        rajpatra_fetches += 1;
-                        Self::rajpatra_detail_date(client, &raw.url).await
-                    } else {
-                        None
-                    }
-                }
                 sources::Adapter::ParliamentTable => raw
                     .date_raw
                     .as_deref()
@@ -170,9 +150,7 @@ impl GovNoticesPlugin {
                 _ => raw.date_raw.as_deref().and_then(date::parse_date),
             };
 
-            // On re-scrape, refresh the title and fill in a date if we now have
-            // one, but never overwrite an existing date with NULL (protects
-            // rajpatra rows whose date came from a one-time detail fetch).
+            // Keep stored dates when a listing omits them.
             let bs_date = if matches!(src.adapter, sources::Adapter::NepalGovUpdates | sources::Adapter::SebonTable) {
                 None
             } else {
@@ -199,15 +177,6 @@ impl GovNoticesPlugin {
             count += 1;
         }
         Ok(count)
-    }
-
-    /// rajpatra detail pages embed the AD date in the scanned-image URL, e.g.
-    /// `uploads/documents/ari/2026-07-21-07-59-33-xxx.jpg`.
-    async fn rajpatra_detail_date(client: &reqwest::Client, url: &str) -> Option<NaiveDate> {
-        let html = Self::fetch(client, url).await.ok()?;
-        let re = Regex::new(r#"uploads/documents/[^"']*?(\d{4})-(\d{2})-(\d{2})"#).unwrap();
-        let c = re.captures(&html)?;
-        NaiveDate::from_ymd_opt(c[1].parse().ok()?, c[2].parse().ok()?, c[3].parse().ok()?)
     }
 
     /// Read the user's last-seen timestamp (default: epoch → everything NEW).

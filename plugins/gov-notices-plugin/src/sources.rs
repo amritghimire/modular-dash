@@ -14,7 +14,7 @@ pub enum Adapter {
     MofagaTable,
     /// moljpa.gov.np `/notice` — modal cards (no per-notice permalink).
     MoljpaCards,
-    /// rajpatra.dop.gov.np — table-of-contents list; date lives on detail page.
+    /// dop.gov.np — gazette category table with publication dates in titles.
     Rajpatra,
     /// hr.parliament.gov.np — Bootstrap table.
     ParliamentTable,
@@ -66,10 +66,9 @@ pub const SOURCES: &[Source] = &[
     Source { key: "mofaga", name_en: "Ministry of Land Management, Cooperatives, Federal Affairs & General Administration", name_np: "भूमि व्यवस्था, सहकारी, सङ्घीय मामिला तथा सामान्य प्रशासन मन्त्रालय", url: "https://molcfaga.gov.np/category/highlights-content/", base: "https://molcfaga.gov.np", adapter: Adapter::SharedCms },
     Source { key: "moljpa", name_en: "Ministry of Law, Justice & Parliamentary Affairs", name_np: "कानून, न्याय तथा संसदीय मामिला मन्त्रालय", url: "https://www.moljpa.gov.np/notice?categoryId=13", base: "https://www.moljpa.gov.np", adapter: Adapter::MoljpaCards },
 
-    // rajpatra: {t}/{bs_year}. The BS year in the URL is rewritten to the
-    // current year at scrape time (see lib.rs) so it stays current.
-    Source { key: "rajpatra_extra", name_en: "Nepal Gazette — Extraordinary", name_np: "नेपाल राजपत्र — अतिरिक्ताङ्क", url: "http://rajpatra.dop.gov.np/welcome/list_by_type/1/2083", base: "http://rajpatra.dop.gov.np", adapter: Adapter::Rajpatra },
-    Source { key: "rajpatra_regular", name_en: "Nepal Gazette — Regular", name_np: "नेपाल राजपत्र — साधारण", url: "http://rajpatra.dop.gov.np/welcome/list_by_type/0/2083", base: "http://rajpatra.dop.gov.np", adapter: Adapter::Rajpatra },
+    // Resolve the current year's category from the department's migration index.
+    Source { key: "rajpatra_extra", name_en: "Nepal Gazette — Extraordinary", name_np: "नेपाल राजपत्र — अतिरिक्ताङ्क", url: "https://dop.gov.np/pages/nepal-gazette-collection-main-table-of-contents-book/", base: "https://dop.gov.np", adapter: Adapter::Rajpatra },
+    Source { key: "rajpatra_regular", name_en: "Nepal Gazette — Regular", name_np: "नेपाल राजपत्र — साधारण", url: "https://dop.gov.np/pages/nepal-gazette-collection-main-table-of-contents-book/", base: "https://dop.gov.np", adapter: Adapter::Rajpatra },
 
     Source { key: "parliament_notices", name_en: "Federal Parliament — Parliamentary Notices", name_np: "संघीय संसद — संसदीय सूचना", url: "https://hr.parliament.gov.np/np/parliamentary-notices", base: "https://hr.parliament.gov.np", adapter: Adapter::ParliamentTable },
     Source { key: "parliament_bills", name_en: "Federal Parliament — Bills", name_np: "संघीय संसद — विधेयक", url: "https://hr.parliament.gov.np/np/bills?type=reg&ref=BILL", base: "https://hr.parliament.gov.np", adapter: Adapter::ParliamentTable },

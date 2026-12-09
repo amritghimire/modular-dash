@@ -5361,7 +5361,7 @@ pub(crate) async fn glance_counts(pool: &sqlx::PgPool, uid: i32) -> (i64, i64, i
     .unwrap_or(0);
     let bs = parliament_bills_last_seen(pool, uid).await;
     let new_bills: i64 = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM news_items WHERE source_key='bills' AND is_primary AND first_seen_at > $1",
+        r"SELECT COUNT(DISTINCT regexp_replace(btrim(split_part(title, ' — ', 1)), '\s+', ' ', 'g')) FROM news_items WHERE source_key IN ('bills', 'bills_na') AND is_primary AND published_at IS NOT NULL AND first_seen_at > $1",
     ).bind(bs).fetch_one(pool).await.unwrap_or(0);
     (new_news, new_notices, new_bills)
 }
