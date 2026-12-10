@@ -171,8 +171,16 @@ async fn main() -> Result<()> {
     info!("Plugin manager initialized");
 
     // Load built-in plugins
-    load_builtin_plugins(&plugin_manager).await?;
-    info!("Built-in plugins loaded");
+    // A plugin's first fetch can hang on a dead source; never hold the listener for it.
+    {
+        let pm = plugin_manager.clone();
+        tokio::spawn(async move {
+            match load_builtin_plugins(&pm).await {
+                Ok(()) => info!("Built-in plugins loaded"),
+                Err(e) => tracing::error!("Loading built-in plugins failed: {e}"),
+            }
+        });
+    }
 
     let events = event_feed::EventFeed::start(plugin_manager.get_event_bus()).await;
 

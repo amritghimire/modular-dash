@@ -147,15 +147,17 @@ impl ForexPlugin {
             if back >= 7 && !weekly.is_empty() {
                 break;
             }
-            if let Some(day) = self.fetch_machbank_day(today - chrono::Duration::days(back)).await {
-                weekly.push(day);
+            match self.fetch_machbank_day(today - chrono::Duration::days(back)).await {
+                Ok(Some(day)) => weekly.push(day),
+                Ok(None) => {}
+                Err(()) => break,
             }
         }
         info!("Fetched Mach Bank forex rates for {} day(s)", weekly.len());
         self.convert_weekly_nrb_data(weekly).await
     }
 
-    async fn fetch_machbank_day(&self, date: NaiveDate) -> Option<NrbDayData> {
+    async fn fetch_machbank_day(&self, date: NaiveDate) -> Result<Option<NrbDayData>, ()> {
         let date = date.format("%Y-%m-%d").to_string();
         let response = self.client
             .get(MACHBANK_FOREX_URL)
@@ -165,16 +167,15 @@ impl ForexPlugin {
             .header("Referer", "https://www.machbank.com/forex-rates/")
             .send()
             .await
-            .map_err(|e| warn!("Mach Bank forex request for {date} failed: {e}"))
-            .ok()?;
-        let body: MachbankResponse = response.json().await.ok()?;
-        let day = body.data?;
+            .map_err(|e| warn!("Mach Bank forex request for {date} failed: {e}"))?;
+        let Ok(body) = response.json::<MachbankResponse>().await else { return Ok(None) };
+        let Some(day) = body.data else { return Ok(None) };
         let rates = day.forex_category.into_iter().map(|rate| NrbForexRate {
             currency: NrbCurrency { iso3: rate.item.code, name: rate.item.name, unit: rate.unit },
             buy: rate.cash_buy.to_string(),
             sell: rate.sell.to_string(),
         }).collect();
-        Some(NrbDayData { date: day.date, rates })
+        Ok(Some(NrbDayData { date: day.date, rates }))
     }
 
     /// Convert weekly NRB API response to internal format with trend analysis
