@@ -20,3 +20,14 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_news_window_cover
     ON news_items (COALESCE(published_at, first_seen_at) DESC)
     INCLUDE (id, source_key, section, published_at, first_seen_at, cluster_id, thread_id)
     WHERE is_primary = TRUE;
+
+-- NEPSE reports are stored many times a day. Readers pick the last row of each day, or the
+-- newest few, from this index before reading any payload.
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_historical_source_type_time
+    ON historical_data (source, data_type, timestamp DESC) INCLUDE (id);
+
+-- The unread count lists the clusters of every story the reader has opened once per query;
+-- this lets that list come from the index alone.
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_news_id_cluster
+    ON news_items (id) INCLUDE (cluster_id)
+    WHERE cluster_id IS NOT NULL;

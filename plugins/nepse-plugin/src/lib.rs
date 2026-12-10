@@ -1021,12 +1021,15 @@ async fn distinct_session_reports(
 ) -> Vec<(IntelligenceReport, DateTime<Utc>)> {
     use sqlx::Row;
     let rows = sqlx::query(
+        // Reports are stored many times a day, so only recent ones are read: three calendar
+        // days per session plus two weeks covers weekends and holiday closures.
         "SELECT value, timestamp FROM (
              SELECT DISTINCT ON (k) value, timestamp, k FROM (
                  SELECT value, timestamp, COALESCE(value->>'session_date',
                      ((timestamp AT TIME ZONE 'Asia/Kathmandu') - INTERVAL '11 hours')::date::text) AS k
                  FROM historical_data
                  WHERE source = $1 AND data_type = $2
+                   AND timestamp > NOW() - make_interval(days => ($3 * 3 + 14)::int)
              ) s
              ORDER BY k DESC, timestamp DESC
          ) d ORDER BY k DESC, timestamp DESC LIMIT $3",

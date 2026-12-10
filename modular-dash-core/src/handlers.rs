@@ -5818,15 +5818,25 @@ pub async fn nepse_index_history_handler(State(state): State<AppState>) -> Respo
     }
 }
 
+/// The last EOD report of each UTC day, oldest first. The report is stored about 30 times a
+/// day and is several kilobytes, so the day's last row is picked from the index before any
+/// report is read.
+fn latest_eod_per_day(window: &str) -> String {
+    format!(
+        "SELECT h.timestamp, h.value FROM historical_data h JOIN (
+             SELECT DISTINCT ON ((timestamp AT TIME ZONE 'UTC')::date) id FROM historical_data
+             WHERE source = 'MIH' AND data_type = 'eod' {window}
+             ORDER BY (timestamp AT TIME ZONE 'UTC')::date, timestamp DESC
+         ) latest USING (id)
+         ORDER BY h.timestamp ASC"
+    )
+}
+
 async fn index_history_points(pool: &sqlx::PgPool) -> Result<serde_json::Value, sqlx::Error> {
     use sqlx::Row;
-    let rows = sqlx::query(
-        "SELECT timestamp, value FROM historical_data WHERE source = 'MIH' AND data_type = 'eod'
-         ORDER BY timestamp ASC",
-    )
+    let rows = sqlx::query(&latest_eod_per_day(""))
     .fetch_all(pool)
     .await?;
-    // day -> index (later rows overwrite → latest snapshot of the day wins).
     let mut by_day: std::collections::BTreeMap<String, f64> = std::collections::BTreeMap::new();
     for r in &rows {
         let ts: chrono::DateTime<chrono::Utc> = r.get("timestamp");
@@ -5878,14 +5888,10 @@ fn extract_health(v: &serde_json::Value) -> Option<(String, u8)> {
 /// a trend rather than a single session. `None` if we don't have ≥2 days of history.
 async fn nepse_session_trend(pool: &sqlx::PgPool, n: usize) -> Option<String> {
     use sqlx::Row;
-    let rows = sqlx::query(
-        "SELECT timestamp, value FROM historical_data WHERE source = 'MIH' AND data_type = 'eod'
-         ORDER BY timestamp ASC",
-    )
+    let rows = sqlx::query(&latest_eod_per_day("AND timestamp > NOW() - INTERVAL '60 days'"))
     .fetch_all(pool)
     .await
     .ok()?;
-    // One report per day (latest snapshot of the day wins), matching the index chart.
     use std::collections::BTreeMap;
     let mut by_day: BTreeMap<String, serde_json::Value> = BTreeMap::new();
     for row in rows {

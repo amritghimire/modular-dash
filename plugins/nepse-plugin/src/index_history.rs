@@ -37,15 +37,8 @@ pub async fn series(pool: &PgPool) -> Result<Vec<(String, f64)>> {
 async fn load_series(pool: &PgPool) -> Result<Vec<(String, f64)>> {
     let mut closes: BTreeMap<String, f64> = BTreeMap::new();
 
-    // Oldest first in each pass, so a later row overwrites an earlier one and the
-    // last reading of a session wins.
-    let eod = sqlx::query(
-        "SELECT (timestamp AT TIME ZONE 'Asia/Kathmandu')::date::text AS day,
-                jsonb_build_object('key_findings', value->'key_findings') AS value
-         FROM historical_data
-         WHERE source = 'MIH' AND data_type = 'eod'
-         ORDER BY timestamp ASC",
-    )
+    // Oldest first in each pass, so pulse overwrites EOD for a day both cover.
+    let eod = sqlx::query(&latest_per_day("eod", "jsonb_build_object('key_findings', h.value->'key_findings')"))
     .fetch_all(pool)
     .await
     .context("nepse: could not read stored EOD reports")?;
@@ -57,13 +50,7 @@ async fn load_series(pool: &PgPool) -> Result<Vec<(String, f64)>> {
         }
     }
 
-    let pulse = sqlx::query(
-        "SELECT (timestamp AT TIME ZONE 'Asia/Kathmandu')::date::text AS day,
-                jsonb_build_object('indices', value->'indices') AS value
-         FROM historical_data
-         WHERE source = 'MIH' AND data_type = 'pulse'
-         ORDER BY timestamp ASC",
-    )
+    let pulse = sqlx::query(&latest_per_day("pulse", "jsonb_build_object('indices', h.value->'indices')"))
     .fetch_all(pool)
     .await
     .context("nepse: could not read stored pulses")?;
@@ -80,6 +67,22 @@ async fn load_series(pool: &PgPool) -> Result<Vec<(String, f64)>> {
         series.drain(..series.len() - MAX_SESSIONS);
     }
     Ok(series)
+}
+
+/// The last row of each Nepal day for one report type, oldest first. Reports are stored many
+/// times a day, so the day's last row is picked from the index before any payload is read,
+/// and 120 days holds well over `MAX_SESSIONS` sessions.
+fn latest_per_day(data_type: &str, value: &str) -> String {
+    format!(
+        "SELECT latest.day, {value} AS value FROM (
+             SELECT DISTINCT ON (day) id, day FROM (
+                 SELECT id, timestamp, (timestamp AT TIME ZONE 'Asia/Kathmandu')::date::text AS day
+                 FROM historical_data
+                 WHERE source = 'MIH' AND data_type = '{data_type}' AND timestamp > NOW() - INTERVAL '120 days'
+             ) s ORDER BY day, timestamp DESC
+         ) latest JOIN historical_data h USING (id)
+         ORDER BY latest.day"
+    )
 }
 
 /// The index value out of a stored pulse payload.
