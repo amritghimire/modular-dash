@@ -133,15 +133,26 @@ impl Filter {
         })
     }
 
-    /// Whether the caller has read a story: the cutoff plus later opens.
-    fn push_read_expr<'a>(&self, sql: &mut QueryBuilder<'a, Postgres>) {
+    /// Whether the caller has read a story: the cutoff plus later opens. Reading any report of
+    /// a story reads the story, so a new lead or a later outlet joining it doesn't bring it
+    /// back as unread. `per_row` checks each story on its own, which is cheaper for a page of
+    /// results; otherwise the read stories and clusters are listed once, which is cheaper
+    /// when thousands of stories are counted.
+    fn push_read_expr<'a>(&self, sql: &mut QueryBuilder<'a, Postgres>, per_row: bool) {
         sql.push("(news_items.first_seen_at <= COALESCE((SELECT (value #>> '{}')::timestamptz FROM user_preferences WHERE user_id = ")
             .push_bind(self.uid)
-            .push(" AND key = 'news_read_before'), 'epoch'::timestamptz) OR EXISTS (SELECT 1 FROM news_item_reads r JOIN news_items m ON m.id = r.news_item_id WHERE r.user_id = ")
-            .push_bind(self.uid)
-            // Reading any report of a story reads the story, so a new lead or a later outlet
-            // joining it doesn't bring it back as unread.
-            .push(" AND (m.id = news_items.id OR m.cluster_id = news_items.cluster_id)))");
+            .push(" AND key = 'news_read_before'), 'epoch'::timestamptz) OR ");
+        if per_row {
+            sql.push("EXISTS (SELECT 1 FROM news_item_reads r JOIN news_items m ON m.id = r.news_item_id WHERE r.user_id = ")
+                .push_bind(self.uid)
+                .push(" AND (m.id = news_items.id OR m.cluster_id = news_items.cluster_id)))");
+        } else {
+            sql.push("news_items.id IN (SELECT news_item_id FROM news_item_reads WHERE user_id = ")
+                .push_bind(self.uid)
+                .push(") OR (news_items.cluster_id IS NOT NULL AND news_items.cluster_id IN (SELECT m.cluster_id FROM news_item_reads r JOIN news_items m ON m.id = r.news_item_id WHERE r.user_id = ")
+                .push_bind(self.uid)
+                .push(" AND m.cluster_id IS NOT NULL)))");
+        }
     }
 
     /// The reader has read an earlier, different story in this one's thread. Such a story is
@@ -154,7 +165,7 @@ impl Filter {
 
     fn push_fields<'a>(&self, sql: &mut QueryBuilder<'a, Postgres>) {
         sql.push(FIELDS).push(", ");
-        self.push_read_expr(sql);
+        self.push_read_expr(sql, true);
         sql.push(" AS is_read, ");
         self.push_update_expr(sql);
         sql.push(" AS is_update");
@@ -179,9 +190,11 @@ impl Filter {
 
     fn push_where<'a>(&'a self, sql: &mut QueryBuilder<'a, Postgres>, with_status: bool) {
         // Muted, or opt-in and never switched on.
-        sql.push(" WHERE is_primary = TRUE AND NOT COALESCE((SELECT nsp.muted FROM news_source_preferences nsp WHERE nsp.user_id = ")
+        sql.push(" WHERE is_primary = TRUE AND news_items.source_key NOT IN (SELECT source_key FROM news_source_preferences WHERE muted AND user_id = ")
             .push_bind(self.uid)
-            .push(" AND nsp.source_key = news_items.source_key), news_items.source_key = ANY(")
+            .push(") AND (news_items.source_key IN (SELECT source_key FROM news_source_preferences WHERE NOT muted AND user_id = ")
+            .push_bind(self.uid)
+            .push(") OR NOT news_items.source_key = ANY(")
             .push(news_plugin::opt_in_sql())
             .push("))")
             .push(" AND news_items.source_key NOT IN ")
@@ -216,7 +229,7 @@ impl Filter {
             match self.status.as_str() {
                 "unread" => {
                     sql.push(" AND NOT ");
-                    self.push_read_expr(sql);
+                    self.push_read_expr(sql, false);
                 }
                 "new" => {
                     sql.push(" AND first_seen_at > ").push_bind(self.since);
@@ -267,9 +280,54 @@ async fn list_rows(
     Ok((rows, has_more))
 }
 
+/// Everything the counts read besides the filter. Reading, unreading, "mark all read", a new
+/// story and a source switch each change one of these; the five-minute tick covers the
+/// rolling 30-day edge and stories regrouped by reclustering.
+async fn counts_version(pool: &PgPool, uid: i32) -> Result<String, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT concat_ws('|',
+            (SELECT COUNT(*) || ':' || COALESCE(SUM(news_item_id), 0) FROM news_item_reads WHERE user_id = $1),
+            (SELECT MAX(id) FROM news_items),
+            (SELECT value::text FROM user_preferences WHERE user_id = $1 AND key = 'news_read_before'),
+            (SELECT string_agg(source_key || muted::text, ',' ORDER BY source_key) FROM news_source_preferences WHERE user_id = $1),
+            (SELECT string_agg(source_key || enabled::text, ',' ORDER BY source_key) FROM news_source_admin),
+            FLOOR(EXTRACT(EPOCH FROM NOW()) / 300))",
+    )
+    .bind(uid)
+    .fetch_one(pool)
+    .await
+}
+
+type CountsCache = std::sync::Mutex<std::collections::HashMap<String, (String, Value)>>;
+
+/// The header totals take about a second on a small server and are asked for on every tab and
+/// day switch, so they are kept until something they depend on changes.
 async fn counts(pool: &PgPool, filter: &Filter) -> Result<Value, sqlx::Error> {
+    static CACHE: std::sync::OnceLock<CountsCache> = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    let key = format!(
+        "{}|{:?}|{:?}|{:?}|{:?}|{}|{:?}|{:?}|{}",
+        filter.uid, filter.source, filter.desk, filter.section, filter.pattern,
+        filter.recent_after.is_some(), filter.from, filter.day, filter.since.timestamp_micros()
+    );
+    let version = counts_version(pool, filter.uid).await?;
+    if let Some((cached, value)) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        if *cached == version {
+            return Ok(value.clone());
+        }
+    }
+    let value = count_rows(pool, filter).await?;
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= 256 {
+        cache.clear();
+    }
+    cache.insert(key, (version, value.clone()));
+    Ok(value)
+}
+
+async fn count_rows(pool: &PgPool, filter: &Filter) -> Result<Value, sqlx::Error> {
     let mut sql = QueryBuilder::new("SELECT COUNT(*) AS all_count, COUNT(*) FILTER (WHERE NOT ");
-    filter.push_read_expr(&mut sql);
+    filter.push_read_expr(&mut sql, false);
     sql.push(" AND NOT ");
     filter.push_update_expr(&mut sql);
     sql.push(") AS unread_count, COUNT(*) FILTER (WHERE first_seen_at > ");
@@ -673,7 +731,7 @@ const MAX_DAYS: i64 = 60;
 /// its first few stories. "More" continues a day through `/api/news?day=`.
 async fn day_rows(pool: &PgPool, filter: &Filter, sort: Option<&str>) -> Result<(Vec<PgRow>, Vec<PgRow>), sqlx::Error> {
     let mut groups = QueryBuilder::new(format!("SELECT {NPT_DAY} AS day, COUNT(*) AS count, COUNT(DISTINCT source_key) AS source_count, COUNT(*) FILTER (WHERE NOT "));
-    filter.push_read_expr(&mut groups);
+    filter.push_read_expr(&mut groups, false);
     groups.push(") AS unread FROM news_items");
     filter.push_where(&mut groups, true);
     groups.push(" GROUP BY 1 ORDER BY 1 DESC LIMIT ").push_bind(MAX_DAYS);
