@@ -29,6 +29,7 @@ deploy/*
 !deploy/prune/
 deploy/prune/*
 !deploy/prune/select.sql
+!deploy/prune/verify-local.sh
 .env.local
 .env.development
 .env.test
