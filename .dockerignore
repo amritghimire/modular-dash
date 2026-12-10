@@ -25,7 +25,10 @@ Thumbs.db
 
 # Environment (secrets must never reach the build context)
 .env
-deploy/
+deploy/*
+!deploy/prune/
+deploy/prune/*
+!deploy/prune/select.sql
 .env.local
 .env.development
 .env.test

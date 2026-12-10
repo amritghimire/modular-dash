@@ -47,6 +47,7 @@ mod log_buffer;
 #[cfg(test)]
 mod prompt_eval;
 mod event_feed;
+mod pruning;
 mod pwa;
 mod shell;
 mod today;
@@ -116,11 +117,26 @@ async fn main() -> Result<()> {
     let pool = database::connect(&config.database_url).await?;
     info!("Connected to database");
 
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("prune-restore") {
+        anyhow::ensure!(
+            args.get(3).map(String::as_str) == Some("--confirm-restore"),
+            "Use prune-restore ARCHIVE --confirm-restore against an isolated database first."
+        );
+        return pruning::restore_archive(
+            &pool,
+            std::path::Path::new(
+                args.get(2)
+                    .ok_or_else(|| anyhow::anyhow!("Archive path required"))?,
+            ),
+        )
+        .await;
+    }
+
     // Run migrations
     database::run_migrations(&pool).await?;
     info!("Database migrations completed");
 
-    let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("admin-link") {
         return auth::print_admin_link(&pool, args.get(2).map(String::as_str)).await;
     }
@@ -373,20 +389,19 @@ async fn main() -> Result<()> {
         });
     }
 
-    // Embeddings are only used for clustering recent news. Trim older vectors weekly
+    // Embeddings are only used for clustering recent news. Trim older vectors daily
     // while retaining the news rows and their persisted cluster metadata.
     {
         let pool = state.database_pool.clone();
         let limits = state.work_limits.clone();
         tokio::spawn(async move {
-            let mut tick = tokio::time::interval(std::time::Duration::from_secs(7 * 24 * 3600));
-            tick.tick().await; // wait a full week before the first cleanup
+            let mut tick = database::embedding_trim_interval();
             loop {
                 tick.tick().await;
-                let Some(_permit) = work_admission::scheduled(&limits, WorkKind::EmbeddingTrim, "embedding trim") else { continue; };
+                let _permit = work_admission::scheduled_retry(&limits, WorkKind::EmbeddingTrim, "embedding trim").await;
                 match database::trim_old_news_embeddings(&pool).await {
-                    Ok(n) => info!("weekly news embedding trim cleared {} vectors", n),
-                    Err(e) => tracing::warn!("weekly news embedding trim failed: {e}"),
+                    Ok(n) => info!("daily news embedding trim cleared {} vectors", n),
+                    Err(e) => tracing::warn!("daily news embedding trim failed: {e}"),
                 }
             }
         });
@@ -848,6 +863,7 @@ async fn main() -> Result<()> {
         .route("/api/research/:id", get(research::inspect))
         .route("/api/research/:id/cancel", post(research::cancel))
         .route("/api/research/:id/download", get(research::download))
+        .merge(pruning::routes())
         .route("/api/backup/export", get(backup::export))
         .route(
             "/api/backup/inspect",

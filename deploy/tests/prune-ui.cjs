@@ -1,0 +1,93 @@
+const { chromium } = require('playwright');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+(async () => {
+    const ready = JSON.parse(await fs.readFile(process.env.PRUNING_UI_READY_FILE, 'utf8'));
+    const output = process.env.PRUNING_UI_OUTPUT;
+    assert(output, 'PRUNING_UI_OUTPUT must name an evidence directory');
+    await fs.mkdir(output, { recursive: true });
+    const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
+    const context = await browser.newContext({ acceptDownloads: true });
+    await context.addCookies([{ name: 'md_session', value: ready.token, url: ready.url }]);
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    try {
+        await page.goto(`${ready.url}/settings#system`);
+        await page.getByRole('button', { name: 'Create pruning backup', exact: true }).click();
+        await page.getByText('Backup ready. Download it and verify the downloaded file.', { exact: true }).waitFor();
+        const article = page.locator('[data-pruning]').first();
+        const id = await article.getAttribute('data-pruning');
+        const listing = await (await context.request.get(`${ready.url}/api/admin/pruning`)).json();
+        assert.equal('news_ids' in listing.archives[0].manifest, false, 'listing must not load complete ID manifests');
+        assert.equal('schema' in listing.archives[0].manifest, false);
+        const apply = article.getByRole('button', { name: 'Prune backed-up rows', exact: true });
+        assert(await apply.isDisabled());
+        const denied = await context.request.post(`${ready.url}/api/admin/pruning/${id}/apply`, { headers: { Origin: ready.url }, data: { confirm: true } });
+        assert.equal(denied.status(), 409, 'download verification is a server gate');
+        const downloadEvent = page.waitForEvent('download');
+        await article.getByRole('link', { name: 'Download pruning backup', exact: true }).click();
+        const downloaded = await downloadEvent;
+        const archive = path.join(output, downloaded.suggestedFilename());
+        await downloaded.saveAs(archive);
+        assert((await fs.stat(archive)).size > 0);
+        const corrupt = path.join(output, 'truncated.zip');
+        await fs.writeFile(corrupt, (await fs.readFile(archive)).subarray(0, 200));
+        await article.locator('[data-pruning-file]').setInputFiles(corrupt);
+        await article.getByRole('button', { name: 'Verify selected file', exact: true }).click();
+        await page.getByText('Selected file is incomplete.', { exact: true }).waitFor();
+        assert(await apply.isDisabled());
+        await article.getByText('Or verify on your Mac without uploading').click();
+        await article.locator('[data-pruning-code]').fill('0'.repeat(64));
+        await article.getByRole('button', { name: 'Submit code', exact: true }).click();
+        await page.getByText('That code does not match this archive. Run the script on the file you downloaded.', { exact: true }).waitFor();
+        assert(await apply.isDisabled());
+        const script = path.join(__dirname, '../prune/verify-local.sh');
+        const code = require('node:child_process').execFileSync('sh', [script, id, archive], { encoding: 'utf8' }).trim().split('\n').pop();
+        await article.locator('[data-pruning-code]').fill(code);
+        await article.getByRole('button', { name: 'Submit code', exact: true }).click();
+        await article.getByText('Downloaded file verified', { exact: true }).waitFor();
+        await article.locator('[data-pruning-enable]').check();
+        assert(!(await apply.isDisabled()));
+        page.once('dialog', dialog => dialog.accept());
+        await apply.click();
+        await article.getByText('Pruning completed', { exact: true }).waitFor();
+        await page.screenshot({ path: path.join(output, 'pruned.png'), fullPage: true });
+        const retry = await context.request.post(`${ready.url}/api/admin/pruning/${id}/apply`, { headers: { Origin: ready.url }, data: { confirm: true } });
+        assert.equal(retry.status(), 202);
+        let after;
+        for (let i = 0; i < 50; i++) {
+            after = (await (await context.request.get(`${ready.url}/api/admin/pruning`)).json()).archives.find(a => a.id === id);
+            if (after.prune_status !== 'running') break;
+            await new Promise(r => setTimeout(r, 200));
+        }
+        assert.equal(after.prune_status, 'done', 'retry is idempotent');
+        assert(after.applied_at);
+        const notices = await context.request.get(`${ready.url}/api/notifications`);
+        const inbox = await notices.json();
+        await fs.writeFile(path.join(output, 'notifications.json'), JSON.stringify(inbox, null, 2));
+        assert(JSON.stringify(inbox).includes('pruning_reminder'));
+        page.once('dialog', dialog => dialog.accept());
+        await article.getByRole('button', { name: 'Remove server backup only', exact: true }).click();
+        await article.getByText('Server copy removed', { exact: true }).waitFor();
+        assert((await fs.stat(archive)).size > 0, 'local archive survives server-copy removal');
+        const reader = await browser.newContext();
+        await reader.addCookies([{ name: 'md_session', value: ready.reader, url: ready.url }]);
+        const readerPage = await reader.newPage();
+        await readerPage.goto(`${ready.url}/settings#system`);
+        assert.equal(await readerPage.locator('#pruning-create').count(), 0);
+        for (const [method, suffix] of [['GET', ''], ['POST', ''], ['GET', `/${id}/download`], ['POST', `/${id}/verify`], ['POST', `/${id}/apply`], ['DELETE', `/${id}`]]) {
+            const response = await reader.request.fetch(`${ready.url}/api/admin/pruning${suffix}`, { method, headers: { Origin: ready.url }, data: { confirm: true } });
+            assert.equal(response.status(), 403, `${method} ${suffix} must reject non-admins`);
+        }
+        const traversal = await context.request.get(`${ready.url}/api/admin/pruning/not-a-uuid/download`);
+        assert.equal(traversal.status(), 400);
+        assert.deepEqual(errors, []);
+        await fs.writeFile(path.join(output, 'ui-result.json'), JSON.stringify({ id, archive, result: 'passed', checks: ['download persisted', 'truncated file rejected', 'verified file enables explicit confirmation', 'prune completes', 'retry is idempotent', 'monthly reminder present', 'server removal preserves local copy', 'reader denied on all endpoints', 'invalid archive path rejected'], errors }, null, 2));
+        console.log('Pruning UI journey passed. Evidence:', output);
+    } finally {
+        await context.request.post(`${ready.url}/api/admin/finish-verification`, { headers: { Origin: ready.url } });
+        await browser.close();
+    }
+})().catch(error => { console.error(error); process.exitCode = 1; });

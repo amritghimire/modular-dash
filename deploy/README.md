@@ -9,6 +9,119 @@ This runs the whole stack on one Oracle Cloud Always Free Ampere VM:
 
 Nothing runs on your own computer. It costs nothing as long as you stay inside Oracle's Always Free limits and use Cloudflare's free plan. The only paid item is the domain, and until you buy it you reach the app privately over SSH.
 
+## Running on the micro
+
+The current host is `ubuntu@144.24.19.171`, an x86 Oracle E2.1.Micro with 1/8 OCPU, 1 GB RAM, and 2 GB swap. The Ampere instructions below describe the previous deployment. On the micro, run commands from `~/modular-dash/deploy` with **both** compose files. Do not build on this host.
+
+```bash
+cd ~/modular-dash/deploy
+docker login ghcr.io
+# Enter a token with read:packages at the password prompt.
+docker compose -f docker-compose.prod.yml -f docker-compose.micro.yml pull app postgres caddy
+docker compose -f docker-compose.prod.yml -f docker-compose.micro.yml --profile public up -d app postgres caddy
+```
+
+The current review deployment also has an image-only `docker-compose.pruning.yml` that pins the tested local image. Include it when recreating the app until that version is published to GHCR:
+
+```bash
+docker compose -f docker-compose.prod.yml -f docker-compose.micro.yml -f docker-compose.pruning.yml up -d --no-deps --pull never app
+```
+
+Check the pinned image before replacing this override with a published release. Commands that only execute inside a running service still find the same compose project with the two base files.
+
+The app uses `ghcr.io/amritghimire/modular-dash:latest`. Pull the published image for updates, then repeat `up -d` above. Record its digest before updating so rollback has a known image. The override limits Postgres to 384 MB with 64 MB shared buffers, the app to 512 MB with four database connections, and Caddy to 64 MB. It allows three minutes of startup grace for migrations and initial refreshes before failed health checks count. Query and request timeouts are unchanged. Check the existing swap with `swapon --show` and `free -m`. Swap occupancy alone does not show active swapping. Inspect `vmstat 1 5` and ignore its first, cumulative row.
+
+Set `OLLAMA_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, and `CLOUDFLARE_AI_TOKEN` in `deploy/.env`. Models use `https://ollama.com`, and embeddings use Cloudflare Workers AI. Leave the `docker-ollama` profile disabled. The default translation model is `gemma4:31b-cloud`, but the saved `news_translation_model` preference overrides it. Check that preference when investigating wrong-language output or quota failures. The 10 December cloud sample was blocked by HTTP 402; its language quality remains unverified.
+
+Keep Cloudflare Access enabled and retain `firewall.sh` and the existing VCN rules. Access does not replace the origin firewall. Check `/health` through an authorized Access session or over SSH at the loopback address:
+
+```bash
+ssh ubuntu@144.24.19.171 'curl --fail --max-time 10 http://127.0.0.1:8080/health'
+```
+
+### Back up and rehearse a restore
+
+Create a full database dump outside the nightly rotation, then copy it off the VM. These commands do not prune data:
+
+```bash
+mkdir -p ~/micro-backups
+chmod 700 ~/micro-backups
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+docker compose -f docker-compose.prod.yml -f docker-compose.micro.yml exec -T postgres \
+  pg_dump -U modular_dash -d modular_dash -Fc > ~/micro-backups/"$stamp".dump
+```
+
+On the Mac, replace `STAMP` with that timestamp:
+
+```bash
+scp ubuntu@144.24.19.171:~/micro-backups/STAMP.dump ./STAMP.dump
+```
+
+Rehearse in a disposable database, never the live `modular_dash` database. Use a unique scratch name if `micro_restore_check` already exists. Run on the VM from `deploy/` after copying the downloaded dump back as `~/micro-backups/restore-check.dump`:
+
+```bash
+docker compose -f docker-compose.prod.yml -f docker-compose.micro.yml exec -T postgres \
+  createdb -U modular_dash micro_restore_check
+docker compose -f docker-compose.prod.yml -f docker-compose.micro.yml exec -T postgres \
+  pg_restore --exit-on-error -U modular_dash -d micro_restore_check --no-owner --no-privileges < ~/micro-backups/restore-check.dump
+docker compose -f docker-compose.prod.yml -f docker-compose.micro.yml exec -T postgres \
+  psql -U modular_dash -d micro_restore_check -v ON_ERROR_STOP=1 -c 'SELECT count(*) FROM news_items;'
+```
+
+Compare restored counts and representative saved stories and NEPSE reports with the source snapshot before removing the scratch database. A successful restore command alone does not prove application behavior. Include MIH's `prices.db` in disaster-recovery backups using the Backups section, with both compose files on its commands. `backup.sh` currently names only the base compose file and rotates immediate backup subdirectories after seven days. It does not collect pruning archives automatically.
+
+### Export, verify, and prune from Settings
+
+As an active admin, open **Settings > System and backup**. The monthly notification links here once per Nepal calendar month. The reminder never creates an archive or deletes data.
+
+1. Click **Create pruning backup**. The archive fixes its UTC cutoff once. News qualifies only when `first_seen_at` is more than 90 days before that cutoff. Every user's saved stories survive, along with retained stories' cluster, thread, and alternate-source anchors. Read status alone does not prevent pruning.
+2. Click **Download pruning backup** and save the ZIP on the Mac. Keep the file outside nightly backup rotation.
+3. Select that downloaded ZIP and click **Verify selected file**. The server checks the complete uploaded file against the server archive, then checks gzip hashes, schema, exact IDs, and imported counts in disposable tables. Downloading alone does not enable pruning. If the Mac is unavailable, deletion waits.
+4. Enable pruning for that verified archive and click **Prune backed-up rows**. Confirm the dialog. The server locks the affected tables and rechecks eligibility and complete contents. Any new save, changed content, or schema change aborts the operation. Create and verify a fresh archive after such a change.
+5. Keep the downloaded archive after pruning. **Remove server backup only** separately confirms removal of the server file and leaves database rows unchanged.
+
+The archive contains only selected rows, including all five news child tables and eligible MIH `pulse`, `eod`, and `eow` snapshots. Market snapshots from the last seven days survive. Older daily and session winners survive. If winning timestamps are tied, market thinning retains all snapshots to preserve the existing readers' ambiguous results. Other report types and sources are untouched.
+
+Archives live in `/var/lib/mih/pruning` on the persistent `mih_data` volume, outside `backup.sh` rotation. The archive stores a versioned manifest, writable columns, database identity, IDs, counts, and SHA-256 hashes with gzipped COPY streams. It excludes generated columns from restore input. Full-database recovery backups and pruning archives have separate purposes. Protect pruning archives as private application data.
+
+### Verify large files through the private SSH route
+
+Cloudflare [limits uploads by plan](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/4xx-client-error/error-413/), including 100 MB on Free and Pro. The first production pruning archive is about 136 MiB, so those plans reject its verification upload. Keep Cloudflare Access and the origin firewall enabled. Use the existing SSH route for the same Settings workflow:
+
+```bash
+ssh -N -L 127.0.0.1:18080:127.0.0.1:8080 ubuntu@144.24.19.171
+```
+
+Open `http://localhost:18080/settings#system` in Chrome or Firefox, sign in to the app, select the archive already saved on the Mac, and click **Verify selected file**. Leave pruning unchecked until you are ready to confirm that exact archive. The forward binds only to the Mac's loopback interface. Close the SSH session afterward. No public port, DNS, or Cloudflare Access change is needed.
+
+### Restore a pruning archive in scratch first
+
+Use the same application version and schema that created the archive. The target must already have the retained parent data and users referenced by the archived children. Start with an isolated copy of a full backup. The pruning ZIP alone does not contain accounts or all application data.
+
+On the micro, run from `deploy/`. Replace `ARCHIVE.zip` with the actual downloaded file copied back to the VM. Replace `micro_restore_check` with your isolated database name:
+
+```bash
+docker compose -f docker-compose.prod.yml -f docker-compose.micro.yml cp ./ARCHIVE.zip app:/var/lib/mih/restore-check.zip
+docker compose -f docker-compose.prod.yml -f docker-compose.micro.yml exec -T app sh -c \
+  'DATABASE_URL="${DATABASE_URL%/*}/micro_restore_check" modular-dash prune-restore /var/lib/mih/restore-check.zip --confirm-restore'
+```
+
+The command imports into disposable tables, checks the archive, inserts original IDs with parents before children, and repairs serial sequences. Conflicting existing contents abort the transaction. An unchanged repeat restore is safe. Compare saved stories, child rows, and the news and NEPSE readers before approving any recovery to the live database. The Settings workflow was verified on the micro on 10 December 2026 with an archive downloaded to the Mac. That archive restored twice into disposable Postgres with retained rows and reader results unchanged. Production pruning still requires confirmation for the exact verified archive.
+
+The repeat-prune endpoint reports completion only when its database receipt agrees with the absence of the archived IDs. Restoring those IDs makes a later prune retry fail. Ordinary `VACUUM ANALYZE` runs after the deletion transaction. If Settings reports a vacuum failure, retry maintenance separately. Do not run `VACUUM FULL` on the micro.
+
+### Delete the old Oracle copies after the observation window
+
+Do this on **16 December 2026 or later**, only after the owner gives the go-ahead at execution time. Neither resource has been deleted as part of this work.
+
+- [ ] Identify `nepal-glance-boot-ad2` (100 GB) and `nepal-glance-original-backup` in the correct Oracle region and compartment. Record each OCID and resource type. Names alone are not deletion identifiers.
+- [ ] Verify the micro's active boot-volume OCID and confirm neither target is the active boot volume. Confirm any target volume is detached and no retained instance depends on it. For a backup resource, verify its source volume and recovery dependencies instead.
+- [ ] Obtain a recent complete off-VM backup, including the database, MIH price store, and protected deployment configuration. Verify access without relying on either target disk.
+- [ ] Restore the off-VM copy into an isolated environment and check saved stories, NEPSE reader results, accounts, and application startup. Record the backup location, timestamp, and restore evidence.
+- [ ] Recheck health, OOM events, active swapping, disk capacity, slow queries, and scraper outcomes after the observation window. Resolve outstanding recovery concerns before deletion.
+- [ ] Show the owner both exact names, OCIDs, resource types, attachment checks, and restore evidence. Obtain a fresh go-ahead for those specific resources before either delete action.
+- [ ] Delete only the approved OCIDs using the matching Oracle resource operation. Record the results and recheck the active micro's health. Keep the off-VM backup.
+
 ## 1. Create the VM
 
 1. Sign up for Oracle Cloud. Signup needs a card for identity checks; Always Free resources are never charged.

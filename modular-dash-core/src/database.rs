@@ -60,6 +60,10 @@ pub async fn run_migrations(pool: &PgPool) -> Result<()> {
     sqlx::query("UPDATE court_lists SET state='failed', error='The previous court check was interrupted. Checking again.', last_attempt=NULL WHERE state='checking'")
         .execute(pool).await?;
 
+    sqlx::raw_sql(include_str!("../../migrations/019_pruning_archives.sql"))
+        .execute(pool)
+        .await?;
+
     // Create indexes for performance
     create_indexes(pool).await?;
 
@@ -68,6 +72,15 @@ pub async fn run_migrations(pool: &PgPool) -> Result<()> {
 
     info!("Database migrations completed successfully");
     Ok(())
+}
+
+pub(crate) fn embedding_trim_interval() -> tokio::time::Interval {
+    let mut tick = tokio::time::interval_at(
+        tokio::time::Instant::now() + std::time::Duration::from_secs(60),
+        std::time::Duration::from_secs(24 * 3600),
+    );
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    tick
 }
 
 /// Remove news embeddings outside the clustering window and refresh table statistics.
@@ -1002,4 +1015,85 @@ pub struct DatabaseHealth {
     pub response_time_ms: u64,
     pub active_connections: u32,
     pub idle_connections: usize,
+}
+
+#[cfg(test)]
+mod embedding_trim_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test(start_paused = true)]
+    async fn trims_after_startup_and_daily_including_after_restart() {
+        for _ in 0..2 {
+            let start = tokio::time::Instant::now();
+            let mut tick = embedding_trim_interval();
+            tick.tick().await;
+            assert_eq!(start.elapsed(), Duration::from_secs(60));
+            tick.tick().await;
+            assert_eq!(start.elapsed(), Duration::from_secs(60 + 24 * 3600));
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL pointing to a disposable PostgreSQL database"]
+    async fn trim_keeps_recent_vectors_and_all_news_metadata() {
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL"))
+            .await
+            .unwrap();
+        sqlx::raw_sql("CREATE TEMP TABLE news_items (
+            id integer, title text, first_seen_at timestamptz, embedding real[],
+            cluster_id integer, thread_id integer, also_sources jsonb, translated_title text);
+            INSERT INTO news_items VALUES
+            (1, 'old', NOW() - INTERVAL '8 days', ARRAY[0.1,0.2]::real[], 10, 20, '[{\"id\":2}]', 'Old news'),
+            (2, 'recent', NOW() - INTERVAL '6 days', ARRAY[0.3,0.4]::real[], 10, 20, '[]', 'Recent news'),
+            (3, 'already trimmed', NOW() - INTERVAL '8 days', NULL, 30, 40, NULL, NULL);")
+            .execute(&pool).await.unwrap();
+        let metadata = || {
+            sqlx::query_scalar::<_, serde_json::Value>(
+                "SELECT jsonb_agg(to_jsonb(n) - 'embedding' ORDER BY id) FROM news_items n",
+            )
+        };
+        let before = metadata().fetch_one(&pool).await.unwrap();
+        assert_eq!(trim_old_news_embeddings(&pool).await.unwrap(), 1);
+        assert_eq!(metadata().fetch_one(&pool).await.unwrap(), before);
+        let vectors: Vec<Option<Vec<f32>>> =
+            sqlx::query_scalar("SELECT embedding FROM news_items ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(vectors, vec![None, Some(vec![0.3, 0.4]), None]);
+        assert_eq!(trim_old_news_embeddings(&pool).await.unwrap(), 0);
+        pool.close().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retries_trim_admission_in_a_minute() {
+        use modular_dash_plugins::{LimitConfig, WorkKind, WorkLimits};
+        let limits = WorkLimits::new(LimitConfig {
+            costly: 1,
+            mih: 1,
+            model: 1,
+            feed_fetch: 1,
+        })
+        .unwrap();
+        let mut tick = embedding_trim_interval();
+        tick.tick().await;
+        let held = limits.try_acquire(WorkKind::Research).unwrap();
+        let waiting = tokio::spawn(async move {
+            crate::work_admission::scheduled_retry(
+                &limits,
+                WorkKind::EmbeddingTrim,
+                "embedding trim",
+            )
+            .await
+        });
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(59)).await;
+        assert!(!waiting.is_finished());
+        drop(held);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let _permit = waiting.await.unwrap();
+    }
 }

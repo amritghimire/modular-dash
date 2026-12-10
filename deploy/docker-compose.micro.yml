@@ -47,6 +47,8 @@ services:
     depends_on: !override
       postgres:
         condition: service_healthy
+    healthcheck:
+      start_period: 180s
     mem_limit: 512m
 
   caddy:

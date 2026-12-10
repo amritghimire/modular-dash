@@ -739,6 +739,83 @@
         } catch (_) { button.disabled = false; }
     });
 
+    async function loadPruning() {
+        if (!ADMIN) return;
+        const box = $('#pruning-archives');
+        try {
+            const data = await req('/api/admin/pruning');
+            box.innerHTML = data.archives.map(a => {
+                const id = esc(a.id), m = a.manifest;
+                const counts = m.members.map(t => `${esc(t.table)}: ${t.count}`).join(', ');
+                return `<article class="g-card" data-pruning="${id}"><h4>${esc(a.created_at)}</h4>
+                    <p class="g-meta">Cutoff fixed at ${esc(m.cutoff)}. News first seen before that time minus 90 days. ${(a.size_bytes / 1048576).toFixed(1)} MB. ${counts}</p>
+                    <p>${a.removed_at ? 'Server copy removed' : a.prune_status === 'running' ? 'Pruning in progress…' : a.prune_status?.startsWith('failed') ? `Pruning ${esc(a.prune_status)}` : a.applied_at ? (a.prune_status === 'vacuum_failed' ? 'Pruning completed. Database vacuum needs a retry.' : 'Pruning completed') : a.verified_at ? 'Downloaded file verified' : 'Waiting for downloaded-file verification'}</p>
+                    ${a.removed_at ? '' : `<p><a class="g-btn ghost sm" href="/api/admin/pruning/${id}/download" download>Download pruning backup</a></p>
+                    <label>Select the downloaded archive <input type="file" data-pruning-file accept=".zip,application/zip"></label>
+                    <button type="button" class="g-btn ghost sm" data-pruning-action="verify">Verify selected file</button>
+                    <details><summary>Or verify on your Mac without uploading</summary>
+                    <p class="g-meta">Run this in Terminal (<a href="/api/admin/pruning/verify-script" download>download the script</a> into ~/bin/verify-pruning if you don't have it) and paste the code it prints.</p>
+                    <pre><code>verify-pruning ${id} ~/Downloads/nepalglance-pruning-${id}.zip</code></pre>
+                    <label>Verification code <input type="text" data-pruning-code spellcheck="false" autocomplete="off"></label>
+                    <button type="button" class="g-btn ghost sm" data-pruning-action="code">Submit code</button></details>
+                    ${a.applied_at ? '' : `<p><label class="g-check"><input type="checkbox" data-pruning-enable ${a.verified_at ? '' : 'disabled'}> Enable pruning for this verified archive</label></p>
+                    <button type="button" class="g-btn ghost sm" data-pruning-action="apply" disabled>Prune backed-up rows</button>`}
+                    <button type="button" class="g-btn ghost sm" data-pruning-action="remove">Remove server backup only</button>`}</article>`;
+            }).join('') || '<p class="g-meta">No pruning backups yet.</p>';
+        } catch (error) { $('#pruning-status').textContent = error.message; }
+    }
+    if (ADMIN) {
+        const status = $('#pruning-status');
+        $('#pruning-create').addEventListener('click', async event => {
+            event.target.disabled = true;
+            status.textContent = 'Creating a fixed backup. This can take a few minutes.';
+            try { await req('/api/admin/pruning', 'POST'); status.textContent = 'Backup ready. Download it and verify the downloaded file.'; await loadPruning(); }
+            catch (error) { status.textContent = error.message; }
+            finally { event.target.disabled = false; }
+        });
+        $('#pruning-archives').addEventListener('change', event => {
+            if (event.target.matches('[data-pruning-enable]')) {
+                event.target.closest('[data-pruning]').querySelector('[data-pruning-action="apply"]').disabled = !event.target.checked;
+            }
+        });
+        $('#pruning-archives').addEventListener('click', async event => {
+            const button = event.target.closest('[data-pruning-action]');
+            if (!button) return;
+            const row = button.closest('[data-pruning]'), id = row.dataset.pruning, action = button.dataset.pruningAction;
+            if (action === 'apply' && !window.confirm('Delete the unchanged rows backed up in this verified archive? Saved stories are retained.')) return;
+            if (action === 'remove' && !window.confirm('Remove this server backup? Database rows will stay as they are. Keep your downloaded copy.')) return;
+            button.disabled = true;
+            status.textContent = action === 'verify' ? 'Uploading and verifying the selected file…' : action === 'code' ? 'Checking the code and the server copy…' : 'Working…';
+            try {
+                if (action === 'verify') {
+                    const file = row.querySelector('[data-pruning-file]').files[0];
+                    if (!file) throw new Error('Select the archive you downloaded first.');
+                    const response = await fetch(`/api/admin/pruning/${id}/verify`, { method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: file });
+                    const result = await response.json();
+                    if (!response.ok) throw new Error(result.error || 'Verification failed.');
+                } else if (action === 'code') {
+                    const code = row.querySelector('[data-pruning-code]').value.trim();
+                    if (!code) throw new Error('Paste the code the script printed.');
+                    await req(`/api/admin/pruning/${id}/verify-code`, 'POST', { code });
+                } else {
+                    await req(`/api/admin/pruning/${id}${action === 'apply' ? '/apply' : ''}`, action === 'apply' ? 'POST' : 'DELETE', { confirm: true });
+                    if (action === 'apply') {
+                        status.textContent = 'Pruning in progress. This can take a few minutes; you can leave this page.';
+                        let archive;
+                        do {
+                            await new Promise(resolve => setTimeout(resolve, 3000));
+                            archive = (await req('/api/admin/pruning')).archives.find(a => a.id === id);
+                        } while (archive?.prune_status === 'running');
+                        if (archive?.prune_status?.startsWith('failed')) throw new Error(`Pruning ${archive.prune_status}`);
+                    }
+                }
+                status.textContent = 'Done.';
+                await loadPruning();
+            } catch (error) { status.textContent = error.message; }
+            finally { button.disabled = false; }
+        });
+    }
+
     const LOADERS = {
         setup: () => { loadSetup(); loadInterests(); },
         'news-sources': loadSources,
@@ -747,7 +824,7 @@
         dashboard: loadWeather,
         ai: () => { loadModels(); setInterval(() => { if (!document.hidden && !sections.get('ai').hidden) loadModels(); }, 60000); },
         routines: loadRoutines,
-        system: () => { loadHealth(); loadAskAccess(); ghStatus(); loadNotifications(); },
+        system: () => { loadHealth(); loadAskAccess(); ghStatus(); loadNotifications(); loadPruning(); },
     };
     fromHash(false);
 })();

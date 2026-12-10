@@ -200,7 +200,6 @@ pub enum LlmError {
     Unreachable,
     Http(u16),
     BadJson,
-    /// The translation dropped or invented a name (`translation::valid`).
     Rejected,
 }
 
@@ -211,7 +210,7 @@ impl std::fmt::Display for LlmError {
             LlmError::Unreachable => write!(f, "Ollama unreachable"),
             LlmError::Http(code) => write!(f, "Ollama returned HTTP {code}"),
             LlmError::BadJson => write!(f, "model reply was not the expected JSON"),
-            LlmError::Rejected => write!(f, "translation changed a name"),
+            LlmError::Rejected => write!(f, "translation changed a name or remained mostly Devanagari"),
         }
     }
 }

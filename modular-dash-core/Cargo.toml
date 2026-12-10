@@ -29,6 +29,7 @@ scraper = { workspace = true }
 adtobs = { workspace = true }
 dom_smoothie = "0.18.2"
 sha2 = "0.10"
+flate2 = "1"
 zip = "0.6"
 
 # Internal dependencies
@@ -54,5 +55,6 @@ calamine = "0.36"
 csv = "1"
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 http = "0.2"
 tower = { version = "0.5", features = ["util"] }

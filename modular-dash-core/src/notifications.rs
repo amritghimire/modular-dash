@@ -39,6 +39,12 @@ pub async fn sync_pending_signups(pool: &sqlx::PgPool) -> Result<(), sqlx::Error
     Ok(())
 }
 
+pub async fn sync_pruning_reminders(pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
+    sqlx::query("INSERT INTO notifications(user_id,stable_key,kind,severity,title,body,target_url) SELECT id,'pruning:'||to_char(now() AT TIME ZONE 'Asia/Kathmandu','YYYY-MM'),'pruning_reminder','info','Review old news storage','Create a pruning backup in Settings. Download and verify it before confirming any deletion.','/settings#system' FROM users WHERE role='admin' AND status='active' ON CONFLICT(user_id,stable_key) DO NOTHING")
+        .execute(pool).await?;
+    Ok(())
+}
+
 pub async fn sync_pending_signups_logged(pool: &sqlx::PgPool) {
     if let Err(error) = sync_pending_signups(pool).await {
         tracing::warn!(%error, "Could not update pending signup notifications");
@@ -50,6 +56,9 @@ async fn run_checks(state:&AppState,uid:i32) {
         .bind(uid).fetch_optional(&state.database_pool).await.ok().flatten().unwrap_or(false);
     if admin {
         sync_pending_signups_logged(&state.database_pool).await;
+        if let Err(error) = sync_pruning_reminders(&state.database_pool).await {
+            tracing::warn!(%error, "Could not update pruning reminders");
+        }
     }
     // Source failures are an admin concern. Clear them for everyone else, and for
     // sources that recovered, were muted by this user, or were disabled by an admin.

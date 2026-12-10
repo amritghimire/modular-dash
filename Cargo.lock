@@ -2005,6 +2005,7 @@ dependencies = [
  "currency-analysis-plugin",
  "dom_smoothie",
  "dotenvy",
+ "flate2",
  "forex-plugin",
  "futures",
  "gold-silver-plugin",

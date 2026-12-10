@@ -13,6 +13,13 @@ pub fn prepare(text: &str) -> String {
 }
 
 pub fn valid(original: &str, translated: &str) -> bool {
+    let letters = translated.chars().filter(|c| c.is_alphabetic()).count();
+    let devanagari = translated.chars()
+        .filter(|c| c.is_alphabetic() && ('\u{0900}'..='\u{097f}').contains(c))
+        .count();
+    if devanagari * 10 > letters * 3 {
+        return false;
+    }
     let prepared = prepare(original).to_lowercase();
     let translated = translated.to_lowercase();
     let balen = prepared.contains("balen");
@@ -32,6 +39,29 @@ pub fn valid(original: &str, translated: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_output_that_remains_in_devanagari() {
+        for output in [
+            "संतोषी ने स्वर्णपदक जीता, कायम रखी राष्ट्रीय कीर्तिमान",
+            "सन्तोषीले स्वर्ण पदक जितिन्",
+            "कखगघ 1234567890 !!! ................ English",
+        ] {
+            assert!(!valid("सन्तोषीले स्वर्ण पदक जितिन्", output), "{output}");
+        }
+    }
+
+    #[test]
+    fn accepts_english_and_short_nepali_quotations() {
+        assert!(valid("नाम", "Santoshi wins a gold medal"));
+        assert!(valid("नाम", "The name ‘नेपाल’ appears in the report."));
+    }
+
+    #[test]
+    fn accepts_thirty_percent_devanagari_but_rejects_more() {
+        assert!(valid("नाम", "कखगabcdefg"));
+        assert!(!valid("नाम", "कखगघabcdef"));
+    }
 
     #[test]
     fn preserves_balen_and_balendra() {

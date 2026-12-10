@@ -213,6 +213,9 @@ fn system(admin: bool) -> String {
             r#"<div class="g-set-row"><h3>Health</h3><span><a class="g-btn ghost sm" href="/admin/diagnostics">Diagnostics and logs</a> <button type="button" id="system-refresh" class="g-btn ghost sm">{refresh}Check again</button></span></div>
 <ul class="g-list g-set-list" id="health-grid"><li class="g-state">Checking the system…</li></ul>
 {activity}
+<h3>Prune old news</h3><p class="g-meta">Keep saved stories. Back up news first seen more than 90 days ago and redundant market snapshots. Download the archive to your Mac, then select that file to verify it before pruning. Without a verified local copy, deletion waits.</p>
+<button type="button" id="pruning-create" class="g-btn ghost">Create pruning backup</button>
+<div id="pruning-status" role="status" aria-live="polite"></div><div id="pruning-archives"></div>
 <h3>What Ask may read</h3><p class="g-meta">Ask only ever reads. Choose the data it may use when answering.</p><div class="g-set-checks" id="assistant-permissions"></div>
 <h3>GitHub</h3><p class="g-meta">A personal access token with the <code>repo</code> and <code>notifications</code> scopes lists your pull requests under Personal. It is stored on the server and never shown again. <span id="gh-status"></span></p>
 <div class="g-field g-set-field"><label for="gh-token">Token</label><input type="password" id="gh-token" placeholder="Paste a token" autocomplete="off"></div><button type="button" id="gh-clear" class="g-link">Disconnect GitHub</button>"#,
@@ -311,6 +314,8 @@ mod tests {
         let page = html(false);
         assert!(!page.contains(r#"data-sec="ai""#));
         assert!(!page.contains("assistant-permissions"));
+        assert!(!page.contains("pruning-create"));
+        assert!(html(true).contains("pruning-create"));
         assert!(!page.contains("routine-add"));
         assert!(page.contains("Notifications and backup"));
         assert!(page.contains("/api/backup/export"));

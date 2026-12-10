@@ -27,6 +27,7 @@ pub enum WorkKind {
     NewsTranslation,
     NewsEmbedding,
     EmbeddingTrim,
+    ArchiveMaintenance,
     FeedFetch,
 }
 
@@ -54,6 +55,7 @@ impl WorkKind {
         Self::NewsTranslation,
         Self::NewsEmbedding,
         Self::EmbeddingTrim,
+        Self::ArchiveMaintenance,
         Self::FeedFetch,
     ];
 
