@@ -12,3 +12,11 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_news_nepali_translated
 -- idx_news_source_date leaves out.
 CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_news_source_latest
     ON news_items (source_key, COALESCE(published_at, first_seen_at) DESC);
+
+-- The news page counts, its per-source and per-day totals, and the affinity rebuild all
+-- walk 30 days of primary stories. Their rows are wide, so reading them from the table
+-- fills the small cache. These few columns let all four read the index alone.
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_news_window_cover
+    ON news_items (COALESCE(published_at, first_seen_at) DESC)
+    INCLUDE (id, source_key, section, published_at, first_seen_at, cluster_id, thread_id)
+    WHERE is_primary = TRUE;
