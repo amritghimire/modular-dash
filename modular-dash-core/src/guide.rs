@@ -104,9 +104,9 @@ fn is_table_divider(line: &str) -> bool {
 /// Lookup kinds a `run` block may invoke. An allowlist rather than passthrough: the guide is
 /// compiled in, but keeping the set explicit means a typo fails visibly here instead of
 /// reaching the lookup API as an unknown kind.
-const RUNNABLE: [&str; 13] = [
-    "eod", "eow", "eom", "stock", "sector", "opportunities", "floorsheet", "portfolio", "risk",
-    "trim", "rebalance", "backtest", "history",
+const RUNNABLE: [&str; 14] = [
+    "eod", "eow", "eom", "stock", "sector", "thesis", "opportunities", "floorsheet", "portfolio",
+    "risk", "trim", "rebalance", "backtest", "history",
 ];
 
 /// Render one ```run block. The spec is `key=value` pairs separated by `&`:
