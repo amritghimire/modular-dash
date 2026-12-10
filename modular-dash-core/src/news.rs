@@ -280,14 +280,13 @@ async fn list_rows(
     Ok((rows, has_more))
 }
 
-/// Everything the counts read besides the filter. Reading, unreading, "mark all read", a new
-/// story and a source switch each change one of these; the five-minute tick covers the
-/// rolling 30-day edge and stories regrouped by reclustering.
+/// Everything the counts read besides the filter. Reading, unreading, "mark all read" and a
+/// source switch each change one of these. New stories arrive every few minutes, so they are
+/// left to the five-minute tick along with the rolling 30-day edge and reclustering.
 async fn counts_version(pool: &PgPool, uid: i32) -> Result<String, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT concat_ws('|',
             (SELECT COUNT(*) || ':' || COALESCE(SUM(news_item_id), 0) FROM news_item_reads WHERE user_id = $1),
-            (SELECT MAX(id) FROM news_items),
             (SELECT value::text FROM user_preferences WHERE user_id = $1 AND key = 'news_read_before'),
             (SELECT string_agg(source_key || muted::text, ',' ORDER BY source_key) FROM news_source_preferences WHERE user_id = $1),
             (SELECT string_agg(source_key || enabled::text, ',' ORDER BY source_key) FROM news_source_admin),
@@ -811,15 +810,21 @@ pub async fn read_day_handler(State(state): State<AppState>, Uid(uid): Uid, Quer
 pub async fn news_classification_suggestions_handler(
     State(state): State<AppState>,
 ) -> Response {
-    let rows = sqlx::query(
-        "SELECT section, MAX(section_label) AS label, COUNT(*) AS count
-         FROM news_items
-         WHERE is_primary = TRUE AND section <> 'uncategorized'
-           AND section_label <> 'Needs classification'
-         GROUP BY section ORDER BY COUNT(*) DESC, MAX(section_label) ASC LIMIT 80",
-    )
-    .fetch_all(&state.database_pool)
-    .await;
+    // The counts read the whole news table; an hour-old ranking is fine for suggestions.
+    static ROWS: modular_dash_plugins::versioned_cache::VersionedCache<Vec<(String, String, i64)>> =
+        modular_dash_plugins::versioned_cache::VersionedCache::new();
+    let rows = ROWS
+        .get_or_try_rebuild(modular_dash_plugins::versioned_cache::clock_version(3600), || {
+            sqlx::query_as::<_, (String, String, i64)>(
+                "SELECT section, MAX(section_label) AS label, COUNT(*) AS count
+                 FROM news_items
+                 WHERE is_primary = TRUE AND section <> 'uncategorized'
+                   AND section_label <> 'Needs classification'
+                 GROUP BY section ORDER BY COUNT(*) DESC, MAX(section_label) ASC LIMIT 80",
+            )
+            .fetch_all(&state.database_pool)
+        })
+        .await;
     match rows {
         Ok(rows) => {
             let mut out = Vec::new();
@@ -829,11 +834,9 @@ pub async fn news_classification_suggestions_handler(
                     out.push(json!({ "key": section.key, "label": section.label, "count": 0 }));
                 }
             }
-            for row in rows {
-                let key: String = row.get("section");
-                let label: String = row.get("label");
+            for (key, label, count) in rows.iter() {
                 if seen.insert(label.to_lowercase()) {
-                    out.push(json!({ "key": key, "label": label, "count": row.get::<i64, _>("count") }));
+                    out.push(json!({ "key": key, "label": label, "count": count }));
                 }
             }
             Json(json!({ "suggestions": out })).into_response()

@@ -51,7 +51,12 @@ pub async fn set_interest(State(state):State<AppState>, Uid(uid): Uid,Json(body)
 }
 
 pub async fn interest_options(State(state):State<AppState>, Uid(uid): Uid,)->Response {
-    let topics=sqlx::query("SELECT section AS value,MAX(section_label) AS label,COUNT(*) AS count FROM news_items WHERE section IS NOT NULL AND section_label <> 'Needs classification' AND source_key NOT IN (SELECT source_key FROM news_source_admin WHERE NOT enabled) GROUP BY section ORDER BY COUNT(*) DESC LIMIT 24").fetch_all(&state.database_pool).await.unwrap_or_default().into_iter().map(|r|json!({"value":r.get::<String,_>("value"),"label":r.get::<String,_>("label"),"count":r.get::<i64,_>("count")})).collect::<Vec<_>>();
+    // Counting every stored story by section reads the whole news table, and the ranking
+    // barely moves within an hour.
+    static TOPICS: modular_dash_plugins::versioned_cache::VersionedCache<Vec<Value>> = modular_dash_plugins::versioned_cache::VersionedCache::new();
+    let topics=TOPICS.get_or_rebuild(modular_dash_plugins::versioned_cache::clock_version(3600), || async {
+        sqlx::query("SELECT section AS value,MAX(section_label) AS label,COUNT(*) AS count FROM news_items WHERE section IS NOT NULL AND section_label <> 'Needs classification' AND source_key NOT IN (SELECT source_key FROM news_source_admin WHERE NOT enabled) GROUP BY section ORDER BY COUNT(*) DESC LIMIT 24").fetch_all(&state.database_pool).await.unwrap_or_default().into_iter().map(|r|json!({"value":r.get::<String,_>("value"),"label":r.get::<String,_>("label"),"count":r.get::<i64,_>("count")})).collect::<Vec<_>>()
+    }).await.as_ref().clone();
     let sources=news_plugin::FEEDS.iter().map(|feed|json!({"value":feed.key,"label":feed.name})).collect::<Vec<_>>();
     let sectors=["banking","hydropower","insurance","microfinance","finance","technology","energy","tourism","manufacturing","business"].iter().map(|value|json!({"value":value,"label":value.split('_').map(|part|{let mut chars=part.chars();match chars.next(){Some(c)=>c.to_uppercase().collect::<String>()+chars.as_str(),None=>String::new()}}).collect::<Vec<_>>().join(" ")})).collect::<Vec<_>>();
     let mut companies=std::collections::BTreeSet::new();

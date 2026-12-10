@@ -283,7 +283,7 @@ async fn preferred_flag(pool: &PgPool, key: &str) -> bool {
 const TRANSLATE_IDLE: Duration = Duration::from_secs(300);
 /// How often titles without a vector are embedded. Cheap when nothing is pending.
 const EMBED_EVERY: Duration = Duration::from_secs(60);
-const RECLUSTER_EVERY: Duration = Duration::from_secs(600);
+const RECLUSTER_EVERY: Duration = Duration::from_secs(1800);
 const RECLUSTER_BATCH: usize = 20;
 
 /// Settings reads this to say why translation stopped.
