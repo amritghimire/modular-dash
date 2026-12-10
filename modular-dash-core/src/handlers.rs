@@ -2126,11 +2126,65 @@ pub(crate) fn esc_html(s: &str) -> String {
 /// framed as ideas-to-investigate, not evidence to buy (course checklist 44–49).
 // ── Parliament (House of Representatives Nepal) live-stream banner ─────────────
 /// The channel's live target from its `/streams` listing: `(live_now, video_id, title)` for the
-/// sitting on air, else the most recent streamed sitting. yt-dlp is used because YouTube answers
-/// plain page fetches from the server with a bot check.
+/// sitting on air, else the most recent streamed sitting. This starts yt-dlp, so it only runs
+/// every couple of hours or when the cheap page check could not read the page.
 async fn check_parliament_live() -> anyhow::Result<Option<(bool, String, String)>> {
     let entries = news_plugin::parliament_channel_listing("streams", 5).await?;
     Ok(news_plugin::live_target(&entries).map(|(live, e)| (live, e.id.clone(), e.title.clone())))
+}
+
+/// What the channel's `/live` page says: `Some((video_id, title))` while a stream is on air,
+/// `None` when the page is the plain channel page. An error means the page was something else,
+/// such as a bot check, and the caller should ask yt-dlp instead.
+fn parse_live_page(html: &str) -> anyhow::Result<Option<(String, String)>> {
+    let attribute = |prefix: &str| {
+        html.split_once(prefix)
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .map(|(value, _)| value.replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'"))
+    };
+    let canonical = attribute("<link rel=\"canonical\" href=\"")
+        .ok_or_else(|| anyhow::anyhow!("YouTube live page had no canonical link"))?;
+    let Some(video_id) = canonical.split_once("watch?v=").map(|(_, id)| id.to_string()) else {
+        return Ok(None);
+    };
+    if !html.contains("\"isLiveNow\":true") {
+        return Ok(None);
+    }
+    let title = attribute("<meta name=\"title\" content=\"").unwrap_or_default();
+    Ok(Some((video_id, title)))
+}
+
+/// The cheap live check: one page fetch instead of starting yt-dlp. Returns false when the page
+/// could not be read, so the caller falls back to the full check.
+pub async fn refresh_parliament_live_page(pool: &sqlx::PgPool, client: &reqwest::Client) -> bool {
+    let page = async {
+        let channel = news_plugin::FEEDS.iter().find(|f| f.key == "parliament")
+            .and_then(|f| f.url.split("/channel/").nth(1)?.split('/').next())
+            .ok_or_else(|| anyhow::anyhow!("no Parliament channel configured"))?;
+        let html = client.get(format!("https://www.youtube.com/channel/{channel}/live"))
+            .send().await?.error_for_status()?.text().await?;
+        parse_live_page(&html)
+    }.await;
+    let last = read_cache_value(pool, "parliament_live").await;
+    let was_live = last.as_ref().and_then(|v| v.get("live")).and_then(|v| v.as_bool()).unwrap_or(false);
+    match page {
+        Ok(Some((video_id, title))) => {
+            save_cache_value(pool, "parliament_live", json!({ "live": true, "video_id": video_id, "title": title })).await;
+            true
+        }
+        Ok(None) => {
+            if was_live {
+                let mut last = last.unwrap_or_else(|| json!({ "video_id": "", "title": "" }));
+                last["live"] = json!(false);
+                save_cache_value(pool, "parliament_live", last).await;
+            }
+            true
+        }
+        Err(error) => {
+            warn!("parliament live page check failed: {error:#}");
+            false
+        }
+    }
 }
 
 /// Read the stored live target → `(live_now, video_id, title)`. Present whenever we have a
@@ -10415,5 +10469,21 @@ mod prompt_tests {
         assert!(context < prompt.find("TASK:").unwrap());
         assert!(prompt.contains("## Today in brief") && prompt.contains("Today is 2026-11-01 (Nepal time)"));
         assert!(!prompt.contains("OUTPUT FORMAT"));
+    }
+}
+
+#[cfg(test)]
+mod parliament_live_page_tests {
+    use super::parse_live_page;
+
+    #[test]
+    fn reads_live_stream_plain_channel_and_bot_check() {
+        let live = r#"<link rel="canonical" href="https://www.youtube.com/watch?v=abc123"><meta name="title" content="प्रतिनिधि सभा बैठक &amp; Q&#39;s">"liveBroadcastDetails":{"isLiveNow":true}"#;
+        assert_eq!(parse_live_page(live).unwrap(), Some(("abc123".into(), "प्रतिनिधि सभा बैठक & Q's".into())));
+        let upcoming = r#"<link rel="canonical" href="https://www.youtube.com/watch?v=abc123">"isLiveNow":false"#;
+        assert_eq!(parse_live_page(upcoming).unwrap(), None);
+        let channel = r#"<link rel="canonical" href="https://www.youtube.com/channel/UCXzCi3nCbsp_8lmWLoaOnfA">"#;
+        assert_eq!(parse_live_page(channel).unwrap(), None);
+        assert!(parse_live_page("<html>Our systems have detected unusual traffic</html>").is_err());
     }
 }

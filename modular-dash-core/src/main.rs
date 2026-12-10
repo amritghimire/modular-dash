@@ -239,11 +239,25 @@ async fn main() -> Result<()> {
         let pool = pool.clone();
         let limits = work_limits.clone();
         tokio::spawn(async move {
+            // Starting yt-dlp every 3 minutes used most of the small server's CPU, so the
+            // frequent check reads the channel's /live page and yt-dlp runs every 2 hours or
+            // when that page could not be read.
+            let client = reqwest::Client::builder()
+                .user_agent("Mozilla/5.0 (X11; Linux x86_64)")
+                .timeout(std::time::Duration::from_secs(15))
+                .build()
+                .unwrap_or_default();
             let mut tick = tokio::time::interval(std::time::Duration::from_secs(180));
+            let mut last_full: Option<tokio::time::Instant> = None;
             loop {
                 tick.tick().await;
+                let full_due = last_full.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(7200));
+                if !full_due && handlers::refresh_parliament_live_page(&pool, &client).await {
+                    continue;
+                }
                 let Some(_permit) = work_admission::scheduled(&limits, WorkKind::ParliamentRefresh, "parliament live") else { continue; };
                 handlers::refresh_parliament_live(&pool).await;
+                last_full = Some(tokio::time::Instant::now());
             }
         });
     }
