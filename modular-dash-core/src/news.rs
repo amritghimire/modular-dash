@@ -511,9 +511,17 @@ pub async fn news_list_handler(
             return (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))).into_response()
         }
     };
+    let pool = &state.database_pool;
+    // The page header only needs the totals, and the story list is the costly part.
+    if q.limit == Some(0) {
+        return match tokio::try_join!(counts(pool, &filter), sources(pool, &filter)) {
+            Ok((counts, sources)) => Json(json!({ "success": true, "items": [], "counts": counts, "sources": sources,
+                "has_more": false, "since": filter.since.to_rfc3339() })).into_response(),
+            Err(error) => failure(error),
+        };
+    }
     let limit = q.limit.unwrap_or(100).clamp(1, 500);
     let offset = q.offset.unwrap_or(0).max(0);
-    let pool = &state.database_pool;
     if q.metadata == Some(false) {
         return match list_rows(pool, &filter, limit, offset, q.sort.as_deref()).await {
             Ok((rows, has_more)) => {
@@ -527,14 +535,12 @@ pub async fn news_list_handler(
             Err(error) => failure(error),
         };
     }
-    let result = async {
-        let rows = list_rows(pool, &filter, limit, offset, q.sort.as_deref()).await?;
-        let counts = counts(pool, &filter).await?;
-        let sources = sources(pool, &filter).await?;
-        let analyzed = analyzed_bills(pool).await?;
-        Ok::<_, sqlx::Error>((rows, counts, sources, analyzed))
-    }.await;
-    match result {
+    match tokio::try_join!(
+        list_rows(pool, &filter, limit, offset, q.sort.as_deref()),
+        counts(pool, &filter),
+        sources(pool, &filter),
+        analyzed_bills(pool)
+    ) {
         Ok(((rows, has_more), counts, sources, analyzed)) => {
             let items: Vec<_> = rows
                 .iter()

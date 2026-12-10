@@ -43,7 +43,7 @@
     async function loadOverview() {
         let counts = null;
         try {
-            const d = await (await fetch('/api/news?status=unread&limit=1&window=30d')).json();
+            const d = await (await fetch('/api/news?limit=0&window=30d')).json();
             if (d.counts) { counts = d.counts; setCount('new', d.counts.new); setCount('unread', d.counts.unread); }
             if (d.sources && !SOURCES.length) { SOURCES = d.sources; renderSources(); }
             if (!newSince && d.since) newSince = d.since;
