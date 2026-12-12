@@ -178,7 +178,7 @@ class TestDividendProfile:
         router, calls = live
         first = router.dividend_profile("shine")
         second = router.dividend_profile("SHINE")
-        assert first == second == {"cash_dividends": [(10.0, "082-083")], "pe": 18.0}
+        assert first == second == {"cash_dividends": [(10.0, "082-083")], "pe": 18.0, "name": "SHINE"}
         assert calls == ["SHINE"]
 
     def test_an_old_cache_entry_is_fetched_again(self, live):
@@ -200,7 +200,7 @@ class TestDividendProfile:
             lambda symbol: FetchResult(data={"fundamentals": {}}, provider="merolagani", dataset="company_profile",
                                        fetched_at="", is_partial=True),
         )
-        assert router.dividend_profile("SHINE") == {"cash_dividends": [], "pe": None}
+        assert router.dividend_profile("SHINE") is None
         assert not (router.settings.cache_dir / "dividends" / "SHINE.json").exists()
 
 

@@ -411,7 +411,7 @@ document.querySelectorAll('.grun').forEach(function (box) {{
       try {{ sessionStorage.setItem('npSelectedStock', arg); }} catch (e) {{}}
     }}
     var kind = box.dataset.kind;
-    var estimate = kind === 'backtest' ? 75 : kind === 'history' ? 6 : kind === 'portfolio' ? 25 : 12;
+    var estimate = kind === 'monthly' ? 100 : kind === 'backtest' ? 75 : kind === 'history' ? 6 : kind === 'portfolio' ? 25 : 12;
     var t0 = Date.now(), busy = false;
     var tick = setInterval(function () {{
       var el = (Date.now() - t0) / 1000;

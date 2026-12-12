@@ -162,15 +162,17 @@ class ProviderRouter:
 
         Dividends change about once a year, and a monthly plan reads ~150 of them at
         Merolagani's 0.5 req/s, so a fresh fetch every run would not fit the lookup budget.
-        ``cached_only`` returns ``None`` instead of fetching when no fresh copy is cached.
+        ``cached_only`` returns ``None`` instead of fetching when no fresh copy is cached, and
+        a failed fetch returns ``None`` too: no data must never read as "pays no dividend".
         """
         if self.settings.provider_mode == "demo":
-            return {"cash_dividends": [], "pe": None}
+            return {"cash_dividends": [], "pe": None, "name": None}
         symbol = symbol.upper()
         cache = FileCache(self.settings.cache_dir / "dividends")
         cached = cache.read_json(symbol)
         if cached and datetime.now(timezone.utc) - datetime.fromisoformat(cached["fetched_at"]) < timedelta(days=30):
-            return {"cash_dividends": [tuple(d) for d in cached["cash_dividends"]], "pe": cached["pe"]}
+            return {"cash_dividends": [tuple(d) for d in cached["cash_dividends"]], "pe": cached["pe"],
+                    "name": cached.get("name")}
         if cached_only:
             return None
         profile = self.merolagani.fetch_company_profile(symbol)
@@ -178,9 +180,11 @@ class ProviderRouter:
         result = {
             "cash_dividends": [tuple(d) for d in fundamentals.get("cash_dividends", [])],
             "pe": fundamentals.get("pe"),
+            "name": (profile.data or {}).get("company_name"),
         }
-        if not profile.is_partial:
-            cache.write_json(symbol, {"fetched_at": datetime.now(timezone.utc).isoformat(), **result})
+        if profile.is_partial:
+            return None
+        cache.write_json(symbol, {"fetched_at": datetime.now(timezone.utc).isoformat(), **result})
         return result
 
     def history_source(self) -> MarketDataProvider:

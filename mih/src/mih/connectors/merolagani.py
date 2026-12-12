@@ -91,6 +91,15 @@ def _parse_fundamentals(html: str) -> dict[str, Any]:
     return {k: v for k, v in fields.items() if v is not None}
 
 
+def _parse_company_name(html: str, symbol: str) -> str:
+    """The company's name from its page header, without the trailing "(SYMBOL)"."""
+    match = re.search(r'id="ctl00_ContentPlaceHolder1_CompanyDetail1_companyName"[^>]*>([^<]+)', html)
+    if not match:
+        return symbol.upper()
+    name = re.sub(r"\s*\([A-Z0-9]+\)\s*$", "", match.group(1)).strip()
+    return name or symbol.upper()
+
+
 class MerolaganiProvider:
     name = "merolagani"
 
@@ -202,11 +211,13 @@ class MerolaganiProvider:
         headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
         warnings: list[str] = []
         fundamentals: dict[str, Any] = {}
+        company_name = symbol.upper()
         try:
             _rate_limiter.wait()
             response = requests.get(url, headers=headers, timeout=self.timeout_secs)
             response.raise_for_status()
             fundamentals = _parse_fundamentals(response.text)
+            company_name = _parse_company_name(response.text, symbol)
             if not fundamentals:
                 warnings.append("no fundamentals parsed from Merolagani company page")
         except requests.RequestException as exc:
@@ -214,7 +225,7 @@ class MerolaganiProvider:
 
         return FetchResult(
             data={
-                "company_name": symbol.upper(),
+                "company_name": company_name,
                 "fundamentals": fundamentals,
                 "source_url": url,
             },

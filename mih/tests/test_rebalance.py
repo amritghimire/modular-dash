@@ -218,3 +218,12 @@ def test_a_stock_without_dividend_data_is_left_out_of_the_ranking(tmp_path, monk
     assert sorted(c.symbol for c in candidates) == ["CHDC", "NABIL"]
     assert coverage == 2 / 3
     assert any("left out of the ranking" in w for w in warnings)
+
+
+def test_a_buy_line_names_the_company():
+    from mih.intelligence.rebalance import buy_line
+
+    universe = [Candidate(c.symbol, c.sector, c.close, c.turnover, c.cash_yield, c.pe, f"{c.symbol} Ltd.") for c in _universe()]
+    line = buy_line(plan_month([], universe, ScoringConfig(), 30000.0)["buys"][0])
+    assert line.startswith("BUY B1 — B1 Ltd. (Banks, new): ")
+    assert buy_line({**plan_month([], _universe(), ScoringConfig(), 30000.0)["buys"][0]}).startswith("BUY B1 (Banks, new): ")

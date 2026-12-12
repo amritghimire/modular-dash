@@ -85,3 +85,11 @@ def test_parse_fundamentals_reads_cash_dividend_history_newest_first():
 
 def test_parse_fundamentals_omits_cash_dividends_without_a_panel():
     assert "cash_dividends" not in _parse_fundamentals(_HTML)
+
+
+def test_company_name_comes_from_the_page_header_without_the_symbol():
+    from mih.connectors.merolagani import _parse_company_name
+
+    html = '<span id="ctl00_ContentPlaceHolder1_CompanyDetail1_companyName">Shine Resunga Development Bank Ltd. (SHINE)</span>'
+    assert _parse_company_name(html, "shine") == "Shine Resunga Development Bank Ltd."
+    assert _parse_company_name("<html></html>", "shine") == "SHINE"

@@ -177,6 +177,7 @@ class Candidate:
     turnover: float
     cash_yield: float
     pe: float | None = None
+    name: str | None = None
 
 
 def _net_gain(h: Holding) -> float:
@@ -281,7 +282,7 @@ def plan_month(
         qty = _affordable(c.close, cash / len(picks))
         if qty:
             cost = buy_cost(c.close, qty)["total_cost"]
-            buys.append({"sym": c.symbol, "sector": c.sector, "qty": qty, "limit": c.close, "cost": cost,
+            buys.append({"sym": c.symbol, "name": c.name, "sector": c.sector, "qty": qty, "limit": c.close, "cost": cost,
                          "cash_yield": c.cash_yield, "pe": c.pe, "top_up": c.symbol in names,
                          "check_pe": c.pe is not None and c.pe > config.expensive_pe})
 
@@ -368,7 +369,7 @@ def _monthly_inputs(holdings: list[Holding], router, config: ScoringConfig, univ
             missing += 1
             continue
         latest_cash = profile["cash_dividends"][0][0] if profile["cash_dividends"] else 0.0
-        candidates.append(Candidate(sym, sector, close, turnover, latest_cash / close, profile["pe"]))
+        candidates.append(Candidate(sym, sector, close, turnover, latest_cash / close, profile["pe"], profile.get("name")))
     if missing:
         warnings.append(
             f"{missing} stock(s) have no dividend data cached yet and are left out of the ranking. "
@@ -421,6 +422,17 @@ def score_logs(logs: list[dict], close_at: Callable[[str, str], float | None], t
     ]
 
 
+def buy_line(b: dict) -> str:
+    """One BUY as the report states it. The core reads the symbol and company name back out
+    of this line for the AI check, so keep the `BUY SYM — Name (` shape."""
+    name = f" — {b['name']}" if b.get("name") and b["name"] != b["sym"] else ""
+    return (
+        f"BUY {b['sym']}{name} ({b['sector']}{', top-up' if b['top_up'] else ', new'}): {b['qty']} sh, "
+        f"limit {b['limit']:,.1f}, ~{b['cost']:,.0f} all-in. Cash yield {b['cash_yield'] * 100:.1f}%."
+        + (f" Check: P/E {b['pe']:.0f} suggests a one-off dividend?" if b["check_pe"] else "")
+    )
+
+
 def prepare_monthly(
     holdings: list[Holding], router, registry: HarnessRegistry,
     topup: float, exclude: frozenset[str] = frozenset(),
@@ -443,12 +455,7 @@ def prepare_monthly(
         f"({s['gain_pct']:+.1f}% after fees and CGT). Why: {s['reason']}."
         for s in plan["sells"]
     ]
-    buy_lines = [
-        f"BUY {b['sym']} ({b['sector']}{', top-up' if b['top_up'] else ', new'}): {b['qty']} sh, limit {b['limit']:,.1f}, "
-        f"~{b['cost']:,.0f} all-in. Cash yield {b['cash_yield'] * 100:.1f}%."
-        + (f" Check: P/E {b['pe']:.0f} suggests a one-off dividend?" if b["check_pe"] else "")
-        for b in plan["buys"]
-    ]
+    buy_lines = [buy_line(b) for b in plan["buys"]]
     hold_lines = [
         f"HOLD {h['sym']} ({h['gain_pct']:+.1f}% net), breakeven {h['breakeven']:,.1f}."
         if h["priced"] else f"HOLD {h['sym']}: no price, no action."

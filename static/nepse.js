@@ -85,7 +85,7 @@
     if (start.done) { out.innerHTML = start.html || fail('The analysis returned nothing. Try again.'); return; }
     let jobId = start.job_id, restarts = 0;
     const holdings = start.holdings || 1;
-    const estimate = k === 'backtest' ? 75 : k === 'history' ? 6 : start.slow ? Math.max(8, holdings * 2.2) : 4;
+    const estimate = k === 'monthly' ? 100 : k === 'backtest' ? 75 : k === 'history' ? 6 : start.slow ? Math.max(8, holdings * 2.2) : 4;
     const t0 = Date.now();
     const progress = () => {
       const s = Math.round((Date.now() - t0) / 1000);

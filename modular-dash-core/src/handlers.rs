@@ -9663,9 +9663,15 @@ async fn lookup_fetch(
     } else {
         nepse_plugin::lookup_fragment(permit, kind, arg, None, deep, budget, false).await
     };
-    if !html.contains(r#"class="error""#) {
-        cache_put(pool, key, &html).await;
+    if html.contains(r#"class="error""#) {
+        return html;
     }
+    let html = if kind == "monthly" {
+        format!("{}{html}", crate::monthly_check::ai_check(pool, &html).await)
+    } else {
+        html
+    };
+    cache_put(pool, key, &html).await;
     html
 }
 
