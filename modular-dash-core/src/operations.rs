@@ -16,8 +16,9 @@ pub async fn setup(State(state):State<AppState>, Uid(uid): Uid,)->Response{
     let model=crate::handlers::resolved_model(&state.database_pool).await;
     let ollama=match reqwest::Client::builder().timeout(std::time::Duration::from_secs(3)).build(){Ok(c)=>modular_dash_plugins::ollama_cloud::authorize(c.get(format!("{}/api/tags",crate::handlers::ollama_url().trim_end_matches('/')))).send().await.map(|r|r.status().is_success()).unwrap_or(false),Err(_)=>false};
     let mih=tokio::time::timeout(std::time::Duration::from_secs(3),tokio::process::Command::new("mih").arg("--help").output()).await.ok().and_then(Result::ok).map(|o|o.status.success()).unwrap_or(false);
-    let enabled = news_plugin::source_switches(&state.database_pool).await.values().filter(|on| **on).count();
-    let failing=sqlx::query_scalar::<_,i64>("SELECT COUNT(*) FROM news_source_status WHERE consecutive_failures>0").fetch_one(&state.database_pool).await.unwrap_or(0);
+    let switches = news_plugin::source_switches(&state.database_pool).await;
+    let enabled = switches.values().filter(|on| **on).count();
+    let failing=sqlx::query_scalar::<_,String>("SELECT source_key FROM news_source_status WHERE consecutive_failures>0").fetch_all(&state.database_pool).await.unwrap_or_default().iter().filter(|key|switches.get(key.as_str()).copied().unwrap_or(false)).count();
     let latest=sqlx::query_scalar::<_,Option<chrono::DateTime<chrono::Utc>>>("SELECT MAX(last_success_at) FROM news_source_status").fetch_one(&state.database_pool).await.unwrap_or(None);
     let routine_failures=sqlx::query_scalar::<_,i64>("SELECT COUNT(*) FROM routines WHERE enabled AND last_status='failed'").fetch_one(&state.database_pool).await.unwrap_or(0);
     let preference_rows=sqlx::query(&format!("SELECT key,value FROM user_preferences WHERE user_id={uid} AND key IN ('nepse_transactions','nepse_watchlist','notification_preferences')")).fetch_all(&state.database_pool).await.unwrap_or_default();let mut configured=std::collections::HashMap::new();for row in preference_rows{configured.insert(row.get::<String,_>("key"),row.get::<serde_json::Value,_>("value"));}
