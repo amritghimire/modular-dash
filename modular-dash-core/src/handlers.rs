@@ -9849,10 +9849,22 @@ pub async fn nepse_lookup_last_handler(
     let kind = params.get("kind").map(String::as_str).unwrap_or("");
     let arg = sanitize_lookup_arg(params.get("arg").map(String::as_str).unwrap_or(""));
     let (key, _) = lookup_key(&state.database_pool, uid, kind, &arg, flag("deep"), flag("noloss")).await;
-    match cache_latest_with_time(&state.database_pool, &key).await {
-        Some((html, at)) => Json(json!({ "html": html, "at": at.to_rfc3339() })),
-        None => Json(json!({})),
+    // A run started before a reload is still going: hand the page its job to follow.
+    let running = {
+        let m = lookup_jobs().lock().unwrap_or_else(|e| e.into_inner());
+        m.iter()
+            .find(|(_, j)| !j.done && j.key == key && j.owner == uid)
+            .map(|(id, j)| (id.clone(), j.created.elapsed().as_secs()))
+    };
+    let mut out = match cache_latest_with_time(&state.database_pool, &key).await {
+        Some((html, at)) => json!({ "html": html, "at": at.to_rfc3339() }),
+        None => json!({}),
+    };
+    if let Some((job_id, secs)) = running {
+        out["job_id"] = json!(job_id);
+        out["running_secs"] = json!(secs);
     }
+    Json(out)
 }
 
 /// Poll a background lookup. Returns `{done:false}` while running, `{done:true,html}` when

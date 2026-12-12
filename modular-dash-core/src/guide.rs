@@ -385,8 +385,31 @@ document.querySelectorAll('.grun').forEach(function (box) {{
   var initialArg = currentArg();
   if (box.dataset.arg !== 'selected' || initialArg) {{
     fetch('/api/nepse/lookup/last?' + params(initialArg)).then(function (r) {{ return r.json(); }}).then(function (d) {{
-      if (d.html && !hasResult && !btn.disabled) show(d.html, 'Saved result from ' + ago(d.at) + '.');
+      if (btn.disabled) return;
+      if (d.html && !hasResult) show(d.html, 'Saved result from ' + ago(d.at) + '.');
+      if (d.job_id) follow(d.job_id, d.running_secs || 0, d.html ? 'Saved result from ' + ago(d.at) + ', shown until it finishes.' : '');
     }}).catch(function () {{}});
+  }}
+  // Pick up a run that was started before the page was reloaded.
+  function follow(jobId, secs, savedNote) {{
+    var saved = out.querySelector('.grun-frame');
+    var savedHtml = saved ? saved.outerHTML : '';
+    btn.disabled = true;
+    var t0 = Date.now() - secs * 1000;
+    var draw = function () {{
+      out.innerHTML = '<p class="grun-note">Refresh running… ' + Math.round((Date.now() - t0) / 1000) + ' s. '
+        + savedNote + '</p>' + savedHtml;
+    }};
+    draw();
+    var poll = setInterval(async function () {{
+      draw();
+      try {{
+        var d = await (await fetch('/api/nepse/lookup/status?job=' + jobId)).json();
+        if (d.done) {{ clearInterval(poll); btn.disabled = false; show(d.html); }}
+        else if (d.expired) {{ clearInterval(poll); btn.disabled = false; btn.innerHTML = hasResult ? refreshLabel : label;
+          out.innerHTML = '<p class="grun-note">The earlier refresh stopped. Click Refresh to run it again.</p>' + savedHtml; }}
+      }} catch (e) {{}}
+    }}, 2000);
   }}
   // MIH runs one job at a time, so a busy answer means wait, not fail.
   var startJob = async function (q, onBusy) {{
