@@ -9551,9 +9551,16 @@ async fn cache_get(pool: &sqlx::PgPool, key: &str) -> Option<String> {
 
 /// Latest cached fragment for a key, ignoring TTL (for "use last deep run").
 pub(crate) async fn cache_get_latest(pool: &sqlx::PgPool, key: &str) -> Option<String> {
+    cache_latest_with_time(pool, key).await.map(|(html, _)| html)
+}
+
+async fn cache_latest_with_time(
+    pool: &sqlx::PgPool,
+    key: &str,
+) -> Option<(String, chrono::DateTime<chrono::Utc>)> {
     use sqlx::Row;
     let row = sqlx::query(
-        "SELECT value FROM historical_data WHERE source = $1 AND data_type = $2
+        "SELECT value, timestamp FROM historical_data WHERE source = $1 AND data_type = $2
          ORDER BY timestamp DESC LIMIT 1",
     )
     .bind("MIH_LOOKUP")
@@ -9562,9 +9569,8 @@ pub(crate) async fn cache_get_latest(pool: &sqlx::PgPool, key: &str) -> Option<S
     .await
     .ok()??;
     let v: serde_json::Value = row.get("value");
-    v.get("html")
-        .and_then(|h| h.as_str())
-        .map(|s| s.to_string())
+    let html = v.get("html")?.as_str()?.to_string();
+    Some((html, row.get("timestamp")))
 }
 
 async fn cache_put(pool: &sqlx::PgPool, key: &str, html: &str) {
@@ -9825,6 +9831,22 @@ pub async fn nepse_lookup_start_handler(
     });
 
     Json(json!({ "done": false, "job_id": job_id, "slow": slow, "holdings": holdings })).into_response()
+}
+
+/// The last saved result for a lookup, however old, without starting a run. The guide
+/// shows it on load so a page refresh doesn't lose the reader's results.
+pub async fn nepse_lookup_last_handler(
+    State(state): State<AppState>, Uid(uid): Uid,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> impl IntoResponse {
+    let flag = |name: &str| params.get(name).is_some_and(|v| v == "1" || v == "true");
+    let kind = params.get("kind").map(String::as_str).unwrap_or("");
+    let arg = sanitize_lookup_arg(params.get("arg").map(String::as_str).unwrap_or(""));
+    let (key, _) = lookup_key(&state.database_pool, uid, kind, &arg, flag("deep"), flag("noloss")).await;
+    match cache_latest_with_time(&state.database_pool, &key).await {
+        Some((html, at)) => Json(json!({ "html": html, "at": at.to_rfc3339() })),
+        None => Json(json!({})),
+    }
 }
 
 /// Poll a background lookup. Returns `{done:false}` while running, `{done:true,html}` when

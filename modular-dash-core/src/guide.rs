@@ -347,20 +347,61 @@ pub async fn page_handler() -> impl IntoResponse {
 <script>
 // Every ``run`` block drives the same job API the NEPSE page uses, so the guide shows the
 // reader's own live data rather than a screenshot that goes stale.
+var sleep = function (ms) {{ return new Promise(function (r) {{ setTimeout(r, ms); }}); }};
+var ago = function (iso) {{
+  var m = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60000));
+  if (m < 1) return 'just now';
+  if (m < 60) return m + ' min ago';
+  if (m < 48 * 60) return Math.round(m / 60) + ' h ago';
+  return Math.round(m / 1440) + ' days ago';
+}};
 document.querySelectorAll('.grun').forEach(function (box) {{
   var btn = box.querySelector('.grun-btn');
   var out = box.querySelector('.grun-out');
   var label = btn.innerHTML;
+  var refreshLabel = label.replace(/[^>]*$/, 'Refresh');
+  var hasResult = false;
+  var stockInput = box.querySelector('.grun-stock-input');
+  var currentArg = function () {{
+    var arg = box.dataset.arg || '';
+    if (arg !== 'selected') return arg;
+    var typed = stockInput && stockInput.value.trim().toUpperCase();
+    var remembered = '';
+    try {{ remembered = sessionStorage.getItem('npSelectedStock') || ''; }} catch (e) {{}}
+    return typed || remembered;
+  }};
+  var params = function (arg) {{
+    return 'kind=' + encodeURIComponent(box.dataset.kind)
+      + '&arg=' + encodeURIComponent(arg)
+      + '&deep=' + (box.dataset.deep || '0')
+      + '&noloss=' + (box.dataset.noloss || '0');
+  }};
+  var show = function (html, note) {{
+    out.innerHTML = (note ? '<p class="grun-note">' + note + '</p>' : '') + '<div class="grun-frame">' + (html || 'No result.') + '</div>';
+    hasResult = true;
+    btn.innerHTML = refreshLabel;
+  }};
+  // A reload keeps the reader's results: show the last saved run, however old.
+  var initialArg = currentArg();
+  if (box.dataset.arg !== 'selected' || initialArg) {{
+    fetch('/api/nepse/lookup/last?' + params(initialArg)).then(function (r) {{ return r.json(); }}).then(function (d) {{
+      if (d.html && !hasResult && !btn.disabled) show(d.html, 'Saved result from ' + ago(d.at) + '.');
+    }}).catch(function () {{}});
+  }}
+  // MIH runs one job at a time, so a busy answer means wait, not fail.
+  var startJob = async function (q, onBusy) {{
+    for (var i = 0; i < 12; i++) {{
+      var r = await fetch(q);
+      if (r.status !== 503) return r.json();
+      onBusy();
+      await sleep(5000);
+    }}
+    return null;
+  }};
   btn.addEventListener('click', async function () {{
     btn.disabled = true;
-    var kind = box.dataset.kind;
-    var stockInput = box.querySelector('.grun-stock-input');
-    var arg = box.dataset.arg || '';
-    if (arg === 'selected') {{
-      var typed = stockInput && stockInput.value.trim().toUpperCase();
-      var remembered = '';
-      try {{ remembered = sessionStorage.getItem('npSelectedStock') || ''; }} catch (e) {{}}
-      arg = typed || remembered;
+    var arg = currentArg();
+    if (box.dataset.arg === 'selected') {{
       if (!arg) {{
         out.innerHTML = '<div class="grun-err">Choose a stock from a research result or enter a ticker above.</div>';
         btn.disabled = false;
@@ -369,35 +410,43 @@ document.querySelectorAll('.grun').forEach(function (box) {{
       if (stockInput) stockInput.value = arg;
       try {{ sessionStorage.setItem('npSelectedStock', arg); }} catch (e) {{}}
     }}
+    var kind = box.dataset.kind;
     var estimate = kind === 'backtest' ? 75 : kind === 'history' ? 6 : kind === 'portfolio' ? 25 : 12;
-    var t0 = Date.now();
+    var t0 = Date.now(), busy = false;
     var tick = setInterval(function () {{
       var el = (Date.now() - t0) / 1000;
-      out.innerHTML = '<p class="grun-note">Working… ' + el.toFixed(0) + ' s</p>';
+      out.innerHTML = '<p class="grun-note">' + (busy ? 'Server busy, waiting… ' : 'Working… ') + el.toFixed(0) + ' s</p>';
     }}, 400);
-    var stop = function (html) {{ clearInterval(tick); out.innerHTML = html; btn.disabled = false; btn.innerHTML = label; }};
+    var onBusy = function () {{ busy = true; }};
+    var stop = function (html) {{ clearInterval(tick); btn.disabled = false; btn.innerHTML = hasResult ? refreshLabel : label; out.innerHTML = html; }};
+    var done = function (html) {{ clearInterval(tick); btn.disabled = false; show(html); }};
+    var busyMsg = '<div class="grun-err">The server is busy with other analysis. Try again in a minute.</div>';
     try {{
-      var q = '/api/nepse/lookup/start?kind=' + encodeURIComponent(kind)
-        + '&arg=' + encodeURIComponent(arg)
-        + '&deep=' + (box.dataset.deep || '0')
-        + '&noloss=' + (box.dataset.noloss || '0') + '&refresh=0';
-      var start = await (await fetch(q)).json();
-      if (start.done) {{ stop('<div class="grun-frame">' + (start.html || 'No result.') + '</div>'); return; }}
-      var tries = 0, restarts = 0, cap = Math.max(120, Math.ceil(estimate * 4));
+      var q = '/api/nepse/lookup/start?' + params(arg) + '&refresh=' + (hasResult ? '1' : '0');
+      var start = await startJob(q, onBusy);
+      if (!start) {{ stop(busyMsg); return; }}
+      busy = false;
+      if (start.done) {{ done(start.html); return; }}
+      var tries = 0, restarts = 0, cap = Math.max(120, Math.ceil(estimate * 4)), waiting = false;
       var poll = setInterval(async function () {{
+        if (waiting) return;
         tries++;
         try {{
           var d = await (await fetch('/api/nepse/lookup/status?job=' + start.job_id)).json();
           if (d.expired) {{
             if (++restarts > 2) {{ clearInterval(poll); stop('<div class="grun-err">The run was interrupted. Try again.</div>'); return; }}
-            d = await (await fetch(q)).json();
+            waiting = true;
+            d = await startJob(q, onBusy);
+            waiting = false;
+            if (!d) {{ clearInterval(poll); stop(busyMsg); return; }}
+            busy = false;
             if (d.job_id) start.job_id = d.job_id;
           }}
-          if (d.done) {{ clearInterval(poll); stop('<div class="grun-frame">' + (d.html || 'No result.') + '</div>'); return; }}
-        }} catch (e) {{ /* keep polling */ }}
+          if (d.done) {{ clearInterval(poll); done(d.html); return; }}
+        }} catch (e) {{ waiting = false; }}
         if (tries >= cap) {{ clearInterval(poll); stop('<div class="grun-err">No result after ' + tries + ' seconds. Try again later.</div>'); }}
       }}, 1000);
-    }} catch (e) {{ stop('<div class="grun-err">Couldn\u2019t start. Check your connection and try again.</div>'); }}
+    }} catch (e) {{ stop('<div class="grun-err">Couldn’t start. Check your connection and try again.</div>'); }}
   }});
 }});
 

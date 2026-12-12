@@ -59,6 +59,17 @@
 
   // ── Lookups (trim, rebalance, thesis and every other analysis) ───────────
   let lkPoll = null;
+  // MIH runs one job at a time, so a 503 means wait and retry, not fail.
+  const startLookup = async (url, onBusy) => {
+    for (let i = 0; i < 12; i++) {
+      const r = await fetch(url);
+      if (r.status !== 503) return r.json();
+      onBusy?.();
+      await new Promise(res => setTimeout(res, 5000));
+    }
+    return null;
+  };
+  const BUSY = 'The server is busy with other analysis. Try again in a minute.';
   $('lk-form')?.addEventListener('submit', async e => {
     e.preventDefault();
     if (lkPoll) { clearInterval(lkPoll); lkPoll = null; }
@@ -69,7 +80,8 @@
     out.innerHTML = state('', 'Starting…');
     const startUrl = `/api/nepse/lookup/start?kind=${k}&arg=${encodeURIComponent(a)}&deep=${deep}&noloss=${noloss}&refresh=${refresh}`;
     let start;
-    try { start = await (await fetch(startUrl)).json(); } catch (_) { out.innerHTML = fail("Couldn't start the analysis. Check your connection and try again."); return; }
+    try { start = await startLookup(startUrl, () => { out.innerHTML = state('', 'Server busy, waiting…'); }); } catch (_) { out.innerHTML = fail("Couldn't start the analysis. Check your connection and try again."); return; }
+    if (!start) { out.innerHTML = fail(BUSY); return; }
     if (start.done) { out.innerHTML = start.html || fail('The analysis returned nothing. Try again.'); return; }
     let jobId = start.job_id, restarts = 0;
     const holdings = start.holdings || 1;
@@ -84,18 +96,22 @@
     progress();
     const maxTries = Math.max(120, Math.ceil(estimate * 4));
     let polls = 0;
+    let waiting = false;
     lkPoll = setInterval(async () => {
-      if (document.hidden) return;
+      if (document.hidden || waiting) return;
       progress(); polls++;
       try {
         let d = await (await fetch('/api/nepse/lookup/status?job=' + jobId)).json();
         if (d.expired) {
           if (++restarts > 2) { clearInterval(lkPoll); lkPoll = null; out.innerHTML = fail('The analysis was interrupted. Try again.'); return; }
-          d = await (await fetch(startUrl)).json();
+          waiting = true;
+          d = await startLookup(startUrl);
+          waiting = false;
+          if (!d) { clearInterval(lkPoll); lkPoll = null; out.innerHTML = fail(BUSY); return; }
           if (d.job_id) jobId = d.job_id;
         }
         if (d.done) { clearInterval(lkPoll); lkPoll = null; out.innerHTML = d.html || fail('The analysis returned nothing. Try again.'); return; }
-      } catch (_) { /* keep polling */ }
+      } catch (_) { waiting = false; }
       if (polls >= maxTries) { clearInterval(lkPoll); lkPoll = null; out.innerHTML = fail('This is taking longer than expected. Try a shorter window, or try again later.'); }
     }, 1000);
   });
@@ -135,7 +151,8 @@
     const card = $('portfolio-analysis-pending'), target = $('portfolio-analysis');
     if (!card || !target) return;
     let restarts = 0;
-    const begin = () => fetch('/api/nepse/lookup/start?kind=portfolio&deep=0').then(r => r.json()).then(start => {
+    const begin = () => startLookup('/api/nepse/lookup/start?kind=portfolio&deep=0').then(start => {
+      if (!start) { card.outerHTML = fail('The server is busy. Reload the page in a minute to try again.'); return; }
       if (start.done) { target.innerHTML = start.html || fail('The portfolio read returned nothing.'); return; }
       let tries = 0;
       const poll = setInterval(() => {
