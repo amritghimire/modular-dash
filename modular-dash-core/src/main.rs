@@ -118,17 +118,25 @@ async fn main() -> Result<()> {
     info!("Connected to database");
 
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("prune-preview") {
+        let id = args.get(2).ok_or_else(|| anyhow::anyhow!("Use prune-preview ARCHIVE_ID"))?.parse()?;
+        println!("{}", pruning::preview_archive(&pool, id).await?);
+        return Ok(());
+    }
     if args.get(1).map(String::as_str) == Some("prune-restore") {
         anyhow::ensure!(
             args.get(3).map(String::as_str) == Some("--confirm-restore"),
             "Use prune-restore ARCHIVE --confirm-restore against an isolated database first."
         );
+        anyhow::ensure!(args.len() <= 5 && args.get(4).is_none_or(|arg| arg == "--missing-only"),
+            "Optional restore flag: --missing-only (preserve existing rows)." );
         return pruning::restore_archive(
             &pool,
             std::path::Path::new(
                 args.get(2)
                     .ok_or_else(|| anyhow::anyhow!("Archive path required"))?,
             ),
+            args.get(4).is_some(),
         )
         .await;
     }
@@ -136,6 +144,7 @@ async fn main() -> Result<()> {
     // Run migrations
     database::run_migrations(&pool).await?;
     info!("Database migrations completed");
+    pruning::recover_verification(&pool).await?;
 
     if args.get(1).map(String::as_str) == Some("admin-link") {
         return auth::print_admin_link(&pool, args.get(2).map(String::as_str)).await;

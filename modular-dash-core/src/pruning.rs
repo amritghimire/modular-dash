@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt};
 use uuid::Uuid;
 
 use crate::{auth::AdminUser, AppState};
@@ -61,11 +61,20 @@ struct Manifest {
     schema: serde_json::Value,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct PruneReceipt {
+    news_ids: Vec<i32>,
+    history_ids: Vec<i32>,
+    skipped_news: usize,
+    skipped_history: usize,
+}
+
 struct Archive {
     manifest: Manifest,
     sha256: String,
     verified: Option<String>,
     applied: bool,
+    receipt: Option<PruneReceipt>,
     removed: bool,
     size: i64,
 }
@@ -334,13 +343,17 @@ async fn prepare(pool: &PgPool, dir: &FilePath) -> Result<Uuid> {
     result
 }
 async fn load(conn: &mut PgConnection, id: Uuid) -> Result<Archive> {
-    let row = sqlx::query("SELECT manifest,sha256,verified_sha256,applied_at IS NOT NULL AS applied,removed_at IS NOT NULL AS removed,size_bytes FROM pruning_archives WHERE id=$1")
+    let row = sqlx::query("SELECT manifest,sha256,verified_sha256,applied_at IS NOT NULL AS applied,removed_at IS NOT NULL AS removed,size_bytes,applied_receipt FROM pruning_archives WHERE id=$1")
         .bind(id).fetch_optional(conn).await?.context("Archive not found.")?;
     Ok(Archive {
         manifest: serde_json::from_value(row.get("manifest"))?,
         sha256: row.get("sha256"),
         verified: row.get("verified_sha256"),
         applied: row.get("applied"),
+        receipt: row
+            .get::<Option<serde_json::Value>, _>("applied_receipt")
+            .map(serde_json::from_value)
+            .transpose()?,
         removed: row.get("removed"),
         size: row.get("size_bytes"),
     })
@@ -405,6 +418,44 @@ fn unpack(dir: &FilePath, work: &FilePath, archive: &Archive) -> Result<()> {
     }
     Ok(())
 }
+async fn copy_file(
+    conn: &mut PgConnection,
+    command: &str,
+    path: &FilePath,
+    chunk_bytes: usize,
+) -> Result<u64> {
+    let mut file = tokio::io::BufReader::with_capacity(65536, tokio::fs::File::open(path).await?);
+    let mut count = 0;
+    while !file.fill_buf().await?.is_empty() {
+        let mut copy = conn.copy_in_raw(command).await?;
+        let mut bytes = 0;
+        loop {
+            let data = file.fill_buf().await?;
+            if data.is_empty() {
+                break;
+            }
+            let minimum = chunk_bytes.saturating_sub(bytes);
+            let boundary = if minimum < data.len() {
+                data[minimum..]
+                    .iter()
+                    .position(|b| *b == b'\n')
+                    .map(|i| minimum + i + 1)
+            } else {
+                None
+            };
+            let len = boundary.unwrap_or(data.len());
+            copy.send(&data[..len]).await?;
+            file.consume(len);
+            bytes += len;
+            if boundary.is_some() {
+                break;
+            }
+        }
+        count += copy.finish().await?;
+    }
+    Ok(count)
+}
+
 async fn import_scratch(
     conn: &mut PgConnection,
     work: &FilePath,
@@ -419,22 +470,16 @@ async fn import_scratch(
         let table = &member.table;
         sqlx::query(&format!("CREATE TEMP TABLE scratch_{table} (LIKE public.{table} INCLUDING GENERATED INCLUDING CONSTRAINTS) ON COMMIT DROP"))
             .execute(&mut *conn).await?;
-        let mut copy = conn
-            .copy_in_raw(&format!(
+        let count = copy_file(
+            conn,
+            &format!(
                 "COPY scratch_{table} ({}) FROM STDIN",
                 quoted(&member.columns)
-            ))
-            .await?;
-        let mut file = tokio::fs::File::open(work.join(format!("{table}.copy"))).await?;
-        let mut buf = vec![0; 65536];
-        loop {
-            let n = file.read(&mut buf).await?;
-            if n == 0 {
-                break;
-            }
-            copy.send(&buf[..n]).await?;
-        }
-        let count = copy.finish().await?;
+            ),
+            &work.join(format!("{table}.copy")),
+            8 * 1024 * 1024,
+        )
+        .await?;
         ensure!(
             count == member.count as u64,
             "Imported table count differs."
@@ -501,6 +546,95 @@ async fn verify(pool: &PgPool, dir: &FilePath, id: Uuid, digest: &str) -> Result
     tx.commit().await?;
     Ok(())
 }
+async fn filter_unchanged_rows(
+    conn: &mut PgConnection,
+    member: &Member,
+    candidates: &str,
+) -> Result<()> {
+    let table = &member.table;
+    sqlx::query(&format!("CREATE INDEX ON scratch_{table}(id)"))
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query(&format!("ANALYZE scratch_{table}(id)"))
+        .execute(&mut *conn)
+        .await?;
+    let rows = ["live", "backed"].map(|alias| {
+        member
+            .columns
+            .iter()
+            .map(|c| format!("{alias}.{}", quoted(std::slice::from_ref(c))))
+            .collect::<Vec<_>>()
+            .join(",")
+    });
+    for batch in ids(conn, candidates).await?.chunks(128) {
+        sqlx::query(&format!("DELETE FROM {candidates} p WHERE p.id=ANY($1) AND NOT EXISTS (SELECT 1 FROM public.{table} live JOIN scratch_{table} backed USING(id) WHERE live.id=p.id AND live.id=ANY($1) AND ROW({})::text IS NOT DISTINCT FROM ROW({})::text)", rows[0], rows[1]))
+                .bind(batch).execute(&mut *conn).await?;
+    }
+    Ok(())
+}
+
+async fn unchanged_candidates(conn: &mut PgConnection, manifest: &Manifest) -> Result<()> {
+    select(conn, manifest.cutoff).await?;
+    for (member, candidates) in manifest.members[..2]
+        .iter()
+        .zip(["prune_news", "prune_history"])
+    {
+        filter_unchanged_rows(conn, member, candidates).await?;
+    }
+    for member in &manifest.members[2..] {
+        let table = &member.table;
+        let cols = quoted(&member.columns);
+        let live = format!(
+            "SELECT news_item_id,ROW({cols})::text AS contents FROM public.{table} WHERE news_item_id IN (SELECT id FROM prune_news)"
+        );
+        let backed = format!(
+            "SELECT news_item_id,ROW({cols})::text AS contents FROM scratch_{table} WHERE news_item_id IN (SELECT id FROM prune_news)"
+        );
+        sqlx::query(&format!("DELETE FROM prune_news WHERE id IN (SELECT news_item_id FROM (({live} EXCEPT {backed}) UNION ALL ({backed} EXCEPT {live})) changed)"))
+            .execute(&mut *conn).await?;
+    }
+    sqlx::query("TRUNCATE prune_retained")
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("WITH RECURSIVE retained(id) AS (
+        SELECT n.id::bigint FROM news_items n WHERE NOT EXISTS (SELECT 1 FROM prune_news p WHERE p.id=n.id)
+        UNION SELECT ref.id FROM retained r JOIN news_items n ON n.id=r.id
+        CROSS JOIN LATERAL (
+            SELECT n.cluster_id AS id UNION SELECT n.thread_id
+            UNION SELECT CASE WHEN v->>'id' ~ '^-?[0-9]{1,10}$' THEN (v->>'id')::bigint END
+            FROM jsonb_array_elements(CASE WHEN jsonb_typeof(n.also_sources)='array' THEN n.also_sources ELSE '[]'::jsonb END) v
+        ) ref WHERE ref.id IS NOT NULL
+    ) INSERT INTO prune_retained SELECT id FROM retained").execute(&mut *conn).await?;
+    sqlx::query("ANALYZE prune_retained")
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("DELETE FROM prune_news p USING prune_retained r WHERE p.id=r.id")
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+pub async fn preview_archive(pool: &PgPool, id: Uuid) -> Result<serde_json::Value> {
+    let mut tx = locked(pool, true).await?;
+    let archive = load(&mut tx, id).await?;
+    ensure!(
+        archive.verified.as_deref() == Some(&archive.sha256),
+        "Verify the downloaded archive first."
+    );
+    ensure!(
+        identity(&mut tx).await? == archive.manifest.database_identity,
+        "Wrong source database."
+    );
+    validate(&mut tx, &directory(), &archive).await?;
+    unchanged_candidates(&mut tx, &archive.manifest).await?;
+    let news = ids(&mut tx, "prune_news").await?.len();
+    let history = ids(&mut tx, "prune_history").await?.len();
+    let result = json!({"archive_id":id,"news_eligible":news,"history_eligible":history,
+        "news_skipped":archive.manifest.news_ids.len()-news,"history_skipped":archive.manifest.history_ids.len()-history});
+    tx.rollback().await?;
+    Ok(result)
+}
+
 async fn apply(pool: &PgPool, dir: &FilePath, id: Uuid) -> Result<bool> {
     let mut tx = locked(pool, false).await?;
     let archive = load(&mut tx, id).await?;
@@ -516,35 +650,40 @@ async fn apply(pool: &PgPool, dir: &FilePath, id: Uuid) -> Result<bool> {
         .execute(&mut *tx).await?;
     validate(&mut tx, dir, &archive).await?;
     if archive.applied {
+        let news_ids = archive
+            .receipt
+            .as_ref()
+            .map_or(&archive.manifest.news_ids, |r| &r.news_ids);
+        let history_ids = archive
+            .receipt
+            .as_ref()
+            .map_or(&archive.manifest.history_ids, |r| &r.history_ids);
         let left:i64=sqlx::query_scalar("SELECT (SELECT count(*) FROM news_items WHERE id=ANY($1))+(SELECT count(*) FROM historical_data WHERE id=ANY($2))")
-            .bind(&archive.manifest.news_ids).bind(&archive.manifest.history_ids).fetch_one(&mut *tx).await?;
+            .bind(news_ids).bind(history_ids).fetch_one(&mut *tx).await?;
         ensure!(
             left == 0,
             "Completed prune no longer matches database contents. Refusing retry."
         );
         return Ok(false);
     }
-    select(&mut tx, archive.manifest.cutoff).await?;
-    ensure!(
-        ids(&mut tx, "prune_news").await? == archive.manifest.news_ids
-            && ids(&mut tx, "prune_history").await? == archive.manifest.history_ids,
-        "Eligibility changed. Prepare and verify a fresh archive."
-    );
-    for member in &archive.manifest.members {
-        let (hash, bytes) = copy_hash(&mut tx, &member.table, &member.columns, None).await?;
-        ensure!(
-            hash == member.sha256 && bytes == member.bytes,
-            "Source contents changed. Prepare and verify a fresh archive."
-        );
-    }
+    unchanged_candidates(&mut tx, &archive.manifest).await?;
+    let news_ids = ids(&mut tx, "prune_news").await?;
+    let history_ids = ids(&mut tx, "prune_history").await?;
+    let receipt = PruneReceipt {
+        skipped_news: archive.manifest.news_ids.len() - news_ids.len(),
+        skipped_history: archive.manifest.history_ids.len() - history_ids.len(),
+        news_ids,
+        history_ids,
+    };
     sqlx::query("DELETE FROM news_items WHERE id IN (SELECT id FROM prune_news)")
         .execute(&mut *tx)
         .await?;
     sqlx::query("DELETE FROM historical_data WHERE id IN (SELECT id FROM prune_history)")
         .execute(&mut *tx)
         .await?;
-    sqlx::query("UPDATE pruning_archives SET applied_at=now() WHERE id=$1")
+    sqlx::query("UPDATE pruning_archives SET applied_at=now(),applied_receipt=$2 WHERE id=$1")
         .bind(id)
+        .bind(json!(receipt))
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -588,12 +727,14 @@ pub fn routes() -> axum::Router<AppState> {
         .route("/api/admin/pruning/:id", delete(delete_archive))
 }
 pub async fn list(State(state): State<AppState>, _: AdminUser) -> Response {
-    match sqlx::query("SELECT id,jsonb_build_object('cutoff',manifest->'cutoff','members',(SELECT jsonb_agg(jsonb_build_object('table',m->'table','count',m->'count')) FROM jsonb_array_elements(manifest->'members') m)) AS manifest,size_bytes,verified_at,applied_at,removed_at,created_at FROM pruning_archives ORDER BY created_at DESC LIMIT 50")
+    match sqlx::query("SELECT id,jsonb_build_object('cutoff',manifest->'cutoff','members',(SELECT jsonb_agg(jsonb_build_object('table',m->'table','count',m->'count')) FROM jsonb_array_elements(manifest->'members') m)) AS manifest,size_bytes,verified_at,applied_at,removed_at,created_at,verification_status,jsonb_build_object('news_deleted',jsonb_array_length(applied_receipt->'news_ids'),'history_deleted',jsonb_array_length(applied_receipt->'history_ids'),'news_skipped',applied_receipt->'skipped_news','history_skipped',applied_receipt->'skipped_history') AS prune_result FROM pruning_archives ORDER BY created_at DESC LIMIT 50")
         .fetch_all(&state.database_pool).await {
         Ok(rows)=>Json(json!({"archives":rows.into_iter().map(|r|json!({
             "id":r.get::<Uuid,_>("id"),"manifest":r.get::<serde_json::Value,_>("manifest"),"size_bytes":r.get::<i64,_>("size_bytes"),
             "verified_at":r.get::<Option<DateTime<Utc>>,_>("verified_at"),"applied_at":r.get::<Option<DateTime<Utc>>,_>("applied_at"),
             "removed_at":r.get::<Option<DateTime<Utc>>,_>("removed_at"),"created_at":r.get::<DateTime<Utc>,_>("created_at"),
+            "verification_status":r.get::<Option<String>,_>("verification_status"),
+            "prune_result":r.get::<serde_json::Value,_>("prune_result"),
             "prune_status":prune_status(r.get::<Uuid,_>("id"))
         })).collect::<Vec<_>>() })).into_response(),
         Err(e)=>failure(e.into()),
@@ -730,22 +871,51 @@ pub async fn verify_code(
         let mut tx = locked(&state.database_pool, false).await?;
         let archive = load(&mut tx, id).await?;
         ensure!(!archive.removed, "Server archive was removed.");
-        let expected = local_code(&archive_path(&directory(), id), id)?;
-        ensure!(
-            body.code.trim().eq_ignore_ascii_case(&expected),
-            "That code does not match this archive. Run the script on the file you downloaded."
-        );
-        let digest = archive.sha256.clone();
-        verify_locked(&mut tx, &directory(), &archive, &digest).await?;
-        tx.commit().await?;
+        let job = Uuid::new_v4();
+        sqlx::query("UPDATE pruning_archives SET verification_status='running',verification_job=$2 WHERE id=$1")
+            .bind(id).bind(job).execute(&state.database_pool).await?;
+        let pool = state.database_pool.clone();
+        tokio::spawn(async move {
+            let _permit = _permit;
+            let runtime = tokio::runtime::Handle::current();
+            let checked = tokio::task::spawn_blocking(move || runtime.block_on(async move {
+                let expected = local_code(&archive_path(&directory(), id), id)?;
+                ensure!(body.code.trim().eq_ignore_ascii_case(&expected),
+                    "That code does not match this archive. Run the script on the file you downloaded.");
+                verify_locked(&mut tx, &directory(), &archive, &archive.sha256).await?;
+                sqlx::query("UPDATE pruning_archives SET verification_status='done' WHERE id=$1 AND verification_job=$2")
+                    .bind(id).bind(job).execute(&mut *tx).await?;
+                tx.commit().await?;
+                Ok::<_, anyhow::Error>(())
+            })).await;
+            let error = match checked {
+                Ok(Ok(())) => return,
+                Ok(Err(error)) => error.to_string(),
+                Err(error) => format!("Verification worker interrupted: {error}"),
+            };
+            tracing::warn!(%id, %error, "Archive verification failed");
+            if let Err(error) = sqlx::query("UPDATE pruning_archives SET verification_status=$3 WHERE id=$1 AND verification_job=$2")
+                .bind(id).bind(job).bind(format!("failed: {error}"))
+                .execute(&pool).await {
+                tracing::error!(%id, %error, "Could not record verification failure");
+            }
+        });
         Ok(())
-    }
-    .await;
+    }.await;
     match result {
-        Ok(()) => Json(json!({"verified":true})).into_response(),
+        Ok(()) => (StatusCode::ACCEPTED, Json(json!({"started":true}))).into_response(),
         Err(e) => failure(e),
     }
 }
+
+pub async fn recover_verification(pool: &PgPool) -> Result<()> {
+    let mut tx = locked(pool, false).await?;
+    sqlx::query("UPDATE pruning_archives SET verification_status='failed: Verification was interrupted by a server restart. Submit the local code again.' WHERE verification_status='running'")
+        .execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 #[derive(Deserialize)]
 pub struct Confirmation {
     confirm: bool,
@@ -864,7 +1034,7 @@ pub async fn delete_archive(
     }
 }
 
-pub async fn restore_archive(pool: &PgPool, path: &FilePath) -> Result<()> {
+pub async fn restore_archive(pool: &PgPool, path: &FilePath, missing_only: bool) -> Result<()> {
     let mut zip = zip::ZipArchive::new(File::open(path)?)?;
     let mut raw = Vec::new();
     zip.by_name("manifest.json")?
@@ -877,10 +1047,20 @@ pub async fn restore_archive(pool: &PgPool, path: &FilePath) -> Result<()> {
     let _cleanup = ScratchFiles(work.clone());
     let result:Result<()>=async {
         fs::copy(path,archive_path(&work,manifest.id))?;
-        let archive=Archive {manifest,sha256:file_hash(path)?,verified:None,applied:false,removed:false,size:fs::metadata(path)?.len() as i64};
+        let archive=Archive {manifest,sha256:file_hash(path)?,verified:None,applied:false,receipt:None,removed:false,size:fs::metadata(path)?.len() as i64};
         let mut tx=locked(pool,false).await?;
         sqlx::query("LOCK TABLE news_items,historical_data,news_article_content,saved_news,news_summaries,news_interactions,news_item_reads IN SHARE ROW EXCLUSIVE MODE").execute(&mut *tx).await?;
         validate(&mut tx,&work,&archive).await?;
+        if missing_only {
+            for table in ["news_items", "historical_data"] {
+                sqlx::query(&format!("DELETE FROM scratch_{table} s WHERE EXISTS (SELECT 1 FROM public.{table} live WHERE live.id=s.id)"))
+                    .execute(&mut *tx).await?;
+            }
+            for &(table,_) in &TABLES[2..] {
+                sqlx::query(&format!("DELETE FROM scratch_{table} WHERE news_item_id NOT IN (SELECT id FROM scratch_news_items)"))
+                    .execute(&mut *tx).await?;
+            }
+        }
         for (member,(_,key)) in archive.manifest.members.iter().zip(TABLES) {
             let table=&member.table; let cols=quoted(&member.columns);
             sqlx::query(&format!("INSERT INTO public.{table} ({cols}) SELECT {cols} FROM scratch_{table} ON CONFLICT DO NOTHING"))
@@ -1082,10 +1262,14 @@ mod tests {
         assert!(remove(&pool, &dir, id).await.is_err());
         held.rollback().await?;
         sqlx::query("UPDATE news_article_content SET plain_text='changed after export' WHERE news_item_id=900001").execute(&pool).await?;
+        let mut drift = locked(&pool, false).await?;
+        validate(&mut drift, &dir, &archive).await?;
+        unchanged_candidates(&mut drift, &archive.manifest).await?;
         assert!(
-            apply(&pool, &dir, id).await.is_err(),
-            "child drift must abort"
+            !ids(&mut drift, "prune_news").await?.contains(&900001),
+            "changed children retain the parent"
         );
+        drift.rollback().await?;
         let still: i64 = sqlx::query_scalar("SELECT count(*) FROM news_items WHERE id=900001")
             .fetch_one(&pool)
             .await?;
@@ -1111,10 +1295,14 @@ mod tests {
         sqlx::query("INSERT INTO saved_news(user_id,news_item_id) VALUES(900002,900001)")
             .execute(&pool)
             .await?;
+        let mut saved = locked(&pool, false).await?;
+        validate(&mut saved, &dir, &archive).await?;
+        unchanged_candidates(&mut saved, &archive.manifest).await?;
         assert!(
-            apply(&pool, &dir, id).await.is_err(),
-            "new saves must prevent pruning"
+            !ids(&mut saved, "prune_news").await?.contains(&900001),
+            "new saves retain the story"
         );
+        saved.rollback().await?;
         sqlx::query("DELETE FROM saved_news WHERE news_item_id=900001")
             .execute(&pool)
             .await?;
@@ -1160,7 +1348,7 @@ mod tests {
             .fetch_all(&pool)
             .await?;
         assert_eq!(retained, vec![900002, 900004, 900005, 900006, 900007]);
-        restore_archive(&pool, &archive_path(&dir, id)).await?;
+        restore_archive(&pool, &archive_path(&dir, id), false).await?;
         let after: serde_json::Value =
             sqlx::query_scalar("SELECT jsonb_agg(to_jsonb(n) ORDER BY id) FROM news_items n")
                 .fetch_one(&pool)
@@ -1171,7 +1359,7 @@ mod tests {
             apply(&pool, &dir, id).await.is_err(),
             "receipt with restored targets must refuse retry"
         );
-        restore_archive(&pool, &archive_path(&dir, id)).await?;
+        restore_archive(&pool, &archive_path(&dir, id), false).await?;
         crate::notifications::sync_pruning_reminders(&pool).await?;
         crate::notifications::sync_pruning_reminders(&pool).await?;
         let reminders: Vec<i32> = sqlx::query_scalar(
@@ -1250,6 +1438,355 @@ mod tests {
         println!("Retention, children, corruption, drift, locking, repeat apply, restore, reminders and endpoint authorization passed.");
         Ok(())
     }
+    #[tokio::test]
+    #[ignore = "requires PRUNING_TEST_DATABASE_URL; rollback-only fixture tables"]
+    async fn comparisons_are_batched() -> Result<()> {
+        let pool = PgPool::connect(&std::env::var("PRUNING_TEST_DATABASE_URL")?).await?;
+        let mut tx = pool.begin().await?;
+        sqlx::raw_sql("CREATE TABLE public.match_batch_fixture AS SELECT generate_series(1,300) AS id,'changed'::text AS body; CREATE TEMP TABLE scratch_match_batch_fixture AS SELECT id,'backed up'::text AS body FROM public.match_batch_fixture; CREATE TEMP TABLE prune_match_batch AS SELECT id FROM public.match_batch_fixture; CREATE FUNCTION pg_temp.delay_match() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(0.003); RETURN OLD; END $$; CREATE TRIGGER delay_match BEFORE DELETE ON prune_match_batch FOR EACH ROW EXECUTE FUNCTION pg_temp.delay_match(); SET LOCAL statement_timeout='750ms';").execute(&mut *tx).await?;
+        let member = Member {
+            table: "match_batch_fixture".into(),
+            columns: vec!["id".into(), "body".into()],
+            types: vec![],
+            count: 300,
+            sha256: String::new(),
+            bytes: 0,
+        };
+        let result = filter_unchanged_rows(&mut tx, &member, "prune_match_batch").await;
+        assert!(
+            result.is_ok(),
+            "comparison batches must stay within each statement timeout: {result:?}"
+        );
+        assert_eq!(ids(&mut tx, "prune_match_batch").await?, Vec::<i32>::new());
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM public.match_batch_fixture")
+                .fetch_one(&mut *tx)
+                .await?,
+            300,
+            "filtering must not delete source rows"
+        );
+        tx.rollback().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires PRUNING_TEST_DATABASE_URL; uses only temporary tables"]
+    async fn copy_chunks_preserve_rows() -> Result<()> {
+        let pool = PgPool::connect(&std::env::var("PRUNING_TEST_DATABASE_URL")?).await?;
+        let mut conn = pool.acquire().await?;
+        sqlx::raw_sql("CREATE TEMP TABLE copy_chunks(id integer,body text); CREATE FUNCTION pg_temp.delay_copy() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(0.02); RETURN NEW; END $$; CREATE TRIGGER delay_copy BEFORE INSERT ON copy_chunks FOR EACH ROW EXECUTE FUNCTION pg_temp.delay_copy(); SET statement_timeout='250ms';").execute(&mut *conn).await?;
+        let path = std::env::temp_dir().join(format!("copy-chunks-{}", Uuid::new_v4()));
+        let rows = (1..=100)
+            .map(|id| {
+                format!(
+                    "{id}\trow {id} literal\\ntext{}\n",
+                    if id == 50 {
+                        "x".repeat(100000)
+                    } else {
+                        String::new()
+                    }
+                )
+            })
+            .collect::<String>();
+        fs::write(&path, rows)?;
+        let result = copy_file(&mut conn, "COPY copy_chunks FROM STDIN", &path, 64).await;
+        fs::remove_file(path)?;
+        assert!(
+            result.is_ok(),
+            "chunked import must stay within each statement timeout: {result:?}"
+        );
+        assert_eq!(result?, 100);
+        let actual: Vec<(i32, String)> =
+            sqlx::query_as("SELECT id,body FROM copy_chunks ORDER BY id")
+                .fetch_all(&mut *conn)
+                .await?;
+        let expected = (1..=100)
+            .map(|id| {
+                (
+                    id,
+                    format!(
+                        "row {id} literal\ntext{}",
+                        if id == 50 {
+                            "x".repeat(100000)
+                        } else {
+                            String::new()
+                        }
+                    ),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            actual, expected,
+            "COPY boundaries must preserve escaped newlines and oversized rows"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an empty disposable PRUNING_TEST_DATABASE_URL"]
+    async fn prune_retains_drift_and_dependencies() -> Result<()> {
+        let pool = PgPool::connect(&std::env::var("PRUNING_TEST_DATABASE_URL")?).await?;
+        let existing: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM information_schema.tables WHERE table_schema='public'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        ensure!(existing == 0, "Use an empty disposable database");
+        crate::database::run_migrations(&pool).await?;
+        sqlx::raw_sql(include_str!("../../deploy/prune/fixture.sql"))
+            .execute(&pool)
+            .await?;
+        sqlx::query("DELETE FROM historical_data WHERE id=900004")
+            .execute(&pool)
+            .await?;
+        for id in [900009, 900010, 900011, 900013, 900014] {
+            sqlx::query("INSERT INTO news_items(id,source_key,source_name,title,url,first_seen_at) VALUES($1,'fixture','Fixture','old',$2,now()-interval '91 days')")
+                .bind(id).bind(format!("https://fixture.test/{id}")).execute(&pool).await?;
+        }
+        let dir = std::env::temp_dir().join(format!("drift-test-{}", Uuid::new_v4()));
+        fs::create_dir(&dir)?;
+        sqlx::query("UPDATE news_items SET thread_id=900013 WHERE id=900003")
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE historical_data SET value=value||'{\"x\":1.0}'::jsonb WHERE id=900002")
+            .execute(&pool)
+            .await?;
+        let id = prepare(&pool, &dir).await?;
+        let archive = load(&mut *pool.acquire().await?, id).await?;
+        verify(&pool, &dir, id, &archive.sha256).await?;
+        sqlx::query("UPDATE news_items SET scraped_at=now(),published_at=now(),cluster_id=900003 WHERE id=900001").execute(&pool).await?;
+        sqlx::query("INSERT INTO saved_news(user_id,news_item_id) VALUES(900002,900010)")
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO news_item_reads(user_id,news_item_id) VALUES(900002,900009)")
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO news_items(id,source_key,source_name,title,url,first_seen_at,thread_id) VALUES(900012,'fixture','Fixture','unarchived','https://fixture.test/12',now()-interval '100 days',900011)").execute(&pool).await?;
+        sqlx::query(
+            "UPDATE historical_data SET value=jsonb_build_object('changed',true) WHERE id=900001",
+        )
+        .execute(&pool)
+        .await?;
+        sqlx::query("UPDATE news_items SET first_seen_at=now() WHERE id=900014")
+            .execute(&pool)
+            .await?;
+        sqlx::query(
+            "UPDATE historical_data SET value=value||'{\"x\":1.00}'::jsonb WHERE id=900002",
+        )
+        .execute(&pool)
+        .await?;
+        let readers_before = reader_results(&pool).await?;
+        assert!(
+            apply(&pool, &dir, id).await?,
+            "unchanged archived rows must still prune"
+        );
+        let left: Vec<i32> = sqlx::query_scalar("SELECT id FROM news_items ORDER BY id")
+            .fetch_all(&pool)
+            .await?;
+        assert!(!left.contains(&900008));
+        for retained in [
+            900001, 900003, 900009, 900010, 900011, 900012, 900013, 900014,
+        ] {
+            assert!(left.contains(&retained), "must retain {retained}");
+        }
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM historical_data WHERE id=900001")
+                .fetch_one(&pool)
+                .await?,
+            1
+        );
+        assert!(
+            !apply(&pool, &dir, id).await?,
+            "retry must accept the receipt even with skipped rows present"
+        );
+        let receipt = load(&mut *pool.acquire().await?, id)
+            .await?
+            .receipt
+            .unwrap();
+        assert_eq!(receipt.news_ids, vec![900008]);
+        assert_eq!(receipt.skipped_news, 7);
+        assert_eq!(reader_results(&pool).await?, readers_before);
+        assert_eq!(receipt.skipped_history, 2);
+        assert!(
+            restore_archive(&pool, &archive_path(&dir, id), false)
+                .await
+                .is_err(),
+            "strict restore rejects retained changed rows"
+        );
+        let retained_before: serde_json::Value =
+            sqlx::query_scalar("SELECT jsonb_agg(to_jsonb(n) ORDER BY id) FROM news_items n")
+                .fetch_one(&pool)
+                .await?;
+        restore_archive(&pool, &archive_path(&dir, id), true).await?;
+        let retained_after: serde_json::Value = sqlx::query_scalar(
+            "SELECT jsonb_agg(to_jsonb(n) ORDER BY id) FROM news_items n WHERE id<>900008",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            retained_before, retained_after,
+            "missing-only restore preserves all retained contents"
+        );
+        assert!(
+            sqlx::query_scalar::<_, bool>(
+                "SELECT value->>'changed'='true' FROM historical_data WHERE id=900001"
+            )
+            .fetch_one(&pool)
+            .await?
+        );
+        restore_archive(&pool, &archive_path(&dir, id), true).await?;
+        assert!(
+            apply(&pool, &dir, id).await.is_err(),
+            "restored deleted IDs invalidate repeat prune"
+        );
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an empty disposable PRUNING_TEST_DATABASE_URL"]
+    async fn verification_survives_request() -> Result<()> {
+        let pool = PgPool::connect(&std::env::var("PRUNING_TEST_DATABASE_URL")?).await?;
+        let existing: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM information_schema.tables WHERE table_schema='public'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        ensure!(existing == 0, "Use an empty disposable database");
+        crate::database::run_migrations(&pool).await?;
+        sqlx::raw_sql(include_str!("../../deploy/prune/fixture.sql"))
+            .execute(&pool)
+            .await?;
+        let dir = std::env::temp_dir().join(format!("verification-test-{}", Uuid::new_v4()));
+        fs::create_dir(&dir)?;
+        std::env::set_var("PRUNING_DIR", &dir);
+        let id = prepare(&pool, &dir).await?;
+        let code = local_code(&archive_path(&dir, id), id)?;
+        let limits =
+            modular_dash_plugins::WorkLimits::new(modular_dash_plugins::LimitConfig::default())
+                .unwrap();
+        let manager = std::sync::Arc::new(modular_dash_plugins::PluginManager::new(
+            pool.clone(),
+            limits.clone(),
+        ));
+        let state = AppState {
+            plugin_manager: manager.clone(),
+            database_pool: pool.clone(),
+            config: crate::config::AppConfig::load().await?,
+            events: crate::event_feed::EventFeed::start(manager.get_event_bus()).await,
+            work_limits: limits,
+            request_limit: crate::load_shed::RequestLimit::new(8).unwrap(),
+        };
+        let admin = crate::auth::Identity {
+            id: 900001,
+            email: "admin@example.test".into(),
+            display_name: None,
+            role: crate::auth::Role::Admin,
+            status: crate::auth::Status::Active,
+            must_change_password: false,
+            session_hash: String::new(),
+        };
+        let routes = super::routes().with_state(state);
+        let mut blocker = pool.begin().await?;
+        sqlx::query("LOCK TABLE news_items IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *blocker)
+            .await?;
+        let mut request = axum::http::Request::builder()
+            .method("POST")
+            .uri(format!("/api/admin/pruning/{id}/verify-code"))
+            .header("content-type", "application/json")
+            .body(Body::from(json!({"code":code}).to_string()))?;
+        request.extensions_mut().insert(admin.clone());
+        let response = tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            routes.clone().oneshot(request),
+        )
+        .await;
+        assert!(
+            response.is_ok(),
+            "verification must return before the blocked restore test completes"
+        );
+        assert_eq!(response??.status(), StatusCode::ACCEPTED);
+        assert!(
+            remove(&pool, &dir, id).await.is_err(),
+            "active verification must exclude removal"
+        );
+        blocker.rollback().await?;
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            loop {
+                if load(&mut *pool.acquire().await?, id)
+                    .await?
+                    .verified
+                    .is_some()
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+        assert!(!load(&mut *pool.acquire().await?, id).await?.applied);
+        for corrupt in [false, true] {
+            let other = prepare(&pool, &dir).await?;
+            let code = if corrupt {
+                fs::write(archive_path(&dir, other), b"corrupt archive")?;
+                local_code(&archive_path(&dir, other), other)?
+            } else {
+                "invalid".to_string()
+            };
+            let mut request = axum::http::Request::builder()
+                .method("POST")
+                .uri(format!("/api/admin/pruning/{other}/verify-code"))
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"code":code}).to_string()))?;
+            request.extensions_mut().insert(admin.clone());
+            assert_eq!(
+                routes.clone().oneshot(request).await?.status(),
+                StatusCode::ACCEPTED
+            );
+            let status = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                loop {
+                    let status: String = sqlx::query_scalar(
+                        "SELECT verification_status FROM pruning_archives WHERE id=$1",
+                    )
+                    .bind(other)
+                    .fetch_one(&pool)
+                    .await?;
+                    if status != "running" {
+                        break Ok::<_, anyhow::Error>(status);
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+            })
+            .await??;
+            assert!(status.starts_with("failed:"), "{status}");
+            let archive = load(&mut *pool.acquire().await?, other).await?;
+            assert!(archive.verified.is_none());
+            assert!(!archive.applied);
+            if !corrupt {
+                assert!(status.contains("That code does not match"));
+            }
+            sqlx::query("UPDATE pruning_archives SET verification_status='running' WHERE id=$1")
+                .bind(other)
+                .execute(&pool)
+                .await?;
+            recover_verification(&pool).await?;
+            let status: String =
+                sqlx::query_scalar("SELECT verification_status FROM pruning_archives WHERE id=$1")
+                    .bind(other)
+                    .fetch_one(&pool)
+                    .await?;
+            assert!(status.contains("server restart"));
+            assert!(load(&mut *pool.acquire().await?, other)
+                .await?
+                .verified
+                .is_none());
+        }
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
     #[tokio::test]
     #[ignore = "requires PRUNING_TEST_DATABASE_URL; uses only temporary tables"]
     async fn selector_bounds_temp_io() -> Result<()> {
@@ -1337,6 +1874,16 @@ mod tests {
         let app = super::routes()
             .route("/settings", get(crate::settings::page_handler))
             .route("/static/*file", get(crate::handlers::static_file_handler))
+            .route(
+                "/api/admin/fixture-rescrape",
+                post(|State(state): State<AppState>| async move {
+                    sqlx::query("UPDATE news_items SET scraped_at=now() WHERE id=900001")
+                        .execute(&state.database_pool)
+                        .await
+                        .map(|_| StatusCode::OK)
+                        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+                }),
+            )
             .route("/api/notifications", get(crate::notifications::list))
             .route(
                 "/api/notifications/settings",

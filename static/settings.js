@@ -739,29 +739,36 @@
         } catch (_) { button.disabled = false; }
     });
 
+    let pruningPoll;
     async function loadPruning() {
+        clearTimeout(pruningPoll);
         if (!ADMIN) return;
         const box = $('#pruning-archives');
         try {
             const data = await req('/api/admin/pruning');
             box.innerHTML = data.archives.map(a => {
                 const id = esc(a.id), m = a.manifest;
+                const verifying = a.verification_status === 'running';
                 const counts = m.members.map(t => `${esc(t.table)}: ${t.count}`).join(', ');
                 return `<article class="g-card" data-pruning="${id}"><h4>${esc(a.created_at)}</h4>
                     <p class="g-meta">Cutoff fixed at ${esc(m.cutoff)}. News first seen before that time minus 90 days. ${(a.size_bytes / 1048576).toFixed(1)} MB. ${counts}</p>
-                    <p>${a.removed_at ? 'Server copy removed' : a.prune_status === 'running' ? 'Pruning in progress…' : a.prune_status?.startsWith('failed') ? `Pruning ${esc(a.prune_status)}` : a.applied_at ? (a.prune_status === 'vacuum_failed' ? 'Pruning completed. Database vacuum needs a retry.' : 'Pruning completed') : a.verified_at ? 'Downloaded file verified' : 'Waiting for downloaded-file verification'}</p>
+                    <p>${a.removed_at ? 'Server copy removed' : a.prune_status === 'running' ? 'Pruning in progress…' : a.prune_status?.startsWith('failed') ? `Pruning ${esc(a.prune_status)}` : a.applied_at ? (a.prune_status === 'vacuum_failed' ? 'Pruning completed. Database vacuum needs a retry.' : 'Pruning completed') : verifying ? 'Verification in progress… You can leave this page.' : a.verification_status?.startsWith('failed') ? `Verification ${esc(a.verification_status)}` : a.verified_at ? 'Downloaded file verified' : 'Waiting for downloaded-file verification'}</p>
+                    ${a.applied_at && a.prune_result?.news_deleted != null ? `<p class="g-meta">Deleted ${a.prune_result.news_deleted} news rows and ${a.prune_result.history_deleted} history rows. Skipped ${a.prune_result.news_skipped} news rows and ${a.prune_result.history_skipped} history rows that changed, became protected, or were already absent.</p>` : ''}
                     ${a.removed_at ? '' : `<p><a class="g-btn ghost sm" href="/api/admin/pruning/${id}/download" download>Download pruning backup</a></p>
                     <label>Select the downloaded archive <input type="file" data-pruning-file accept=".zip,application/zip"></label>
-                    <button type="button" class="g-btn ghost sm" data-pruning-action="verify">Verify selected file</button>
+                    <button type="button" class="g-btn ghost sm" data-pruning-action="verify" ${verifying ? 'disabled' : ''}>Verify selected file</button>
                     <details><summary>Or verify on your Mac without uploading</summary>
                     <p class="g-meta">Run this in Terminal (<a href="/api/admin/pruning/verify-script" download>download the script</a> into ~/bin/verify-pruning if you don't have it) and paste the code it prints.</p>
                     <pre><code>verify-pruning ${id} ~/Downloads/nepalglance-pruning-${id}.zip</code></pre>
                     <label>Verification code <input type="text" data-pruning-code spellcheck="false" autocomplete="off"></label>
-                    <button type="button" class="g-btn ghost sm" data-pruning-action="code">Submit code</button></details>
-                    ${a.applied_at ? '' : `<p><label class="g-check"><input type="checkbox" data-pruning-enable ${a.verified_at ? '' : 'disabled'}> Enable pruning for this verified archive</label></p>
+                    <button type="button" class="g-btn ghost sm" data-pruning-action="code" ${verifying ? 'disabled' : ''}>Submit code</button></details>
+                    ${a.applied_at ? '' : `<p><label class="g-check"><input type="checkbox" data-pruning-enable ${a.verified_at && !verifying ? '' : 'disabled'}> Enable pruning for this verified archive</label></p>
                     <button type="button" class="g-btn ghost sm" data-pruning-action="apply" disabled>Prune backed-up rows</button>`}
-                    <button type="button" class="g-btn ghost sm" data-pruning-action="remove">Remove server backup only</button>`}</article>`;
+                    <button type="button" class="g-btn ghost sm" data-pruning-action="remove" ${verifying ? 'disabled' : ''}>Remove server backup only</button>`}</article>`;
             }).join('') || '<p class="g-meta">No pruning backups yet.</p>';
+            if (data.archives.some(a => a.verification_status === 'running' || a.prune_status === 'running')) {
+                pruningPoll = setTimeout(loadPruning, 3000);
+            }
         } catch (error) { $('#pruning-status').textContent = error.message; }
     }
     if (ADMIN) {
@@ -782,7 +789,7 @@
             const button = event.target.closest('[data-pruning-action]');
             if (!button) return;
             const row = button.closest('[data-pruning]'), id = row.dataset.pruning, action = button.dataset.pruningAction;
-            if (action === 'apply' && !window.confirm('Delete the unchanged rows backed up in this verified archive? Saved stories are retained.')) return;
+            if (action === 'apply' && !window.confirm('Delete only unchanged, still-eligible rows in this verified archive? Changed rows, saved stories, and referenced stories will be retained.')) return;
             if (action === 'remove' && !window.confirm('Remove this server backup? Database rows will stay as they are. Keep your downloaded copy.')) return;
             button.disabled = true;
             status.textContent = action === 'verify' ? 'Uploading and verifying the selected file…' : action === 'code' ? 'Checking the code and the server copy…' : 'Working…';
@@ -797,6 +804,9 @@
                     const code = row.querySelector('[data-pruning-code]').value.trim();
                     if (!code) throw new Error('Paste the code the script printed.');
                     await req(`/api/admin/pruning/${id}/verify-code`, 'POST', { code });
+                    status.textContent = 'Verification started. You can leave this page and return to check the result.';
+                    await loadPruning();
+                    return;
                 } else {
                     await req(`/api/admin/pruning/${id}${action === 'apply' ? '/apply' : ''}`, action === 'apply' ? 'POST' : 'DELETE', { confirm: true });
                     if (action === 'apply') {
