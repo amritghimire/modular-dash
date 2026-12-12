@@ -7,7 +7,7 @@ name = "mih"
 version = "0.1.0"
 description = "Market Intelligence Harness for NEPSE"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.11"
 dependencies = [
   "PyYAML>=6.0.1",
   "requests>=2.32.0",
