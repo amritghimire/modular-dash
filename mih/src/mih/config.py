@@ -49,7 +49,7 @@ def load_settings() -> Settings:
     project_root = _project_root()
     data_dir = Path(os.environ.get("MIH_DATA_DIR", project_root / "data"))
     state_dir = _state_dir(data_dir)
-    cache_dir = Path(os.environ.get("MIH_CACHE_DIR", data_dir / "cache"))
+    cache_dir = Path(os.environ.get("MIH_CACHE_DIR", state_dir / "cache"))
     return Settings(
         project_root=project_root,
         data_dir=data_dir,
