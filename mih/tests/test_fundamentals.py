@@ -60,3 +60,28 @@ def test_prepare_stock_gains_fundamentals_questions_via_lesson():
     ids = {q.id for q in report.question_results}
     assert {"fundamental_valuation", "fundamental_income"} <= ids
     assert any("Fundamentals:" in f for f in report.key_findings)
+
+
+_DIVIDEND_PANEL = """
+<table><tr id="dividend-panel"><td colspan="2"><table><tbody>
+<tr><th>#</th><th><span title="Fiscal Year">Fiscal Year</span></th><th><span title="Date">Value</span></th></tr>
+<tr><td>1.</td><td>
+        10.00%
+    </td><td>(FY: 082-083)</td></tr>
+<tr><td>2.</td><td>5.00%</td><td>(FY: 081-082)</td></tr>
+<tr><td>3.</td><td>0.00%</td><td>(FY: 080-081)</td></tr>
+</tbody></table></td></tr>
+<tr id="bonus-panel"><td colspan="2"><table><tbody>
+<tr><th>#</th><th>Value</th><th>Fiscal Year</th></tr>
+<tr><td>1.</td><td>12.00%</td><td>(FY: 082-083)</td></tr>
+</tbody></table></td></tr></table>
+"""
+
+
+def test_parse_fundamentals_reads_cash_dividend_history_newest_first():
+    f = _parse_fundamentals(_HTML + _DIVIDEND_PANEL)
+    assert f["cash_dividends"] == [(10.0, "082-083"), (5.0, "081-082"), (0.0, "080-081")]
+
+
+def test_parse_fundamentals_omits_cash_dividends_without_a_panel():
+    assert "cash_dividends" not in _parse_fundamentals(_HTML)

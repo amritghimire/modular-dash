@@ -110,6 +110,20 @@ async fn store_pulse(permit: &work_limits::MihPermit, pool: &PgPool, mode: &str,
     Ok(pulse)
 }
 
+/// Pull the session that just closed into MIH's price store. Runs once a day, after the
+/// closing pulse, so monthly plans and backtests never rank on stale history.
+async fn sync_price_store(permit: &work_limits::MihPermit, mode: &str) {
+    let args = ["store", "sync", "--days", "10", "--accept-rebase", "--json"];
+    match mih_client::run_mih_value(permit, &args, mode).await {
+        Ok(result) => info!(
+            rows = result["rows_added"].as_i64().unwrap_or(0),
+            failed = result["failed"].as_array().map_or(0, Vec::len),
+            "nepse: price store synced after the close"
+        ),
+        Err(error) => warn!(%error, "nepse: price store sync failed"),
+    }
+}
+
 fn request_pulse_refresh() {
     let Some(ctx) = REFRESH_CONTEXT.get().cloned() else { return };
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
@@ -657,9 +671,13 @@ impl DashboardPlugin for NepsePlugin {
                 if !market_is_open(now, current_quotes().as_deref()) && !needs_closing_pulse(now, current_quotes().as_deref()) {
                     continue;
                 }
+                let closing = needs_closing_pulse(now, current_quotes().as_deref());
                 let Ok(permit) = quote_limits.try_acquire(WorkKind::MihRefresh) else { continue };
-                if let Err(error) = store_pulse(permit.mih().expect("MIH permit"), &quote_pool, &quote_mode, &context.event_bus).await {
-                    warn!(%error, "nepse: quote pulse refresh failed");
+                let permit = permit.mih().expect("MIH permit");
+                match store_pulse(permit, &quote_pool, &quote_mode, &context.event_bus).await {
+                    Ok(_) if closing => sync_price_store(permit, &quote_mode).await,
+                    Ok(_) => {}
+                    Err(error) => warn!(%error, "nepse: quote pulse refresh failed"),
                 }
             }
         });
@@ -2424,6 +2442,24 @@ pub async fn stock_context(pool: &PgPool, symbol: &str) -> String {
 
 /// Run an on-demand MIH command and render it as a full report (for the details
 /// page lookup form). `kind` ∈ stock|sector|thesis|portfolio|trim|rebalance.
+/// `arg` is "<top-up> [SYMBOL…]": the NPR to place, then symbols outside the plan.
+fn monthly_args(arg: &str, portfolio_csv: Option<&str>) -> Option<Vec<String>> {
+    let mut parts = arg.split_whitespace();
+    let topup: f64 = parts.next()?.replace(',', "").parse().ok().filter(|t: &f64| *t > 0.0)?;
+    let mut v = vec!["prepare".to_string(), "monthly".into(), "--topup".into(), format!("{topup:.0}")];
+    if let Some(path) = portfolio_csv {
+        v.push("--file".into());
+        v.push(path.to_string());
+    }
+    let exclude: Vec<String> = parts.map(str::to_uppercase).collect();
+    if !exclude.is_empty() {
+        v.push("--exclude".into());
+        v.extend(exclude);
+    }
+    v.push("--json".into());
+    Some(v)
+}
+
 pub async fn lookup_fragment(
     permit: &work_limits::MihPermit,
     kind: &str,
@@ -2473,6 +2509,13 @@ pub async fn lookup_fragment(
             a.push("--json".into());
             a
         }
+        "monthly" => match monthly_args(arg, portfolio_csv) {
+            Some(v) => v,
+            None => {
+                return r#"<p class="g-state error">Enter the monthly top-up, then any symbols to leave out: <code>30000 ADBL</code>.</p>"#
+                    .to_string()
+            }
+        },
         "backtest" => {
             // `arg` is "signal [from] [to]" — everything optional, so an empty box still runs.
             let parts: Vec<&str> = arg.split_whitespace().collect();
@@ -2802,6 +2845,18 @@ fn html_escape(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn monthly_args_read_the_topup_then_symbols_to_leave_out() {
+        assert_eq!(
+            monthly_args("30,000 adbl NIBLSF", Some("/tmp/p.csv")).unwrap(),
+            ["prepare", "monthly", "--topup", "30000", "--file", "/tmp/p.csv", "--exclude", "ADBL", "NIBLSF", "--json"]
+        );
+        assert_eq!(monthly_args("30000", None).unwrap(), ["prepare", "monthly", "--topup", "30000", "--json"]);
+        assert!(monthly_args("", None).is_none());
+        assert!(monthly_args("ADBL 30000", None).is_none());
+        assert!(monthly_args("-5", None).is_none());
+    }
+
     use super::*;
 
     const FIXTURE: &str = include_str!("../tests/eod_demo.json");

@@ -95,7 +95,7 @@ fn disclose(summary: &str, body: &str, attrs: &str) -> String {
 }
 
 fn portfolio() -> String {
-    let kinds = options(&[("buy", "Buy"), ("sell", "Sell"), ("bonus", "Bonus")], "buy");
+    let kinds = options(&[("buy", "Buy"), ("sell", "Sell"), ("bonus", "Bonus"), ("dividend", "Dividend")], "buy");
     let holdings = disclose(
         r#"Holdings <span class="g-meta" data-hold-count></span>"#,
         r#"<div class="g-scroll"><table class="g-table"><thead><tr><th>Symbol</th><th class="n">Quantity</th><th class="n">Average cost</th></tr></thead><tbody id="hold-body"></tbody></table></div>"#,
@@ -121,9 +121,9 @@ fn portfolio() -> String {
         "",
     );
     format!(
-        r#"<p class="g-set-intro">Record each buy, sell and bonus. Holdings and average cost come from these, and NEPSE uses them for returns, trim and rebalance.</p>
+        r#"<p class="g-set-intro">Record each buy, sell, bonus and cash dividend. Holdings and average cost come from these, and NEPSE uses them for returns, trim and rebalance.</p>
 <p class="g-meta" data-pf-summary>Loading your ledger…</p>
-<h3>Record a trade</h3><div class="g-set-form"><div class="g-field"><label for="tx-kind">Type</label><select id="tx-kind">{kinds}</select></div><div class="g-field"><label for="tx-symbol">Symbol</label><input id="tx-symbol" autocomplete="off" placeholder="NABIL"></div><div class="g-field"><label for="tx-qty">Quantity</label><input type="number" id="tx-qty" step="any" min="0"></div><div class="g-field"><label for="tx-price">Price (Rs)</label><input type="number" id="tx-price" step="any" min="0"></div><div class="g-field"><label for="tx-date">Date</label><input type="date" id="tx-date" required></div><button type="button" id="tx-add" class="g-btn">Record</button></div>
+<h3>Record a trade</h3><div class="g-set-form"><div class="g-field"><label for="tx-kind">Type</label><select id="tx-kind">{kinds}</select></div><div class="g-field"><label for="tx-symbol">Symbol</label><input id="tx-symbol" autocomplete="off" placeholder="NABIL"></div><div class="g-field"><label for="tx-qty">Quantity</label><input type="number" id="tx-qty" step="any" min="0"></div><div class="g-field"><label for="tx-price">Price (Rs)</label><input type="number" id="tx-price" step="any" min="0" title="For a dividend: cash per share after tax"></div><div class="g-field"><label for="tx-date">Date</label><input type="date" id="tx-date" required></div><button type="button" id="tx-add" class="g-btn">Record</button></div>
 <p class="g-meta" role="status" data-tx-msg></p>
 {holdings}{ledger}{broker}{csv}"#
     )

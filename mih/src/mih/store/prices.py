@@ -165,6 +165,21 @@ class PriceStore:
     def closes(self, symbol: str, **kwargs) -> list[float]:
         return [c.close for c in self.history(symbol, **kwargs)]
 
+    def turnover(self, symbol: str, sessions: int = 60) -> float:
+        """Median traded value (close × volume) over the symbol's last ``sessions`` rows."""
+        values = sorted(
+            r["close"] * r["volume"]
+            for r in self._conn.execute(
+                "SELECT close, volume FROM prices WHERE symbol = ? ORDER BY date DESC LIMIT ?",
+                (symbol.upper(), sessions),
+            )
+            if r["volume"] is not None
+        )
+        if not values:
+            return 0.0
+        mid = len(values) // 2
+        return values[mid] if len(values) % 2 else (values[mid - 1] + values[mid]) / 2
+
     def symbols(self) -> list[str]:
         return [r[0] for r in self._conn.execute("SELECT DISTINCT symbol FROM prices ORDER BY symbol")]
 

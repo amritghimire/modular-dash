@@ -134,16 +134,20 @@ def sync_symbols(
     symbols: Sequence[str],
     *,
     days: int = 400,
+    accept_rebase: bool = False,
     progress: Optional[Callable[[str, int], None]] = None,
 ) -> dict:
     """Refresh the store from the live provider, one symbol at a time.
 
     Provider failures are per-symbol and non-fatal — the router already degrades rather than
-    raising — so one dead ticker cannot abort a sync.
+    raising — so one dead ticker cannot abort a sync. ``accept_rebase`` moves stored history
+    onto the vendor's new basis instead of parking the symbol, for unattended runs where a
+    parked symbol would otherwise stay stale until someone re-fetches it by hand.
     """
     added = 0
     failed: list[str] = []
     rebase_blocked: list[str] = []
+    rebased: list[str] = []
 
     for symbol in symbols:
         try:
@@ -168,8 +172,10 @@ def sync_symbols(
             failed.append(symbol)
             continue
 
-        result = store.upsert(symbol, candles)
-        if result.rebased:
+        result = store.upsert(symbol, candles, allow_rebase=accept_rebase)
+        if result.outcome == "rebased":
+            rebased.append(symbol)
+        elif result.rebased:
             # Refusing is the point: a mixed-basis series is worse than a stale one.
             rebase_blocked.append(symbol)
         added += result.added
@@ -181,6 +187,7 @@ def sync_symbols(
         "rows_added": added,
         "failed": failed,
         "rebase_blocked": rebase_blocked,
+        "rebased": rebased,
         "coverage": store.coverage(),
     }
 

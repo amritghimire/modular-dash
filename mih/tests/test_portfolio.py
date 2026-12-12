@@ -87,3 +87,12 @@ def test_holding_with_no_price_anywhere_is_valued_at_cost():
     assert ghost.price is None and ghost.stale_price is False
     assert ghost.value == 6000.0  # cost fallback
     assert any("valued at cost" in w for w in report.data_warnings)
+
+
+def test_loader_reads_an_optional_dividends_column(tmp_path):
+    from mih.portfolio.loader import load_portfolio
+
+    path = tmp_path / "p.csv"
+    path.write_text("symbol,quantity,purchase_price,dividends\nNABIL,10,500,95\nSHINE,5,400,\n")
+    a, b = load_portfolio(path)
+    assert (a.dividends, b.dividends) == (95.0, 0.0)

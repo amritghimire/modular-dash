@@ -256,7 +256,7 @@
       else { msg.textContent = d.error || "Couldn't save. Check the fields and try again."; btn.disabled = false; }
     } catch (_) { msg.textContent = "Couldn't save. Check your connection and try again."; btn.disabled = false; }
   });
-  $('txn-kind')?.addEventListener('change', function () { const p = $('txn-price'); p.disabled = this.value === 'bonus'; if (p.disabled) p.value = ''; });
+  $('txn-kind')?.addEventListener('change', function () { const p = $('txn-price'); p.disabled = this.value === 'bonus'; if (p.disabled) p.value = ''; p.placeholder = this.value === 'dividend' ? 'Per share, after tax' : 'Price'; });
   document.querySelectorAll('.np-cashbtn').forEach(btn => btn.addEventListener('click', async () => {
     const inp = $('cash-input'), raw = inp.value.trim(), amount = parseFloat(raw || '0'), op = btn.dataset.op;
     if (raw === '' || isNaN(amount) || amount < 0 || (op !== 'set' && !(amount > 0))) { inp.focus(); return; }
@@ -413,7 +413,7 @@
     let ledger = [];
     try { ledger = JSON.parse($('np-ledger')?.textContent || '[]'); } catch (_) { /* table still works without it */ }
     if (F) {
-      const holdings = mains().map(r => ({ symbol: r.dataset.sym, quantity: +r.dataset.qty, purchase_price: +r.dataset.avg }));
+      const holdings = mains().map(r => ({ symbol: r.dataset.sym, quantity: +r.dataset.qty, purchase_price: +r.dataset.avg, dividends: +r.dataset.div || 0 }));
       F.purchaseCosts(holdings, ledger).forEach((h, i) => {
         const row = mains()[i], years = F.holdingYears(h.acquiredDay);
         if (years != null) {
@@ -422,7 +422,7 @@
         }
         if (h.invalid || !(h.quantity > 0) || !(h.purchase_price > 0)) return;
         try {
-          const be = F.targetPrice({ quantity: h.quantity, investment: h.quantity * h.purchase_price + h.buyFees, taxPercent: F.cgtFor(years), targetPercent: 0 });
+          const be = F.targetPrice({ quantity: h.quantity, investment: h.quantity * h.purchase_price + h.buyFees - h.dividends, taxPercent: F.cgtFor(years), targetPercent: 0 });
           const cell = row.querySelector('[data-breakeven]');
           cell.textContent = be.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
           if (h.uncertain) cell.title = 'Some purchase details are missing, so buying fees are estimated';

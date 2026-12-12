@@ -216,3 +216,12 @@ class TestNoDriftWithTheCalculator:
     def test_fees_match_across_every_slab(self, amount, is_sell):
         ours = charges(amount, is_sell=is_sell).total
         assert ours == pytest.approx(self._js_fees(amount, is_sell), abs=0.02)
+
+
+def test_dividends_received_lower_the_breakeven():
+    from mih.costs import breakeven_price
+
+    plain = breakeven_price(500.0, 100)
+    paid_back = breakeven_price(500.0, 100, received=950.0)
+    assert plain - paid_back == pytest.approx(9.5, abs=0.3)
+    assert breakeven_price(500.0, 100, received=60000.0) == pytest.approx(0.0, abs=0.01)

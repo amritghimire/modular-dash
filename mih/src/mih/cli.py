@@ -15,7 +15,7 @@ from mih.intelligence.opportunities import prepare_opportunities
 from mih.intelligence.portfolio import prepare_portfolio
 from mih.intelligence.pulse import build_market_pulse
 from mih.holding_snapshot import read_snapshot
-from mih.intelligence.rebalance import prepare_rebalance
+from mih.intelligence.rebalance import prepare_monthly, prepare_rebalance
 from mih.intelligence.risk import prepare_risk
 from mih.intelligence.sector import prepare_sector
 from mih.intelligence.stock import prepare_stock
@@ -105,6 +105,12 @@ def _build_parser() -> argparse.ArgumentParser:
     rebalance.add_argument("--no-loss", action="store_true", help="don't sell underwater positions; hold them for a breakeven exit")
     rebalance.add_argument("--json", action="store_true")
 
+    monthly = prepare_sub.add_parser("monthly", help="this month's buys and no-loss sells for a top-up")
+    monthly.add_argument("--file", default=None, help="portfolio CSV (default: <data_dir>/portfolio.csv)")
+    monthly.add_argument("--topup", type=float, required=True, help="NPR to place this month")
+    monthly.add_argument("--exclude", nargs="*", default=[], help="symbols outside the plan (a fixed SIP, funds)")
+    monthly.add_argument("--json", action="store_true")
+
     skill = subparsers.add_parser("skill")
     skill.add_argument("--path", action="store_true")
 
@@ -127,6 +133,8 @@ def _build_parser() -> argparse.ArgumentParser:
     store_sync.add_argument("--symbols", nargs="*", default=None,
                             help="tickers to refresh (default: everything already stored)")
     store_sync.add_argument("--days", type=int, default=400)
+    store_sync.add_argument("--accept-rebase", action="store_true",
+                            help="move stored history onto a vendor re-base instead of holding the symbol back")
     store_sync.add_argument("--json", action="store_true")
 
     store_status = store_sub.add_parser("status", help="coverage, gaps and data quality")
@@ -178,7 +186,10 @@ def _run_store(args, settings) -> None:
             if not symbols:
                 print("Store is empty and no --symbols given; seed it first.")
                 return
-            result = sync_symbols(store, ProviderRouter(settings), symbols, days=args.days)
+            result = sync_symbols(
+                store, ProviderRouter(settings).history_source(), symbols, days=args.days,
+                accept_rebase=args.accept_rebase,
+            )
             if args.json:
                 print(json.dumps(result, indent=2))
             else:
@@ -187,6 +198,8 @@ def _run_store(args, settings) -> None:
                 if result["failed"]:
                     print(f"No data for {len(result['failed'])}: "
                           f"{', '.join(result['failed'][:10])}")
+                if result["rebased"]:
+                    print(f"Re-based onto the vendor's new basis: {', '.join(result['rebased'])}")
                 if result["rebase_blocked"]:
                     print("Held back (vendor re-based, needs a clean re-fetch): "
                           f"{', '.join(result['rebase_blocked'])}")
@@ -368,6 +381,12 @@ def main() -> None:
     elif args.prepare_command == "rebalance":
         path = args.file or (settings.data_dir / "portfolio.csv")
         report = prepare_rebalance(load_portfolio(path), router, registry, no_loss=args.no_loss)
+    elif args.prepare_command == "monthly":
+        path = args.file or (settings.data_dir / "portfolio.csv")
+        report = prepare_monthly(
+            load_portfolio(path), router, registry, topup=args.topup,
+            exclude=frozenset(s.upper() for s in args.exclude),
+        )
 
     if report is None:
         raise SystemExit(2)

@@ -152,7 +152,7 @@ def prepare_risk(holdings: list[Holding], router, registry: HarnessRegistry) -> 
         ],
         risks=[
             "Concentration + a weak market is the combination that does real damage.",
-            "A stop can gap through NEPSE's ±15% circuit — size for a worse-than-planned exit.",
+            "A stop can gap through NEPSE's ±10% circuit — size for a worse-than-planned exit.",
         ],
         stocks_requiring_further_analysis=[],
         things_to_monitor=[

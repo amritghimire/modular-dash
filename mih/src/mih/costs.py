@@ -230,11 +230,15 @@ def breakeven_price(
     *,
     holding_days: Optional[int] = None,
     include_dp: bool = True,
+    received: float = 0.0,
     schedule: FeeSchedule = DEFAULT_SCHEDULE,
     tolerance: float = 0.0001,
     max_iterations: int = 60,
 ) -> float:
     """The sale price at which the round trip nets exactly zero.
+
+    ``received`` is cash already paid back on the position (dividends after tax). It lowers
+    the target without touching CGT, which is charged on the price gain alone.
 
     Solved by bisection rather than algebra: the broker slab is a step function of trade value
     and CGT only applies above cost, so the relationship is piecewise and not worth inverting
@@ -245,7 +249,9 @@ def breakeven_price(
 
     buy_total = cost_price * quantity + charges(
         cost_price * quantity, is_sell=False, include_dp=include_dp, schedule=schedule
-    ).total
+    ).total - received
+    if buy_total <= 0:
+        return 0.0
 
     def shortfall(sale_price: float) -> float:
         result = sell_proceeds(
@@ -258,7 +264,7 @@ def breakeven_price(
         )
         return result["net_proceeds"] - buy_total
 
-    low, high = cost_price, cost_price * 2.0
+    low, high = (cost_price if received <= 0 else 0.0), cost_price * 2.0
     for _ in range(max_iterations):
         if shortfall(high) >= 0:
             break

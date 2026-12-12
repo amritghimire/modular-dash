@@ -1,0 +1,14 @@
+command: prepare_monthly
+required_inputs:
+  - monthly
+questions:
+  - id: monthly_data
+    prompt: Is there enough fresh, priced data to plan this month?
+    evaluator: monthly_data
+    affects:
+      - opportunity_confidence
+  - id: monthly_scrips
+    prompt: Is the book within the scrip cap?
+    evaluator: monthly_scrips
+    affects:
+      - risk_level

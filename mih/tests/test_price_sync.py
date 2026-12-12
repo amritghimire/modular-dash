@@ -141,6 +141,22 @@ class TestSync:
         # Stored history stays on its original basis rather than becoming a mixture.
         assert store.closes("NABIL")[0] == pytest.approx(101.0)
 
+    def test_an_accepted_rebase_moves_history_onto_the_new_basis(self, store):
+        store.upsert("NABIL", [
+            Candle(f"2026-01-{d:02d}", 1, 1, 1, 100.0 + d, 1) for d in range(1, 11)
+        ])
+        store.upsert("NABIL", [Candle("2026-01-11", 1, 1, 1, 111.0, 1)])
+        rescaled = [
+            {"date": f"2026-01-{d:02d}", "close": (100.0 + d) / 1.2} for d in range(2, 13)
+        ]
+        result = sync_symbols(store, _Router({"NABIL": rescaled}), ["NABIL"], accept_rebase=True)
+
+        assert result["rebase_blocked"] == []
+        assert result["rebased"] == ["NABIL"]
+        assert store.closes("NABIL")[0] == pytest.approx(101.0 / 1.2)
+        assert store.closes("NABIL")[-1] == pytest.approx(112.0 / 1.2)
+        assert store.pending_resync() == []
+
 
 class TestStatus:
     def test_reports_coverage_and_sessions(self, store):

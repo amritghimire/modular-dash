@@ -135,8 +135,9 @@ fn signed_indian(v: f64) -> String {
     }
 }
 
-/// Profit each sell booked against the running average cost, in ledger order, replaying
-/// the ledger the same way `derive_holdings` does. Gross: before fees and tax.
+/// Profit each sell booked against the running average cost, and the cash each dividend paid,
+/// in ledger order, replaying the ledger the same way `derive_holdings` does. Sells are gross:
+/// before fees and tax.
 fn realised_per_txn(txns: &[handlers::Transaction]) -> Vec<Option<f64>> {
     let mut book: std::collections::HashMap<String, (f64, f64)> = std::collections::HashMap::new();
     txns.iter()
@@ -166,6 +167,7 @@ fn realised_per_txn(txns: &[handlers::Transaction]) -> Vec<Option<f64>> {
                     }
                     Some(q * (t.price - avg))
                 }
+                "dividend" => Some(t.quantity * t.price),
                 _ => None,
             }
         })
@@ -206,7 +208,7 @@ fn trades_table(symbol: &str, txns: &[handlers::Transaction], realised: &[Option
         })
         .collect();
     format!(
-        r#"<table class="g-table np-trades"><thead><tr><th>Date</th><th>Type</th><th class="n">Qty</th><th class="n">Price</th><th class="n">Amount</th><th class="n" title="Sells only, against the average cost at the time, before fees and tax">Realised</th></tr></thead><tbody>{rows}</tbody></table>"#
+        r#"<table class="g-table np-trades"><thead><tr><th>Date</th><th>Type</th><th class="n">Qty</th><th class="n">Price</th><th class="n">Amount</th><th class="n" title="Sells against the average cost at the time, before fees and tax; dividends as paid">Realised</th></tr></thead><tbody>{rows}</tbody></table>"#
     )
 }
 
@@ -257,9 +259,10 @@ async fn holdings_table(state: &AppState, uid: i32, holdings: &[handlers::Portfo
         rows.push((
             worth,
             format!(
-                r#"<tr data-tx="tx-{sym}" data-sym="{sym}" data-qty="{qty_raw}" data-avg="{avg_raw}"><td><button type="button" class="np-expand" aria-expanded="false" aria-controls="tx-{sym}" aria-label="Show trades for {sym}">{chev}</button><a class="g-cell-t" href="/nepse?stock={sym}">{sym}</a><div class="g-cell-s" data-held></div></td><td class="n">{qty}</td><td class="n">{avg}</td><td class="n">{price}</td>{today}<td class="n">{invest}</td><td class="n">{worth}</td><td class="n {pl_cls}">{pl} <span class="np-sub">{pl_pct_text}</span></td><td class="n {r_cls}">{booked}</td><td class="n">{weight:.1}%</td><td class="n" data-breakeven>—</td><td>{signal}</td></tr><tr class="np-tx" id="tx-{sym}" hidden><td colspan="12">{trades}</td></tr>"#,
+                r#"<tr data-tx="tx-{sym}" data-sym="{sym}" data-qty="{qty_raw}" data-avg="{avg_raw}" data-div="{div_raw}"><td><button type="button" class="np-expand" aria-expanded="false" aria-controls="tx-{sym}" aria-label="Show trades for {sym}">{chev}</button><a class="g-cell-t" href="/nepse?stock={sym}">{sym}</a><div class="g-cell-s" data-held></div></td><td class="n">{qty}</td><td class="n">{avg}</td><td class="n">{price}</td>{today}<td class="n">{invest}</td><td class="n">{worth}</td><td class="n {pl_cls}">{pl} <span class="np-sub">{pl_pct_text}</span></td><td class="n {r_cls}">{booked}</td><td class="n">{weight:.1}%</td><td class="n" data-breakeven>—</td><td>{signal}</td></tr><tr class="np-tx" id="tx-{sym}" hidden><td colspan="12">{trades}</td></tr>"#,
                 qty_raw = h.quantity,
                 avg_raw = h.purchase_price,
+                div_raw = h.dividends,
                 chev = icon("chevron-right", "sm"),
                 qty = indian(h.quantity.round() as i64),
                 avg = indian_2dp(h.purchase_price),
@@ -287,7 +290,7 @@ async fn holdings_table(state: &AppState, uid: i32, holdings: &[handlers::Portfo
     // The breakeven and holding period are worked out in the browser with the Targets fee code. Escaping "</" keeps the JSON from closing its tag.
     let ledger = serde_json::to_string(&txns).unwrap_or_else(|_| "[]".into()).replace("</", "<\\/");
     format!(
-        r#"<div class="g-scroll"><table class="g-table np-holdings" id="holdings-table"><thead><tr><th>Holding</th><th class="n">Qty</th><th class="n">Avg cost</th><th class="n">LTP</th><th class="n">Today</th><th class="n">Investment</th><th class="n">Value</th><th class="n">Profit or loss</th><th class="n" title="Booked by sells of the shares you still hold, before fees and tax">Realised</th><th class="n">Weight</th><th class="n" title="Sell price that nets zero after broker fees, SEBON, DP and capital gains tax">Breakeven</th><th>Signal</th></tr></thead><tbody>{body}</tbody><tfoot><tr><th scope="row">Total</th><td></td><td></td><td></td>{t_today_cell}<td class="n">{t_cost}</td><td class="n">{t_worth}</td><td class="n {t_pl_cls}">{t_pl} <span class="np-sub">{t_pl_pct}</span></td><td class="n {t_r_cls}">{t_realised}</td><td class="n">100%</td><td></td><td></td></tr></tfoot></table></div><script type="application/json" id="np-ledger">{ledger}</script>"#,
+        r#"<div class="g-scroll"><table class="g-table np-holdings" id="holdings-table"><thead><tr><th>Holding</th><th class="n">Qty</th><th class="n">Avg cost</th><th class="n">LTP</th><th class="n">Today</th><th class="n">Investment</th><th class="n">Value</th><th class="n">Profit or loss</th><th class="n" title="Booked by sells, before fees and tax, plus cash dividends received">Realised</th><th class="n">Weight</th><th class="n" title="Sell price that nets zero after broker fees, SEBON, DP and capital gains tax, counting dividends received on the shares you hold">Breakeven</th><th>Signal</th></tr></thead><tbody>{body}</tbody><tfoot><tr><th scope="row">Total</th><td></td><td></td><td></td>{t_today_cell}<td class="n">{t_cost}</td><td class="n">{t_worth}</td><td class="n {t_pl_cls}">{t_pl} <span class="np-sub">{t_pl_pct}</span></td><td class="n {t_r_cls}">{t_realised}</td><td class="n">100%</td><td></td><td></td></tr></tfoot></table></div><script type="application/json" id="np-ledger">{ledger}</script>"#,
         t_cost = indian(t_cost.round() as i64),
         t_worth = indian(t_worth.round() as i64),
         t_pl = signed_indian(t_pl),
@@ -442,7 +445,7 @@ pub async fn nepse_page_handler(State(state): State<AppState>, Uid(uid): Uid) ->
 <section id="cash-block"><h3>Investable cash</h3><p class="g-meta">Selling adds to it, buying takes from it. It sizes the Thesis tool.</p><p class="np-cash">Rs <b id="cash-amt">{cash}</b></p>
 <div class="np-row"><label class="g-sr" for="cash-input">Amount</label><input class="g-input" type="number" id="cash-input" placeholder="Amount" step="any" min="0"><button type="button" data-op="add" class="g-btn ghost sm np-cashbtn">Add</button><button type="button" data-op="withdraw" class="g-btn ghost sm np-cashbtn">Withdraw</button><button type="button" data-op="set" class="g-btn ghost sm np-cashbtn">Set</button></div></section>
 <section id="txn-block"><h3>Record a trade</h3><p class="g-meta">Holdings update when you save. Import a full history in <a href="/settings#portfolio-settings">Settings</a>.</p>
-<form id="txn-form" class="np-row"><label class="g-sr" for="txn-kind">Type</label><select class="g-input" id="txn-kind"><option value="buy">Buy</option><option value="sell">Sell</option><option value="bonus">Bonus</option></select><label class="g-sr" for="txn-sym">Symbol</label><input class="g-input np-sym-in" type="text" id="txn-sym" placeholder="Symbol"><label class="g-sr" for="txn-qty">Quantity</label><input class="g-input" type="number" id="txn-qty" placeholder="Quantity" step="any" min="0"><label class="g-sr" for="txn-price">Price</label><input class="g-input" type="number" id="txn-price" placeholder="Price" step="any" min="0"><label class="g-sr" for="txn-date">Trade date</label><input class="g-input" type="date" id="txn-date"><button type="submit" class="g-btn sm">Record</button></form>
+<form id="txn-form" class="np-row"><label class="g-sr" for="txn-kind">Type</label><select class="g-input" id="txn-kind"><option value="buy">Buy</option><option value="sell">Sell</option><option value="bonus">Bonus</option><option value="dividend">Dividend</option></select><label class="g-sr" for="txn-sym">Symbol</label><input class="g-input np-sym-in" type="text" id="txn-sym" placeholder="Symbol"><label class="g-sr" for="txn-qty">Quantity</label><input class="g-input" type="number" id="txn-qty" placeholder="Quantity" step="any" min="0"><label class="g-sr" for="txn-price">Price</label><input class="g-input" type="number" id="txn-price" placeholder="Price" step="any" min="0"><label class="g-sr" for="txn-date">Trade date</label><input class="g-input" type="date" id="txn-date"><button type="submit" class="g-btn sm">Record</button></form>
 <p id="txn-msg" class="g-meta" role="status"></p></section>
 </div>
 </details>
@@ -557,6 +560,12 @@ mod tests {
         assert!((r[3].unwrap() - 50.0 * 200.0).abs() < 1e-6);
         // Overselling only books the 170 shares left.
         assert!((r[4].unwrap() - 170.0 * -100.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_dividend_counts_as_cash_realised() {
+        let r = realised_per_txn(&[txn("buy", 100.0, 500.0), txn("dividend", 100.0, 9.5)]);
+        assert_eq!(r[1], Some(950.0));
     }
 
     #[test]

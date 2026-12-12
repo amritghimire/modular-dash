@@ -1315,6 +1315,9 @@ pub struct PortfolioHolding {
     pub symbol: String,
     pub quantity: f64,
     pub purchase_price: f64,
+    /// Cash dividends received on the shares still held, after tax.
+    #[serde(default)]
+    pub dividends: f64,
 }
 
 #[derive(serde::Deserialize)]
@@ -1322,8 +1325,10 @@ pub struct CsvBody {
     pub csv: String,
 }
 
-/// A recorded transaction. `kind` ∈ buy | sell | bonus. Bonus shares have price 0
-/// (they lower the average cost). Stored as an ordered ledger; holdings are derived.
+/// A recorded transaction. `kind` ∈ buy | sell | bonus | dividend. Bonus shares have price 0
+/// (they lower the average cost). A dividend's quantity is the shares it was paid on and its
+/// price the cash per share after tax; it leaves quantity and cost alone. Stored as an ordered
+/// ledger; holdings are derived.
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct Transaction {
     pub kind: String,
@@ -1343,13 +1348,13 @@ pub struct Transaction {
 /// Derive current holdings (net quantity + weighted-average cost) from the ledger.
 pub(crate) fn derive_holdings(txns: &[Transaction]) -> Vec<PortfolioHolding> {
     use std::collections::BTreeMap;
-    let mut acc: BTreeMap<String, (f64, f64)> = BTreeMap::new(); // symbol -> (qty, total_cost)
+    let mut acc: BTreeMap<String, (f64, f64, f64)> = BTreeMap::new(); // symbol -> (qty, total_cost, dividends)
     for t in txns {
         let sym = t.symbol.trim().to_uppercase();
         if sym.is_empty() || t.quantity <= 0.0 {
             continue;
         }
-        let e = acc.entry(sym).or_insert((0.0, 0.0));
+        let e = acc.entry(sym).or_insert((0.0, 0.0, 0.0));
         match t.kind.to_lowercase().as_str() {
             "buy" => {
                 e.0 += t.quantity;
@@ -1358,25 +1363,31 @@ pub(crate) fn derive_holdings(txns: &[Transaction]) -> Vec<PortfolioHolding> {
             "bonus" => {
                 e.0 += t.quantity; // free shares: cost unchanged, avg cost drops
             }
+            "dividend" => {
+                e.2 += t.quantity * t.price;
+            }
             "sell" => {
                 let avg = if e.0 > 0.0 { e.1 / e.0 } else { 0.0 };
                 let q = t.quantity.min(e.0);
+                if e.0 > 0.0 {
+                    e.2 -= e.2 * q / e.0;
+                }
                 e.0 -= q;
                 e.1 -= q * avg;
                 if e.0 < 1e-9 {
-                    e.0 = 0.0;
-                    e.1 = 0.0;
+                    *e = (0.0, 0.0, 0.0);
                 }
             }
             _ => {}
         }
     }
     acc.into_iter()
-        .filter(|(_, (q, _))| *q > 0.0)
-        .map(|(symbol, (q, cost))| PortfolioHolding {
+        .filter(|(_, (q, _, _))| *q > 0.0)
+        .map(|(symbol, (q, cost, dividends))| PortfolioHolding {
             symbol,
             quantity: q,
             purchase_price: if q > 0.0 { cost / q } else { 0.0 },
+            dividends,
         })
         .collect()
 }
@@ -1465,7 +1476,7 @@ async fn save_cash(pool: &sqlx::PgPool, uid: i32, cash: f64) -> Result<(), sqlx:
 /// a bonus is free. Used to keep `nepse_cash` in step with the ledger.
 fn txn_cash_delta(t: &Transaction) -> f64 {
     match t.kind.to_lowercase().as_str() {
-        "sell" => t.quantity * t.price,
+        "sell" | "dividend" => t.quantity * t.price,
         "buy" => -(t.quantity * t.price),
         _ => 0.0,
     }
@@ -1613,6 +1624,7 @@ fn parse_portfolio_csv(text: &str) -> Vec<PortfolioHolding> {
             symbol,
             quantity: q,
             purchase_price: c,
+            dividends: 0.0,
         });
     }
     out
@@ -1620,7 +1632,7 @@ fn parse_portfolio_csv(text: &str) -> Vec<PortfolioHolding> {
 
 /// Parse the richer transaction-history CSV:
 ///   `symbol,transaction_type,date,quantity,price,type,include_dp_charge`
-/// where `transaction_type` ∈ buy|sell and `type` ∈ ipo|secondary|bonus|right.
+/// where `transaction_type` ∈ buy|sell|dividend and `type` ∈ ipo|secondary|bonus|right.
 /// Collapses onto the ledger's kind: sell→sell, a buy tagged `bonus`→bonus (free
 /// shares, price 0), everything else→buy at the stated price. Purchase type and
 /// DP preferences are retained for the profit calculator. Column order is inferred
@@ -1702,6 +1714,8 @@ fn parse_transactions_csv(text: &str) -> (Vec<Transaction>, Vec<String>) {
         };
         let kind = if ttype == "sell" {
             "sell"
+        } else if ttype == "dividend" {
+            "dividend"
         } else if subtype == "bonus" {
             "bonus"
         } else {
@@ -1869,10 +1883,47 @@ mod profit_import_tests {
             symbol: "NABIL".into(),
             quantity: 10.0,
             purchase_price: 400.0,
+            dividends: 0.0,
         }];
         let result = resolve_portfolio(&txns, Some(legacy.clone()));
         assert_eq!(result[0].symbol, legacy[0].symbol);
         assert_eq!(result[0].quantity, legacy[0].quantity);
+    }
+
+    fn ledger_row(kind: &str, quantity: f64, price: f64) -> Transaction {
+        Transaction {
+            kind: kind.into(),
+            symbol: "NABIL".into(),
+            quantity,
+            price,
+            date: "2026-01-01".into(),
+            acquisition_type: String::new(),
+            include_dp_charge: None,
+        }
+    }
+
+    #[test]
+    fn dividends_ride_with_the_shares_and_leave_cost_alone() {
+        let txns = [
+            ledger_row("buy", 100.0, 500.0),
+            ledger_row("dividend", 100.0, 9.5),
+            ledger_row("sell", 50.0, 600.0),
+        ];
+        let h = &derive_holdings(&txns)[0];
+        assert_eq!(h.quantity, 50.0);
+        assert_eq!(h.purchase_price, 500.0);
+        assert!((h.dividends - 475.0).abs() < 1e-9);
+        assert_eq!(txn_cash_delta(&txns[1]), 950.0);
+    }
+
+    #[test]
+    fn a_dividend_row_survives_the_csv_import() {
+        let (parsed, undated) = parse_transactions_csv(
+            "symbol,transaction_type,date,quantity,price\nNABIL,buy,2025-01-02,10,500\nNABIL,dividend,2025-12-01,10,9.5\n",
+        );
+        assert!(undated.is_empty());
+        assert_eq!(parsed[1].kind, "dividend");
+        assert_eq!(parsed[1].price, 9.5);
     }
 }
 
@@ -1899,11 +1950,11 @@ pub(crate) async fn read_portfolio(pool: &sqlx::PgPool, uid: i32) -> Vec<Portfol
 
 /// Write the stored portfolio to a temp CSV (MIH's minimal schema) for `mih --file`.
 fn write_temp_portfolio_csv(holdings: &[PortfolioHolding], uid: i32) -> Option<String> {
-    let mut csv = String::from("symbol,quantity,purchase_price\n");
+    let mut csv = String::from("symbol,quantity,purchase_price,dividends\n");
     for h in holdings {
         csv.push_str(&format!(
-            "{},{},{}\n",
-            h.symbol, h.quantity, h.purchase_price
+            "{},{},{},{}\n",
+            h.symbol, h.quantity, h.purchase_price, h.dividends
         ));
     }
     let path = std::env::temp_dir().join(format!("nepse-portfolio-{uid}.csv"));
@@ -2013,10 +2064,10 @@ pub async fn add_transaction_handler(
 ) -> impl IntoResponse {
     let kind = t.kind.to_lowercase();
     let sym = sanitize_symbol(&t.symbol);
-    if !matches!(kind.as_str(), "buy" | "sell" | "bonus") || sym.is_empty() || t.quantity <= 0.0 {
+    if !matches!(kind.as_str(), "buy" | "sell" | "bonus" | "dividend") || sym.is_empty() || t.quantity <= 0.0 {
         return (
             axum::http::StatusCode::BAD_REQUEST,
-            Json(json!({"ok": false, "error": "kind (buy/sell/bonus), symbol and a positive quantity are required"})),
+            Json(json!({"ok": false, "error": "kind (buy/sell/bonus/dividend), symbol and a positive quantity are required"})),
         )
             .into_response();
     }
@@ -9536,7 +9587,7 @@ pub(crate) async fn invalidate_portfolio_cache(pool: &sqlx::PgPool, uid: i32) {
 }
 
 fn is_portfolio_lookup(kind: &str) -> bool {
-    matches!(kind, "portfolio" | "trim" | "rebalance" | "risk")
+    matches!(kind, "portfolio" | "trim" | "rebalance" | "risk" | "monthly")
 }
 
 /// Cache key for a lookup. Anything built from the user's portfolio or cash is
@@ -9602,7 +9653,7 @@ async fn lookup_fetch(
             return NO_HOLDINGS.to_string();
         }
         let path = write_temp_portfolio_csv(&holdings, uid);
-        nepse_plugin::lookup_fragment(permit, kind, "", path.as_deref(), deep, None, nl).await
+        nepse_plugin::lookup_fragment(permit, kind, arg, path.as_deref(), deep, None, nl).await
     } else {
         nepse_plugin::lookup_fragment(permit, kind, arg, None, deep, budget, false).await
     };
@@ -9712,9 +9763,9 @@ pub async fn nepse_lookup_start_handler(
         }
     }
 
-    let (slow, holdings) = if matches!(kind.as_str(), "portfolio" | "trim" | "rebalance" | "risk") {
+    let (slow, holdings) = if is_portfolio_lookup(&kind) {
         let n = read_portfolio(&state.database_pool, uid).await.len();
-        (kind == "trim" || kind == "rebalance" || deep, n)
+        (matches!(kind.as_str(), "trim" | "rebalance" | "monthly") || deep, n)
     } else {
         (false, 1usize)
     };

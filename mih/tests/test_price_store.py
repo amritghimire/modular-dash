@@ -171,3 +171,24 @@ class TestDataQuality:
         assert store.last_sync() is None
         store.upsert("NABIL", _series(100.0, 3))
         assert store.last_sync() is not None
+
+
+class TestTurnover:
+    def test_median_traded_value_over_recent_sessions(self, store):
+        store.upsert("NABIL", [
+            Candle("2026-01-01", None, None, None, 100.0, 10),
+            Candle("2026-01-02", None, None, None, 100.0, 1000),
+            Candle("2026-01-03", None, None, None, 200.0, 20),
+            Candle("2026-01-04", None, None, None, 300.0, 10),
+        ])
+        assert store.turnover("NABIL", sessions=3) == pytest.approx(4000.0)
+
+    def test_missing_volume_does_not_count(self, store):
+        store.upsert("NABIL", [
+            Candle("2026-01-01", None, None, None, 100.0, None),
+            Candle("2026-01-02", None, None, None, 100.0, 50),
+        ])
+        assert store.turnover("NABIL") == pytest.approx(5000.0)
+
+    def test_unknown_symbol_has_no_turnover(self, store):
+        assert store.turnover("NOPE") == 0.0

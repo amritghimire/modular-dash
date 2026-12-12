@@ -54,26 +54,13 @@ async fn run_mih_json<T: serde::de::DeserializeOwned>(
     provider_mode: &str,
     env: &[(&str, String)],
 ) -> anyhow::Result<T> {
+    let timeout = timeout_for(args);
     let mut cmd = Command::new("mih");
     cmd.args(args).env("MIH_PROVIDER_MODE", provider_mode);
     for (key, value) in env {
         cmd.env(key, value);
     }
 
-    // trim / rebalance / --deep fetch per-holding history (rate-limited to
-    // 0.5 req/s), so a book of ~20+ names needs far longer than the default.
-    // `prepare stock` downloads the whole-market floorsheet (~150 pages) when MIH's 15-minute
-    // copy is stale. From the VM that alone passed 60 s, and a killed run saves no copy, so every
-    // later stock timed out too.
-    let slow = args
-        .iter()
-        .any(|a| *a == "--deep" || *a == "trim" || *a == "rebalance" || *a == "backtest" || *a == "holding-snapshot")
-        || args.starts_with(&["prepare", "stock"]);
-    let timeout = if slow {
-        Duration::from_secs(300)
-    } else {
-        MIH_TIMEOUT
-    };
     let (stdout, stderr, status) =
         run_bounded(&mut cmd, "mih", timeout, MAX_STDOUT_BYTES, MAX_STDERR_BYTES).await?;
 
@@ -102,4 +89,39 @@ async fn run_mih_json<T: serde::de::DeserializeOwned>(
             anyhow::anyhow!("failed to parse mih JSON output: {e}")
         }
     })
+}
+
+fn timeout_for(args: &[&str]) -> Duration {
+    // The daily store sync walks every stored symbol at Merolagani's 0.5 req/s.
+    if args.starts_with(&["store", "sync"]) {
+        return Duration::from_secs(900);
+    }
+    // trim / rebalance / --deep fetch per-holding history (rate-limited to
+    // 0.5 req/s), so a book of ~20+ names needs far longer than the default.
+    // `prepare stock` downloads the whole-market floorsheet (~150 pages) when MIH's 15-minute
+    // copy is stale. From the VM that alone passed 60 s, and a killed run saves no copy, so every
+    // later stock timed out too.
+    let slow = args
+        .iter()
+        .any(|a| *a == "--deep" || *a == "trim" || *a == "rebalance" || *a == "monthly" || *a == "backtest" || *a == "holding-snapshot")
+        || args.starts_with(&["prepare", "stock"]);
+    if slow {
+        Duration::from_secs(300)
+    } else {
+        MIH_TIMEOUT
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn store_sync_gets_the_longest_budget() {
+        assert_eq!(timeout_for(&["store", "sync", "--days", "10"]), Duration::from_secs(900));
+        assert_eq!(timeout_for(&["prepare", "rebalance", "--json"]), Duration::from_secs(300));
+        assert_eq!(timeout_for(&["prepare", "monthly", "--topup", "30000"]), Duration::from_secs(300));
+        assert_eq!(timeout_for(&["prepare", "eod", "--json"]), MIH_TIMEOUT);
+        assert_eq!(timeout_for(&["store", "status", "--json"]), MIH_TIMEOUT);
+    }
 }

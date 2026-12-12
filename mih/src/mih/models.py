@@ -179,6 +179,8 @@ class Holding:
     # because the scrip did not trade this session (absent from the live feed).
     stale_price: bool = False
     sector: str = "unknown"
+    # Cash dividends received on these shares, after tax. They count toward a no-loss exit.
+    dividends: float = 0.0
     action: str = ""
     note: str = ""
 

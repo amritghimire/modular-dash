@@ -1,12 +1,25 @@
 from __future__ import annotations
 
+import json
+import math
+import time
+from dataclasses import dataclass
+from datetime import date, timedelta
+from pathlib import Path
+from statistics import mean
+from typing import Callable
+
+from mih.cache.store import FileCache
 from mih.config import load_settings
+from mih.costs import breakeven_price, buy_cost, sell_proceeds
 from mih.harness.evaluator import evaluate_harness
 from mih.harness.registry import HarnessRegistry
 from mih.models import Holding, IntelligenceReport
+from mih.normalize.market import normalize_market_snapshot
+from mih.normalize.sector import build_sector_index
 from mih.reporting.composer import compose_report
 from mih.scoring.confidence import derive_confidence
-from mih.scoring.config import load_scoring_config
+from mih.scoring.config import ScoringConfig, load_scoring_config
 
 from .trim import classify_holdings
 
@@ -41,9 +54,21 @@ def prepare_rebalance(
     # If the top sector is still over target after the trim sells, how much more
     # of it must be sold: (rem_top - x) / (rem_total - x) = target.
     extra_topsector = 0.0
+    blocked = False
     t = target / 100.0
     if top_pct_after > target and (1 - t) > 0:
         extra_topsector = max(0.0, (rem_top - t * rem_total) / (1 - t))
+    trim_from: list[str] = []
+    if no_loss and extra_topsector > 0:
+        sold = {s["sym"] for s in sells}
+        profitable = [
+            h for h in holdings
+            if h.sector == top_sector and h.price and h.symbol not in sold
+            and sell_proceeds(h.price, h.quantity, cost_price=h.cost_price)["net_pl"] + h.dividends > 0
+        ]
+        trim_from = [h.symbol for h in profitable]
+        extra_topsector = min(extra_topsector, sum(h.value for h in profitable))
+        blocked = not profitable
 
     # Redeploy targets: sectors the book is absent from or lightest in.
     held = set(sector_val)
@@ -75,8 +100,13 @@ def prepare_rebalance(
             "redeploy only the realized-gain proceeds above."
         )
     if extra_topsector > 0:
+        source = f"only from names in profit: {', '.join(trim_from)}" if no_loss else "weakest/most-overbought names"
         sell_actions.append(
-            f"TRIM a further ~{extra_topsector:,.0f} from {top_sector} (weakest/most-overbought names) to reach the {target:.0f}% cap."
+            f"TRIM a further ~{extra_topsector:,.0f} from {top_sector} ({source}) to reach the {target:.0f}% cap."
+        )
+    elif no_loss and top_pct_after > target and blocked:
+        sell_actions.append(
+            f"No further trim of {top_sector}: no profitable names to sell, so it stays over the {target:.0f}% cap until new buys dilute it."
         )
 
     buy_actions = [
@@ -116,6 +146,334 @@ def prepare_rebalance(
             "Re-run near market close; sell targets move intraday.",
         ],
         recommended_next_actions=sell_actions + buy_actions,
+        confidence=confidence,
+        question_results=question_results,
+        data_warnings=data_warnings,
+    )
+
+
+#: Sectors the monthly plan never buys: funds, debt and promoter units are not equities.
+NON_EQUITY = ("mutual fund", "debenture", "promoter", "preference", "bond")
+#: A buy needs a close no older than this many days before the store's latest session.
+FRESH_DAYS = 10
+#: Sessions of history a stock needs before it can be bought: about a year listed.
+MIN_SESSIONS = 250
+#: Sectors with fewer liquid names than this are too thin to rank.
+MIN_SECTOR_NAMES = 5
+#: Seconds a monthly run may spend fetching uncached dividend pages (about 2 s each at
+#: Merolagani's rate limit). The lookup's budget is 300 s; names not reached stay uncached
+#: and the next run fetches them.
+DIVIDEND_FETCH_SECS = 180
+
+
+@dataclass(frozen=True)
+class Candidate:
+    symbol: str
+    sector: str
+    close: float
+    turnover: float
+    cash_yield: float
+    pe: float | None = None
+
+
+def _net_gain(h: Holding) -> float:
+    """Net round-trip gain as a fraction of cost, after both legs' fees and CGT, plus dividends received."""
+    return (sell_proceeds(h.price, h.quantity, cost_price=h.cost_price)["net_pl"] + h.dividends) / h.cost
+
+
+def _affordable(price: float, amount: float) -> int:
+    shares = int(amount // price)
+    while shares > 0 and buy_cost(price, shares)["total_cost"] > amount:
+        shares -= 1
+    return shares
+
+
+def plan_month(
+    holdings: list[Holding], candidates: list[Candidate], config: ScoringConfig, topup: float
+) -> dict:
+    """This month's buys, at most one no-loss sell, and a hold line for everything else.
+
+    Mirrors `simulate_capped` in the research study: fill the lightest sector from its top
+    third by cash yield, top up a held name before adding one, never pass the scrip cap,
+    and sell only at a net gain after fees and CGT.
+    """
+    by_sector: dict[str, list[Candidate]] = {}
+    for c in candidates:
+        by_sector.setdefault(c.sector, []).append(c)
+    by_sector = {k: sorted(v, key=lambda c: -c.cash_yield) for k, v in by_sector.items() if len(v) >= MIN_SECTOR_NAMES}
+    rank: dict[str, float] = {}
+    buyable: dict[str, list[Candidate]] = {}
+    for sector, names in by_sector.items():
+        n = len(names)
+        for i, c in enumerate(names):
+            rank[c.symbol] = (n - i) / n
+        buyable[sector] = names[: max(1, n // 3)]
+
+    priced = [h for h in holdings if h.price]
+    book = sum(h.value for h in priced)
+    stock_cap = max(0.12, 1.5 / config.monthly_max_scrips) * (book + topup)
+    scrips = len(holdings)
+    cash = topup
+    sells: list[dict] = []
+
+    def weakness(h: Holding) -> float:
+        return rank.get(h.symbol, 0.0)
+
+    over_scrip_cap = scrips > config.monthly_max_scrips
+    rules = [
+        ("over the scrip cap, weakest by cash yield", config.monthly_cap_sell_gain_pct, lambda h: over_scrip_cap),
+        ("bottom half of its sector by cash yield", config.monthly_weak_sell_gain_pct, lambda h: weakness(h) < 0.5),
+    ]
+    for reason, gain_pct, applies in rules:
+        if sells:
+            break
+        for h in sorted(priced, key=weakness):
+            gain = _net_gain(h)
+            if applies(h) and gain >= gain_pct / 100.0:
+                sale = sell_proceeds(h.price, h.quantity, cost_price=h.cost_price)
+                sells.append({"sym": h.symbol, "qty": h.quantity, "price": h.price, "net": sale["net_proceeds"],
+                              "gain_pct": gain * 100.0, "reason": reason})
+                break
+    if not sells:
+        for h in sorted(priced, key=lambda h: -h.value):
+            if h.value <= stock_cap or _net_gain(h) < config.monthly_cap_sell_gain_pct / 100.0:
+                continue
+            qty = math.floor((h.value - stock_cap) / h.price)
+            if qty > 0:
+                sale = sell_proceeds(h.price, qty, cost_price=h.cost_price)
+                sells.append({"sym": h.symbol, "qty": qty, "price": h.price, "net": sale["net_proceeds"],
+                              "gain_pct": _net_gain(h) * 100.0, "reason": "above the stock cap, excess only"})
+                break
+
+    sold = {s["sym"]: s["qty"] for s in sells}
+    cash += sum(s["net"] for s in sells)
+    remaining = [h for h in priced if sold.get(h.symbol, 0) < h.quantity]
+    position = {h.symbol: h.value - sold.get(h.symbol, 0) * h.price for h in remaining}
+    sector_val: dict[str, float] = {}
+    for h in remaining:
+        sector_val[h.sector] = sector_val.get(h.sector, 0.0) + position[h.symbol]
+    after = sum(position.values()) + cash
+    names = {h.symbol for h in holdings if sold.get(h.symbol, 0) < h.quantity}
+
+    picks: list[Candidate] = []
+    for sector in sorted(by_sector, key=lambda k: (sector_val.get(k, 0.0), k)):
+        if len(picks) == config.monthly_buys:
+            break
+        if after and sector_val.get(sector, 0.0) / after * 100.0 >= config.max_sector_pct:
+            continue
+        options = [c for c in buyable[sector] if position.get(c.symbol, 0.0) < stock_cap and c not in picks]
+        mine = [c for c in options if c.symbol in names]
+        if mine:
+            picks.append(mine[0])
+        elif options and len(names | {c.symbol for c in picks}) < config.monthly_max_scrips:
+            picks.append(options[0])
+    if not picks:
+        fresh = {c.symbol: c for c in candidates}
+        pool = [fresh[s] for s in names if s in fresh and position.get(s, 0.0) < stock_cap]
+        picks = sorted(pool, key=lambda c: position.get(c.symbol, 0.0))[:1]
+
+    buys: list[dict] = []
+    for c in picks:
+        qty = _affordable(c.close, cash / len(picks))
+        if qty:
+            cost = buy_cost(c.close, qty)["total_cost"]
+            buys.append({"sym": c.symbol, "sector": c.sector, "qty": qty, "limit": c.close, "cost": cost,
+                         "cash_yield": c.cash_yield, "pe": c.pe, "top_up": c.symbol in names,
+                         "check_pe": c.pe is not None and c.pe > config.expensive_pe})
+
+    holds = []
+    for h in holdings:
+        if h.symbol in sold and sold[h.symbol] >= h.quantity:
+            continue
+        if not h.price:
+            holds.append({"sym": h.symbol, "priced": False})
+            continue
+        holds.append({"sym": h.symbol, "priced": True, "gain_pct": _net_gain(h) * 100.0,
+                      "breakeven": breakeven_price(h.cost_price, h.quantity, received=h.dividends)})
+
+    return {
+        "buys": buys, "sells": sells, "holds": holds, "cash": cash,
+        "spent": sum(b["cost"] for b in buys),
+        "scrips_before": scrips, "scrips_after": len(names | {b["sym"] for b in buys}),
+        "max_scrips": config.monthly_max_scrips, "universe": len(candidates),
+        "sectors": len(by_sector), "unpriced": [h.symbol for h in holdings if not h.price],
+    }
+
+
+def _keep_score(router, plan: dict, candidates: list[Candidate], warnings: list[str]) -> list[str]:
+    """Score earlier plans against the store, then log this one for next month."""
+    store = router.price_store()
+    latest = store.trading_days()[-1:] if store is not None else []
+    if not latest:
+        return []
+    session = latest[0]
+    root = router.settings.state_dir / "monthly_log"
+
+    def close_at(sym: str, day: str) -> float | None:
+        closes = store.closes(sym, end=day, limit=1)
+        return closes[-1] if closes else None
+
+    lines = score_logs(read_logs(root, before=session[:7], warnings=warnings), close_at, session)
+    write_log(root, {
+        "month": session[:7], "session": session,
+        "buys": [b["sym"] for b in plan["buys"]], "sells": [s["sym"] for s in plan["sells"]],
+        "universe": [c.symbol for c in candidates],
+    })
+    return lines
+
+
+def _monthly_inputs(holdings: list[Holding], router, config: ScoringConfig, universe_size: int):
+    """Price and sector the holdings, and build the liquid, fresh equity universe from the store."""
+    market = normalize_market_snapshot(router.fetch_market_quotes(), config)
+    sec_map = build_sector_index(router.fetch_sector_constituents())
+    quotes = {q.symbol: q.last_traded_price for q in market.quotes}
+    warnings = list(market.quality.warnings)
+    store = router.price_store()
+    latest = store.trading_days()[-1:] if store is not None else []
+    if not latest:
+        warnings.append("Price store unavailable or empty: no buys this month.")
+        rows = []
+    else:
+        cutoff = (date.fromisoformat(latest[0]) - timedelta(days=FRESH_DAYS)).isoformat()
+        rows = []
+        for sym, sector in sec_map.items():
+            if any(word in sector.lower() for word in NON_EQUITY):
+                continue
+            cov = store.coverage(sym)
+            if cov["rows"] >= MIN_SESSIONS and cov["end"] and cov["end"] >= cutoff:
+                rows.append((store.turnover(sym), sym, sector))
+        rows = sorted(rows, reverse=True)[:universe_size]
+
+    for h in holdings:
+        h.sector = sec_map.get(h.symbol, "Fund/Other")
+        h.price = quotes.get(h.symbol)
+        if h.price is None and store is not None and latest:
+            cov = store.coverage(h.symbol)
+            if cov["end"] and cov["end"] >= cutoff:
+                h.price = store.closes(h.symbol, limit=1)[-1]
+                h.stale_price = True
+
+    candidates = []
+    deadline = time.monotonic() + DIVIDEND_FETCH_SECS
+    missing = 0
+    for turnover, sym, sector in rows:
+        close = quotes.get(sym) or store.closes(sym, limit=1)[-1]
+        profile = router.dividend_profile(sym, cached_only=time.monotonic() > deadline)
+        if profile is None:
+            missing += 1
+            profile = {"cash_dividends": [], "pe": None}
+        latest_cash = profile["cash_dividends"][0][0] if profile["cash_dividends"] else 0.0
+        candidates.append(Candidate(sym, sector, close, turnover, latest_cash / close, profile["pe"]))
+    if missing:
+        warnings.append(
+            f"{missing} stock(s) have no dividend data cached yet and rank last on yield. "
+            "Run the plan again in a few minutes; each run caches more."
+        )
+    if rows and not any(c.cash_yield for c in candidates):
+        warnings.append("No cash dividend data parsed: every stock ranks equal on yield.")
+    return candidates, warnings
+
+
+def write_log(root: Path, log: dict) -> None:
+    """One file per month; a re-run in the same month replaces it with the plan last shown."""
+    FileCache(root).write_json(log["month"], log)
+
+
+def read_logs(root: Path, before: str, warnings: list[str] | None = None) -> list[dict]:
+    logs = []
+    for path in sorted(root.glob("*.json")) if root.exists() else []:
+        if path.stem >= before:
+            continue
+        try:
+            logs.append(json.loads(path.read_text()))
+        except (OSError, ValueError):
+            if warnings is not None:
+                warnings.append(f"Plan log {path.name} is unreadable and was skipped.")
+    return logs
+
+
+def score_logs(logs: list[dict], close_at: Callable[[str, str], float | None], today: str) -> list[str]:
+    """Each logged plan's buys against the equal-weight universe it chose from, up to today."""
+    scored = []
+    for log in logs:
+        def ret(sym: str) -> float | None:
+            then, now = close_at(sym, log["session"]), close_at(sym, today)
+            return now / then - 1 if then and now else None
+
+        picks = [r for r in map(ret, log["buys"]) if r is not None]
+        market = [r for r in map(ret, log["universe"]) if r is not None]
+        if picks and market:
+            scored.append((log, mean(picks), mean(market)))
+    if not scored:
+        return []
+    last, picks, market = scored[-1]
+    n = len(scored)
+    return [
+        f"Last plan ({last['month']}): buys {picks:+.1%} vs the equal-weight universe {market:+.1%} since {last['session']}.",
+        f"Since the first plan ({n} month{'s' if n > 1 else ''} logged): buys {mean(p for _, p, _ in scored):+.1%} "
+        f"vs universe {mean(m for _, _, m in scored):+.1%} on average.",
+    ]
+
+
+def prepare_monthly(
+    holdings: list[Holding], router, registry: HarnessRegistry,
+    topup: float, exclude: frozenset[str] = frozenset(),
+) -> IntelligenceReport:
+    config = load_scoring_config(load_settings())
+    book = [h for h in holdings if h.symbol not in exclude]
+    candidates, warnings = _monthly_inputs(book, router, config, config.monthly_universe_size)
+    plan = plan_month(book, candidates, config, topup)
+    scorecard = _keep_score(router, plan, candidates, warnings)
+
+    harness = registry.load("prepare_monthly")
+    question_results = evaluate_harness(harness, {"monthly": plan, "scoring_config": config})
+    data_warnings = warnings + list(registry.load_warnings)
+    confidence = derive_confidence(question_results, data_warnings=data_warnings)
+
+    sell_lines = [
+        f"SELL {s['sym']} {s['qty']:.0f} sh near {s['price']:,.1f} → net ~{s['net']:,.0f} "
+        f"({s['gain_pct']:+.1f}% after fees and CGT). Why: {s['reason']}."
+        for s in plan["sells"]
+    ]
+    buy_lines = [
+        f"BUY {b['sym']} ({b['sector']}{', top-up' if b['top_up'] else ', new'}): {b['qty']} sh, limit {b['limit']:,.1f}, "
+        f"~{b['cost']:,.0f} all-in. Cash yield {b['cash_yield'] * 100:.1f}%."
+        + (f" Check: P/E {b['pe']:.0f} suggests a one-off dividend?" if b["check_pe"] else "")
+        for b in plan["buys"]
+    ]
+    hold_lines = [
+        f"HOLD {h['sym']} ({h['gain_pct']:+.1f}% net), breakeven {h['breakeven']:,.1f}."
+        if h["priced"] else f"HOLD {h['sym']}: no price, no action."
+        for h in plan["holds"]
+    ]
+    notes = [
+        "Don't buy in the 5 days after a rights announcement; wait until the book closure is done.",
+        "Never sell on an election result; the month after a vote has been negative every time since 2017.",
+    ]
+    if exclude:
+        notes.append(f"Not part of this plan: {', '.join(sorted(exclude))}.")
+
+    return compose_report(
+        command="prepare_monthly",
+        subject=f"NPR {topup:,.0f} top-up, {plan['scrips_before']} scrips",
+        executive_summary=(
+            f"Place ~{plan['cash']:,.0f} NPR: {len(plan['buys'])} buy(s), {len(plan['sells'])} sell(s), never at a loss. "
+            f"Scrips {plan['scrips_before']} → {plan['scrips_after']} (cap {plan['max_scrips']}). "
+            f"Posture: {confidence.capital_deployment}."
+        ),
+        key_findings=[
+            f"Universe: {plan['universe']} liquid equities in {plan['sectors']} sectors, ranked by cash dividend yield.",
+            f"Spend ~{plan['spent']:,.0f} of ~{plan['cash']:,.0f}; the rest waits for next month.",
+            *scorecard,
+        ],
+        opportunities=buy_lines,
+        risks=[
+            "This rule matched the equal-weight market in the 2017–2026 backtest (12.3% a year); it did not beat it. A BUY is an allocation, not a forecast.",
+            "Under no-loss, an underwater holding can stay stuck for years; the stock cap limits how much more goes in.",
+        ],
+        stocks_requiring_further_analysis=[b["sym"] for b in plan["buys"] if b["check_pe"]],
+        things_to_monitor=notes,
+        recommended_next_actions=sell_lines + buy_lines + hold_lines,
         confidence=confidence,
         question_results=question_results,
         data_warnings=data_warnings,

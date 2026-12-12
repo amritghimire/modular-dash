@@ -400,6 +400,22 @@ def _rebalance_cash(inputs: dict[str, Any]) -> tuple[str, str, str]:
     return ("none", "No sells identified, so no proceeds to redeploy.", "info")
 
 
+def _monthly_data(inputs: dict[str, Any]) -> tuple[str, str, str]:
+    m = inputs["monthly"]
+    if not m["universe"]:
+        return ("no_universe", "No fresh, liquid prices in the store, so nothing can be bought.", "warn")
+    if m["unpriced"]:
+        return ("partial", f"{len(m['unpriced'])} holding(s) have no usable price and get no action: {', '.join(m['unpriced'])}.", "warn")
+    return ("fresh", f"{m['universe']} liquid equities ranked; every holding is priced.", "good")
+
+
+def _monthly_scrips(inputs: dict[str, Any]) -> tuple[str, str, str]:
+    m = inputs["monthly"]
+    if m["scrips_after"] > m["max_scrips"]:
+        return ("over", f"{m['scrips_after']} scrips against a cap of {m['max_scrips']}: no new names, and over-cap sells only at a net gain.", "info")
+    return ("within", f"{m['scrips_after']} of {m['max_scrips']} scrips.", "good")
+
+
 def _why_now(inputs: dict[str, Any]) -> tuple[str, str, str]:
     stock: StockSnapshot = inputs["stock_snapshot"]
     if stock.trend == "uptrend":
@@ -626,6 +642,8 @@ EVALUATORS: dict[str, Callable[[dict[str, Any]], tuple[str, str, str]]] = {
     "trim_broken": _trim_broken,
     "rebalance_concentration": _rebalance_concentration,
     "rebalance_cash": _rebalance_cash,
+    "monthly_data": _monthly_data,
+    "monthly_scrips": _monthly_scrips,
     "why_now": _why_now,
 }
 

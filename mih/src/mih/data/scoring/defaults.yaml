@@ -16,4 +16,9 @@ trim:
   min_profit_margin_pct: 5.0   # only suggest a profit exit if target margin clears this
   cleanup_weight_pct: 1.0      # positions smaller than this % of book = prune clutter
   cut_loss_pct: -15.0          # loss worse than this + below SMA50 = cut candidate
-
+monthly:
+  max_scrips: 12            # no new scrip while the book holds this many (excluded symbols not counted)
+  buys: 2                   # purchases per monthly plan
+  weak_sell_gain_pct: 50.0  # sell a bottom-half-yield holding only at this net gain or more
+  cap_sell_gain_pct: 5.0    # over the scrip or stock cap, sell only at this net gain or more
+  universe_size: 150        # most-traded equities considered for buys

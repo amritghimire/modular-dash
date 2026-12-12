@@ -33,3 +33,12 @@ def test_empty_quotes_stay_neutral():
     empty = FetchResult(data=[], provider="test", dataset="market_quotes", fetched_at="t", is_partial=True)
     snapshot = normalize_market_snapshot(empty, ScoringConfig())
     assert snapshot.breadth_label == "unknown"
+
+
+def test_monthly_plan_defaults_ship_in_the_yaml():
+    cfg = load_scoring_config(load_settings())
+    assert cfg.monthly_max_scrips == 12
+    assert cfg.monthly_buys == 2
+    assert cfg.monthly_weak_sell_gain_pct == 50.0
+    assert cfg.monthly_cap_sell_gain_pct == 5.0
+    assert cfg.monthly_universe_size == 150

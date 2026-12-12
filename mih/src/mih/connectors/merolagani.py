@@ -68,7 +68,8 @@ def _parse_fundamentals(html: str) -> dict[str, Any]:
     """Extract the key fundamental indicators from a Merolagani company page."""
     from bs4 import BeautifulSoup
 
-    text = re.sub(r"\s+", " ", BeautifulSoup(html, "html.parser").get_text(" "))
+    soup = BeautifulSoup(html, "html.parser")
+    text = re.sub(r"\s+", " ", soup.get_text(" "))
     hi, lo = _two_after(text, "52 Weeks High - Low")
     fields = {
         "eps": _num_after(text, "EPS"),
@@ -81,6 +82,12 @@ def _parse_fundamentals(html: str) -> dict[str, Any]:
         "week52_high": hi,
         "week52_low": lo,
     }
+    panel = soup.find(id="dividend-panel")
+    if panel is not None:
+        fields["cash_dividends"] = [
+            (float(pct), fy)
+            for pct, fy in re.findall(r"([\d.]+)%\s*\(FY:\s*(\d{3}-\d{3})\)", panel.get_text(" ", strip=True))
+        ]
     return {k: v for k, v in fields.items() if v is not None}
 
 

@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
+from mih.cache.store import FileCache
 from mih.config import Settings
 
 from .base import FetchResult, MarketDataProvider
@@ -155,6 +156,40 @@ class ProviderRouter:
         except Exception:  # noqa: BLE001 - a missing store must never break a fetch
             self._store = None
         return self._store
+
+    def dividend_profile(self, symbol: str, cached_only: bool = False) -> dict | None:
+        """Cash dividend history (newest first) and P/E, cached for 30 days.
+
+        Dividends change about once a year, and a monthly plan reads ~150 of them at
+        Merolagani's 0.5 req/s, so a fresh fetch every run would not fit the lookup budget.
+        ``cached_only`` returns ``None`` instead of fetching when no fresh copy is cached.
+        """
+        if self.settings.provider_mode == "demo":
+            return {"cash_dividends": [], "pe": None}
+        symbol = symbol.upper()
+        cache = FileCache(self.settings.cache_dir / "dividends")
+        cached = cache.read_json(symbol)
+        if cached and datetime.now(timezone.utc) - datetime.fromisoformat(cached["fetched_at"]) < timedelta(days=30):
+            return {"cash_dividends": [tuple(d) for d in cached["cash_dividends"]], "pe": cached["pe"]}
+        if cached_only:
+            return None
+        profile = self.merolagani.fetch_company_profile(symbol)
+        fundamentals = (profile.data or {}).get("fundamentals", {})
+        result = {
+            "cash_dividends": [tuple(d) for d in fundamentals.get("cash_dividends", [])],
+            "pe": fundamentals.get("pe"),
+        }
+        if not profile.is_partial:
+            cache.write_json(symbol, {"fetched_at": datetime.now(timezone.utc).isoformat(), **result})
+        return result
+
+    def history_source(self) -> MarketDataProvider:
+        """The upstream history provider, bypassing the store.
+
+        A sync must reach the network: going through `fetch_stock_history` would serve a
+        current-looking store back to itself and fetch nothing.
+        """
+        return self.demo if self.settings.provider_mode == "demo" else self.merolagani
 
     def fetch_stock_history(self, symbol: str, days: int = 365) -> FetchResult:
         if self.settings.provider_mode == "demo":

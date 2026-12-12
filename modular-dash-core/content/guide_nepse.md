@@ -193,26 +193,29 @@ capital by every fee you were about to pay.
 
 ## 4. The monthly review
 
-Once a month, in this order:
+Once a month, after the top-up lands, run the plan:
 
 ```run
-kind=portfolio&deep=1&label=Full portfolio with per-holding signals&note=Deep signals ticked — slower, adds structure tags
+kind=monthly&arg=30000 ADBL NIBLSF NMBSBF&label=This month's plan&note=NPR 30k top-up; ADBL (fixed SIP) and the two funds stay outside the plan
 ```
 
-```run
-kind=risk&label=Risk rollup&note=volatility, drawdown, Sharpe, Sortino, beta, correlation, ATR
-```
+What it does, and why:
 
-Ask four questions:
+1. **Buys 2 stocks** in the sectors you hold least. In each sector it picks from the top third
+   by cash dividend yield, and tops up a stock you already hold before adding a new one.
+   Owning the top third by yield beat random picks from every start date since 2017. Picking
+   the single highest yield did not do reliably better, which is why a BUY with a P/E above 30
+   says "check: one-off dividend?".
+2. **Keeps the book to 12 stocks.** Above 12 it buys no new names, and sells the weakest
+   holding once it nets at least +5% after fees and tax, at most one a month.
+3. **Never sells at a loss.** The other sells are a weak holding at +50% net, or the part of a
+   stock above its cap at +5% net. Everything else is a HOLD with its breakeven price.
+4. **Expect market returns, not more.** From 2017 this rule earned about 12.3% a year, the
+   same as owning every liquid stock equally, but with 12 stocks instead of 150. A BUY is an
+   allocation, not a forecast.
 
-1. **Has the top sector grown?** 39% in one sector is the standing flag on this book.
-2. **Who is the biggest risk contributor?** Weight × volatility. Currently **PRVU** — 11.4% of
-   book, 27% volatility, beta 1.26. It is also on the hold-for-breakeven list at −22%, which
-   means "wait for breakeven" and "this is my biggest risk" point in opposite directions on the
-   same stock. Decide that deliberately.
-3. **What is book beta doing?** Currently 0.88 — the book dampens the index slightly. If it
-   drifts above 1.0 you're taking more market risk than the index itself.
-4. **Anything in DROP?** Clutter costs attention, not money. Clear it.
+Change the top-up in the box if it differs this month. Record the buys you place in
+Settings → Transactions so next month's plan sees them.
 
 ---
 

@@ -22,6 +22,11 @@ class ScoringConfig:
     min_profit_margin_pct: float = 5.0
     cleanup_weight_pct: float = 1.0
     cut_loss_pct: float = -15.0
+    monthly_max_scrips: int = 12
+    monthly_buys: int = 2
+    monthly_weak_sell_gain_pct: float = 50.0
+    monthly_cap_sell_gain_pct: float = 5.0
+    monthly_universe_size: int = 150
 
 
 def load_scoring_config(settings: Settings) -> ScoringConfig:
@@ -31,6 +36,7 @@ def load_scoring_config(settings: Settings) -> ScoringConfig:
     payload = yaml.safe_load(path.read_text()) or {}
     market = payload.get("market", {}) or {}
     stock = payload.get("stock", {}) or {}
+    monthly = payload.get("monthly", {}) or {}
     defaults = ScoringConfig()
     return ScoringConfig(
         healthy_breadth_threshold=float(
@@ -52,4 +58,9 @@ def load_scoring_config(settings: Settings) -> ScoringConfig:
         min_profit_margin_pct=float((payload.get("trim", {}) or {}).get("min_profit_margin_pct", defaults.min_profit_margin_pct)),
         cleanup_weight_pct=float((payload.get("trim", {}) or {}).get("cleanup_weight_pct", defaults.cleanup_weight_pct)),
         cut_loss_pct=float((payload.get("trim", {}) or {}).get("cut_loss_pct", defaults.cut_loss_pct)),
+        monthly_max_scrips=int(monthly.get("max_scrips", defaults.monthly_max_scrips)),
+        monthly_buys=int(monthly.get("buys", defaults.monthly_buys)),
+        monthly_weak_sell_gain_pct=float(monthly.get("weak_sell_gain_pct", defaults.monthly_weak_sell_gain_pct)),
+        monthly_cap_sell_gain_pct=float(monthly.get("cap_sell_gain_pct", defaults.monthly_cap_sell_gain_pct)),
+        monthly_universe_size=int(monthly.get("universe_size", defaults.monthly_universe_size)),
     )

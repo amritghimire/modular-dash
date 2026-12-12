@@ -22,7 +22,7 @@ def _breakeven_entry(h: Holding, price: float, reason: str) -> dict:
     legs' commission, SEBON, NEPSE fee and DP charges, roughly 0.8% of the trade. In a mode
     whose entire purpose is not realising a loss, that was the wrong number.
     """
-    breakeven = breakeven_price(h.cost_price, h.quantity)
+    breakeven = breakeven_price(h.cost_price, h.quantity, received=h.dividends)
     return {
         "sym": h.symbol,
         "sector": h.sector,
@@ -88,7 +88,7 @@ def classify_holdings(
                          price, h.quantity, cost_price=h.cost_price
                      )["net_proceeds"]}
             # No-loss: don't prune an underwater clutter position — hold it instead.
-            if no_loss and h.pl_pct < 0:
+            if no_loss and h.pl + h.dividends < 0:
                 hold_breakeven.append(_breakeven_entry(h, price, "small & underwater"))
             else:
                 cleanup.append(entry)

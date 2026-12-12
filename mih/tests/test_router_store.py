@@ -127,3 +127,86 @@ class TestDemoMode:
 
         # Tests run offline against fixtures; reading a store would make them non-deterministic.
         assert router._price_store() is None
+
+
+class TestSyncSource:
+    def test_sync_fetches_even_when_the_store_looks_current(self, wired, monkeypatch):
+        from mih.connectors.base import FetchResult
+        from mih.store.sync import sync_symbols
+
+        router, store = wired
+        store.upsert("NABIL", _candles(10))
+        fresh = [{"date": "2026-01-11", "open": 1, "high": 2, "low": 1, "close": 120.0, "volume": 5}]
+        monkeypatch.setattr(
+            router.merolagani,
+            "fetch_stock_history",
+            lambda symbol, days=365: FetchResult(data=fresh, provider="merolagani", dataset="stock_history", fetched_at=""),
+        )
+
+        result = sync_symbols(store, router.history_source(), ["NABIL"], days=10)
+
+        assert result["rows_added"] == 1
+        assert store.closes("NABIL")[-1] == 120.0
+
+    def test_demo_mode_syncs_from_the_demo_provider(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("MIH_PROVIDER_MODE", "demo")
+        router = ProviderRouter(load_settings())
+        assert router.history_source() is router.demo
+
+
+class TestDividendProfile:
+    @pytest.fixture()
+    def live(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("MIH_PROVIDER_MODE", "live")
+        monkeypatch.setenv("MIH_CACHE_DIR", str(tmp_path / "cache"))
+        router = ProviderRouter(load_settings())
+        calls = []
+
+        def profile(symbol):
+            from mih.connectors.base import FetchResult
+
+            calls.append(symbol)
+            return FetchResult(
+                data={"company_name": symbol, "fundamentals": {"pe": 18.0, "cash_dividends": [(10.0, "082-083")]}},
+                provider="merolagani", dataset="company_profile", fetched_at="",
+            )
+
+        monkeypatch.setattr(router.merolagani, "fetch_company_profile", profile)
+        return router, calls
+
+    def test_a_second_lookup_is_served_from_the_cache(self, live):
+        router, calls = live
+        first = router.dividend_profile("shine")
+        second = router.dividend_profile("SHINE")
+        assert first == second == {"cash_dividends": [(10.0, "082-083")], "pe": 18.0}
+        assert calls == ["SHINE"]
+
+    def test_an_old_cache_entry_is_fetched_again(self, live):
+        router, calls = live
+        router.dividend_profile("SHINE")
+        path = router.settings.cache_dir / "dividends" / "SHINE.json"
+        payload = __import__("json").loads(path.read_text())
+        payload["fetched_at"] = "2020-01-01T00:00:00+00:00"
+        path.write_text(__import__("json").dumps(payload))
+        router.dividend_profile("SHINE")
+        assert calls == ["SHINE", "SHINE"]
+
+    def test_a_failed_fetch_is_not_cached(self, live, monkeypatch):
+        from mih.connectors.base import FetchResult
+
+        router, _ = live
+        monkeypatch.setattr(
+            router.merolagani, "fetch_company_profile",
+            lambda symbol: FetchResult(data={"fundamentals": {}}, provider="merolagani", dataset="company_profile",
+                                       fetched_at="", is_partial=True),
+        )
+        assert router.dividend_profile("SHINE") == {"cash_dividends": [], "pe": None}
+        assert not (router.settings.cache_dir / "dividends" / "SHINE.json").exists()
+
+
+def test_cached_only_lookup_skips_the_network(tmp_path, monkeypatch):
+    monkeypatch.setenv("MIH_PROVIDER_MODE", "live")
+    monkeypatch.setenv("MIH_CACHE_DIR", str(tmp_path / "cache"))
+    router = ProviderRouter(load_settings())
+    monkeypatch.setattr(router.merolagani, "fetch_company_profile", lambda symbol: pytest.fail("network used"))
+    assert router.dividend_profile("SHINE", cached_only=True) is None

@@ -9,6 +9,7 @@ from mih.models import Holding
 _SYMBOL_KEYS = ("symbol", "scrip", "stock", "ticker")
 _QTY_KEYS = ("quantity", "balance_quantity", "current_balance", "balance", "units", "shares", "qty")
 _COST_KEYS = ("purchase_price", "cost", "cost_price", "avg_cost", "wacc", "buy_price")
+_DIVIDEND_KEYS = ("dividends", "dividends_received")
 
 
 def _pick(row: dict[str, str], keys: tuple[str, ...]) -> str | None:
@@ -47,5 +48,6 @@ def load_portfolio(path: str | Path) -> list[Holding]:
             cost = _to_float(_pick(row, _COST_KEYS))
             if not symbol or qty is None or cost is None or qty <= 0:
                 continue
-            holdings.append(Holding(symbol=symbol.upper(), quantity=qty, cost_price=cost))
+            dividends = _to_float(_pick(row, _DIVIDEND_KEYS)) or 0.0
+            holdings.append(Holding(symbol=symbol.upper(), quantity=qty, cost_price=cost, dividends=dividends))
     return holdings
