@@ -152,9 +152,16 @@ fn run_widget(spec: &str) -> String {
     // beside the action so a reader can either click a candidate from a report
     // or type a different ticker without losing it on the next step.
     let stock_picker = if arg == "selected" {
-        "<input class=\"grun-stock-input\" type=\"text\" placeholder=\"ticker (or click a candidate below)\" aria-label=\"Stock ticker\">"
+        "<input class=\"grun-stock-input\" type=\"text\" placeholder=\"ticker (or click a candidate below)\" aria-label=\"Stock ticker\">".to_string()
+    } else if kind == "monthly" {
+        // The top-up changes month to month; the symbols after it stay fixed in the guide.
+        let topup = arg.split_whitespace().next().unwrap_or("30000");
+        format!(
+            "<label class=\"grun-topup\">NPR <input class=\"grun-topup-input\" type=\"number\" min=\"1000\" step=\"1000\" value=\"{}\" aria-label=\"This month's top-up in NPR\"></label>",
+            esc(topup)
+        )
     } else {
-        ""
+        String::new()
     };
 
     format!(
@@ -362,8 +369,20 @@ document.querySelectorAll('.grun').forEach(function (box) {{
   var refreshLabel = label.replace(/[^>]*$/, 'Refresh');
   var hasResult = false;
   var stockInput = box.querySelector('.grun-stock-input');
+  var topupInput = box.querySelector('.grun-topup-input');
+  if (topupInput) {{
+    try {{ topupInput.value = localStorage.getItem('npMonthlyTopup') || topupInput.value; }} catch (e) {{}}
+  }}
   var currentArg = function () {{
     var arg = box.dataset.arg || '';
+    if (topupInput) {{
+      var amount = Math.round(Number(topupInput.value));
+      if (amount > 0) {{
+        try {{ localStorage.setItem('npMonthlyTopup', String(amount)); }} catch (e) {{}}
+        return [String(amount)].concat(arg.split(/\s+/).slice(1)).join(' ');
+      }}
+      return arg;
+    }}
     if (arg !== 'selected') return arg;
     var typed = stockInput && stockInput.value.trim().toUpperCase();
     var remembered = '';
@@ -595,6 +614,14 @@ mod run_block_tests {
         let html = run_widget("kind=rm-rf&label=oops");
         assert!(html.contains("Unknown run target"), "{html}");
         assert!(!html.contains("grun-btn"), "{html}");
+    }
+
+    #[test]
+    fn the_monthly_block_has_an_editable_top_up() {
+        let html = run_widget("kind=monthly&arg=30000 ADBL&label=Plan");
+        assert!(html.contains(r#"class="grun-topup-input" type="number""#));
+        assert!(html.contains(r#"value="30000""#));
+        assert!(!run_widget("kind=eod").contains("grun-topup"));
     }
 
     #[test]

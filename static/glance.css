@@ -955,6 +955,7 @@ body.md-overlay-open{overflow:hidden}
 .grun-out:not(:empty){margin-top:var(--s3)}
 .grun-frame{max-height:560px;overflow:auto;font-size:var(--t-small);line-height:1.5;padding:var(--s3);background:var(--wash);border-radius:var(--radius)}
 .grun-err,.grun-bad{color:var(--ink);font-size:var(--t-small)}
+.grun-topup{display:inline-flex;align-items:center;gap:var(--s2);font-size:var(--t-small)}.grun-topup-input{min-height:36px;width:110px;padding:0 var(--s3);border:1px solid var(--rule-strong);border-radius:var(--radius)}
 .grun-stock-input{min-height:36px;padding:0 var(--s3);border:1px solid var(--rule-strong);border-radius:var(--radius);min-width:150px;text-transform:uppercase}
 @media (max-width:1000px){.gd{grid-template-columns:minmax(0,1fr);gap:var(--s4)}.gd-toc{position:static;max-height:none;flex-direction:row;flex-wrap:wrap;gap:var(--s1) var(--s3)}.gd-toc-h{width:100%}}
 #fd,#fx{max-width:880px}
