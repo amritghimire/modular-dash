@@ -21,13 +21,14 @@ docker compose -f docker-compose.prod.yml -f docker-compose.micro.yml pull app p
 docker compose -f docker-compose.prod.yml -f docker-compose.micro.yml --profile public up -d app postgres caddy
 ```
 
-The current review deployment also has an image-only `docker-compose.pruning.yml` that pins the tested local image. Include it when recreating the app until that version is published to GHCR:
+The GHCR login on the micro is stored for root, so pull with `sudo`. Without it the pull fails with `unauthorized`, and `up` then recreates the app from whatever stale `:latest` is already on disk. To update the app only:
 
 ```bash
-docker compose -f docker-compose.prod.yml -f docker-compose.micro.yml -f docker-compose.pruning.yml up -d --no-deps --pull never app
+sudo docker compose -f docker-compose.prod.yml -f docker-compose.micro.yml pull app
+docker compose -f docker-compose.prod.yml -f docker-compose.micro.yml up -d --no-deps --pull never app
 ```
 
-Check the pinned image before replacing this override with a published release. Commands that only execute inside a running service still find the same compose project with the two base files.
+Commands that only execute inside a running service still find the same compose project with the two base files.
 
 The app uses `ghcr.io/amritghimire/modular-dash:latest`. Pull the published image for updates, then repeat `up -d` above. Record its digest before updating so rollback has a known image. The override limits Postgres to 384 MB with 64 MB shared buffers, the app to 512 MB with four database connections, and Caddy to 64 MB. It allows three minutes of startup grace for migrations and initial refreshes before failed health checks count. Query and request timeouts are unchanged. Check the existing swap with `swapon --show` and `free -m`. Swap occupancy alone does not show active swapping. Inspect `vmstat 1 5` and ignore its first, cumulative row.
 
