@@ -9601,10 +9601,12 @@ fn is_portfolio_lookup(kind: &str) -> bool {
 async fn lookup_key(pool: &sqlx::PgPool, uid: i32, kind: &str, arg: &str, deep: bool, no_loss: bool) -> (String, Option<f64>) {
     // Thesis position-sizing is seeded with the live investable-cash balance, so the
     // budget is part of the cache key (a different balance ⇒ different sizing line).
-    let budget = if kind == "thesis" {
-        Some(read_cash(pool, uid).await).filter(|c| *c > 0.0)
-    } else {
-        None
+    // The monthly plan spends the cash balance plus the month's new money, so the balance
+    // is part of its key too, even when it is zero.
+    let budget = match kind {
+        "thesis" => Some(read_cash(pool, uid).await).filter(|c| *c > 0.0),
+        "monthly" => Some(read_cash(pool, uid).await.max(0.0)),
+        _ => None,
     };
     let depth = if deep { "deep" } else { "std" };
     let mut key = match budget {
@@ -9617,6 +9619,24 @@ async fn lookup_key(pool: &sqlx::PgPool, uid: i32, kind: &str, arg: &str, deep: 
         key.push_str(":noloss");
     }
     (key, budget)
+}
+
+/// The monthly plan places the investable-cash balance plus the month's new money (the
+/// first word of `arg`). Returns MIH's arg with that total, and a line showing the sum.
+fn monthly_capacity(arg: &str, cash: f64) -> Option<(String, String)> {
+    let mut words = arg.split_whitespace();
+    let new_money: f64 = words.next()?.replace(',', "").parse().ok().filter(|n: &f64| *n >= 0.0)?;
+    let total = (cash + new_money).round();
+    if total <= 0.0 {
+        return None;
+    }
+    let rest: Vec<&str> = words.collect();
+    let total_arg = std::iter::once(format!("{total:.0}")).chain(rest.iter().map(|w| w.to_string())).collect::<Vec<_>>().join(" ");
+    let line = format!(
+        r#"<p class="g-meta">To place: {} investable cash + {} new this month = <b>{}</b>. Record the buys you place so the cash balance goes down.</p>"#,
+        crate::today::rupees_short(cash), crate::today::rupees_short(new_money), crate::today::rupees_short(total)
+    );
+    Some((total_arg, line))
 }
 
 /// Produce a lookup fragment, using the cache unless `refresh`. Errors aren't cached.
@@ -9653,13 +9673,23 @@ async fn lookup_fetch(
     budget: Option<f64>,
 ) -> String {
     let nl = no_loss && matches!(kind, "trim" | "rebalance");
+    let mut capacity = String::new();
     let html = if is_portfolio_lookup(kind) {
         let holdings = read_portfolio(pool, uid).await;
         if holdings.is_empty() {
             return NO_HOLDINGS.to_string();
         }
         let path = write_temp_portfolio_csv(&holdings, uid);
-        nepse_plugin::lookup_fragment(permit, kind, arg, path.as_deref(), deep, None, nl).await
+        let arg = if kind == "monthly" {
+            let Some((total_arg, line)) = monthly_capacity(arg, budget.unwrap_or(0.0)) else {
+                return r#"<p class="g-state error">Nothing to place: enter this month's new money, or add investable cash under Settings.</p>"#.to_string();
+            };
+            capacity = line;
+            total_arg
+        } else {
+            arg.to_string()
+        };
+        nepse_plugin::lookup_fragment(permit, kind, &arg, path.as_deref(), deep, None, nl).await
     } else {
         nepse_plugin::lookup_fragment(permit, kind, arg, None, deep, budget, false).await
     };
@@ -9667,7 +9697,7 @@ async fn lookup_fetch(
         return html;
     }
     let html = if kind == "monthly" {
-        format!("{}{html}", crate::monthly_check::ai_check(pool, &html).await)
+        format!("{capacity}{}{html}", crate::monthly_check::ai_check(pool, &html).await)
     } else {
         html
     };
@@ -10404,7 +10434,17 @@ mod model_payload_tests {
 
 #[cfg(test)]
 mod lookup_arg_tests {
-    use super::sanitize_lookup_arg;
+    use super::{monthly_capacity, sanitize_lookup_arg};
+
+    #[test]
+    fn monthly_capacity_adds_cash_to_the_new_money() {
+        let (arg, line) = monthly_capacity("5000 ADBL NIBLSF", 30000.0).unwrap();
+        assert_eq!(arg, "35000 ADBL NIBLSF");
+        assert!(line.contains("Rs 30,000 investable cash + Rs 5,000 new this month = <b>Rs 35,000</b>"), "{line}");
+        assert_eq!(monthly_capacity("0 ADBL", 12000.0).unwrap().0, "12000 ADBL");
+        assert!(monthly_capacity("0 ADBL", 0.0).is_none());
+        assert!(monthly_capacity("-5 ADBL", 1000.0).is_none());
+    }
 
     #[test]
     fn tickers_and_sector_names_pass_through() {

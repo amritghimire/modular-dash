@@ -155,9 +155,9 @@ fn run_widget(spec: &str) -> String {
         "<input class=\"grun-stock-input\" type=\"text\" placeholder=\"ticker (or click a candidate below)\" aria-label=\"Stock ticker\">".to_string()
     } else if kind == "monthly" {
         // The top-up changes month to month; the symbols after it stay fixed in the guide.
-        let topup = arg.split_whitespace().next().unwrap_or("30000");
+        let topup = arg.split_whitespace().next().unwrap_or("0");
         format!(
-            "<label class=\"grun-topup\">NPR <input class=\"grun-topup-input\" type=\"number\" min=\"1000\" step=\"1000\" value=\"{}\" aria-label=\"This month's top-up in NPR\"></label>",
+            "<label class=\"grun-topup\">New money NPR <input class=\"grun-topup-input\" type=\"number\" min=\"0\" step=\"1000\" value=\"{}\" aria-label=\"New money this month, not yet in investable cash\"></label>",
             esc(topup)
         )
     } else {
@@ -371,14 +371,19 @@ document.querySelectorAll('.grun').forEach(function (box) {{
   var stockInput = box.querySelector('.grun-stock-input');
   var topupInput = box.querySelector('.grun-topup-input');
   if (topupInput) {{
-    try {{ topupInput.value = localStorage.getItem('npMonthlyTopup') || topupInput.value; }} catch (e) {{}}
+    // New money belongs to one month; restoring it later would count it twice.
+    var month = new Date().toISOString().slice(0, 7);
+    try {{
+      var kept = JSON.parse(localStorage.getItem('npMonthlyTopup') || 'null');
+      if (kept && kept.month === month) topupInput.value = kept.amount;
+    }} catch (e) {{}}
   }}
   var currentArg = function () {{
     var arg = box.dataset.arg || '';
     if (topupInput) {{
       var amount = Math.round(Number(topupInput.value));
-      if (amount > 0) {{
-        try {{ localStorage.setItem('npMonthlyTopup', String(amount)); }} catch (e) {{}}
+      if (amount >= 0) {{
+        try {{ localStorage.setItem('npMonthlyTopup', JSON.stringify({{ month: month, amount: amount }})); }} catch (e) {{}}
         return [String(amount)].concat(arg.split(/\s+/).slice(1)).join(' ');
       }}
       return arg;
@@ -618,9 +623,9 @@ mod run_block_tests {
 
     #[test]
     fn the_monthly_block_has_an_editable_top_up() {
-        let html = run_widget("kind=monthly&arg=30000 ADBL&label=Plan");
+        let html = run_widget("kind=monthly&arg=0 ADBL&label=Plan");
         assert!(html.contains(r#"class="grun-topup-input" type="number""#));
-        assert!(html.contains(r#"value="30000""#));
+        assert!(html.contains(r#"value="0""#));
         assert!(!run_widget("kind=eod").contains("grun-topup"));
     }
 

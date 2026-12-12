@@ -196,7 +196,7 @@ capital by every fee you were about to pay.
 Once a month, after the top-up lands, run the plan:
 
 ```run
-kind=monthly&arg=30000 ADBL NIBLSF NMBSBF&label=This month's plan&note=ADBL (fixed SIP) and the two funds stay outside the plan
+kind=monthly&arg=0 ADBL NIBLSF NMBSBF&label=This month's plan&note=ADBL (fixed SIP) and the two funds stay outside the plan
 ```
 
 What it does, and why:
@@ -214,7 +214,7 @@ What it does, and why:
    same as owning every liquid stock equally, but with 12 stocks instead of 150. A BUY is an
    allocation, not a forecast.
 
-Change the NPR amount beside the button if this month's top-up is different; the page remembers it. Record the buys you place in
+The plan places your investable cash (Settings) plus the **New money** beside the button. Put this month's top-up there only if you haven't already added it to investable cash, or it counts twice. Recording a buy takes it out of cash, so whatever isn't spent carries into next month. Record the buys you place in
 Settings → Transactions so next month's plan sees them.
 
 ---
