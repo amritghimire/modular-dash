@@ -1,5 +1,7 @@
 """The durable price store, and the vendor re-basing it has to defend against."""
 
+import sqlite3
+
 import pytest
 
 from mih.store import Candle, PriceStore
@@ -171,6 +173,16 @@ class TestDataQuality:
         assert store.last_sync() is None
         store.upsert("NABIL", _series(100.0, 3))
         assert store.last_sync() is not None
+
+    def test_a_long_read_does_not_block_a_write(self, store):
+        reader = sqlite3.connect(str(store.path), timeout=0)
+        reader.execute("BEGIN")
+        reader.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        try:
+            store.upsert("NABIL", _series(100.0, 3))
+        finally:
+            reader.close()
+        assert len(store.history("NABIL")) == 3
 
 
 class TestTurnover:
