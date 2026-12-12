@@ -171,9 +171,7 @@ Return only JSON with string fields title and excerpt. Use an empty excerpt when
             "keep_alive": keep_alive(),
         });
         let envelope = self.call("generate", &body, translation_timeout()).await?;
-        let translated: serde_json::Value = payload(&envelope)
-            .and_then(|text| serde_json::from_str(text).ok())
-            .ok_or(LlmError::BadJson)?;
+        let translated = payload(&envelope).and_then(json_object).ok_or(LlmError::BadJson)?;
         let original_title = title;
         let original_excerpt = excerpt.unwrap_or("");
         let title = translated.get("title").and_then(|v| v.as_str()).ok_or(LlmError::BadJson)?.trim().to_string();
@@ -243,6 +241,15 @@ pub fn payload(envelope: &serde_json::Value) -> Option<&str> {
         .filter_map(|key| envelope.get(key).and_then(|v| v.as_str()))
         .map(str::trim)
         .find(|text| !text.is_empty())
+}
+
+/// Parse a JSON object reply. ollama.com ignores the schema for some models (Gemma 4) and
+/// wraps the object in a ```json fence, so fall back to the outermost braces.
+fn json_object(text: &str) -> Option<serde_json::Value> {
+    serde_json::from_str(text)
+        .ok()
+        .or_else(|| serde_json::from_str(text.get(text.find('{')?..=text.rfind('}')?)?).ok())
+        .filter(serde_json::Value::is_object)
 }
 
 /// Cosine similarity of two equal-length vectors.
@@ -894,6 +901,17 @@ mod payload_tests {
             Some("{\"title\":\"x\"}")
         );
         assert_eq!(payload(&json!({"response": "", "thinking": ""})), None);
+    }
+
+    #[test]
+    fn json_object_survives_a_markdown_fence() {
+        use super::json_object;
+        let fenced = "```json\n{\n  \"title\": \"Constitutional bodies\",\n  \"excerpt\": \"\"\n}\n```";
+        assert_eq!(json_object(fenced), Some(json!({"title": "Constitutional bodies", "excerpt": ""})));
+        assert_eq!(json_object("{\"title\":\"x\"}"), Some(json!({"title": "x"})));
+        assert_eq!(json_object("no json here"), None);
+        assert_eq!(json_object("[1, 2]"), None);
+        assert_eq!(json_object("} then {"), None);
     }
 }
 
