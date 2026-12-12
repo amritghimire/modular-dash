@@ -1296,6 +1296,10 @@ fn render_sector_rotation(r: &IntelligenceReport) -> String {
 /// data-gaps (floorsheet/funds/seasonality/backtest), so the report is honest
 /// about its limits instead of implying full coverage.
 fn render_discipline_panel(r: &IntelligenceReport) -> String {
+    // The monthly plan states its own limits in Risks; these market-report gaps don't apply.
+    if r.command == "prepare_monthly" {
+        return String::new();
+    }
     let mut lis = String::new();
     let mut shown = 0;
     for q in &r.question_results {
@@ -1315,7 +1319,7 @@ fn render_discipline_panel(r: &IntelligenceReport) -> String {
         // Reach it from the Backtest (+ validation) lookup. Seasonality still is: ten years
         // of history makes it *measurable*, but nothing has measured it yet, and asserted
         // Dashain/Tihar multipliers are exactly what the validation suite exists to reject.
-        "Seasonality — the history to measure it now exists, but no seasonal effect has been          tested or confirmed (L11).",
+        "Seasonality — the history to measure it now exists, but no seasonal effect has been tested or confirmed (L11).",
     ] {
         lis.push_str(&format!(r#"<li class="g-meta">{gap}</li>"#));
     }
@@ -2865,6 +2869,14 @@ mod tests {
 
     fn fixture() -> IntelligenceReport {
         serde_json::from_str(FIXTURE).expect("fixture should deserialize")
+    }
+
+    #[test]
+    fn only_market_reports_list_what_we_cant_conclude() {
+        let mut r = fixture();
+        assert!(render_discipline_panel(&r).contains("Seasonality — the history to measure it now exists, but no seasonal effect has been tested"));
+        r.command = "prepare_monthly".into();
+        assert!(render_discipline_panel(&r).is_empty());
     }
 
     #[test]

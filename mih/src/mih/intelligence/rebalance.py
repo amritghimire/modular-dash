@@ -164,6 +164,9 @@ MIN_SECTOR_NAMES = 5
 #: Merolagani's rate limit). The lookup's budget is 300 s; names not reached stay uncached
 #: and the next run fetches them.
 DIVIDEND_FETCH_SECS = 180
+#: Below this share of the universe with dividend data, the yield ranking is mostly
+#: guesswork, so the plan neither buys nor sells on it.
+MIN_DIVIDEND_COVERAGE = 0.9
 
 
 @dataclass(frozen=True)
@@ -189,7 +192,8 @@ def _affordable(price: float, amount: float) -> int:
 
 
 def plan_month(
-    holdings: list[Holding], candidates: list[Candidate], config: ScoringConfig, topup: float
+    holdings: list[Holding], candidates: list[Candidate], config: ScoringConfig, topup: float,
+    trade: bool = True,
 ) -> dict:
     """This month's buys, at most one no-loss sell, and a hold line for everything else.
 
@@ -224,7 +228,7 @@ def plan_month(
         ("over the scrip cap, weakest by cash yield", config.monthly_cap_sell_gain_pct, lambda h: over_scrip_cap),
         ("bottom half of its sector by cash yield", config.monthly_weak_sell_gain_pct, lambda h: weakness(h) < 0.5),
     ]
-    for reason, gain_pct, applies in rules:
+    for reason, gain_pct, applies in rules if trade else []:
         if sells:
             break
         for h in sorted(priced, key=weakness):
@@ -234,7 +238,7 @@ def plan_month(
                 sells.append({"sym": h.symbol, "qty": h.quantity, "price": h.price, "net": sale["net_proceeds"],
                               "gain_pct": gain * 100.0, "reason": reason})
                 break
-    if not sells:
+    if not sells and trade:
         for h in sorted(priced, key=lambda h: -h.value):
             if h.value <= stock_cap or _net_gain(h) < config.monthly_cap_sell_gain_pct / 100.0:
                 continue
@@ -256,7 +260,7 @@ def plan_month(
     names = {h.symbol for h in holdings if sold.get(h.symbol, 0) < h.quantity}
 
     picks: list[Candidate] = []
-    for sector in sorted(by_sector, key=lambda k: (sector_val.get(k, 0.0), k)):
+    for sector in sorted(by_sector, key=lambda k: (sector_val.get(k, 0.0), k)) if trade else []:
         if len(picks) == config.monthly_buys:
             break
         if after and sector_val.get(sector, 0.0) / after * 100.0 >= config.max_sector_pct:
@@ -267,7 +271,7 @@ def plan_month(
             picks.append(mine[0])
         elif options and len(names | {c.symbol for c in picks}) < config.monthly_max_scrips:
             picks.append(options[0])
-    if not picks:
+    if not picks and trade:
         fresh = {c.symbol: c for c in candidates}
         pool = [fresh[s] for s in names if s in fresh and position.get(s, 0.0) < stock_cap]
         picks = sorted(pool, key=lambda c: position.get(c.symbol, 0.0))[:1]
@@ -297,6 +301,7 @@ def plan_month(
         "scrips_before": scrips, "scrips_after": len(names | {b["sym"] for b in buys}),
         "max_scrips": config.monthly_max_scrips, "universe": len(candidates),
         "sectors": len(by_sector), "unpriced": [h.symbol for h in holdings if not h.price],
+        "traded": trade,
     }
 
 
@@ -361,17 +366,18 @@ def _monthly_inputs(holdings: list[Holding], router, config: ScoringConfig, univ
         profile = router.dividend_profile(sym, cached_only=time.monotonic() > deadline)
         if profile is None:
             missing += 1
-            profile = {"cash_dividends": [], "pe": None}
+            continue
         latest_cash = profile["cash_dividends"][0][0] if profile["cash_dividends"] else 0.0
         candidates.append(Candidate(sym, sector, close, turnover, latest_cash / close, profile["pe"]))
     if missing:
         warnings.append(
-            f"{missing} stock(s) have no dividend data cached yet and rank last on yield. "
-            "Run the plan again in a few minutes; each run caches more."
+            f"{missing} stock(s) have no dividend data cached yet and are left out of the ranking. "
+            "Refresh in a few minutes; each run caches more."
         )
-    if rows and not any(c.cash_yield for c in candidates):
+    if candidates and not any(c.cash_yield for c in candidates):
         warnings.append("No cash dividend data parsed: every stock ranks equal on yield.")
-    return candidates, warnings
+    coverage = len(candidates) / len(rows) if rows else 1.0
+    return candidates, warnings, coverage
 
 
 def write_log(root: Path, log: dict) -> None:
@@ -421,9 +427,11 @@ def prepare_monthly(
 ) -> IntelligenceReport:
     config = load_scoring_config(load_settings())
     book = [h for h in holdings if h.symbol not in exclude]
-    candidates, warnings = _monthly_inputs(book, router, config, config.monthly_universe_size)
-    plan = plan_month(book, candidates, config, topup)
-    scorecard = _keep_score(router, plan, candidates, warnings)
+    candidates, warnings, coverage = _monthly_inputs(book, router, config, config.monthly_universe_size)
+    trade = coverage >= MIN_DIVIDEND_COVERAGE
+    plan = plan_month(book, candidates, config, topup, trade=trade)
+    plan["coverage"] = coverage
+    scorecard = _keep_score(router, plan, candidates, warnings) if trade else []
 
     harness = registry.load("prepare_monthly")
     question_results = evaluate_harness(harness, {"monthly": plan, "scoring_config": config})
@@ -460,6 +468,9 @@ def prepare_monthly(
             f"Place ~{plan['cash']:,.0f} NPR: {len(plan['buys'])} buy(s), {len(plan['sells'])} sell(s), never at a loss. "
             f"Scrips {plan['scrips_before']} → {plan['scrips_after']} (cap {plan['max_scrips']}). "
             f"Posture: {confidence.capital_deployment}."
+            if trade else
+            f"Still collecting dividend data: {coverage:.0%} of the universe so far, {MIN_DIVIDEND_COVERAGE:.0%} needed. "
+            "No buys or sells yet; refresh in a few minutes."
         ),
         key_findings=[
             f"Universe: {plan['universe']} liquid equities in {plan['sectors']} sectors, ranked by cash dividend yield.",

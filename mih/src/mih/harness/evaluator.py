@@ -404,6 +404,8 @@ def _monthly_data(inputs: dict[str, Any]) -> tuple[str, str, str]:
     m = inputs["monthly"]
     if not m["universe"]:
         return ("no_universe", "No fresh, liquid prices in the store, so nothing can be bought.", "warn")
+    if not m.get("traded", True):
+        return ("collecting", f"Dividend data covers {m.get('coverage', 0):.0%} of the universe; the plan waits for 90%.", "warn")
     if m["unpriced"]:
         return ("partial", f"{len(m['unpriced'])} holding(s) have no usable price and get no action: {', '.join(m['unpriced'])}.", "warn")
     return ("fresh", f"{m['universe']} liquid equities ranked; every holding is priced.", "good")

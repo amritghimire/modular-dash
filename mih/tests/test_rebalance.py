@@ -192,3 +192,29 @@ def test_prepare_monthly_writes_a_log_the_next_run_reads(tmp_path, monkeypatch):
     write_log(tmp_path, {"month": "2026-12", "session": "2026-12-12", "buys": ["F1"], "universe": ["F1"]})
     (tmp_path / "2026-10.json").write_text("{not json")
     assert [log["month"] for log in read_logs(tmp_path, before="2026-12")] == ["2026-11"]
+
+
+def test_monthly_neither_buys_nor_sells_while_dividend_data_is_incomplete():
+    held = [_held(f"X{i}", "Banks", 100, 90, qty=10) for i in range(17)] + [_held("B6", "Banks", 100, 107, qty=1000)]
+    plan = plan_month(held, _universe(), ScoringConfig(), 30000.0, trade=False)
+    assert plan["buys"] == [] and plan["sells"] == []
+    assert len(plan["holds"]) == 18
+
+
+def test_a_stock_without_dividend_data_is_left_out_of_the_ranking(tmp_path, monkeypatch):
+    from mih.intelligence.rebalance import MIN_SESSIONS, _monthly_inputs
+    from mih.store import Candle, PriceStore
+
+    router, _ = _demo()
+    store = PriceStore(tmp_path / "prices.db")
+    days = [f"2026-{m:02d}-{d:02d}" for m in range(1, 13) for d in range(1, 29)][-MIN_SESSIONS:]
+    for sym in ("NABIL", "SHIVM", "CHDC"):
+        store.upsert(sym, [Candle(day, None, None, None, 100.0, 1000) for day in days])
+    monkeypatch.setattr(router, "price_store", lambda: store)
+    monkeypatch.setattr(router, "dividend_profile", lambda sym, cached_only=False: None if sym == "SHIVM" else
+                        {"cash_dividends": [[10.0, "082-083"]], "pe": 12.0})
+
+    candidates, warnings, coverage = _monthly_inputs([], router, ScoringConfig(), 150)
+    assert sorted(c.symbol for c in candidates) == ["CHDC", "NABIL"]
+    assert coverage == 2 / 3
+    assert any("left out of the ranking" in w for w in warnings)
