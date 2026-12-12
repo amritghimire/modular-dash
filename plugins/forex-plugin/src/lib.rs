@@ -1,9 +1,9 @@
 //! Forex Plugin for ModularDash
 //!
-//! Fetches forex rates from the Mach Bank public API and provides
-//! real-time exchange rate tracking with historical analysis.
+//! Fetches forex rates from NRB, falling back to Mach Bank, Nabil, NIC Asia and
+//! Hamro Patro, and provides real-time exchange rate tracking with historical analysis.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -92,33 +92,168 @@ pub struct NrbDayData {
     pub rates: Vec<NrbForexRate>,
 }
 
+const NRB_FOREX_URL: &str = "https://www.nrb.org.np/api/forex/v1/rates";
 const MACHBANK_FOREX_URL: &str = "https://public-api.machbank.com/forex-rate/list";
+const NABIL_FOREX_URL: &str = "https://siteapi.nabilbank.com/forex-rate/list";
+const NIC_ASIA_FOREX_URL: &str = "https://cms.nicasiabank.com/framework/api/frontend/forex-rate/list";
+const HAMRO_PATRO_FOREX_URL: &str = "https://www.hamropatro.com/en/forex";
 const MACHBANK_LOOKBACK_DAYS: i64 = 30;
+const TREND_DAYS: usize = 7;
 
-#[derive(Debug, Deserialize)]
-struct MachbankResponse {
-    data: Option<MachbankDay>,
+#[derive(Clone, Copy, Debug)]
+enum ForexSource {
+    Nrb,
+    Machbank,
+    Nabil,
+    NicAsia,
+    HamroPatro,
+}
+
+impl ForexSource {
+    const ORDER: [Self; 5] = [Self::Nrb, Self::Machbank, Self::Nabil, Self::NicAsia, Self::HamroPatro];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Nrb => "NRB",
+            Self::Machbank => "Mach Bank",
+            Self::Nabil => "Nabil Bank",
+            Self::NicAsia => "NIC Asia",
+            Self::HamroPatro => "Hamro Patro",
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
-struct MachbankDay {
+struct NrbResponse {
+    data: NrbPayload,
+}
+
+#[derive(Debug, Deserialize)]
+struct NrbPayload {
+    payload: Vec<NrbDayData>,
+}
+
+/// Mach Bank, Nabil and NIC Asia run the same CMS, so their rate lists share this shape.
+#[derive(Debug, Deserialize)]
+struct BankResponse {
+    data: Option<BankDay>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BankDay {
     date: String,
     #[serde(rename = "forexCategory")]
-    forex_category: Vec<MachbankRate>,
+    forex_category: Vec<BankRate>,
 }
 
 #[derive(Debug, Deserialize)]
-struct MachbankRate {
+struct BankRate {
     unit: i32,
-    cash_buy: serde_json::Number,
-    sell: serde_json::Number,
-    item: MachbankItem,
+    cash_buy: serde_json::Value,
+    sell: serde_json::Value,
+    item: BankItem,
 }
 
 #[derive(Debug, Deserialize)]
-struct MachbankItem {
+struct BankItem {
     name: String,
     code: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct HamroPatroPage {
+    data: HamroPatroData,
+}
+
+#[derive(Debug, Deserialize)]
+struct HamroPatroData {
+    segment: HamroPatroSegment,
+}
+
+#[derive(Debug, Deserialize)]
+struct HamroPatroSegment {
+    items: Vec<HamroPatroItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct HamroPatroItem {
+    name: String,
+    symbol: String,
+    prices: Vec<HamroPatroPrice>,
+}
+
+#[derive(Debug, Deserialize)]
+struct HamroPatroPrice {
+    name: String,
+    history: Vec<HamroPatroPoint>,
+}
+
+#[derive(Debug, Deserialize)]
+struct HamroPatroPoint {
+    date: String,
+    price: serde_json::Number,
+}
+
+fn nrb_unit(code: &str) -> i32 {
+    match code {
+        "INR" | "KRW" => 100,
+        "JPY" => 10,
+        _ => 1,
+    }
+}
+
+/// Quote a price per NRB's unit for the currency. Nabil quotes yen and won per 1.
+fn per_nrb_unit(price: &serde_json::Value, code: &str, unit: i32) -> Option<String> {
+    let price: Decimal = match price {
+        serde_json::Value::String(text) => text.trim().parse().ok()?,
+        serde_json::Value::Number(number) => number.to_string().parse().ok()?,
+        _ => return None,
+    };
+    if unit <= 0 {
+        return None;
+    }
+    Some((price * Decimal::from(nrb_unit(code)) / Decimal::from(unit)).round_dp(6).normalize().to_string())
+}
+
+fn bank_day(day: BankDay) -> NrbDayData {
+    let rates = day.forex_category.into_iter().filter_map(|rate| {
+        let code = rate.item.code.to_uppercase();
+        Some(NrbForexRate {
+            buy: per_nrb_unit(&rate.cash_buy, &code, rate.unit)?,
+            sell: per_nrb_unit(&rate.sell, &code, rate.unit)?,
+            currency: NrbCurrency { unit: nrb_unit(&code), iso3: code, name: rate.item.name },
+        })
+    }).collect();
+    NrbDayData { date: day.date, rates }
+}
+
+/// Hamro Patro renders its rates (NRB's, with a 30-day history) as JSON inside the page.
+fn hamro_patro_days(html: &str) -> Result<Vec<NrbDayData>> {
+    let json = html
+        .split_once(r#"<script id="hp-bootstrap" type="application/json">"#)
+        .and_then(|(_, rest)| rest.split_once("</script>"))
+        .map(|(json, _)| json)
+        .ok_or_else(|| anyhow::anyhow!("Hamro Patro page has no rate data"))?;
+    let page: HamroPatroPage = serde_json::from_str(json)?;
+    let unit_in_name = regex::Regex::new(r"\((\d+)\)").unwrap();
+    let mut days: BTreeMap<String, Vec<NrbForexRate>> = BTreeMap::new();
+    for item in page.data.segment.items {
+        let code = item.symbol.to_uppercase();
+        let unit = unit_in_name.captures(&item.name).and_then(|c| c[1].parse().ok()).unwrap_or(1);
+        let history = |label: &str| item.prices.iter().find(|p| p.name.trim().eq_ignore_ascii_case(label)).map(|p| &p.history);
+        let (Some(buys), Some(sells)) = (history("Buy"), history("Sell")) else { continue };
+        for buy in buys {
+            let Some(sell) = sells.iter().find(|sell| sell.date == buy.date) else { continue };
+            let price = |point: &HamroPatroPoint| per_nrb_unit(&serde_json::Value::Number(point.price.clone()), &code, unit);
+            let (Some(buy_price), Some(sell_price)) = (price(buy), price(sell)) else { continue };
+            days.entry(buy.date.clone()).or_default().push(NrbForexRate {
+                currency: NrbCurrency { iso3: code.clone(), name: item.name.clone(), unit: nrb_unit(&code) },
+                buy: buy_price,
+                sell: sell_price,
+            });
+        }
+    }
+    Ok(days.into_iter().rev().take(TREND_DAYS).map(|(date, rates)| NrbDayData { date, rates }).collect())
 }
 
 impl ForexPlugin {
@@ -137,14 +272,55 @@ impl ForexPlugin {
         }
     }
 
-    /// Fetch rates from Mach Bank. It only publishes on working days and answers "not
-    /// found" otherwise, so walk back a day at a time: through the past week for the
-    /// trend, and further after a long holiday until a published day turns up.
+    /// Try each source in turn: NRB first, then the banks, then Hamro Patro.
     pub async fn fetch_forex_rates(&self) -> Result<Vec<ForexRate>> {
+        for source in ForexSource::ORDER {
+            match async { self.convert_weekly_nrb_data(self.fetch_source(source).await?).await }.await {
+                Ok(rates) => {
+                    info!("Fetched forex rates from {}", source.name());
+                    return Ok(rates);
+                }
+                Err(e) => warn!("{} forex rates unavailable: {e}", source.name()),
+            }
+        }
+        Err(anyhow::anyhow!("No forex source returned rates"))
+    }
+
+    async fn fetch_source(&self, source: ForexSource) -> Result<Vec<NrbDayData>> {
+        match source {
+            ForexSource::Nrb => self.fetch_nrb().await,
+            ForexSource::Machbank => Ok(self.fetch_machbank().await),
+            ForexSource::Nabil => self.fetch_bank_latest(NABIL_FOREX_URL).await,
+            ForexSource::NicAsia => self.fetch_bank_latest(NIC_ASIA_FOREX_URL).await,
+            ForexSource::HamroPatro => {
+                hamro_patro_days(&self.client.get(HAMRO_PATRO_FOREX_URL).send().await?.error_for_status()?.text().await?)
+            }
+        }
+    }
+
+    async fn fetch_nrb(&self) -> Result<Vec<NrbDayData>> {
+        let today = Utc::now().with_timezone(&Katmandu).date_naive();
+        let from = (today - chrono::Duration::days(TREND_DAYS as i64)).to_string();
+        let to = today.to_string();
+        let body: NrbResponse = self.client
+            .get(NRB_FOREX_URL)
+            .query(&[("from", from.as_str()), ("to", to.as_str()), ("per_page", "50"), ("page", "1")])
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        Ok(body.data.payload)
+    }
+
+    /// Mach Bank only publishes on working days and answers "not found" otherwise, so walk
+    /// back a day at a time: through the past week for the trend, and further after a long
+    /// holiday until a published day turns up.
+    async fn fetch_machbank(&self) -> Vec<NrbDayData> {
         let today = Utc::now().with_timezone(&Katmandu).date_naive();
         let mut weekly = Vec::new();
         for back in 0..MACHBANK_LOOKBACK_DAYS {
-            if back >= 7 && !weekly.is_empty() {
+            if back >= TREND_DAYS as i64 && !weekly.is_empty() {
                 break;
             }
             match self.fetch_machbank_day(today - chrono::Duration::days(back)).await {
@@ -153,8 +329,7 @@ impl ForexPlugin {
                 Err(()) => break,
             }
         }
-        info!("Fetched Mach Bank forex rates for {} day(s)", weekly.len());
-        self.convert_weekly_nrb_data(weekly).await
+        weekly
     }
 
     async fn fetch_machbank_day(&self, date: NaiveDate) -> Result<Option<NrbDayData>, ()> {
@@ -168,20 +343,26 @@ impl ForexPlugin {
             .send()
             .await
             .map_err(|e| warn!("Mach Bank forex request for {date} failed: {e}"))?;
-        let Ok(body) = response.json::<MachbankResponse>().await else { return Ok(None) };
-        let Some(day) = body.data else { return Ok(None) };
-        let rates = day.forex_category.into_iter().map(|rate| NrbForexRate {
-            currency: NrbCurrency { iso3: rate.item.code, name: rate.item.name, unit: rate.unit },
-            buy: rate.cash_buy.to_string(),
-            sell: rate.sell.to_string(),
-        }).collect();
-        Ok(Some(NrbDayData { date: day.date, rates }))
+        let Ok(body) = response.json::<BankResponse>().await else { return Ok(None) };
+        Ok(body.data.map(bank_day))
+    }
+
+    async fn fetch_bank_latest(&self, url: &str) -> Result<Vec<NrbDayData>> {
+        let body: BankResponse = self.client
+            .get(url)
+            .header("Accept", "application/json, text/plain, */*")
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        Ok(body.data.map(bank_day).into_iter().collect())
     }
 
     /// Convert weekly NRB API response to internal format with trend analysis
     async fn convert_weekly_nrb_data(&self, weekly_data: Vec<NrbDayData>) -> Result<Vec<ForexRate>> {
         if weekly_data.is_empty() {
-            return Err(anyhow::anyhow!("No forex data available from NRB API"));
+            return Err(anyhow::anyhow!("No forex rates in the response"));
         }
 
         // Sort by date to get chronological order
@@ -826,7 +1007,7 @@ impl ForexPlugin {
                 Ok(())
             }
             Err(e) => {
-                error!("Failed to fetch fresh forex rates from NRB: {}", e);
+                error!("Failed to fetch fresh forex rates: {}", e);
 
                 // Try to load cached rates as fallback
                 match self.load_cached_rates().await {
@@ -992,14 +1173,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn machbank_day_and_not_found() {
-        let day: MachbankResponse = serde_json::from_str(r#"{"resCod":"200","data":{"date":"2026-12-03","time":"10:06:49","forexCategory":[{"unit":1,"cash_buy":148.7,"non_cash_buy":148.7,"sell":149.3,"item":{"name":"US DOLLAR","code":"USD"}}]}}"#).unwrap();
-        let day = day.data.unwrap();
+    fn bank_days_use_nrb_units() {
+        let machbank: BankResponse = serde_json::from_str(r#"{"resCod":"200","data":{"date":"2026-12-03","time":"10:06:49","forexCategory":[{"unit":1,"cash_buy":148.7,"non_cash_buy":148.7,"sell":149.3,"item":{"name":"US DOLLAR","code":"USD"}},{"unit":10,"cash_buy":9.13,"sell":9.18,"item":{"name":"JAPANESE YEN","code":"JPY"}}]}}"#).unwrap();
+        let day = bank_day(machbank.data.unwrap());
         assert_eq!(day.date, "2026-12-03");
-        assert_eq!(day.forex_category[0].cash_buy.to_string(), "148.7");
-        assert_eq!(day.forex_category[0].item.code, "USD");
+        assert_eq!((day.rates[0].buy.as_str(), day.rates[0].sell.as_str()), ("148.7", "149.3"));
+        assert_eq!((day.rates[1].buy.as_str(), day.rates[1].currency.unit), ("9.13", 10));
 
-        let missing: MachbankResponse = serde_json::from_str(r#"{"code":400,"message":"Forex rate not found","exception":"GeneralException"}"#).unwrap();
+        let nabil: BankResponse = serde_json::from_str(r#"{"resCod":"200","data":{"date":"2026-12-11","time":"09:49:24","forexCategory":[{"unit":1,"cash_buy":"147.409250","non_cash_buy":"148.150000","sell":"148.752000","item":{"name":"Us Dollar","code":"USD"}},{"unit":1,"cash_buy":"0.914700","sell":"0.920000","item":{"name":"Japanese Yen","code":"JPY"}},{"unit":1,"cash_buy":"0.111200","sell":"0.112000","item":{"name":"Korean Won","code":"KRW"}}]}}"#).unwrap();
+        let day = bank_day(nabil.data.unwrap());
+        assert_eq!(day.rates[0].buy, "147.40925");
+        assert_eq!((day.rates[1].buy.as_str(), day.rates[1].currency.unit), ("9.147", 10));
+        assert_eq!((day.rates[2].sell.as_str(), day.rates[2].currency.unit), ("11.2", 100));
+
+        let missing: BankResponse = serde_json::from_str(r#"{"code":400,"message":"Forex rate not found","exception":"GeneralException"}"#).unwrap();
         assert!(missing.data.is_none());
+    }
+
+    #[test]
+    fn nrb_week_parses() {
+        let body: NrbResponse = serde_json::from_str(r#"{"status":{"code":200},"data":{"payload":[{"date":"2026-12-08","published_on":"2026-12-08 00:00:42","rates":[{"currency":{"iso3":"INR","name":"Indian Rupee","unit":100},"buy":"160.00","sell":"160.15"},{"currency":{"iso3":"USD","name":"U.S. Dollar","unit":1},"buy":"148.07","sell":"148.67"}]}]}}"#).unwrap();
+        let day = &body.data.payload[0];
+        assert_eq!((day.date.as_str(), day.rates[1].buy.as_str(), day.rates[0].currency.unit), ("2026-12-08", "148.07", 100));
+    }
+
+    #[test]
+    fn hamro_patro_history_becomes_days() {
+        let html = r#"<html><script id="hp-bootstrap" type="application/json">{"path":"/en/forex","data":{"segment":{"name":"Foreign Exchange","date":"2026-12-12","items":[{"name":"U.S. dollar","symbol":"USD","prices":[{"name":"Buy","price":{"date":"2026-12-12","price":147.58},"history":[{"date":"2026-12-12","price":147.58},{"date":"2026-12-11","price":148.13}]},{"name":"Sell","price":{"date":"2026-12-12","price":148.18},"history":[{"date":"2026-12-12","price":148.18},{"date":"2026-12-11","price":148.73}]}]},{"name":"Japanese Yen(10)","symbol":"JPY","prices":[{"name":"Buy","history":[{"date":"2026-12-12","price":9.15}]},{"name":"Sell","history":[{"date":"2026-12-12","price":9.19}]}]}]}}}</script></html>"#;
+        let days = hamro_patro_days(html).unwrap();
+        assert_eq!(days.iter().map(|d| d.date.as_str()).collect::<Vec<_>>(), ["2026-12-12", "2026-12-11"]);
+        assert_eq!((days[0].rates[0].buy.as_str(), days[0].rates[0].sell.as_str()), ("147.58", "148.18"));
+        assert_eq!((days[0].rates[1].currency.iso3.as_str(), days[0].rates[1].buy.as_str(), days[0].rates[1].currency.unit), ("JPY", "9.15", 10));
+        assert_eq!(days[1].rates.len(), 1);
+        assert!(hamro_patro_days("<html></html>").is_err());
     }
 }
