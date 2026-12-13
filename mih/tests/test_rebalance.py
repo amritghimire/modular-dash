@@ -227,3 +227,15 @@ def test_a_buy_line_names_the_company():
     line = buy_line(plan_month([], universe, ScoringConfig(), 30000.0)["buys"][0])
     assert line.startswith("BUY B1 — B1 Ltd. (Banks, new): ")
     assert buy_line({**plan_month([], _universe(), ScoringConfig(), 30000.0)["buys"][0]}).startswith("BUY B1 (Banks, new): ")
+
+
+def test_the_dividend_tab_beats_the_panel_for_this_years_cash():
+    from mih.intelligence.rebalance import _latest_cash
+
+    class Router:
+        def dividend_history(self, sym, cached_only=False):
+            return [("075-076", 22.0, 12.0), ("076-077", 1.76, 33.5), ("076-077", 0.0, 0.0)] if sym == "NABIL" else None
+
+    panel = {"cash_dividends": [[0.0, "076-077"]]}
+    assert _latest_cash(Router(), "NABIL", panel) == 1.76
+    assert _latest_cash(Router(), "OTHER", {"cash_dividends": [[5.0, "082-083"]]}) == 5.0

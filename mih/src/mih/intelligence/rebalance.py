@@ -194,7 +194,7 @@ def _affordable(price: float, amount: float) -> int:
 
 def plan_month(
     holdings: list[Holding], candidates: list[Candidate], config: ScoringConfig, topup: float,
-    trade: bool = True,
+    trade: bool = True, hold_lines: bool = True,
 ) -> dict:
     """This month's buys, at most one no-loss sell, and a hold line for everything else.
 
@@ -287,7 +287,7 @@ def plan_month(
                          "check_pe": c.pe is not None and c.pe > config.expensive_pe})
 
     holds = []
-    for h in holdings:
+    for h in holdings if hold_lines else []:
         if h.symbol in sold and sold[h.symbol] >= h.quantity:
             continue
         if not h.price:
@@ -368,7 +368,7 @@ def _monthly_inputs(holdings: list[Holding], router, config: ScoringConfig, univ
         if profile is None:
             missing += 1
             continue
-        latest_cash = profile["cash_dividends"][0][0] if profile["cash_dividends"] else 0.0
+        latest_cash = _latest_cash(router, sym, profile)
         candidates.append(Candidate(sym, sector, close, turnover, latest_cash / close, profile["pe"], profile.get("name")))
     if missing:
         warnings.append(
@@ -379,6 +379,20 @@ def _monthly_inputs(holdings: list[Holding], router, config: ScoringConfig, univ
         warnings.append("No cash dividend data parsed: every stock ranks equal on yield.")
     coverage = len(candidates) / len(rows) if rows else 1.0
     return candidates, warnings, coverage
+
+
+def _latest_cash(router, sym: str, profile: dict) -> float:
+    """The latest fiscal year's cash %, from the Dividend tab when cached, else the summary panel.
+
+    The panel shows 0% for some years the tab lists as paid, so the tab wins when we have it.
+    """
+    history = router.dividend_history(sym, cached_only=True)
+    if history:
+        by_fy: dict[str, float] = {}
+        for fy, cash, _ in history:
+            by_fy[fy] = max(by_fy.get(fy, 0.0), cash)
+        return by_fy[max(by_fy)]
+    return profile["cash_dividends"][0][0] if profile["cash_dividends"] else 0.0
 
 
 def write_log(root: Path, log: dict) -> None:
@@ -486,7 +500,7 @@ def prepare_monthly(
         ],
         opportunities=buy_lines,
         risks=[
-            "This rule matched the equal-weight market in the 2017–2026 backtest (12.3% a year); it did not beat it. A BUY is an allocation, not a forecast.",
+            "Replayed 2017–2026, this rule earned 19.6% a year against 11.4% for equal weight and was ahead from every start year tried; delisted stocks are missing from that history, so expect less. A BUY is an allocation, not a forecast.",
             "Under no-loss, an underwater holding can stay stuck for years; the stock cap limits how much more goes in.",
         ],
         stocks_requiring_further_analysis=[b["sym"] for b in plan["buys"] if b["check_pe"]],

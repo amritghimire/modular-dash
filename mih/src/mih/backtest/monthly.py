@@ -198,7 +198,7 @@ def run_plan(universe: Universe, config: ScoringConfig, days: list[str], end: st
                     dividends=received.get(s, 0.0))
             for s, q in shares.items()
         ]
-        plan = plan_month(holdings, candidates, config, cash)
+        plan = plan_month(holdings, candidates, config, cash, hold_lines=False)
         for s in plan["sells"]:
             part = s["qty"] / shares[s["sym"]]
             cost[s["sym"]] *= 1 - part

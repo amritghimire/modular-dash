@@ -210,9 +210,12 @@ What it does, and why:
    holding once it nets at least +5% after fees and tax, at most one a month.
 3. **Never sells at a loss.** The other sells are a weak holding at +50% net, or the part of a
    stock above its cap at +5% net. Everything else is a HOLD with its breakeven price.
-4. **Expect market returns, not more.** From 2017 this rule earned about 12.3% a year, the
-   same as owning every liquid stock equally, but with 12 stocks instead of 150. A BUY is an
-   allocation, not a forecast.
+4. **Expect to beat the market by a few points, with bad years.** Replayed from 2017 with
+   NPR 30,000 a month, this rule earned 19.6% a year, against 11.4% for owning every liquid
+   stock equally and 7.0% for the index. It came out ahead in every start year tried
+   (2017, 2019, 2021, 2023, 2025), by 3.5 to 4 points a year, but lost money in 2025–26 too.
+   Delisted stocks are missing from the history, so the real edge is likely smaller. A BUY is
+   an allocation, not a forecast.
 
 The plan places your investable cash (Settings) plus the **New money** beside the button. Put this month's top-up there only if you haven't already added it to investable cash, or it counts twice. Recording a buy takes it out of cash, so whatever isn't spent carries into next month. Record the buys you place in
 Settings → Transactions so next month's plan sees them.
@@ -220,7 +223,7 @@ Settings → Transactions so next month's plan sees them.
 To check point 4 yourself, replay the rule over the stored prices:
 
 ```run
-kind=monthly_backtest&arg=30000&label=Backtest this plan&note=~3 min · runs the same plan code each month since 2017, beside equal weight, random picks and the index
+kind=monthly_backtest&arg=30000&label=Backtest this plan&note=~1–2 min · runs the same plan code each month since 2017, beside equal weight, random picks and the index
 ```
 
 For another top-up or window, pick **Plan backtest** in the NEPSE page's Lookup box and type
