@@ -102,3 +102,22 @@ def test_sector_history_does_not_treat_intraday_points_as_sessions():
     result = provider.fetch_sector_index_history()
 
     assert all(len(series) == 1 for series in result.data.values())
+
+
+def test_a_banks_funds_and_debentures_leave_the_bank_sector():
+    class Client:
+        def getSectorScrips(self):
+            return {"Commercial Banks": ["NABIL", "SEF", "ADBLD83", "NABILPNP"], "Mutual Fund": ["NICBF"]}
+
+        def getCompanyList(self):
+            return [{"symbol": "NABIL", "instrumentType": "Equity"},
+                    {"symbol": "SEF", "instrumentType": "Mutual Funds"},
+                    {"symbol": "ADBLD83", "instrumentType": "Non-Convertible Debentures"},
+                    {"symbol": "NABILPNP", "instrumentType": "Preference Shares"},
+                    {"symbol": "NICBF", "instrumentType": "Mutual Funds"}]
+
+    provider = object.__new__(NepalstockProvider)
+    provider._client = Client()
+    data = provider.fetch_sector_constituents().data
+    assert data == {"Commercial Banks": ["NABIL"], "Mutual Fund": ["SEF", "NICBF"],
+                    "Corporate Debenture": ["ADBLD83"], "Preference Share": ["NABILPNP"]}

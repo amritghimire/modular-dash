@@ -500,7 +500,7 @@ def prepare_monthly(
         ],
         opportunities=buy_lines,
         risks=[
-            "Replayed 2017–2026, this rule earned 19.6% a year against 11.4% for equal weight and was ahead from every start year tried; delisted stocks are missing from that history, so expect less. A BUY is an allocation, not a forecast.",
+            "Replayed 2017–2026, this rule earned 10.5% a year against 10.9% for equal weight; from later start years it was ahead, so expect about the market, not more. A BUY is an allocation, not a forecast.",
             "Under no-loss, an underwater holding can stay stuck for years; the stock cap limits how much more goes in.",
         ],
         stocks_requiring_further_analysis=[b["sym"] for b in plan["buys"] if b["check_pe"]],

@@ -443,17 +443,27 @@ class NepalstockProvider:
             warnings=warnings,
         )
 
+    # NEPSE files a bank's debentures, funds and preference shares under the bank's sector;
+    # these labels put them where the non-equity filters look for them.
+    _NON_EQUITY_SECTOR = {
+        "Mutual Funds": "Mutual Fund",
+        "Non-Convertible Debentures": "Corporate Debenture",
+        "Preference Shares": "Preference Share",
+    }
+
     def fetch_sector_constituents(self) -> FetchResult:
         fetched_at = datetime.now(timezone.utc).isoformat()
         warnings: list[str] = []
         mapping: dict[str, list[str]] = {}
         try:
             scrips = self._client.getSectorScrips()
+            kinds = {str(c.get("symbol", "")).upper(): c.get("instrumentType") for c in self._client.getCompanyList()}
             if isinstance(scrips, dict):
-                mapping = {
-                    str(sector): [str(sym).strip().upper() for sym in symbols if str(sym).strip()]
-                    for sector, symbols in scrips.items()
-                }
+                for sector, symbols in scrips.items():
+                    for sym in (str(s).strip().upper() for s in symbols):
+                        if sym:
+                            label = self._NON_EQUITY_SECTOR.get(kinds.get(sym) or "", str(sector))
+                            mapping.setdefault(label, []).append(sym)
         except Exception as exc:
             warnings.append(f"sector scrips endpoint failed ({exc})")
         if not mapping:
