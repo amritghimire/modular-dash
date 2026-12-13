@@ -23,9 +23,11 @@
   function lookupHint() {
     const opt = kind.selectedOptions[0];
     hint.textContent = opt?.dataset.hint || '';
-    const needsArg = ['stock', 'sector', 'floorsheet', 'backtest'].includes(kind.value);
-    argLabel.textContent = kind.value === 'sector' ? 'Sector' : kind.value === 'backtest' ? 'Signal, from, to' : 'Ticker';
-    arg.placeholder = kind.value === 'sector' ? 'e.g. Hydropower' : kind.value === 'backtest' ? 'trend 2022-01-01 2024-12-31' : needsArg ? 'e.g. NABIL' : 'Not needed';
+    const needsArg = ['stock', 'sector', 'floorsheet', 'backtest', 'monthly_backtest'].includes(kind.value);
+    const k = kind.value;
+    argLabel.textContent = k === 'sector' ? 'Sector' : k === 'backtest' ? 'Signal, from, to' : k === 'monthly_backtest' ? 'Top-up, from, to' : 'Ticker';
+    arg.placeholder = k === 'sector' ? 'e.g. Hydropower' : k === 'backtest' ? 'trend 2022-01-01 2024-12-31'
+      : k === 'monthly_backtest' ? '30000 2017-01-12' : needsArg ? 'e.g. NABIL' : 'Not needed';
   }
   function selectTab(name) {
     tab = name;
@@ -85,12 +87,12 @@
     if (start.done) { out.innerHTML = start.html || fail('The analysis returned nothing. Try again.'); return; }
     let jobId = start.job_id, restarts = 0;
     const holdings = start.holdings || 1;
-    const estimate = k === 'monthly' ? 100 : k === 'backtest' ? 75 : k === 'history' ? 6 : start.slow ? Math.max(8, holdings * 2.2) : 4;
+    const estimate = k === 'monthly_backtest' ? 180 : k === 'monthly' ? 100 : k === 'backtest' ? 75 : k === 'history' ? 6 : start.slow ? Math.max(8, holdings * 2.2) : 4;
     const t0 = Date.now();
     const progress = () => {
       const s = Math.round((Date.now() - t0) / 1000);
       out.innerHTML = '<p class="g-state">Working… ' + s + ' s' +
-        (k === 'backtest' ? ', replaying the window, then 25 random runs to test the result' : start.slow ? ', checking ' + holdings + ' holdings one by one' : '') +
+        (k === 'backtest' ? ', replaying the window, then 25 random runs to test the result' : k === 'monthly_backtest' ? ', replaying the plan month by month, then 25 random runs' : start.slow ? ', checking ' + holdings + ' holdings one by one' : '') +
         '</p><span class="g-skeleton np-skel"></span>';
     };
     progress();

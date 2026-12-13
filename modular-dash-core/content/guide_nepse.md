@@ -217,6 +217,15 @@ What it does, and why:
 The plan places your investable cash (Settings) plus the **New money** beside the button. Put this month's top-up there only if you haven't already added it to investable cash, or it counts twice. Recording a buy takes it out of cash, so whatever isn't spent carries into next month. Record the buys you place in
 Settings → Transactions so next month's plan sees them.
 
+To check point 4 yourself, replay the rule over the stored prices:
+
+```run
+kind=monthly_backtest&arg=30000&label=Backtest this plan&note=~3 min · runs the same plan code each month since 2017, beside equal weight, random picks and the index
+```
+
+For another top-up or window, pick **Plan backtest** in the NEPSE page's Lookup box and type
+`top-up [from] [to]`, e.g. `30000 2021-01-12`.
+
 ---
 
 ## 5. Staying honest

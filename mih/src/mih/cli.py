@@ -143,8 +143,13 @@ def _build_parser() -> argparse.ArgumentParser:
     backtest = subparsers.add_parser("backtest", help="test MIH's rules against stored history")
     backtest.add_argument("--signal", default="combined",
                           help="trend | mean_reversion | low_vol | combined")
-    backtest.add_argument("--from", dest="start", required=True, help="YYYY-MM-DD")
-    backtest.add_argument("--to", dest="end", required=True, help="YYYY-MM-DD")
+    backtest.add_argument("--from", dest="start", help="YYYY-MM-DD")
+    backtest.add_argument("--to", dest="end", help="YYYY-MM-DD")
+    backtest.add_argument("--monthly", action="store_true",
+                          help="replay the monthly plan (`prepare monthly`) instead of a signal")
+    backtest.add_argument("--topup", type=float, default=30_000.0, help="monthly: NPR put in each month")
+    backtest.add_argument("--fetch-secs", type=float, default=120.0,
+                          help="monthly: time to spend fetching missing dividend history")
     backtest.add_argument("--capital", type=float, default=1_000_000.0)
     backtest.add_argument("--positions", type=int, default=5)
     backtest.add_argument("--holding-days", type=int, default=40)
@@ -227,9 +232,62 @@ def _run_store(args, settings) -> None:
 
 
 
+def _run_monthly_backtest(args, settings) -> None:
+    """`mih backtest --monthly` — the live monthly rule replayed over the store."""
+    import json
+    import time
+    from datetime import date
+
+    from mih.backtest.monthly import backtest_monthly
+    from mih.normalize.sector import build_sector_index
+    from mih.scoring.config import load_scoring_config
+    from mih.store import PriceStore
+
+    router = ProviderRouter(settings)
+    sectors = build_sector_index(router.fetch_sector_constituents())
+    deadline = time.monotonic() + args.fetch_secs
+
+    def dividends(sym: str):
+        return router.dividend_history(sym, cached_only=time.monotonic() > deadline)
+
+    with PriceStore(settings.price_db) as store:
+        result = backtest_monthly(store, sectors, dividends, load_scoring_config(settings),
+                                  args.start or "2017-01-12", args.end or date.today().isoformat(), args.topup)
+    if args.json:
+        print(json.dumps(result, indent=2))
+        return
+    if "error" in result:
+        print(result["error"])
+        return
+    print(f"Monthly plan, NPR {result['topup']:,.0f} a month, {result['start']} to {result['end']} "
+          f"({result['months']} months, NPR {result['invested']:,.0f} in)")
+    print(f"  dividend history for {result['coverage']:.0%} of {result['ranked']} ranked stocks")
+    if result.get("collecting"):
+        print("  Too little dividend history to run yet; run again to fetch more.")
+        return
+    rows = [("Monthly plan", result["plan"]), ("Equal-weight universe", result["equal_weight"])]
+    if result["index"]:
+        rows.append(("NEPSE index (price only)", result["index"]))
+    for name, r in rows:
+        print(f"  {name:26} XIRR {r['xirr_pct']:5.1f}%  final {r['final']:>12,}  "
+              f"months up {r['months_up']}/{r['months']}  worst {r['worst_month_pct']}%")
+    rnd = result["random"]
+    print(f"  random picks, same rules: median {rnd['median_xirr_pct']}% "
+          f"[{rnd['p10_xirr_pct']}–{rnd['p90_xirr_pct']}], plan at the {rnd['plan_percentile']}th percentile")
+    plan = result["plan"]
+    print(f"  plan ends with {plan['held']} stocks, {plan['underwater']} underwater, after {plan['sells']} sells")
+
+
 def _run_backtest(args, settings) -> None:
     """`mih backtest` — run one configuration and report it with its caveats."""
     import json
+
+    if args.monthly:
+        _run_monthly_backtest(args, settings)
+        return
+    if not (args.start and args.end):
+        print("--from and --to are required for a signal backtest.")
+        return
 
     from mih.backtest import Backtest, Config
     from mih.backtest.signals import REGISTRY

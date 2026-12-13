@@ -187,6 +187,28 @@ class ProviderRouter:
         cache.write_json(symbol, {"fetched_at": datetime.now(timezone.utc).isoformat(), **result})
         return result
 
+    def dividend_history(self, symbol: str, cached_only: bool = False) -> list[tuple[str, float, float]] | None:
+        """Every fiscal year's (FY, cash %, bonus %), refetched after 30 days; ``None`` when unknown.
+
+        ``cached_only`` serves a stale copy rather than nothing: old years don't change.
+        """
+        if self.settings.provider_mode == "demo":
+            return []
+        symbol = symbol.upper()
+        cache = FileCache(self.settings.cache_dir / "dividend_history")
+        cached = cache.read_json(symbol)
+        fresh = cached and datetime.now(timezone.utc) - datetime.fromisoformat(cached["fetched_at"]) < timedelta(days=30)
+        if cached and (fresh or cached_only):
+            return [tuple(d) for d in cached["dividends"]]
+        if cached_only:
+            return None
+        result = self.merolagani.fetch_dividend_history(symbol)
+        if result.is_partial:
+            return None
+        rows = [tuple(d) for d in result.data["dividends"]]
+        cache.write_json(symbol, {"fetched_at": datetime.now(timezone.utc).isoformat(), "dividends": rows})
+        return rows
+
     def history_source(self) -> MarketDataProvider:
         """The upstream history provider, bypassing the store.
 

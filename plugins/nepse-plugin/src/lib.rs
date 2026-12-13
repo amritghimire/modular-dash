@@ -2543,14 +2543,16 @@ pub async fn lookup_fragment(
             ]
         }
         "history" => vec!["store".into(), "status".into(), "--json".into()],
+        "monthly_backtest" => monthly_backtest_args(arg),
         _ => {
             return r#"<p class="g-state error">Enter a ticker or sector to look up.</p>"#.to_string()
         }
     };
     let argv: Vec<&str> = args.iter().map(String::as_str).collect();
     // These two return their own JSON shapes, not an IntelligenceReport.
-    if matches!(kind, "backtest" | "history") {
+    if matches!(kind, "backtest" | "history" | "monthly_backtest") {
         return match mih_client::run_mih_value(permit, &argv, &mode).await {
+            Ok(value) if kind == "monthly_backtest" => render_monthly_backtest(&value),
             Ok(value) if kind == "backtest" => {
                 // `args` was built as ["backtest", "--signal", <name>, ...] just above.
                 let requested = args
@@ -2680,6 +2682,102 @@ Leave it blank for the combined signal over the last three years.
 }
 
 /// What the local price history actually covers — including what is wrong with it.
+/// `topup [from] [to]` for the monthly-plan backtest; a blank box runs NPR 30,000 from 2017.
+fn monthly_backtest_args(arg: &str) -> Vec<String> {
+    let parts: Vec<&str> = arg.split_whitespace().collect();
+    let topup = parts
+        .first()
+        .and_then(|t| t.parse::<f64>().ok())
+        .filter(|t| *t > 0.0)
+        .unwrap_or(30_000.0);
+    let mut v = vec![
+        "backtest".into(),
+        "--monthly".into(),
+        "--topup".into(),
+        format!("{topup:.0}"),
+        "--fetch-secs".into(),
+        "120".into(),
+    ];
+    if let Some(from) = parts.get(1) {
+        v.extend(["--from".into(), from.to_string()]);
+    }
+    if let Some(to) = parts.get(2) {
+        v.extend(["--to".into(), to.to_string()]);
+    }
+    v.push("--json".into());
+    v
+}
+
+/// The monthly rule replayed through the live plan code, beside what it has to beat.
+fn render_monthly_backtest(value: &serde_json::Value) -> String {
+    if let Some(e) = value["error"].as_str() {
+        return format!(r#"<p class="g-state error">{}</p>"#, html_escape(e));
+    }
+    let coverage = value["coverage"].as_f64().unwrap_or(0.0) * 100.0;
+    let ranked = value["ranked"].as_i64().unwrap_or(0);
+    if value["collecting"].as_bool().unwrap_or(false) {
+        return format!(
+            r#"<p class="g-state">Still collecting dividend history: {coverage:.0}% of the {ranked} stocks the plan would have ranked, 90% needed. Each run fetches about two minutes' worth; press Refresh again.</p>"#
+        );
+    }
+    let x = |r: &serde_json::Value| r["xirr_pct"].as_f64().unwrap_or(0.0);
+    let row = |name: &str, r: &serde_json::Value, note: &str| -> String {
+        format!(
+            r#"<tr><td>{name}</td><td class="n"><b>{:.1}%</b></td><td class="n">{}</td><td class="n">{}/{}</td><td class="n">{:.1}%</td><td class="np-sub">{note}</td></tr>"#,
+            x(r),
+            group_plain(r["final"].as_f64().unwrap_or(0.0)),
+            r["months_up"].as_i64().unwrap_or(0),
+            r["months"].as_i64().unwrap_or(0),
+            r["worst_month_pct"].as_f64().unwrap_or(0.0),
+        )
+    };
+    let plan = &value["plan"];
+    let ew = &value["equal_weight"];
+    let rnd = &value["random"];
+    let gap = x(plan) - x(ew);
+    let verdict = if gap.abs() < 0.5 {
+        format!("The plan matched equal weight ({gap:+.1} points a year): it spreads money well, it does not pick winners.")
+    } else if gap > 0.0 {
+        format!("The plan beat equal weight by {gap:.1} points a year.")
+    } else {
+        format!("The plan trailed equal weight by {:.1} points a year.", -gap)
+    };
+    let mut rows = row("Monthly plan", plan, "the live rule, month by month");
+    rows += &row("Equal-weight universe", ew, "every ranked stock, every month");
+    if value["index"].is_object() {
+        rows += &row("NEPSE index", &value["index"], "price only, no dividends");
+    }
+    format!(
+        r#"<div class="np-report"><section class="np-block">
+<h2>Backtest: the monthly plan</h2>
+<p class="np-note">NPR {topup} a month, {start} to {end}: {months} months, NPR {invested} in. Same fees, sells and caps as the live plan.</p>
+<p class="g-note"><b>{verdict}</b> Random picks under the same rules: median {rmed:.1}% (10th–90th: {r10:.1}% to {r90:.1}%); the plan sits at the {pctile}th percentile.</p>
+<div class="g-scroll"><table class="g-table"><thead><tr><th></th><th class="n">XIRR</th><th class="n">Final NPR</th><th class="n">Months up</th><th class="n">Worst month</th><th></th></tr></thead><tbody>{rows}</tbody></table></div>
+<p class="np-note">The plan ends with {held} stocks, {under} below cost after dividends, after {sells} sells.</p>
+<h4>Where this can be wrong</h4>
+<ul class="np-list">
+<li>Dividend history covers {coverage:.0}% of the {ranked} stocks ranked; the rest are left out of each month's choice.</li>
+<li>Delisted and merged stocks are not in the store, so the past looks a little better than it was.</li>
+<li>Each dividend is dated 1 December after its fiscal year; the real dates vary by a few months.</li>
+<li>Sectors are today's; a stock that moved sector is ranked in its current one.</li>
+</ul>
+</section></div>"#,
+        topup = group_plain(value["topup"].as_f64().unwrap_or(0.0)),
+        start = html_escape(value["start"].as_str().unwrap_or("")),
+        end = html_escape(value["end"].as_str().unwrap_or("")),
+        months = value["months"].as_i64().unwrap_or(0),
+        invested = group_plain(value["invested"].as_f64().unwrap_or(0.0)),
+        verdict = html_escape(&verdict),
+        rmed = rnd["median_xirr_pct"].as_f64().unwrap_or(0.0),
+        r10 = rnd["p10_xirr_pct"].as_f64().unwrap_or(0.0),
+        r90 = rnd["p90_xirr_pct"].as_f64().unwrap_or(0.0),
+        pctile = rnd["plan_percentile"].as_i64().unwrap_or(0),
+        held = plan["held"].as_i64().unwrap_or(0),
+        under = plan["underwater"].as_i64().unwrap_or(0),
+        sells = plan["sells"].as_i64().unwrap_or(0),
+    )
+}
+
 fn render_history(value: &serde_json::Value) -> String {
     let coverage = &value["coverage"];
     let thin = value["thin_symbol_count"].as_i64().unwrap_or(0);
@@ -2869,6 +2967,35 @@ mod tests {
 
     fn fixture() -> IntelligenceReport {
         serde_json::from_str(FIXTURE).expect("fixture should deserialize")
+    }
+
+    #[test]
+    fn the_monthly_backtest_reads_topup_and_window() {
+        let blank = monthly_backtest_args("");
+        assert_eq!(blank[..4], ["backtest", "--monthly", "--topup", "30000"]);
+        assert!(!blank.contains(&"--from".to_string()));
+        let v = monthly_backtest_args("27000 2019-01-12 2024-12-31");
+        assert!(v.windows(2).any(|w| w == ["--topup", "27000"]));
+        assert!(v.windows(2).any(|w| w == ["--from", "2019-01-12"]));
+        assert!(v.windows(2).any(|w| w == ["--to", "2024-12-31"]));
+    }
+
+    #[test]
+    fn the_monthly_backtest_leads_with_the_gap_to_equal_weight() {
+        let run = |x: f64| serde_json::json!({"xirr_pct": x, "final": 5_000_000, "months_up": 70, "months": 118, "worst_month_pct": -9.5});
+        let value = serde_json::json!({
+            "start": "2017-01-12", "end": "2026-12-13", "topup": 30000, "months": 119, "invested": 3570000,
+            "coverage": 0.95, "ranked": 280, "plan": run(12.3).as_object().unwrap().clone().into_iter()
+                .chain([("held".into(), 12.into()), ("underwater".into(), 2.into()), ("sells".into(), 4.into())]).collect::<serde_json::Map<_, _>>(),
+            "equal_weight": run(12.1), "index": run(7.1),
+            "random": {"median_xirr_pct": 11.0, "p10_xirr_pct": 9.0, "p90_xirr_pct": 13.0, "plan_percentile": 70},
+        });
+        let html = render_monthly_backtest(&value);
+        assert!(html.contains("matched equal weight (+0.2 points"), "{html}");
+        assert!(html.contains("70th percentile"));
+        assert!(html.contains("3,570,000"));
+        let collecting = render_monthly_backtest(&serde_json::json!({"collecting": true, "coverage": 0.4, "ranked": 280}));
+        assert!(collecting.contains("40% of the 280 stocks"));
     }
 
     #[test]

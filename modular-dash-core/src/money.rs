@@ -310,6 +310,7 @@ const LOOKUPS: &[(&str, &str, &str)] = &[
     ("portfolio", "Portfolio", "Valuation, profit or loss and sector mix from your holdings."),
     ("risk", "Risk", "Volatility, drawdown and how each holding moves with NEPSE."),
     ("backtest", "Backtest", "Tests the engine's own rules on ten years of prices. Type: signal from to."),
+    ("monthly_backtest", "Plan backtest", "Replays the monthly plan since 2017. Type: top-up [from] [to]."),
     ("history", "Price history", "What the stored price history covers, and its gaps."),
 ];
 

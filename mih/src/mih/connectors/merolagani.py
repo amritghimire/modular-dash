@@ -91,6 +91,37 @@ def _parse_fundamentals(html: str) -> dict[str, Any]:
     return {k: v for k, v in fields.items() if v is not None}
 
 
+def _pct(text: str) -> float:
+    match = re.search(r"[\d.]+", text)
+    return float(match.group()) if match else 0.0
+
+
+def _parse_dividend_tab(html: str) -> tuple[list[tuple[str, float, float]], int] | None:
+    """(fiscal year, cash %, bonus %) rows from the Dividend tab, and its page count.
+
+    ``None`` when the tab is missing, so a failed load never reads as "never paid".
+    """
+    from bs4 import BeautifulSoup
+
+    tab = BeautifulSoup(html, "html.parser").find(id="divDividend")
+    if tab is None or tab.find("table") is None:
+        return None
+    rows = []
+    for tr in tab.find_all("tr"):
+        cells = [td.get_text(strip=True) for td in tr.find_all("td")]
+        if len(cells) >= 4 and re.fullmatch(r"\d{3}-\d{3}", cells[1]):
+            rows.append((cells[1], _pct(cells[2]), _pct(cells[3])))
+    pages = re.search(r"Total pages:\s*(\d+)", tab.get_text(" "))
+    return rows, int(pages.group(1)) if pages else 1
+
+
+def _form_fields(html: str) -> dict[str, str]:
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(html, "html.parser")
+    return {str(i["name"]): str(i.get("value", "")) for i in soup.select("input[type=hidden][name]")}
+
+
 def _parse_company_name(html: str, symbol: str) -> str:
     """The company's name from its page header, without the trailing "(SYMBOL)"."""
     match = re.search(r'id="ctl00_ContentPlaceHolder1_CompanyDetail1_companyName"[^>]*>([^<]+)', html)
@@ -233,5 +264,57 @@ class MerolaganiProvider:
             dataset="company_profile",
             fetched_at=datetime.now(timezone.utc).isoformat(),
             is_partial=not fundamentals,
+            warnings=warnings,
+        )
+
+    def fetch_dividend_history(self, symbol: str) -> FetchResult:
+        """Every fiscal year's cash and bonus %, from the company page's Dividend tab.
+
+        The tab loads by ASP.NET postback, ten years a page. The summary panel on the page
+        itself has no bonus history and shows 0% for some years the tab lists as paid.
+        """
+        url = f"https://merolagani.com/CompanyDetail.aspx?symbol={symbol.upper()}"
+        prefix = "ctl00$ContentPlaceHolder1$CompanyDetail1$"
+        session = requests.Session()
+        session.headers["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+        rows: list[tuple[str, float, float]] = []
+        warnings: list[str] = []
+        complete = False
+        try:
+            _rate_limiter.wait()
+            page = session.get(url, timeout=self.timeout_secs)
+            page.raise_for_status()
+            form = {**_form_fields(page.text), f"{prefix}btnDividendTab": ""}
+            _rate_limiter.wait()
+            page = session.post(url, data=form, timeout=self.timeout_secs)
+            page.raise_for_status()
+            parsed = _parse_dividend_tab(page.text)
+            if parsed is None:
+                raise ValueError("no Dividend tab in the response")
+            rows, pages = parsed
+            pager = re.search(r'name="(' + re.escape(prefix) + r'PagerControl\d+\$)hdnCurrentPage"[^>]*?',
+                              page.text.split('id="divDividend"', 1)[-1])
+            for n in range(2, pages + 1):
+                if pager is None:
+                    raise ValueError("Dividend tab has more pages but no pager")
+                form = {**_form_fields(page.text), f"{pager.group(1)}hdnCurrentPage": str(n),
+                        f"{pager.group(1)}btnPaging": ""}
+                _rate_limiter.wait()
+                page = session.post(url, data=form, timeout=self.timeout_secs)
+                page.raise_for_status()
+                more = _parse_dividend_tab(page.text)
+                if more is None:
+                    raise ValueError(f"Dividend tab page {n} did not load")
+                rows += more[0]
+            complete = True
+        except (requests.RequestException, ValueError) as exc:
+            warnings.append(f"dividend history fetch failed ({exc})")
+
+        return FetchResult(
+            data={"dividends": rows},
+            provider=self.name,
+            dataset="dividend_history",
+            fetched_at=datetime.now(timezone.utc).isoformat(),
+            is_partial=not complete,
             warnings=warnings,
         )
