@@ -805,6 +805,37 @@ pub async fn read_day_handler(State(state): State<AppState>, Uid(uid): Uid, Quer
     }
 }
 
+/// Write the listed stories of one Nepal day as a single bulletin, with the same read filter,
+/// desk, source and search the reader is looking at.
+pub async fn day_script_handler(State(state): State<AppState>, Uid(uid): Uid, Query(q): Query<NewsQuery>) -> Response {
+    let since = crate::handlers::news_last_seen(&state.database_pool, uid).await;
+    let filter = match Filter::new(&q, since, uid) {
+        Ok(filter) => filter,
+        Err(error) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))).into_response(),
+    };
+    let Some(day) = filter.day else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Choose a day to summarize" }))).into_response();
+    };
+    let rows = match list_rows(&state.database_pool, &filter, i32::MAX.into(), 0, None).await {
+        Ok((rows, _)) => rows,
+        Err(error) => return failure(error),
+    };
+    let stories = rows
+        .iter()
+        .map(|r| {
+            let id: i32 = r.get("id");
+            let title = r.get::<Option<String>, _>("translated_title").unwrap_or_else(|| r.get("title"));
+            let excerpt = r.get::<Option<String>, _>("translated_excerpt").or_else(|| r.get("excerpt")).unwrap_or_default();
+            let excerpt: String = excerpt.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(240).collect();
+            let at = r.get::<Option<DateTime<Utc>>, _>("published_at").unwrap_or_else(|| r.get("first_seen_at"));
+            let line = crate::llm_prompt::news_line(&format!("N{id}"), &title, &r.get::<String, _>("source_name"), &r.get::<String, _>("url"), Some(at));
+            crate::day_script::Story { id, section: r.get("section"), section_label: r.get("section_label"), thread: r.get("thread_id"), title, line: format!("{line} | {excerpt}") }
+        })
+        .collect();
+    let list = format!("{:?}", (&q.day, &q.status, &q.desk, &q.source, &q.q));
+    crate::day_script::start(&state, uid, day, list, stories).await
+}
+
 /// Return the labels already used by classified stories so the UI can offer
 /// them while still allowing a new custom label.
 pub async fn news_classification_suggestions_handler(

@@ -809,7 +809,7 @@ window.ModularDash = {
 (function () {
     const AI_CONTROLS = [
         '[data-md-assistant-open]', '[data-md-research-submit]', '[data-md-assistant-overlay]',
-        '#news-ask-btn', '#news-ask-q', '#news-sum-refresh', '#ns-refresh',
+        '#news-ask-btn', '[data-day-script]', '#news-ask-q', '#news-sum-refresh', '#ns-refresh',
         '#brief-gen', '#brief-refresh', '#brief-btn', '#ask-form', '#refresh-all',
         '#run-btn', '[onclick^="analyze("]', '[onclick^="recheck("]', '[onclick^="refreshOne("]',
         '.widget-refresh[onclick*="\',"]', '.np-act-refresh', '#suggest-all',

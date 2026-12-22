@@ -408,6 +408,7 @@ body.md-overlay-open{overflow:hidden}
 .g-dayhead h3 button>.g-ico{margin-left:auto;align-self:center;color:var(--ink-2);transition:transform .2s cubic-bezier(.2,.8,.2,1)}
 .g-dayhead [aria-expanded="true"]>.g-ico{transform:rotate(180deg)}
 .g-dayhead>.g-link{display:inline-flex;align-items:center;gap:var(--s1);min-height:44px;font-size:var(--t-small);white-space:nowrap}
+@media (max-width:600px){.g-dayhead{flex-wrap:wrap;gap:0 var(--s4)}.g-dayhead h3{flex-basis:100%}}
 .g-daybody{padding:0 0 var(--s5)}
 .g-daybody[hidden]{display:none}
 .g-dayblock.done .g-day-name{color:var(--ink-2);font-weight:400}

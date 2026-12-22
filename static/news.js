@@ -277,8 +277,9 @@
         const mark = day.unread && !day.done
             ? '<button type="button" class="g-link" data-day-read="' + day.day + '" aria-label="' + esc(markLabel) + '"' + (day.marking ? ' disabled' : '') + '>' + icon('check') + (day.marking ? 'Marking…' : 'Mark day read') + '</button>'
             : '';
+        const script = day.done ? '' : '<button type="button" class="g-link" data-day-script="' + day.day + '" aria-label="' + esc('Daily summary of ' + (date ? name + ', ' + date : name)) + '">' + icon('sparkles') + 'Daily summary</button>';
         const head = '<div class="g-dayhead"><h3><button type="button" data-day-toggle="' + day.day + '" aria-expanded="' + day.open + '" aria-controls="' + id + '">' +
-            '<span class="g-day-name">' + esc(name) + '</span><span class="g-meta">' + (day.done ? icon('check') : '') + esc(facts.join(' · ')) + '</span>' + icon('chevron-down') + '</button></h3>' + mark + '</div>';
+            '<span class="g-day-name">' + esc(name) + '</span><span class="g-meta">' + (day.done ? icon('check') : '') + esc(facts.join(' · ')) + '</span>' + icon('chevron-down') + '</button></h3>' + script + mark + '</div>';
         const error = day.error ? '<p class="g-state error">' + esc(day.error) + '</p>' : '';
         let inner;
         if (viewMode === 'topics') {
@@ -290,8 +291,19 @@
                 (day.loading ? 'Loading…' : 'More from ' + esc(name)) + '</button>' : '';
             inner = storiesHtml(day.items) + '<div class="g-topic-foot"><span class="g-meta">Showing ' + cap(day.items.length) + ' of ' + cap(day.count) + '</span>' + more + mark + '</div>';
         }
-        const body = '<div class="g-daybody" id="' + id + '"' + (day.open ? '' : ' hidden') + '>' + inner + error + '</div>';
+        const body = '<div class="g-daybody" id="' + id + '"' + (day.open ? '' : ' hidden') + '>' +
+            '<div class="g-answer" data-day-script-out' + (day.script ? '' : ' hidden') + '>' + scriptHtml(day.script) + '</div>' + inner + error + '</div>';
         return '<section class="g-dayblock' + (day.done ? ' done' : '') + '" data-day="' + day.day + '">' + head + body + '</section>';
+    }
+
+    function scriptHtml(s) {
+        if (!s) return '';
+        const text = (s.text || '').split(/\n{2,}/).map(p => '<p>' + esc(p) + '</p>').join('');
+        const note = s.state === 'writing' ? 'Writing the summary, ' + (s.covered || 0) + ' of ' + s.total + ' stories covered. A busy day takes a few minutes.'
+            : s.state === 'failed' ? (s.error || 'Couldn\'t reach the server. Press Daily summary to try again.')
+            : 'AI summary of ' + (s.total - s.missed.length) + ' of ' + s.total + ' stories. Check the stories before relying on it.' +
+                (s.missed.length ? ' Left out: ' + s.missed.join('; ') + '.' : '');
+        return '<div class="g-prose">' + text + '</div><p class="' + (s.state === 'failed' ? 'g-state error' : 'g-ai') + '">' + esc(note) + '</p>';
     }
 
     function daysHtml() {
@@ -546,6 +558,32 @@
         } finally {
             if (version === requestVersion) { day.loading = false; renderDay(day); }
         }
+    }
+
+    // Writes the day's listed stories as one bulletin, showing each part as it arrives.
+    async function writeDayScript(key) {
+        const day = DAYS.find(d => d.day === key);
+        if (!day || (day.script && day.script.state === 'writing')) return;
+        day.script = {state: 'writing', total: day.count};
+        day.open = true;
+        renderDay(day);
+        loadDayTopics(day);
+        $('[data-day-script="' + key + '"]', panel)?.focus();
+        const p = newsParams();
+        p.set('day', key);
+        let request = ['/api/news/day-script?' + p, {method: 'POST'}];
+        do {
+            try {
+                const res = await fetch(...request);
+                const d = await res.json();
+                day.script = res.ok && d.day === key ? d : {...day.script, state: 'failed', error: d.error || 'Another day\'s summary replaced this one. Press Daily summary to write it again.'};
+            } catch (_) { day.script = {...day.script, state: 'failed'}; }
+            const out = $('[data-day="' + key + '"] [data-day-script-out]', panel);
+            if (!DAYS.includes(day)) return;
+            if (out) out.innerHTML = scriptHtml(day.script);
+            request = ['/api/news/day-script'];
+            if (day.script.state === 'writing') await new Promise(resolve => setTimeout(resolve, 3000));
+        } while (day.script.state === 'writing' && DAYS.includes(day));
     }
 
     // Marks the day read, keeps it on screen as done and moves on to the next day.
@@ -816,6 +854,8 @@
         }
         const dayRead = t.closest('[data-day-read]');
         if (dayRead) { markDayRead(dayRead.dataset.dayRead); return; }
+        const dayScript = t.closest('[data-day-script]');
+        if (dayScript) { writeDayScript(dayScript.dataset.dayScript); return; }
         const dayMore = t.closest('[data-day-more]');
         if (dayMore) { loadDay(dayMore.dataset.dayMore); return; }
         if (t.closest('#news-retry')) { fetchPage(true); return; }

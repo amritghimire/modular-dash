@@ -65,7 +65,7 @@ async function openingChecks(browser, unread) {
             ] });
         }
         if (['/api/news/topics', '/api/news/days', '/api/news'].includes(url.pathname)) {
-            if (url.searchParams.get('limit') === '1') order.push('counts');
+            if (url.searchParams.get('limit') === '0') order.push('counts');
             else { deskRequests.push(url.searchParams.get('desk')); statuses.push(url.searchParams.get('status')); }
             const none = marketEmpty && url.searchParams.get('desk') === 'business';
             const days = unread && !none ? [{ day: '2025-01-01', count: unread, unread, source_count: 1, has_more: true, items: [politics] }] : [];
@@ -116,6 +116,7 @@ async function openingChecks(browser, unread) {
         await startInSections(page);
         const errors = [];
         const writes = [];
+        const scriptPart = { day: '2025-01-01', state: 'writing', text: 'Here is the news.', covered: 1, total: 2, missed: [], error: null };
         page.on('pageerror', error => errors.push(error.message));
         let delayedResponse;
         let holdSectionRequest = false;
@@ -125,8 +126,11 @@ async function openingChecks(browser, unread) {
             const send = value => route.fulfill({ json: value });
             if (request.method() !== 'GET') {
                 writes.push({ path: url.pathname, params: url.searchParams });
+                if (url.pathname === '/api/news/day-script') return send(scriptPart);
                 return send({ success: true, updated: 3 });
             }
+            if (url.pathname === '/api/me') return send({ is_admin: true });
+            if (url.pathname === '/api/news/day-script') return send({ ...scriptPart, state: 'done', covered: 2, text: 'Here is the news.\n\n<b>Parliament</b> met.' });
             if (url.pathname === '/api/news/days') {
                 if (url.searchParams.get('q') === 'no results') return send({ ...payload([]), days: [] });
                 return send({ ...payload([]), days: [
@@ -202,6 +206,14 @@ async function openingChecks(browser, unread) {
         assert.equal(await page.locator('[data-day-toggle="2025-01-01"]').getAttribute('aria-expanded'), 'true');
         await page.locator('[data-day-more="2025-01-01"]').click();
         await page.waitForFunction(() => document.querySelectorAll('#day-2025-01-01 .g-story').length === 3);
+        // The day's summary covers the list on screen and arrives in parts.
+        await page.locator('[data-day-script="2025-01-01"]').click();
+        await page.getByText('1 of 2 stories covered').waitFor();
+        await page.getByText('AI summary of 2 of 2 stories.').waitFor();
+        assert.equal(await page.locator('[data-day="2025-01-01"] [data-day-script-out] .g-prose').innerText(), 'Here is the news.\n\n<b>Parliament</b> met.');
+        const scripted = writes.find(write => write.path === '/api/news/day-script');
+        assert.equal(scripted.params.get('day'), '2025-01-01');
+        assert.equal(scripted.params.get('status'), 'unread');
         await page.locator('.g-dayhead [data-day-read="2025-01-01"]').click();
         await page.locator('[data-day="2025-01-01"].done').waitFor();
         assert.equal(await page.evaluate(() => document.activeElement.dataset.dayRead), '2024-12-31', 'focus moves to the next day');
