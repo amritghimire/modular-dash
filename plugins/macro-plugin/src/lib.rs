@@ -150,7 +150,7 @@ impl MacroPlugin {
         stored
     }
 
-    /// Fuel prices. The BS effective date is converted with the shared `adtobs`-backed parser
+    /// Fuel prices. The BS effective date is converted with the shared `bs::to_ad`
     /// rather than the year-minus-57 approximation the upstream project used.
     async fn refresh_fuel(&self, pool: &PgPool) -> usize {
         // NOC sits behind Cloudflare and refuses non-browser clients (its own homepage 403s
@@ -223,9 +223,7 @@ fn bs_to_ad(bs: &str) -> Option<chrono::NaiveDate> {
     if parts.len() != 3 {
         return None;
     }
-    adtobs::NepaliDate::from_bs_ymd(parts[0] as i32, parts[1], parts[2])
-        .ok()
-        .map(|date| date.to_gregorian())
+    modular_dash_plugins::bs::to_ad(parts[0] as i32, parts[1], parts[2])
 }
 
 /// Latest stored value per `data_type` for a source.
@@ -313,6 +311,7 @@ mod tests {
         // 1 Baisakh 2082 BS is 14 April 2025.
         let date = bs_to_ad("2082-01-01").expect("valid BS date");
         assert_eq!(date.to_string(), "2025-04-14");
+        assert_eq!(bs_to_ad("2083-08-30").unwrap().to_string(), "2026-12-15");
     }
 
     #[test]

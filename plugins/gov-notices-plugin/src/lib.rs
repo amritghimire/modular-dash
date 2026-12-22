@@ -169,22 +169,7 @@ impl GovNoticesPlugin {
     async fn store(pool: &PgPool, src: &Source, raws: &[adapters::RawNotice]) -> Result<usize> {
         let mut count = 0usize;
         for raw in raws {
-            let ad_date = match src.adapter {
-                sources::Adapter::NepalGovUpdates => raw.date_raw.as_deref()
-                    .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
-                    .map(|value| value.with_timezone(&Utc).date_naive()),
-                sources::Adapter::ParliamentTable => raw
-                    .date_raw
-                    .as_deref()
-                    .and_then(date::parse_date)
-                    .or_else(|| date::parse_date(&raw.title)),
-                // Gandaki's `englishDate` and SEBON dates are already Gregorian.
-                sources::Adapter::GandakiRajpatra | sources::Adapter::SebonTable => raw
-                    .date_raw
-                    .as_deref()
-                    .and_then(|s| NaiveDate::parse_from_str(&s[..s.len().min(10)], "%Y-%m-%d").ok()),
-                _ => raw.date_raw.as_deref().and_then(date::parse_date),
-            };
+            let ad_date = notice_date(src, raw.date_raw.as_deref(), &raw.title);
 
             // Keep stored dates when a listing omits them.
             let bs_date = if matches!(src.adapter, sources::Adapter::NepalGovUpdates | sources::Adapter::SebonTable) {
@@ -215,6 +200,29 @@ impl GovNoticesPlugin {
             count += 1;
         }
         Ok(count)
+    }
+
+    /// Recompute stored dates saved while Kartik and Mangsir 2083 converted a day late, for
+    /// notices no longer on a page we scrape. Returns how many changed; a second run finds none.
+    async fn repair_2083_dates(pool: &PgPool) -> Result<u64> {
+        let rows: Vec<(i32, String, String, Option<String>)> = sqlx::query_as(
+            "SELECT id, ministry_key, title, bs_date FROM government_notices
+             WHERE ad_date BETWEEN '2026-10-17' AND '2026-12-15' OR ad_date IS NULL",
+        )
+        .fetch_all(pool)
+        .await?;
+        let mut fixed = 0u64;
+        for (id, key, title, bs_date) in rows {
+            let Some(src) = sources::source_by_key(&key) else { continue };
+            let Some(date) = notice_date(src, bs_date.as_deref(), &title) else { continue };
+            fixed += sqlx::query("UPDATE government_notices SET ad_date = $1 WHERE id = $2 AND ad_date IS DISTINCT FROM $1")
+                .bind(date)
+                .bind(id)
+                .execute(pool)
+                .await?
+                .rows_affected();
+        }
+        Ok(fixed)
     }
 
     /// Read the user's last-seen timestamp (default: epoch → everything NEW).
@@ -321,6 +329,10 @@ impl DashboardPlugin for GovNoticesPlugin {
         let client = self.client.clone();
         let pool = context.database_pool.clone();
         tokio::spawn(async move {
+            match Self::repair_2083_dates(&pool).await {
+                Ok(n) => info!("gov-notices: corrected {n} stored dates"),
+                Err(e) => warn!("gov-notices: correcting stored dates failed: {e}"),
+            }
             Self::scrape_all(&client, &pool).await;
             let mut ticker = tokio::time::interval(SCRAPE_INTERVAL);
             ticker.tick().await; // consume the immediate first tick
@@ -379,6 +391,23 @@ impl Default for GovNoticesPlugin {
     }
 }
 
+/// The Gregorian date of a notice, from the date its listing shows.
+fn notice_date(src: &Source, date_raw: Option<&str>, title: &str) -> Option<NaiveDate> {
+    match src.adapter {
+        sources::Adapter::NepalGovUpdates => date_raw
+            .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+            .map(|value| value.with_timezone(&Utc).date_naive()),
+        sources::Adapter::ParliamentTable => date_raw
+            .and_then(date::parse_date)
+            .or_else(|| date::parse_date(title)),
+        // Gandaki's `englishDate` and SEBON dates are already Gregorian.
+        sources::Adapter::GandakiRajpatra | sources::Adapter::SebonTable => {
+            date_raw.and_then(|s| NaiveDate::parse_from_str(&s[..s.len().min(10)], "%Y-%m-%d").ok())
+        }
+        _ => date_raw.and_then(date::parse_date),
+    }
+}
+
 /// Minimal HTML-attribute/text escaping for interpolated notice fields.
 fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -393,7 +422,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires NOTICES_TEST_DATABASE_URL"]
-    async fn pdmo_refresh_does_not_duplicate() {
+    async fn pdmo_refresh_does_not_duplicate_and_old_dates_are_repaired() {
         // One connection, so the temporary table shadows any real one.
         let pool = sqlx::postgres::PgPoolOptions::new()
             .max_connections(1)
@@ -431,5 +460,29 @@ mod tests {
         assert_eq!(rows[0].1, "T-BILLS AUCTION RESULT UPTO 2083-09-14");
         assert_eq!(rows[0].2, NaiveDate::from_ymd_opt(2026, 12, 21));
         assert_eq!(rows[0].3.as_deref(), Some(file));
+
+        // Stored a day late, stored without a date, already right, and Gregorian sources.
+        sqlx::query(
+            "INSERT INTO government_notices (ministry_key, ministry_name, title, url, bs_date, ad_date) VALUES
+                ('mof', '', 'late', 'a', '२६ मंसिर, २०८३', '2026-12-12'),
+                ('pdmo', '', 'missing', 'b', 'मंसिर ३०, २०८३', NULL),
+                ('parliament_notices', '', 'सूचनापत्र २०८३-०७-१०', 'c', NULL, '2026-10-27'),
+                ('mof', '', 'right', 'd', '२६ मंसिर, २०८३', '2026-12-11'),
+                ('gandaki_rajpatra_1', '', 'gregorian', 'e', '2026-11-05', '2026-11-05'),
+                ('sebon_news', '', 'no text', 'f', NULL, '2026-11-05'),
+                ('mof', '', 'undated', 'g', NULL, NULL)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(GovNoticesPlugin::repair_2083_dates(&pool).await.unwrap(), 3);
+        assert_eq!(GovNoticesPlugin::repair_2083_dates(&pool).await.unwrap(), 0);
+        let dates: Vec<Option<NaiveDate>> =
+            sqlx::query_scalar("SELECT ad_date FROM government_notices WHERE length(url) = 1 ORDER BY url")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        let d = |m, d| NaiveDate::from_ymd_opt(2026, m, d);
+        assert_eq!(dates, [d(12, 11), d(12, 15), d(10, 26), d(12, 11), d(11, 5), d(11, 5), None]);
     }
 }

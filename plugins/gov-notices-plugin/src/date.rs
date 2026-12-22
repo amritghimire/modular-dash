@@ -8,10 +8,11 @@
 //!   - Already-Gregorian JS string:   `Thu Jul 16 2026 ...`        (moljpa span)
 //!
 //! Everything BS is converted to a real Gregorian [`NaiveDate`] with the
-//! `adtobs` crate (accurate calendar tables), so notices from different
+//! shared `bs::to_ad`, so notices from different
 //! ministries sort against each other correctly.
 
 use chrono::NaiveDate;
+use modular_dash_plugins::bs::to_ad;
 use regex::Regex;
 
 /// Convert Devanagari digits (०-९) to ASCII digits; other chars pass through.
@@ -45,18 +46,6 @@ fn month_from_name(text: &str) -> Option<u32> {
     MONTHS.iter().find(|(name, _)| text.contains(name)).map(|(_, m)| *m)
 }
 
-/// Convert a Bikram Sambat (year, month, day) to a Gregorian date.
-fn bs_to_ad(year: i32, month: u32, day: u32) -> Option<NaiveDate> {
-    // adtobs 0.2 gives Asoj 2083 31 days and Mangsir 29; both have 30, so count from Asoj 30.
-    if year == 2083 && (7..=8).contains(&month) && (1..=30).contains(&day) {
-        let days = u64::from((month - 7) * 30 + day);
-        return bs_to_ad(2083, 6, 30)?.checked_add_days(chrono::Days::new(days));
-    }
-    adtobs::NepaliDate::from_bs_ymd(year, month, day)
-        .ok()
-        .map(|d| d.to_gregorian())
-}
-
 /// Parse a Bikram Sambat date string (any of the observed forms) into the
 /// equivalent Gregorian [`NaiveDate`]. Returns `None` if it can't be parsed.
 pub fn parse_bs_date(raw: &str) -> Option<NaiveDate> {
@@ -69,7 +58,7 @@ pub fn parse_bs_date(raw: &str) -> Option<NaiveDate> {
         let m: u32 = c[2].parse().ok()?;
         let d: u32 = c[3].parse().ok()?;
         if (1970..=2200).contains(&y) && (1..=12).contains(&m) && (1..=32).contains(&d) {
-            return bs_to_ad(y, m, d);
+            return to_ad(y, m, d);
         }
     }
 
@@ -85,7 +74,7 @@ pub fn parse_bs_date(raw: &str) -> Option<NaiveDate> {
         .filter_map(|c| c.get(1))
         .map(|m| m.as_str())
         .find_map(|s| s.parse::<u32>().ok().filter(|&d| (1..=32).contains(&d)))?;
-    bs_to_ad(year, month, day)
+    to_ad(year, month, day)
 }
 
 /// Parse an already-Gregorian date string. Handles both:

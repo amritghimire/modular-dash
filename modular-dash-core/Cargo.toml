@@ -26,7 +26,6 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 thiserror = { workspace = true }
 scraper = { workspace = true }
-adtobs = { workspace = true }
 dom_smoothie = "0.18.2"
 sha2 = "0.10"
 flate2 = "1"
