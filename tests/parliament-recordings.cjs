@@ -16,8 +16,9 @@ const script = fs.readFileSync('static/parliament.js','utf8');
             if(url.pathname.endsWith('/meetings')) return route.fulfill({json:{meetings:[]}});
             if(url.pathname.endsWith('/bills')) return route.fulfill({json:{bills:[]}});
             if(url.pathname.endsWith('/parliament.js')) return route.fulfill({contentType:'text/javascript; charset=utf-8',body:script});
+            if(url.pathname.endsWith('/session')) return route.fulfill({json:{title:'Recent meeting',status:'failed',error:'YouTube <sign-in> needed.'}});
             if(url.pathname.endsWith('/sessions')) {
-                const sessions=[{video_id:'abcdefghijk',title:'Recent meeting',date:'Sep 17, 2026',date_label:'Official meeting date',url:'https://youtube.com/watch?v=abcdefghijk'}];
+                const sessions=[{video_id:'abcdefghijk',title:'Recent meeting',date:'Sep 17, 2026',date_label:'Official meeting date',url:'https://youtube.com/watch?v=abcdefghijk',status:'failed',error:'YouTube <sign-in> needed.'}];
                 if(url.searchParams.get('days')==='0') sessions.push({video_id:'lmnopqrstuv',title:'Undated recording',date:null,url:'https://youtube.com/watch?v=lmnopqrstuv'});
                 return route.fulfill({json:{sessions}});
             }
@@ -27,11 +28,14 @@ const script = fs.readFileSync('static/parliament.js','utf8');
         await page.locator('#session-range').waitFor();
         assert.equal(await page.locator('#session-range').inputValue(),'30');
         assert.ok((await page.locator('#view').textContent()).includes('Official meeting date: Sep 17, 2026'));
+        assert.ok((await page.locator('#view').textContent()).includes('YouTube <sign-in> needed.'));
         assert.equal(await page.getByText('Undated recording',{exact:true}).count(),0);
         await page.locator('#session-range').selectOption('0');
         await page.getByText('Meeting date unknown',{exact:true}).waitFor();
         assert.equal(await page.locator('#session-range').inputValue(),'0');
+        await page.goto('http://parliament.test/parliament?session=abcdefghijk');
+        await page.locator('.g-state.error',{hasText:'YouTube <sign-in> needed.'}).waitFor();
         assert.deepEqual(errors,[]);
-        console.log('Parliament recordings: recent default, history selection and missing-date label passed.');
+        console.log('Parliament recordings: recent default, history selection, missing-date label and failure reason passed.');
     } finally {await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

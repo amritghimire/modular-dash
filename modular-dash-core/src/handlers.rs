@@ -6927,9 +6927,22 @@ fn parse_vtt(content: &str) -> String {
 }
 
 /// Fetch a YouTube video's captions (auto or uploaded, Nepali preferred) via yt-dlp and
-/// return the de-rolled transcript. The child is bounded in time, output, and disk.
+/// return the de-rolled transcript. The child is bounded in time, output, and disk. When
+/// YouTube blocks this server, Supadata is asked instead if `SUPADATA_API_KEY` is set.
 async fn fetch_youtube_captions(id: &str) -> Result<String, String> {
-    crate::extract::youtube_vtt(id).await.map(|vtt| parse_vtt(&vtt))
+    match crate::extract::youtube_vtt(id).await {
+        Ok(vtt) => Ok(parse_vtt(&vtt)),
+        Err(e) if e == modular_dash_plugins::yt_dlp::BOT_CHECK_MESSAGE => {
+            match std::env::var("SUPADATA_API_KEY").map(|k| k.trim().to_string()) {
+                Ok(key) if !key.is_empty() => {
+                    info!("captions: YouTube blocked yt-dlp for {id}, asking Supadata");
+                    crate::extract::supadata_transcript(id, &key).await
+                }
+                _ => Err(e),
+            }
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// On-demand AI summary of a parliament HoR session from its YouTube captions. Cached
@@ -7804,7 +7817,7 @@ pub async fn analyze_parliament_session(state: AppState, video_id: String, url: 
             Err(e) => {
                 // Surface yt-dlp's real reason (e.g. "has no automatic captions" for a
                 // just-ended/live session) instead of a generic message.
-                fail(&format!("No captions available yet — {e}")).await;
+                fail(&e).await;
                 return;
             }
         }

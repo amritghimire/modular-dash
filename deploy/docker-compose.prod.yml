@@ -104,6 +104,7 @@ services:
       # See deploy/README.md, "YouTube sign-in check".
       YTDLP_COOKIES: ${YTDLP_COOKIES:-}
       YTDLP_PROXY: ${YTDLP_PROXY:-}
+      SUPADATA_API_KEY: ${SUPADATA_API_KEY:-}
     volumes:
       - mih_data:/var/lib/mih
       # A directory, not the file: Docker creates a directory in place of a missing file.

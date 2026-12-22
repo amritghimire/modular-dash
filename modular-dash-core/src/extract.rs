@@ -158,6 +158,42 @@ pub async fn youtube_vtt(id: &str) -> Result<String, String> {
         .map_err(|_| "Couldn't read the captions file.".into())
 }
 
+/// Fetch a video's existing Nepali captions as plain text from Supadata.
+pub async fn supadata_transcript(id: &str, key: &str) -> Result<String, String> {
+    let response = reqwest::Client::new()
+        .get("https://api.supadata.ai/v1/transcript")
+        .query(&[
+            ("url", format!("https://www.youtube.com/watch?v={id}").as_str()),
+            ("lang", "ne"),
+            ("text", "true"),
+            // Never "auto": AI transcription costs 2 credits a minute of the 100 free a month.
+            ("mode", "native"),
+        ])
+        .header("x-api-key", key)
+        .timeout(CAPTION_TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| format!("Supadata, the backup caption service, didn't answer: {e}"))?;
+    let status = response.status();
+    let body = download(response, MAX_TEXT_BYTES).await?;
+    supadata_text(status, &body)
+}
+
+fn supadata_text(status: reqwest::StatusCode, body: &[u8]) -> Result<String, String> {
+    match status.as_u16() {
+        200 => serde_json::from_slice::<serde_json::Value>(body)
+            .ok()
+            .and_then(|v| v["content"].as_str().map(str::to_string))
+            .ok_or_else(|| "Supadata sent a transcript this server couldn't read.".into()),
+        202 => Err("Supadata is still preparing the captions. Try again in a few minutes.".into()),
+        206 => Err("No captions available for this session yet.".into()),
+        401 => Err("Supadata rejected the API key. Check SUPADATA_API_KEY.".into()),
+        code => Err(format!(
+            "Supadata returned an error (HTTP {code}). The monthly free credits may be used up."
+        )),
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -177,6 +213,27 @@ mod tests {
 
     fn pdftotext_available() -> bool {
         std::process::Command::new("pdftotext").arg("-v").output().is_ok()
+    }
+
+    #[test]
+    fn supadata_replies_become_text_or_a_reason() {
+        let read = |code: u16, body: &str| {
+            supadata_text(reqwest::StatusCode::from_u16(code).unwrap(), body.as_bytes())
+        };
+        assert_eq!(read(200, r#"{"lang":"ne","content":"सभामुख"}"#).unwrap(), "सभामुख");
+        assert!(read(200, r#"{"content":[]}"#).is_err());
+        assert!(read(202, r#"{"jobId":"x"}"#).unwrap_err().contains("still preparing"));
+        assert!(read(206, "{}").unwrap_err().contains("No captions"));
+        assert!(read(401, "{}").unwrap_err().contains("SUPADATA_API_KEY"));
+        assert!(read(429, "{}").unwrap_err().contains("429"));
+    }
+
+    #[tokio::test]
+    #[ignore = "needs SUPADATA_API_KEY and spends one credit"]
+    async fn supadata_returns_a_real_sitting() {
+        let key = std::env::var("SUPADATA_API_KEY").unwrap();
+        let text = supadata_transcript("FGHHjkCbL1U", key.trim()).await.unwrap();
+        assert!(text.contains("सभामुख") && text.chars().count() > 100_000);
     }
 
     #[tokio::test]

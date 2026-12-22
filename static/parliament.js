@@ -182,7 +182,7 @@
                 if (s.status === 'done') action = '<a class="g-link" href="?session=' + esc(s.video_id) + '" data-go-session="' + esc(s.video_id) + '">Read the analysis</a>';
                 else if (s.status === 'running') action = '<span class="g-meta">' + (s.chunks_total ? 'Analysing, part ' + s.chunks_done + ' of ' + s.chunks_total : 'Preparing the transcript…') + '</span>';
                 else action = '<button type="button" class="g-link" data-analyze="' + esc(s.url) + '">' + (s.status === 'failed' ? 'Try the analysis again' : 'Analyse with AI') + '</button>';
-                const reason = s.status === 'failed' ? '<div class="g-row-s">The last analysis didn’t finish. Captions are often not ready until a few hours after a sitting.</div>' : '';
+                const reason = s.status === 'failed' ? '<div class="g-row-s">The last analysis didn’t finish. ' + esc(s.error || 'No reason was recorded.') + '</div>' : '';
                 const officialLink = om ? ' · <a href="?meeting=' + esc(om.id) + '" data-go-meeting="' + esc(om.id) + '">Official record</a>' : '';
                 return '<li class="g-row"><div><span class="g-row-t">' + esc(s.title) + '</span>' +
                     '<div class="g-row-s">' + esc(s.date ? s.date_label + ': ' + s.date : 'Meeting date unknown') + officialLink + '</div>' + reason +
@@ -326,7 +326,7 @@
             }
             if (d.status !== 'done') {
                 html += d.status === 'failed'
-                    ? '<p class="g-state error">The analysis didn’t finish. Captions are often not ready until a few hours after a sitting. <button type="button" class="g-link" data-reanalyze="' + esc(vid) + '">Try again</button></p>'
+                    ? '<p class="g-state error">The analysis didn’t finish. ' + esc(d.error || 'No reason was recorded.') + ' <button type="button" class="g-link" data-reanalyze="' + esc(vid) + '">Try again</button></p>'
                     : state('Not analysed yet.', 'empty');
                 view.innerHTML = html; return;
             }
