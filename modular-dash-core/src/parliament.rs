@@ -55,7 +55,7 @@ fn selector(value: &str) -> Selector {
     Selector::parse(value).expect("valid parliament selector")
 }
 
-fn text(node: Option<ElementRef<'_>>) -> Option<String> {
+pub(crate) fn text(node: Option<ElementRef<'_>>) -> Option<String> {
     node.map(|n| n.text().collect::<Vec<_>>().join(" "))
         .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
         .filter(|s| !s.is_empty())
@@ -69,7 +69,7 @@ fn tail(value: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-fn ascii_number(value: &str) -> Option<i32> {
+pub(crate) fn ascii_number(value: &str) -> Option<i32> {
     let converted: String = value
         .chars()
         .map(|c| match c {

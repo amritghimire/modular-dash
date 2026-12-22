@@ -6,6 +6,7 @@ use axum::{
     Json,
 };
 use chrono::{NaiveDate, Timelike, Utc};
+use modular_dash_plugins::bs;
 use scraper::{ElementRef, Html as Document, Selector};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -47,13 +48,8 @@ fn bs_date(raw: &str) -> Option<String> {
             w[1].parse::<u32>(),
             w[2].parse::<u32>(),
         ) {
-            if let Ok(date) = adtobs::NepaliDate::from_bs_ymd(y, m, d) {
-                return Some(format!(
-                    "{:04}-{:02}-{:02}",
-                    date.year(),
-                    date.month().number(),
-                    date.day()
-                ));
+            if bs::to_ad(y, m, d).is_some() {
+                return Some(format!("{y:04}-{m:02}-{d:02}"));
             }
         }
     }
@@ -62,20 +58,12 @@ fn bs_date(raw: &str) -> Option<String> {
 fn date_from_ad(raw: &str) -> Result<(String, String), String> {
     let ad = NaiveDate::parse_from_str(raw, "%Y-%m-%d")
         .map_err(|_| "Choose a valid AD date.".to_string())?;
-    let bs = adtobs::NepaliDate::from_gregorian(ad)
-        .map_err(|_| "This date is outside the supported court calendar.".to_string())?;
-    if bs.to_gregorian() != ad {
+    let (y, m, d) = bs::from_ad(ad)
+        .ok_or_else(|| "This date is outside the supported court calendar.".to_string())?;
+    if bs::to_ad(y, m, d) != Some(ad) {
         return Err("Date conversion did not round trip.".into());
     }
-    Ok((
-        format!(
-            "{:04}-{:02}-{:02}",
-            bs.year(),
-            bs.month().number(),
-            bs.day()
-        ),
-        format!("{:04}{:02}{:02}", bs.year(), bs.month().number(), bs.day()),
-    ))
+    Ok((format!("{y:04}-{m:02}-{d:02}"), format!("{y:04}{m:02}{d:02}")))
 }
 fn court_url(raw: &str, kind: &str) -> Option<String> {
     if raw.trim().is_empty() {
@@ -731,11 +719,11 @@ pub async fn date(
             p[1].parse::<u32>(),
             p[2].parse::<u32>(),
         ) {
-            (Ok(y), Ok(m), Ok(d)) => adtobs::NepaliDate::from_bs_ymd(y, m, d).ok(),
+            (Ok(y), Ok(m), Ok(d)) => bs::to_ad(y, m, d),
             _ => None,
         };
         return match d {
-            Some(v) => Json(json!({"ad":v.to_gregorian().to_string(),"bs":bs})).into_response(),
+            Some(v) => Json(json!({"ad":v.to_string(),"bs":bs})).into_response(),
             None => problem("Invalid BS date."),
         };
     }
@@ -1228,14 +1216,11 @@ mod tests {
         assert!(court_url("https://supremecourt.gov.np/lic/viewpdf.php?case_id=0&hearing_date=20830620", "pdf").is_none());
         assert!(!valid_pdf("text/html", b"<html>"));
         assert!(valid_pdf("application/pdf", b"%PDF-1.4 test"));
-        let ad = adtobs::NepaliDate::from_bs_ymd(2083, 6, 20)
-            .unwrap()
-            .to_gregorian()
-            .to_string();
+        assert_eq!(bs_date("२०८३।०८।३०").as_deref(), Some("2083-08-30"));
+        assert_eq!(date_from_ad("2026-12-15").unwrap().0, "2083-08-30");
+        let ad = bs::to_ad(2083, 6, 20).unwrap().to_string();
         assert_eq!(date_from_ad(&ad).unwrap().0, "2083-06-20");
-        let new_year = adtobs::NepaliDate::from_bs_ymd(2083, 1, 1)
-            .unwrap()
-            .to_gregorian();
+        let new_year = bs::to_ad(2083, 1, 1).unwrap();
         assert!(date_from_ad(&new_year.pred_opt().unwrap().to_string())
             .unwrap()
             .0

@@ -6,7 +6,7 @@ const origin = process.env.NOTICES_TEST_URL || 'http://localhost:8087';
 const notice = (n, isRead = false) => ({
     ministry_key: 'mofaga', ministry_name: 'Ministry of Federal Affairs', title: 'Notice ' + n,
     url: 'https://example.com/notice/' + n, day: '2026-11-01', ad_date: '2026-11-01', bs_date: null,
-    is_new: false, is_read: isRead,
+    is_new: false, is_read: isRead, attachment_url: n === 1 ? 'https://example.com/file.pdf?a=1&b=2' : null,
 });
 
 // NOTICES_TEST_COOKIE ("md_session=<token>") signs the page in, since /gov-notices needs an account.
@@ -47,6 +47,10 @@ async function readControls(browser) {
     await page.locator('.g-notice').first().waitFor();
     assert.equal(lists[0].status, undefined, 'Unread only starts off');
     assert.equal(await page.locator('[data-notices-read-all]').textContent(), 'Mark all read');
+
+    // Only the notice with an attachment links its document.
+    assert.equal(await page.locator('.g-notice .g-row-s a').count(), 1);
+    assert.equal(await page.locator('.g-notice .g-row-s a').getAttribute('href'), 'https://example.com/file.pdf?a=1&b=2');
 
     // The Unread tile turns the filter on and the choice survives a reload.
     await page.locator('[data-notices-unread-link]').click();

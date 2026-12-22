@@ -327,6 +327,9 @@ async fn create_plugin_tables(pool: &PgPool) -> Result<()> {
     sqlx::query("ALTER TABLE government_notices ADD COLUMN IF NOT EXISTS read_at TIMESTAMP WITH TIME ZONE NULL")
         .execute(pool)
         .await?;
+    sqlx::query("ALTER TABLE government_notices ADD COLUMN IF NOT EXISTS attachment_url TEXT NULL")
+        .execute(pool)
+        .await?;
 
     // News items aggregated from RSS/Atom feeds. Duplicate stories across
     // outlets share a cluster_id; the representative row has is_primary = true
