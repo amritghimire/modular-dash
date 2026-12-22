@@ -476,8 +476,8 @@
         const distOpts = '<option value="">All districts</option>' + MEMBERS.districts.map(p => '<option>' + esc(p) + '</option>').join('');
         view.innerHTML = '<form class="g-filterbar g-filterbar-4" role="search" data-members-filter><div class="g-search-box">' + ico('search') + '<label class="g-sr" for="fq">Search members</label><input id="fq" type="search" placeholder="Search members"></div>' +
             '<label class="g-sr" for="fp">Party</label><select class="g-input" id="fp">' + partyOpts + '</select><label class="g-sr" for="fd">District</label><select class="g-input" id="fd">' + distOpts + '</select></form>' +
-            '<div class="g-listhead"><p class="g-meta" id="mcount" aria-live="polite"></p><button type="button" class="g-link" data-refresh-roster>' + ico('refresh-cw') + 'Update the member list</button></div>' +
-            '<div class="g-scroll"><table class="g-table"><thead><tr><th scope="col">Member</th><th scope="col">District</th><th scope="col">Party</th><th scope="col" class="n">Sessions spoken</th></tr></thead><tbody id="mbody"></tbody></table></div>';
+            '<div class="g-listhead"><p class="g-meta" id="mcount" aria-live="polite"></p><button type="button" class="g-link" data-refresh-roster>' + ico('refresh-cw') + 'Update the member list</button></div><p class="g-meta">Attendance comes from each member’s page on the Federal Parliament portal, which is on trial and may be corrected. Open a member for dates and sources.</p>' +
+            '<div class="g-scroll"><table class="g-table"><thead><tr><th scope="col">Member</th><th scope="col">District</th><th scope="col">Party</th><th scope="col" class="n">House sittings attended</th></tr></thead><tbody id="mbody"></tbody></table></div>';
         ['fp', 'fd', 'fq'].forEach(id => { const el = document.getElementById(id); if (el) el.addEventListener('input', drawMembers); });
         view.querySelector('[data-members-filter]').addEventListener('submit', e => e.preventDefault());
         drawMembers();
@@ -488,8 +488,8 @@
         const list = MEMBERS.members.filter(m => (!p || m.party === p) && (!dist || m.district === dist) && (!s || m.english.toLowerCase().includes(s) || m.nepali.includes(s)));
         document.getElementById('mcount').textContent = 'Showing ' + list.length + ' of ' + MEMBERS.total + ' members';
         document.getElementById('mbody').innerHTML = list.length ? list.map(m =>
-            '<tr><td><a class="g-cell-t" href="?mp=' + esc(m.id) + '" data-go-mp="' + esc(m.id) + '">' + esc(m.english) + '</a><div class="g-cell-s" lang="ne">' + esc(m.nepali) + '</div>' + govTag(m) + '</td><td>' + esc(m.district) + '</td><td>' + esc(m.party) + '</td>' +
-            '<td class="n">' + (m.sessions || 0) + '</td></tr>'
+            '<tr><td><a class="g-cell-t" href="?mp=' + esc(m.id) + '" data-go-mp="' + esc(m.id) + '">' + esc(m.english) + '</a><div class="g-cell-s" lang="ne">' + esc(m.nepali) + '</div>' + postTag(m.post) + '</td><td>' + esc(m.district) + '</td><td>' + esc(m.party) + '</td>' +
+            '<td class="n">' + (m.house_total ? esc(m.house_attended) + ' of ' + esc(m.house_total) : '<span class="g-meta">' + (m.house_total === 0 ? 'None recorded' : 'Not available') + '</span>') + '</td></tr>'
         ).join('') : '<tr><td colspan="4">No members match. Clear the search or choose another party.</td></tr>';
     }
 
@@ -499,36 +499,63 @@
         setTimeout(() => { MEMBERS = null; renderMembers(); }, 5000);
     }
 
+    const POSTS = {'प्रधानमन्त्री': 'Prime Minister', 'उपप्रधानमन्त्री': 'Deputy Prime Minister', 'मन्त्री': 'Minister', 'राज्यमन्त्री': 'Minister of State', 'सभामुख': 'Speaker', 'उपसभामुख': 'Deputy Speaker'};
+    const ROLES = {'सभापति': 'Chair', 'संयोजक': 'Coordinator', 'सदस्य': 'Member', 'पदेन सदस्य': 'Ex officio member'};
+    const inNepali = s => '<span lang="ne">' + esc(s) + '</span>';
+    const isPresiding = post => post === 'सभामुख' || post === 'उपसभामुख';
+
+    function postTag(post) {
+        if (!post) return '';
+        const [title, ministry] = post.split('·').map(s => s.trim());
+        return '<span class="g-tag civic">' + (POSTS[title] || inNepali(title)) + (ministry ? ' · ' + inNepali(ministry) : '') + '</span>';
+    }
+
+    function recordFigures(r) {
+        const fig = (ne, en, value, note) => '<div class="g-value" data-area="civic"><div class="g-value-label"><span lang="ne">' + ne + '</span> ' + en + '</div><span class="g-fig">' + value + '</span><div class="g-value-note">' + note + '</div></div>';
+        const of = (a, b) => esc(a) + ' of ' + esc(b);
+        let house = ['—', 'Not available'];
+        if (r.house_total === 0) house = ['—', 'No sittings recorded'];
+        else if (r.house_total != null) {
+            const compare = isPresiding(r.post) ? 'not compared, as they preside' : r.post ? 'not compared, as ministers have other duties'
+                : r.house_median != null ? 'House median ' + esc(r.house_median) + '%' : '';
+            house = [of(r.house_attended, r.house_total), Math.round(100 * r.house_attended / r.house_total) + '%' + (compare ? ' · ' + compare : '')];
+        }
+        let committee = ['—', r.post && !isPresiding(r.post) ? 'The portal doesn’t report this for ministers' : 'Not available'];
+        if (r.committee_total === 0) committee = ['—', 'No committee meetings recorded'];
+        else if (r.committee_total != null) committee = [of(r.committee_attended, r.committee_total), 'Workloads differ, so this isn’t compared'];
+        let speeches = ['—', 'Not available'];
+        if (r.speeches) speeches = r.speeches.length ? [r.speeches.length, isPresiding(r.post) ? 'listed on the portal, including presiding' : 'listed on the portal'] : ['—', 'None listed on the portal'];
+        return '<div class="g-values n3">' + fig('सभा', 'House sittings attended', ...house) + fig('समिति', 'Committee meetings attended', ...committee) + fig('वक्तव्य', 'Speeches', ...speeches) + '</div>';
+    }
+
+    function speechRows(list) {
+        return '<ul class="g-list">' + list.map(s => '<li class="g-row"><div><span class="g-row-t g-row-t-sm" lang="ne">' + (esc(s.subject) || 'विषय उल्लेख छैन') + '</span><div class="g-row-s">' + inNepali(s.sitting) + '</div></div>' +
+            (s.url ? '<a class="g-link" href="' + esc(s.url) + '" target="_blank" rel="noopener">Watch' + ico('external-link') + '</a>' : '<span></span>') + '</li>').join('') + '</ul>';
+    }
+
+    const shortDate = s => new Date(s).toLocaleDateString('en-GB', {day: 'numeric', month: 'short', year: 'numeric'});
+
     async function renderMp(id) {
         view.innerHTML = state('Loading the member…');
-        let d, official;
+        let d;
         try {
-            const results = await Promise.all([
-                fetch('/api/parliament/mp?id=' + encodeURIComponent(id)).then(r => r.json()),
-                fetch('/api/parliament/official/member?id=' + encodeURIComponent(id)).then(r => r.json()).catch(() => ({official: null})),
-            ]);
-            d = results[0]; official = results[1].official;
+            const res = await fetch('/api/parliament/mp?id=' + encodeURIComponent(id));
+            if (!res.ok) throw new Error(res.status);
+            d = await res.json();
         } catch (_) { view.innerHTML = back('Members', 'members') + state('Couldn’t load this member. <button type="button" class="g-link" data-retry>Try again</button>', 'error'); return; }
-        let html = back('Members', 'members');
-        const img = d.image ? '<img class="g-avatar" src="' + esc(d.image) + '" alt="" width="64" height="64" loading="lazy" data-hide-broken>' : '';
-        html += '<div class="g-detail-h g-person">' + img + '<div><h2>' + esc(d.english) + '</h2><p class="g-meta"><span lang="ne">' + esc(d.nepali) + '</span> · ' + esc(d.district) + ' · ' + esc(d.party) + '</p>' + govTag(d) + '</div></div>';
-        const figs = [];
-        if (official && official.total) figs.push('<div class="g-value" data-area="civic"><div class="g-value-label"><span lang="ne">उपस्थिति</span> Attendance</div><span class="g-fig">' + esc(official.rate) + '%</span><div class="g-value-note">present at ' + esc(official.present) + ' of ' + esc(official.total) + ' recorded meetings</div></div>');
-        if (figs.length) html += '<div class="g-values n2">' + figs.join('') + '</div>';
-        if (official && official.total && (official.recent || []).length) {
-            html += '<section class="g-section"><h3 class="g-section-h">Recent meetings</h3><ul class="g-list">' + official.recent.map(m => '<li class="g-row"><a class="g-row-t g-row-t-sm" href="?meeting=' + esc(m.id) + '" data-go-meeting="' + esc(m.id) + '">' + esc(m.title) + '</a><span class="' + (m.status === 'present' ? 'g-row-n' : 'g-meta') + '">' + (m.status === 'present' ? 'Present' : 'Absent') + '</span></li>').join('') + '</ul></section>';
-        }
-        if (official && official.committees && official.committees.length) {
-            html += '<section class="g-section"><h3 class="g-section-h">Committees</h3><ul class="g-list">' + official.committees.map(c => '<li class="g-row"><a class="g-row-t g-row-t-sm" href="' + esc(c.source_url) + '" target="_blank" rel="noopener">' + esc(c.title) + '</a><span class="g-meta">' + esc(c.role || '') + '</span></li>').join('') + '</ul></section>';
-        }
-        if (d.topics && d.topics.length) html += '<section class="g-section"><h3 class="g-section-h">Topics raised <span class="g-meta">in analysed sessions</span></h3><div class="g-tags">' + chips(d.topics) + '</div></section>';
-        if (d.contributions && d.contributions.length) {
-            html += '<section class="g-section"><h3 class="g-section-h">Sessions they spoke in</h3><ul class="g-list">' + d.contributions.map(c =>
-                '<li class="g-row"><div><a class="g-row-t g-row-t-sm" href="?session=' + esc(c.video_id) + '" data-go-session="' + esc(c.video_id) + '">' + esc(c.title || c.video_id) + '</a>' +
-                (c.summary ? '<div class="g-row-s">' + esc(c.summary) + '</div>' : '') + ((c.topics || []).length ? '<div class="g-tags">' + chips(c.topics) + '</div>' : '') + '</div><span class="g-meta">' + esc(c.date || '') + '</span></li>').join('') + '</ul></section>';
-        } else {
-            html += state('No speeches matched to this member in the analysed sessions yet.', 'empty');
-        }
+        const m = d.member, r = d.record;
+        if (!m) { view.innerHTML = back('Members', 'members') + state('This member isn’t in the saved list.', 'empty'); return; }
+        const img = m.image ? '<img class="g-avatar" src="' + esc(m.image) + '" alt="" width="64" height="64" loading="lazy" data-hide-broken>' : '';
+        let html = back('Members', 'members') + '<div class="g-detail-h g-person">' + img + '<div><h2>' + esc(m.english) + '</h2><p class="g-meta">' + inNepali(m.nepali) + ' · ' + esc(m.district) + ' · ' + esc(m.party) + '</p>' + postTag(r && r.post) + '</div></div>';
+        const source = '<a class="g-link" href="' + esc(m.portal_url) + '" target="_blank" rel="noopener">Open the portal' + ico('external-link') + '</a>';
+        if (!r) { view.innerHTML = html + '<p class="g-state empty">This member’s official record is not available here yet. ' + source + '</p>'; return; }
+        html += recordFigures(r) + '<p class="g-meta">From this member’s page on the Federal Parliament portal, read ' + shortDate(r.fetched_at) + '. ' + (r.stale ? '<b>It may be out of date.</b> ' : '') +
+            'The portal is on trial and Parliament may correct it. It gives no reasons for absence. <a class="g-link" href="' + esc(r.source_url) + '" target="_blank" rel="noopener">Open the source' + ico('external-link') + '</a></p>';
+        html += '<section class="g-section"><h3 class="g-section-h">Committees</h3>' + (!r.committees ? state('Not available.', 'empty') : !r.committees.length ? state('None listed on the portal.', 'empty') :
+            '<ul class="g-list">' + r.committees.map(c => '<li class="g-row"><span class="g-row-t g-row-t-sm" lang="ne">' + esc(c.title) + '</span><span class="g-meta">' + (c.role ? ROLES[c.role] || inNepali(c.role) : '') + '</span></li>').join('') + '</ul>') + '</section>';
+        const list = r.speeches || [], first = list.slice(0, 10), rest = list.slice(10);
+        html += '<section class="g-section"><h3 class="g-section-h">Speeches</h3>' + (!r.speeches ? state('Not available.', 'empty') : !list.length ? state('None listed on the portal.', 'empty') :
+            speechRows(first) + (rest.length ? '<details class="g-disclose"><summary>Earlier speeches (' + rest.length + ')' + ico('chevron-down') + '</summary>' + speechRows(rest) + '</details>' : '')) + '</section>';
         view.innerHTML = html;
     }
 

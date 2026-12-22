@@ -61,6 +61,7 @@ mod news_page;
 mod article_extract;
 mod notifications;
 mod operations;
+mod mp_record;
 mod parliament;
 mod routines;
 mod assistant;
@@ -561,22 +562,28 @@ async fn main() -> Result<()> {
             .fetch_one(&pool)
             .await
             .unwrap_or(true);
-            // A successful refresh links the rows it just wrote. When we skip or fail the
-            // refresh we still have to link what is already stored — otherwise attendance and
-            // committee rows sit unscorable behind a network call that may never succeed.
-            let refreshed = if stale {
-                match parliament::refresh_official(&pool).await {
-                    Ok(_) => true,
-                    Err(error) => {
-                        tracing::warn!("initial official parliament refresh failed: {error:#}");
-                        false
-                    }
+            if stale {
+                if let Err(error) = parliament::refresh_official(&pool).await {
+                    tracing::warn!("initial official parliament refresh failed: {error:#}");
                 }
-            } else {
-                false
-            };
-            if !refreshed {
-                parliament::rematch_official_members(&pool).await;
+            }
+        });
+    }
+
+    // MP report cards: read each member's portal page weekly. Checked every 6 hours, so an
+    // interrupted refresh carries on with the MPs still due.
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(180)).await;
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(21600));
+            loop {
+                tick.tick().await;
+                match mp_record::refresh(&state.database_pool, &state.work_limits).await {
+                    Ok(0) => {}
+                    Ok(saved) => info!("mp records: read {saved} member pages"),
+                    Err(error) => tracing::warn!("mp records refresh failed: {error:#}"),
+                }
             }
         });
     }
@@ -775,7 +782,7 @@ async fn main() -> Result<()> {
             "/api/parliament/session",
             get(parliament_session_get_handler),
         )
-        .route("/api/parliament/mp", get(parliament_mp_handler))
+        .route("/api/parliament/mp", get(mp_record::member_handler))
         .route(
             "/api/parliament/official/meetings",
             get(parliament::meetings_handler),
@@ -783,10 +790,6 @@ async fn main() -> Result<()> {
         .route(
             "/api/parliament/official/meeting",
             get(parliament::meeting_handler),
-        )
-        .route(
-            "/api/parliament/official/member",
-            get(parliament::member_handler),
         )
         .route(
             "/api/parliament/official/refresh",

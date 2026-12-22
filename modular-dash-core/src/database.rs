@@ -69,6 +69,8 @@ pub async fn run_migrations(pool: &PgPool) -> Result<()> {
 
     sqlx::raw_sql(include_str!("../../migrations/021_pruning_receipt.sql"))
         .execute(pool).await?;
+    sqlx::raw_sql(include_str!("../../migrations/023_mp_records.sql"))
+        .execute(pool).await?;
 
     // Create indexes for performance
     create_indexes(pool).await?;
@@ -546,19 +548,6 @@ async fn create_plugin_tables(pool: &PgPool) -> Result<()> {
     .execute(pool)
     .await?;
 
-    // The official portal keys attendance and committee rows by its own `member_slug`, which
-    // does not line up with the roster. `member_id` is the resolved roster link, filled in by
-    // `parliament::rematch_attendance` / `rematch_committee_members` via fuzzy name matching.
-    // NULL means "not resolved to a roster member" — such rows are excluded from MP scoring.
-    sqlx::query("ALTER TABLE parliament_attendance ADD COLUMN IF NOT EXISTS member_id INTEGER NULL")
-        .execute(pool)
-        .await?;
-    sqlx::query(
-        "ALTER TABLE parliament_committee_members ADD COLUMN IF NOT EXISTS member_id INTEGER NULL",
-    )
-    .execute(pool)
-    .await?;
-
     // Per-session analysis job/result (full transcript, chunked in the background).
     sqlx::query(
         r#"
@@ -873,16 +862,6 @@ async fn create_indexes(pool: &PgPool) -> Result<()> {
     .await?;
     sqlx::query(
         "CREATE INDEX IF NOT EXISTS idx_parl_attendance_member ON parliament_attendance(member_slug, status)",
-    )
-    .execute(pool)
-    .await?;
-    sqlx::query(
-        "CREATE INDEX IF NOT EXISTS idx_parl_attendance_member_id ON parliament_attendance(member_id)",
-    )
-    .execute(pool)
-    .await?;
-    sqlx::query(
-        "CREATE INDEX IF NOT EXISTS idx_parl_committee_members_member_id ON parliament_committee_members(member_id)",
     )
     .execute(pool)
     .await?;
