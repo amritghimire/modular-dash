@@ -235,7 +235,7 @@ pub async fn gov_notices_list_handler(
     let unread_only = q.status.as_deref() == Some("unread");
 
     let notices: Result<Vec<serde_json::Value>, sqlx::Error> = sqlx::query(
-        r#"SELECT n.ministry_key, n.ministry_name, n.title, n.url, n.ad_date, n.bs_date,
+        r#"SELECT n.ministry_key, n.ministry_name, n.title, n.url, n.attachment_url, n.ad_date, n.bs_date,
                   (n.first_seen_at > $1) AS is_new, (r.notice_id IS NOT NULL) AS is_read
            FROM government_notices n
            LEFT JOIN gov_notice_reads r ON r.notice_id = n.id AND r.user_id = $2
@@ -262,6 +262,7 @@ pub async fn gov_notices_list_handler(
                     "ministry_name": r.try_get::<String, _>("ministry_name").unwrap_or_default(),
                     "title": r.try_get::<String, _>("title").unwrap_or_default(),
                     "url": r.try_get::<String, _>("url").unwrap_or_default(),
+                    "attachment_url": r.try_get::<Option<String>, _>("attachment_url").ok().flatten(),
                     "ad_date": ad_date.map(|d| d.format("%Y-%m-%d").to_string()),
                     "day": ad_date.map(|d| d.format("%Y-%m-%d").to_string()),
                     "date": ad_date.map(|d| d.format("%b %d, %Y").to_string()),

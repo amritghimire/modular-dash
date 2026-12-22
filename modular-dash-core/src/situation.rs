@@ -110,7 +110,7 @@ pub fn dimension_for_section(section: &str) -> Option<&'static str> {
 /// parliamentary notices are governance by definition; line ministries follow their remit.
 pub fn dimension_for_ministry(key: &str) -> &'static str {
     match key {
-        "mof" | "moics" | "moald" | "moless"
+        "mof" | "pdmo" | "moics" | "moald" | "moless"
         | "sebon_news" | "sebon_notices" | "sebon_press_releases"
         | "sebon_prospectus" | "sebon_activities_action" => "economy",
         "mohp" | "moest" | "mopit" | "mocit" | "mosti" | "tourism" => "public_services",
@@ -3913,6 +3913,7 @@ mod tests {
         assert_eq!(dimension_for_section("lifestyle"), None);
         assert_eq!(dimension_for_section("uncategorized"), None);
         assert_eq!(dimension_for_ministry("mof"), "economy");
+        assert_eq!(dimension_for_ministry("pdmo"), "economy");
         for source in gov_notices_plugin::SOURCES.iter().filter(|s| s.key.starts_with("sebon_")) {
             assert_eq!(dimension_for_ministry(source.key), "economy");
         }

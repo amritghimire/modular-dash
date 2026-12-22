@@ -1842,7 +1842,6 @@ checksum = "c41e0c4fef86961ac6d6f8a82609f55f31b05e4fce149ac5710e439df7619ba4"
 name = "macro-plugin"
 version = "0.1.0"
 dependencies = [
- "adtobs",
  "anyhow",
  "async-trait",
  "chrono",
@@ -1991,7 +1990,6 @@ version = "0.1.0"
 name = "modular-dash-core"
 version = "0.1.0"
 dependencies = [
- "adtobs",
  "ammonia",
  "anyhow",
  "argon2",
@@ -2036,6 +2034,7 @@ dependencies = [
 name = "modular-dash-plugins"
 version = "0.1.0"
 dependencies = [
+ "adtobs",
  "anyhow",
  "async-trait",
  "chrono",

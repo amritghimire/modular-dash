@@ -15,6 +15,8 @@ pub struct RawNotice {
     /// Raw date text from the listing, if the site shows one. `None` means the
     /// date must be derived elsewhere (parliament: from title).
     pub date_raw: Option<String>,
+    /// Absolute URL of the attached document, when the listing shows one.
+    pub attachment: Option<String>,
 }
 
 /// Collapse whitespace and trim.
@@ -50,6 +52,7 @@ pub fn parse(source: &Source, html: &str) -> Vec<RawNotice> {
         Adapter::ParliamentTable => parliament_table(&doc, source),
         Adapter::GandakiRajpatra => gandaki_rajpatra(&doc, source),
         Adapter::SebonTable => sebon_table(&doc, source),
+        Adapter::PdmoTable => pdmo_table(&doc, source),
     }
 }
 
@@ -71,7 +74,7 @@ fn sebon_table(doc: &Html, src: &Source) -> Vec<RawNotice> {
         let Ok(url) = reqwest::Url::parse(src.base).and_then(|base| base.join(href)) else { continue };
         if !matches!(url.scheme(), "http" | "https") { continue; }
         let date = clean(&cells[1].text().collect::<String>());
-        out.push(RawNotice { title, url: url.to_string(), date_raw: (!date.is_empty()).then_some(date) });
+        out.push(RawNotice { title, url: url.to_string(), date_raw: (!date.is_empty()).then_some(date), attachment: None });
     }
     out
 }
@@ -89,6 +92,7 @@ fn nepal_gov_updates(raw: &str) -> Vec<RawNotice> {
             title,
             url: url.to_string(),
             date_raw: item.get("createdAt").and_then(serde_json::Value::as_str).map(str::to_string),
+            attachment: None,
         })
     }).collect()
 }
@@ -135,7 +139,7 @@ fn shared_cms(doc: &Html, src: &Source) -> Vec<RawNotice> {
             continue;
         }
         let date_raw = c.select(&date).next().map(|d| clean(&d.text().collect::<String>()));
-        out.push(RawNotice { title, url: absolutize(src.base, href), date_raw });
+        out.push(RawNotice { title, url: absolutize(src.base, href), date_raw, attachment: None });
     }
     out
 }
@@ -161,7 +165,7 @@ fn moha_archive(doc: &Html, src: &Source) -> Vec<RawNotice> {
             .next()
             .map(|e| clean(&e.text().collect::<String>()))
             .or_else(|| r.select(&td).next().map(|e| clean(&e.text().collect::<String>())));
-        out.push(RawNotice { title, url: absolutize(src.base, href), date_raw });
+        out.push(RawNotice { title, url: absolutize(src.base, href), date_raw, attachment: None });
     }
     out
 }
@@ -182,7 +186,7 @@ fn mofaga_table(doc: &Html, src: &Source) -> Vec<RawNotice> {
             continue;
         }
         let date_raw = r.select(&date_cell).next().map(|e| clean(&e.text().collect::<String>()));
-        out.push(RawNotice { title, url: absolutize(src.base, href), date_raw });
+        out.push(RawNotice { title, url: absolutize(src.base, href), date_raw, attachment: None });
     }
     out
 }
@@ -209,7 +213,7 @@ fn moljpa_cards(doc: &Html, src: &Source) -> Vec<RawNotice> {
         // unique, dedup-safe URL.
         let anchor = c.value().attr("data-bs-target").unwrap_or("").trim_start_matches('#');
         let frag = if anchor.is_empty() { format!("n{i}") } else { anchor.to_string() };
-        out.push(RawNotice { title, url: format!("{}#{}", src.url, frag), date_raw });
+        out.push(RawNotice { title, url: format!("{}#{}", src.url, frag), date_raw, attachment: None });
     }
     out
 }
@@ -226,7 +230,7 @@ fn moljpa_headlines(doc: &Html, src: &Source) -> Vec<RawNotice> {
             || !seen.insert(url.to_string()) {
             return None;
         }
-        Some(RawNotice { title, url: url.to_string(), date_raw: None })
+        Some(RawNotice { title, url: url.to_string(), date_raw: None, attachment: None })
     }).collect()
 }
 
@@ -264,7 +268,40 @@ fn rajpatra(doc: &Html, src: &Source) -> Vec<RawNotice> {
         let href = r.select(&link).next()?.value().attr("href")?.trim();
         if title.is_empty() || !href.starts_with("/content/") { return None; }
         let date_raw = date.captures(&title).map(|c| c[1].to_string());
-        Some(RawNotice { title, url: absolutize(src.base, href), date_raw })
+        Some(RawNotice { title, url: absolutize(src.base, href), date_raw, attachment: None })
+    }).collect()
+}
+
+// -- pdmo.gov.np/category/* ---------------------------------------------------
+// <tr><td>SN</td><td>Title</td><td>पुष ३, २०८३, शुक्रबार ९:०</td>
+//     <td><a href="https://giwmscdnone.gov.np/....pdf">…</a></td>
+//     <td><a class="info__link" href=" /content/375/slug/ ">…</a></td></tr>
+fn pdmo_table(doc: &Html, src: &Source) -> Vec<RawNotice> {
+    let row = Selector::parse("table tbody tr").unwrap();
+    let cell = Selector::parse("td").unwrap();
+    let link = Selector::parse("a[href]").unwrap();
+    let base = reqwest::Url::parse(src.base).unwrap();
+    doc.select(&row).filter_map(|r| {
+        let cells: Vec<_> = r.select(&cell).collect();
+        let [_, title, date, file, action] = cells[..] else { return None };
+        let title = clean(&title.text().collect::<String>());
+        if title.is_empty() { return None; }
+        // PDMO edits running result posts in place, which changes the slug but not the id.
+        let href = action.select(&link).next()?.value().attr("href")?.trim();
+        let id = href.strip_prefix("/content/")?.split('/').next()?.parse::<u32>().ok()?;
+        let date = clean(&date.text().collect::<String>());
+        // Drop the weekday and time after "month day, year".
+        let date = date.splitn(3, ',').take(2).collect::<Vec<_>>().join(",");
+        let attachment = file.select(&link).next()
+            .and_then(|a| base.join(a.value().attr("href")?.trim()).ok())
+            .filter(|url| matches!(url.scheme(), "http" | "https"))
+            .map(|url| url.to_string());
+        Some(RawNotice {
+            title,
+            url: format!("{}/content/{id}/", src.base),
+            date_raw: (!date.is_empty()).then_some(date),
+            attachment,
+        })
     }).collect()
 }
 
@@ -283,7 +320,7 @@ fn parliament_table(doc: &Html, src: &Source) -> Vec<RawNotice> {
             continue;
         }
         // date_raw None: the plugin will try to parse a date out of the title.
-        out.push(RawNotice { title, url: absolutize(src.base, href), date_raw: None });
+        out.push(RawNotice { title, url: absolutize(src.base, href), date_raw: None, attachment: None });
     }
     out
 }
@@ -324,7 +361,7 @@ fn gandaki_rajpatra(doc: &Html, src: &Source) -> Vec<RawNotice> {
             .and_then(|e| e.value().attr("englishdate"))
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
-        out.push(RawNotice { title, url: absolutize(src.base, href), date_raw });
+        out.push(RawNotice { title, url: absolutize(src.base, href), date_raw, attachment: None });
     }
     out
 }
@@ -355,6 +392,45 @@ mod tests {
             assert_eq!(notices[2].url, "https://sebon.gov.np/uploads/file.png");
             assert!(notices[2].date_raw.is_none());
         }
+    }
+
+    #[test]
+    fn pdmo_parses_captured_listing() {
+        let html = include_str!("../../../tests/fixtures/pdmo/notice-information.html");
+        let n = parse(source_by_key("pdmo").unwrap(), html);
+        assert_eq!(n.len(), 6);
+        assert_eq!(n[0].title, "नेपाल सरकारको वार्षिक ऋण योजना आ.व.२०८३/८४");
+        assert_eq!(n[0].url, "https://pdmo.gov.np/content/339/");
+        assert_eq!(n[0].date_raw.as_deref(), Some("साउन १८, २०८३"));
+        assert_eq!(
+            n[0].attachment.as_deref(),
+            Some("https://giwmscdnone.gov.np/media/pdf_upload/Annual%20Borrowing%20Plan(%20Domestic%20Debt%20Issuance%20%26%20Auction%20Calendar)_w3tnof9.pdf")
+        );
+        assert!(n.iter().all(|n| n.date_raw.as_deref().and_then(crate::date::parse_date).is_some()));
+        // The last row says "फाइल छैन" (no file).
+        assert_eq!(n[5].url, "https://pdmo.gov.np/content/283/");
+        assert!(n[5].attachment.is_none());
+    }
+
+    #[test]
+    fn pdmo_keeps_undated_rows_and_skips_broken_ones() {
+        let source = source_by_key("pdmo").unwrap();
+        let html = include_str!("../../../tests/fixtures/pdmo/notice-information.html");
+        let undated = parse(source, &html.replace("साउन १८, २०८३, सोमबार ९:०", ""));
+        assert_eq!(undated.len(), 6);
+        assert!(undated[0].date_raw.is_none());
+        let broken = r#"<table><tbody>
+            <tr><td>1</td><td> </td><td></td><td></td><td><a href="/content/1/x/">View</a></td></tr>
+            <tr><td>2</td><td>No link</td><td></td><td></td><td></td></tr>
+            <tr><td>3</td><td>No id</td><td></td><td></td><td><a href="/content/x/">View</a></td></tr>
+            <tr><td>4</td><td>Bad file</td><td></td><td><a href="javascript:void(0)">x</a></td><td><a href="/content/4/x/">View</a></td></tr>
+            <tr><td>Incomplete</td></tr>
+        </tbody></table>"#;
+        let n = parse(source, broken);
+        assert_eq!(n.len(), 1);
+        assert_eq!(n[0].url, "https://pdmo.gov.np/content/4/");
+        assert!(n[0].attachment.is_none());
+        assert!(parse(source, "<html><body><h1>503 Service Unavailable</h1></body></html>").is_empty());
     }
 
     #[test]

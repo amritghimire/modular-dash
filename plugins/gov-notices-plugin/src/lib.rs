@@ -89,6 +89,9 @@ impl GovNoticesPlugin {
             sqlx::query("INSERT INTO government_notices (ministry_key,ministry_name,title,url,ad_date,first_seen_at) SELECT 'nepal_gov','Nepal Government',title,url,(published_at AT TIME ZONE 'UTC')::date,first_seen_at FROM news_items WHERE source_key='nepal_gov' ON CONFLICT(url) DO NOTHING")
                 .execute(pool).await?;
         }
+        if src.adapter == sources::Adapter::PdmoTable {
+            return Self::scrape_pdmo(client, pool, src).await;
+        }
         let mut url = src.url.to_string();
         let mut html = Self::fetch(client, &url).await?;
         if src.adapter == sources::Adapter::Rajpatra {
@@ -130,25 +133,43 @@ impl GovNoticesPlugin {
             warn!("gov-notices: '{}' parsed 0 notices (selector drift?)", src.key);
             return Ok(0);
         }
+        Self::store(pool, src, &raws).await
+    }
 
+    /// Read the first page of each PDMO category, one at a time: the site answers
+    /// bursts with 503 and then 403. A failed category is retried on the next scrape.
+    async fn scrape_pdmo(client: &reqwest::Client, pool: &PgPool, src: &Source) -> Result<usize> {
+        let mut count = 0;
+        let mut failed = 0;
+        for (i, category) in sources::PDMO_CATEGORIES.iter().enumerate() {
+            if i > 0 {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            match Self::fetch(client, &format!("{}{category}/", src.url)).await {
+                Ok(html) => {
+                    let raws = adapters::parse(src, &html);
+                    if raws.is_empty() {
+                        warn!("gov-notices: pdmo '{}' parsed 0 notices (selector drift?)", category);
+                    }
+                    count += Self::store(pool, src, &raws).await?;
+                }
+                Err(e) => {
+                    failed += 1;
+                    warn!("gov-notices: pdmo '{}' failed: {}", category, e);
+                }
+            }
+        }
+        if failed == sources::PDMO_CATEGORIES.len() {
+            anyhow::bail!("every PDMO category failed");
+        }
+        Ok(count)
+    }
+
+    /// Upsert parsed notices by URL. Returns count seen.
+    async fn store(pool: &PgPool, src: &Source, raws: &[adapters::RawNotice]) -> Result<usize> {
         let mut count = 0usize;
-        for raw in &raws {
-            let ad_date = match src.adapter {
-                sources::Adapter::NepalGovUpdates => raw.date_raw.as_deref()
-                    .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
-                    .map(|value| value.with_timezone(&Utc).date_naive()),
-                sources::Adapter::ParliamentTable => raw
-                    .date_raw
-                    .as_deref()
-                    .and_then(date::parse_date)
-                    .or_else(|| date::parse_date(&raw.title)),
-                // Gandaki's `englishDate` and SEBON dates are already Gregorian.
-                sources::Adapter::GandakiRajpatra | sources::Adapter::SebonTable => raw
-                    .date_raw
-                    .as_deref()
-                    .and_then(|s| NaiveDate::parse_from_str(&s[..s.len().min(10)], "%Y-%m-%d").ok()),
-                _ => raw.date_raw.as_deref().and_then(date::parse_date),
-            };
+        for raw in raws {
+            let ad_date = notice_date(src, raw.date_raw.as_deref(), &raw.title);
 
             // Keep stored dates when a listing omits them.
             let bs_date = if matches!(src.adapter, sources::Adapter::NepalGovUpdates | sources::Adapter::SebonTable) {
@@ -158,25 +179,50 @@ impl GovNoticesPlugin {
             };
             sqlx::query!(
                 "INSERT INTO government_notices
-                    (ministry_key, ministry_name, title, url, bs_date, ad_date)
-                 VALUES ($1, $2, $3, $4, $5, $6)
+                    (ministry_key, ministry_name, title, url, bs_date, ad_date, attachment_url)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)
                  ON CONFLICT (url) DO UPDATE SET
                     scraped_at = NOW(),
                     title = EXCLUDED.title,
                     bs_date = COALESCE(EXCLUDED.bs_date, government_notices.bs_date),
-                    ad_date = COALESCE(EXCLUDED.ad_date, government_notices.ad_date)",
+                    ad_date = COALESCE(EXCLUDED.ad_date, government_notices.ad_date),
+                    attachment_url = COALESCE(EXCLUDED.attachment_url, government_notices.attachment_url)",
                 src.key,
                 src.name_en,
                 raw.title,
                 raw.url,
                 bs_date,
                 ad_date,
+                raw.attachment,
             )
             .execute(pool)
             .await?;
             count += 1;
         }
         Ok(count)
+    }
+
+    /// Recompute stored dates saved while Kartik and Mangsir 2083 converted a day late, for
+    /// notices no longer on a page we scrape. Returns how many changed; a second run finds none.
+    async fn repair_2083_dates(pool: &PgPool) -> Result<u64> {
+        let rows: Vec<(i32, String, String, Option<String>)> = sqlx::query_as(
+            "SELECT id, ministry_key, title, bs_date FROM government_notices
+             WHERE ad_date BETWEEN '2026-10-17' AND '2026-12-15' OR ad_date IS NULL",
+        )
+        .fetch_all(pool)
+        .await?;
+        let mut fixed = 0u64;
+        for (id, key, title, bs_date) in rows {
+            let Some(src) = sources::source_by_key(&key) else { continue };
+            let Some(date) = notice_date(src, bs_date.as_deref(), &title) else { continue };
+            fixed += sqlx::query("UPDATE government_notices SET ad_date = $1 WHERE id = $2 AND ad_date IS DISTINCT FROM $1")
+                .bind(date)
+                .bind(id)
+                .execute(pool)
+                .await?
+                .rows_affected();
+        }
+        Ok(fixed)
     }
 
     /// Read the user's last-seen timestamp (default: epoch → everything NEW).
@@ -283,6 +329,10 @@ impl DashboardPlugin for GovNoticesPlugin {
         let client = self.client.clone();
         let pool = context.database_pool.clone();
         tokio::spawn(async move {
+            match Self::repair_2083_dates(&pool).await {
+                Ok(n) => info!("gov-notices: corrected {n} stored dates"),
+                Err(e) => warn!("gov-notices: correcting stored dates failed: {e}"),
+            }
             Self::scrape_all(&client, &pool).await;
             let mut ticker = tokio::time::interval(SCRAPE_INTERVAL);
             ticker.tick().await; // consume the immediate first tick
@@ -341,10 +391,98 @@ impl Default for GovNoticesPlugin {
     }
 }
 
+/// The Gregorian date of a notice, from the date its listing shows.
+fn notice_date(src: &Source, date_raw: Option<&str>, title: &str) -> Option<NaiveDate> {
+    match src.adapter {
+        sources::Adapter::NepalGovUpdates => date_raw
+            .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+            .map(|value| value.with_timezone(&Utc).date_naive()),
+        sources::Adapter::ParliamentTable => date_raw
+            .and_then(date::parse_date)
+            .or_else(|| date::parse_date(title)),
+        // Gandaki's `englishDate` and SEBON dates are already Gregorian.
+        sources::Adapter::GandakiRajpatra | sources::Adapter::SebonTable => {
+            date_raw.and_then(|s| NaiveDate::parse_from_str(&s[..s.len().min(10)], "%Y-%m-%d").ok())
+        }
+        _ => date_raw.and_then(date::parse_date),
+    }
+}
+
 /// Minimal HTML-attribute/text escaping for interpolated notice fields.
 fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires NOTICES_TEST_DATABASE_URL"]
+    async fn pdmo_refresh_does_not_duplicate_and_old_dates_are_repaired() {
+        // One connection, so the temporary table shadows any real one.
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&std::env::var("NOTICES_TEST_DATABASE_URL").unwrap())
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TEMP TABLE government_notices (id SERIAL PRIMARY KEY, ministry_key VARCHAR NOT NULL,
+                ministry_name VARCHAR NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL UNIQUE, bs_date VARCHAR,
+                ad_date DATE, attachment_url TEXT, scraped_at TIMESTAMPTZ NOT NULL DEFAULT NOW())",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let src = sources::source_by_key("pdmo").unwrap();
+        let html = include_str!("../../../tests/fixtures/pdmo/t-bill-series.html");
+        let file = "https://giwmscdnone.gov.np/media/pdf_upload/TB%20Time%20Series%20Up%20to%202083.09-07_khmm9xv.pdf";
+        // The same post after PDMO adds a newer auction, then with its date and file missing.
+        let edited = html.replace("2083-09-07", "2083-09-14");
+        let bare = edited.replace("पुष ६, २०८३, सोमबार १८:०", "").replace(&format!("href=\"{file}\""), "");
+        assert!(edited != html);
+        let first = &adapters::parse(src, &bare)[0];
+        assert!(first.date_raw.is_none() && first.attachment.is_none());
+        for page in [html, html, edited.as_str(), bare.as_str()] {
+            let raws = adapters::parse(src, page);
+            assert_eq!(GovNoticesPlugin::store(&pool, src, &raws).await.unwrap(), 4);
+        }
+        let rows: Vec<(String, String, Option<NaiveDate>, Option<String>)> =
+            sqlx::query_as("SELECT ministry_name, title, ad_date, attachment_url FROM government_notices ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].0, "Public Debt Management Office");
+        assert_eq!(rows[0].1, "T-BILLS AUCTION RESULT UPTO 2083-09-14");
+        assert_eq!(rows[0].2, NaiveDate::from_ymd_opt(2026, 12, 21));
+        assert_eq!(rows[0].3.as_deref(), Some(file));
+
+        // Stored a day late, stored without a date, already right, and Gregorian sources.
+        sqlx::query(
+            "INSERT INTO government_notices (ministry_key, ministry_name, title, url, bs_date, ad_date) VALUES
+                ('mof', '', 'late', 'a', '२६ मंसिर, २०८३', '2026-12-12'),
+                ('pdmo', '', 'missing', 'b', 'मंसिर ३०, २०८३', NULL),
+                ('parliament_notices', '', 'सूचनापत्र २०८३-०७-१०', 'c', NULL, '2026-10-27'),
+                ('mof', '', 'right', 'd', '२६ मंसिर, २०८३', '2026-12-11'),
+                ('gandaki_rajpatra_1', '', 'gregorian', 'e', '2026-11-05', '2026-11-05'),
+                ('sebon_news', '', 'no text', 'f', NULL, '2026-11-05'),
+                ('mof', '', 'undated', 'g', NULL, NULL)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(GovNoticesPlugin::repair_2083_dates(&pool).await.unwrap(), 3);
+        assert_eq!(GovNoticesPlugin::repair_2083_dates(&pool).await.unwrap(), 0);
+        let dates: Vec<Option<NaiveDate>> =
+            sqlx::query_scalar("SELECT ad_date FROM government_notices WHERE length(url) = 1 ORDER BY url")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        let d = |m, d| NaiveDate::from_ymd_opt(2026, m, d);
+        assert_eq!(dates, [d(12, 11), d(12, 15), d(10, 26), d(12, 11), d(11, 5), d(11, 5), None]);
+    }
 }

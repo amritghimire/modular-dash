@@ -42,7 +42,8 @@
     function toggleLabel(read) { return read ? 'Mark unread' : 'Mark read'; }
 
     function row(n) {
-        const meta = [esc(n.ministry_name), n.bs_date ? '<span lang="ne">' + esc(n.bs_date) + '</span>' : '', adDate(n.day)].filter(Boolean).join(' · ');
+        const meta = [esc(n.ministry_name), n.bs_date ? '<span lang="ne">' + esc(n.bs_date) + '</span>' : '', adDate(n.day),
+            n.attachment_url ? '<a class="g-link" href="' + esc(n.attachment_url) + '" data-url="' + esc(n.url) + '" target="_blank" rel="noopener">Document</a>' : ''].filter(Boolean).join(' · ');
         return '<li class="g-row g-notice' + (n.is_read ? ' read' : '') + '">' +
             '<span class="g-unread"' + (n.is_read ? ' hidden' : ' title="Unread"') + '><span class="g-sr">Unread</span></span>' +
             '<div><a class="g-row-t" href="' + esc(n.url) + '" data-url="' + esc(n.url) + '" target="_blank" rel="noopener">' + esc(n.title) + '</a>' +
