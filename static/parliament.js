@@ -1,5 +1,5 @@
-// Civic · Parliament: value row, four tabs (Official activity, Session analysis, Bills,
-// Members) and the detail views for a meeting, a recorded session and a member.
+// Civic · Parliament: value row, five tabs (Official activity, Session analysis, Bills,
+// Amendments, Members) and the detail views for a meeting, a recorded session and a member.
 // Needs mdToHtml from MD_JS, which the page inlines before this script.
 (function () {
     const view = document.getElementById('view');
@@ -47,6 +47,7 @@
         if (meeting) return renderOfficialMeeting(meeting);
         view.setAttribute('aria-labelledby', 'parl-tab-' + tab);
         if (tab === 'bills') return renderBills();
+        if (tab === 'amendments') return renderAmendments();
         if (tab === 'members') return renderMembers();
         return tab === 'sessions' ? renderSessions() : renderOfficial();
     }
@@ -377,6 +378,24 @@
         poll();
     }
 
+    // ── Amendments ───────────────────────────────────────────────────────────
+    // The official PDF link stays whatever happens to the AI summary.
+    const amendmentBlock = (a, id) =>
+        '<div class="g-row-s">Amendments proposed' + (a.notices ? ' · ' + plural(a.notices, 'notice', 'notices') + ' from members' : '') + '</div>' +
+        '<div class="g-row-x"><a class="g-link" href="' + esc(a.url) + '" target="_blank" rel="noopener">Read the amendments' + ico('external-link') + '</a><button type="button" class="g-link" data-bill="' + esc(a.url) + '" data-amendment aria-controls="' + id + '" aria-expanded="false">' + ico('sparkles') + (a.analyzed ? 'Show the AI summary of amendments' : 'Summarise the amendments with AI') + '</button></div>' +
+        '<section class="g-ai-panel" id="' + id + '" aria-label="AI summary of amendments" hidden></section>';
+
+    async function renderAmendments() {
+        view.innerHTML = state('Loading amendments…');
+        let list;
+        try { list = (await (await fetch('/api/parliament/bills')).json()).amendments || []; }
+        catch (_) { view.innerHTML = state('Couldn’t load the amendments. <button type="button" class="g-link" data-retry>Try again</button>', 'error'); return; }
+        if (tab !== 'amendments') return;
+        if (!list.length) { view.innerHTML = state('No amendments saved yet. They arrive from the House of Representatives website.', 'empty'); return; }
+        view.innerHTML = '<p class="g-meta g-listcount">Changes that members of the House of Representatives proposed to bills, in ' + plural(list.length, 'document', 'documents') + '. Being listed means accepted for debate, not adopted. From the <a href="https://hr.parliament.gov.np/np/amendments-on-bill" target="_blank" rel="noopener">official list</a>.</p><ul class="g-list">' +
+            list.map((a, i) => '<li class="g-row"><div><span class="g-row-t" lang="ne">' + esc(a.title) + '</span>' + amendmentBlock(a, 'amendment-' + i) + '</div><span></span></li>').join('') + '</ul>';
+    }
+
     // ── Bills ────────────────────────────────────────────────────────────────
     async function renderBills() {
         view.innerHTML = state('Loading bills…');
@@ -396,7 +415,8 @@
                     : '';
                 return '<li class="g-row"><div><span class="g-row-t" lang="ne">' + esc(b.title) + '</span>' +
                     (b.ministry ? '<div class="g-row-s" lang="ne">' + esc(b.ministry) + '</div>' : '') + houseRows + actions +
-                    '<section class="g-ai-panel" id="bill-' + i + '" aria-label="AI analysis" hidden></section></div>' +
+                    '<section class="g-ai-panel" id="bill-' + i + '" aria-label="AI analysis" hidden></section>' +
+                    (b.amendments || []).map((a, n) => amendmentBlock(a, 'bill-' + i + '-amendment-' + n)).join('') + '</div>' +
                     (b.is_new ? '<span class="g-row-n">New</span>' : '<span></span>') + '</li>';
             }).join('') + '</ul>';
         fetch('/api/parliament/bills/seen', {method: 'POST'}).catch(() => {});
@@ -440,26 +460,27 @@
             return;
         }
         const label = btn.innerHTML;
+        const [doc, name] = 'amendment' in btn.dataset ? ['amendments', 'AI summary of amendments'] : ['bill', 'AI analysis'];
         btn.disabled = true;
         box.hidden = false;
         btn.setAttribute('aria-expanded', 'true');
-        box.innerHTML = '<p class="g-state" role="status">' + (refresh ? 'Reading the bill again…' : 'Reading the bill PDF. This can take a minute or two.') + '</p>';
+        box.innerHTML = '<p class="g-state" role="status">' + (refresh ? 'Reading the ' + doc + ' again…' : 'Reading the ' + doc + ' PDF. This can take a minute or two.') + '</p>';
         const ctrl = new AbortController(); const to = setTimeout(() => ctrl.abort(), 120000);
         try {
             const r = await fetch('/api/nepse/bill-analyze?url=' + encodeURIComponent(url) + (refresh ? '&refresh=1' : ''), {signal: ctrl.signal});
             const d = await r.json();
             if (d.analysis) {
                 box.dataset.loaded = '1';
-                box.innerHTML = '<h3 class="g-ai-h">' + ico('sparkles') + 'AI analysis</h3><div class="g-prose g-ai-out">' + mdToHtml(d.analysis) + '</div>' +
-                    '<div class="g-ai-holdings">' + await holdingsImpact(d.analysis) + '</div>' +
-                    '<p class="g-ai">Written by AI from the bill text' + (d.cached ? ', saved earlier' : '') + '. Check it against the bill before relying on it. <button type="button" class="g-link" data-bill-refresh="' + esc(url) + '">Analyse again</button></p>';
-                btn.innerHTML = ico('sparkles') + 'Hide the AI analysis';
+                box.innerHTML = '<h3 class="g-ai-h">' + ico('sparkles') + name + '</h3><div class="g-prose g-ai-out">' + mdToHtml(d.analysis) + '</div>' +
+                    (doc === 'bill' ? '<div class="g-ai-holdings">' + await holdingsImpact(d.analysis) + '</div>' : '') +
+                    '<p class="g-ai">Written by AI from the ' + doc + ' text' + (d.cached ? ', saved earlier' : '') + '. Check it against the ' + doc + ' before relying on it.' + (doc === 'amendments' ? ' The PDF’s font scrambles some Nepali letters, so names and clause numbers can be wrong.' : '') + ' <button type="button" class="g-link" data-bill-refresh="' + esc(url) + '">Analyse again</button></p>';
+                btn.innerHTML = ico('sparkles') + 'Hide the ' + name;
             } else {
-                box.innerHTML = '<p class="g-state empty">' + esc(d.error || 'Couldn’t analyse this bill right now. Try again later.') + '</p>';
+                box.innerHTML = '<p class="g-state empty">' + esc(d.error || 'Couldn’t analyse the ' + doc + ' right now. Try again later.') + '</p>';
                 btn.innerHTML = label;
             }
         } catch (err) {
-            box.innerHTML = '<p class="g-state error">' + (err.name === 'AbortError' ? 'The analysis took too long. The AI server may be busy; try again in a few minutes.' : 'Couldn’t analyse this bill right now. Try again later.') + '</p>';
+            box.innerHTML = '<p class="g-state error">' + (err.name === 'AbortError' ? 'The analysis took too long. The AI server may be busy; try again in a few minutes.' : 'Couldn’t analyse the ' + doc + ' right now. Try again later.') + '</p>';
             btn.innerHTML = label;
         } finally {
             clearTimeout(to);
@@ -595,7 +616,7 @@
         else if (b.dataset.excerpt !== undefined) speakerExcerpt(b);
         else if (b.dataset.expand) { const st = excerpts[b.dataset.expand]; if (st) { if (b.dataset.dir === '-1') st.before += 700; else st.after += 700; renderExcerpt(b.dataset.expand); } }
         else if (b.dataset.bill) analyzeBill(b.dataset.bill, b, false);
-        else if (b.dataset.billRefresh) { const li = b.closest('li'); analyzeBill(b.dataset.billRefresh, li.querySelector('[data-bill]'), true); }
+        else if (b.dataset.billRefresh) { const li = b.closest('li'); analyzeBill(b.dataset.billRefresh, [...li.querySelectorAll('[data-bill]')].find(x => x.dataset.bill === b.dataset.billRefresh), true); }
         else if (b.dataset.refreshRoster !== undefined) refreshRoster(b);
     });
     view.addEventListener('input', e => {

@@ -24,6 +24,7 @@ use tokio::net::TcpListener;
 use tracing::{info, Level};
 use tracing_subscriber;
 
+mod amendments;
 mod civic;
 mod money;
 mod monthly_check;
@@ -525,6 +526,21 @@ async fn main() -> Result<()> {
                 tick.tick().await;
                 let Some(_permit) = work_admission::scheduled(&state.work_limits, WorkKind::IrdRefresh, "IRD prizes") else { continue; };
                 handlers::fetch_ird_prizes(&state.database_pool).await;
+            }
+        });
+    }
+
+    // Amendments proposed on bills: one small page, on startup and every 6 hours.
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(21600));
+            loop {
+                tick.tick().await;
+                let _permit = work_admission::scheduled_retry(&state.work_limits, WorkKind::ParliamentRefresh, "bill amendments").await;
+                if let Err(error) = amendments::refresh(&state.database_pool).await {
+                    tracing::warn!("bill amendments refresh failed: {error:#}");
+                }
             }
         });
     }
