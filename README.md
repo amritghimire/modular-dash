@@ -37,7 +37,7 @@ cargo run --package modular-dash-core --bin modular-dash
 
 ### 📰 News, policy & parliament
 - **News aggregator** — ~13 RSS/Atom feeds (Nepali + world + tech), de-duplicated across outlets via multilingual embeddings, date-grouped, paginated, filterable by source.
-- **Government notices** — scraped from ~20 ministry sites, with BS + AD dates.
+- **Government notices** — scraped from ~20 ministry sites, SEBON and the Public Debt Management Office, with BS + AD dates.
 - **Parliament** — the House of Representatives **YouTube sessions**, a **🔴 LIVE banner** when a session is streaming (embedded player), and **registered bills** with **on-demand AI analysis of the bill PDF** (extracts the text, summarizes changes/objectives, and maps the impact to your holdings).
 
 ### 🤖 AI / LLM (via Ollama)

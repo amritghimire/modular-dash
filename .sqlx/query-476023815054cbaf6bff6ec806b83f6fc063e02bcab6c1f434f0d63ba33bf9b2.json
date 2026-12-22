@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO government_notices\n                    (ministry_key, ministry_name, title, url, bs_date, ad_date, attachment_url)\n                 VALUES ($1, $2, $3, $4, $5, $6, $7)\n                 ON CONFLICT (url) DO UPDATE SET\n                    scraped_at = NOW(),\n                    title = EXCLUDED.title,\n                    bs_date = COALESCE(EXCLUDED.bs_date, government_notices.bs_date),\n                    ad_date = COALESCE(EXCLUDED.ad_date, government_notices.ad_date),\n                    attachment_url = COALESCE(EXCLUDED.attachment_url, government_notices.attachment_url)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Varchar",
+        "Varchar",
+        "Text",
+        "Text",
+        "Varchar",
+        "Date",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "476023815054cbaf6bff6ec806b83f6fc063e02bcab6c1f434f0d63ba33bf9b2"
+}

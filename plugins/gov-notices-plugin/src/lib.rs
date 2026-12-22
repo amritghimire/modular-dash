@@ -89,6 +89,9 @@ impl GovNoticesPlugin {
             sqlx::query("INSERT INTO government_notices (ministry_key,ministry_name,title,url,ad_date,first_seen_at) SELECT 'nepal_gov','Nepal Government',title,url,(published_at AT TIME ZONE 'UTC')::date,first_seen_at FROM news_items WHERE source_key='nepal_gov' ON CONFLICT(url) DO NOTHING")
                 .execute(pool).await?;
         }
+        if src.adapter == sources::Adapter::PdmoTable {
+            return Self::scrape_pdmo(client, pool, src).await;
+        }
         let mut url = src.url.to_string();
         let mut html = Self::fetch(client, &url).await?;
         if src.adapter == sources::Adapter::Rajpatra {
@@ -130,9 +133,42 @@ impl GovNoticesPlugin {
             warn!("gov-notices: '{}' parsed 0 notices (selector drift?)", src.key);
             return Ok(0);
         }
+        Self::store(pool, src, &raws).await
+    }
 
+    /// Read the first page of each PDMO category, one at a time: the site answers
+    /// bursts with 503 and then 403. A failed category is retried on the next scrape.
+    async fn scrape_pdmo(client: &reqwest::Client, pool: &PgPool, src: &Source) -> Result<usize> {
+        let mut count = 0;
+        let mut failed = 0;
+        for (i, category) in sources::PDMO_CATEGORIES.iter().enumerate() {
+            if i > 0 {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            match Self::fetch(client, &format!("{}{category}/", src.url)).await {
+                Ok(html) => {
+                    let raws = adapters::parse(src, &html);
+                    if raws.is_empty() {
+                        warn!("gov-notices: pdmo '{}' parsed 0 notices (selector drift?)", category);
+                    }
+                    count += Self::store(pool, src, &raws).await?;
+                }
+                Err(e) => {
+                    failed += 1;
+                    warn!("gov-notices: pdmo '{}' failed: {}", category, e);
+                }
+            }
+        }
+        if failed == sources::PDMO_CATEGORIES.len() {
+            anyhow::bail!("every PDMO category failed");
+        }
+        Ok(count)
+    }
+
+    /// Upsert parsed notices by URL. Returns count seen.
+    async fn store(pool: &PgPool, src: &Source, raws: &[adapters::RawNotice]) -> Result<usize> {
         let mut count = 0usize;
-        for raw in &raws {
+        for raw in raws {
             let ad_date = match src.adapter {
                 sources::Adapter::NepalGovUpdates => raw.date_raw.as_deref()
                     .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
@@ -158,19 +194,21 @@ impl GovNoticesPlugin {
             };
             sqlx::query!(
                 "INSERT INTO government_notices
-                    (ministry_key, ministry_name, title, url, bs_date, ad_date)
-                 VALUES ($1, $2, $3, $4, $5, $6)
+                    (ministry_key, ministry_name, title, url, bs_date, ad_date, attachment_url)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)
                  ON CONFLICT (url) DO UPDATE SET
                     scraped_at = NOW(),
                     title = EXCLUDED.title,
                     bs_date = COALESCE(EXCLUDED.bs_date, government_notices.bs_date),
-                    ad_date = COALESCE(EXCLUDED.ad_date, government_notices.ad_date)",
+                    ad_date = COALESCE(EXCLUDED.ad_date, government_notices.ad_date),
+                    attachment_url = COALESCE(EXCLUDED.attachment_url, government_notices.attachment_url)",
                 src.key,
                 src.name_en,
                 raw.title,
                 raw.url,
                 bs_date,
                 ad_date,
+                raw.attachment,
             )
             .execute(pool)
             .await?;
@@ -347,4 +385,51 @@ fn html_escape(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires NOTICES_TEST_DATABASE_URL"]
+    async fn pdmo_refresh_does_not_duplicate() {
+        // One connection, so the temporary table shadows any real one.
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&std::env::var("NOTICES_TEST_DATABASE_URL").unwrap())
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TEMP TABLE government_notices (id SERIAL PRIMARY KEY, ministry_key VARCHAR NOT NULL,
+                ministry_name VARCHAR NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL UNIQUE, bs_date VARCHAR,
+                ad_date DATE, attachment_url TEXT, scraped_at TIMESTAMPTZ NOT NULL DEFAULT NOW())",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let src = sources::source_by_key("pdmo").unwrap();
+        let html = include_str!("../../../tests/fixtures/pdmo/t-bill-series.html");
+        let file = "https://giwmscdnone.gov.np/media/pdf_upload/TB%20Time%20Series%20Up%20to%202083.09-07_khmm9xv.pdf";
+        // The same post after PDMO adds a newer auction, then with its date and file missing.
+        let edited = html.replace("2083-09-07", "2083-09-14");
+        let bare = edited.replace("पुष ६, २०८३, सोमबार १८:०", "").replace(&format!("href=\"{file}\""), "");
+        assert!(edited != html);
+        let first = &adapters::parse(src, &bare)[0];
+        assert!(first.date_raw.is_none() && first.attachment.is_none());
+        for page in [html, html, edited.as_str(), bare.as_str()] {
+            let raws = adapters::parse(src, page);
+            assert_eq!(GovNoticesPlugin::store(&pool, src, &raws).await.unwrap(), 4);
+        }
+        let rows: Vec<(String, String, Option<NaiveDate>, Option<String>)> =
+            sqlx::query_as("SELECT ministry_name, title, ad_date, attachment_url FROM government_notices ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].0, "Public Debt Management Office");
+        assert_eq!(rows[0].1, "T-BILLS AUCTION RESULT UPTO 2083-09-14");
+        assert_eq!(rows[0].2, NaiveDate::from_ymd_opt(2026, 12, 21));
+        assert_eq!(rows[0].3.as_deref(), Some(file));
+    }
 }

@@ -22,7 +22,15 @@ pub enum Adapter {
     GandakiRajpatra,
     /// SEBON news and document tables, with Gregorian dates.
     SebonTable,
+    /// pdmo.gov.np category tables, with an attachment column.
+    PdmoTable,
 }
+
+/// PDMO has no complete listing: each kind of notice is its own category.
+pub const PDMO_CATEGORIES: &[&str] = &[
+    "tbill-notice", "db-notices", "cb-notice", "fesb-notice", "notice-information-1",
+    "t-bill-series", "db-series", "cb-series", "fesb-series", "annualous-loan-schedule",
+];
 
 /// A scrape target.
 pub struct Source {
@@ -59,6 +67,9 @@ pub const SOURCES: &[Source] = &[
     Source { key: "sebon_press_releases", name_en: "SEBON — Press Releases", name_np: "नेपाल धितोपत्र बोर्ड — प्रेस विज्ञप्ति", url: "https://sebon.gov.np/press-releases", base: "https://sebon.gov.np", adapter: Adapter::SebonTable },
     Source { key: "sebon_prospectus", name_en: "SEBON — Prospectus", name_np: "नेपाल धितोपत्र बोर्ड — विवरणपत्र", url: "https://sebon.gov.np/prospectus", base: "https://sebon.gov.np", adapter: Adapter::SebonTable },
     Source { key: "sebon_activities_action", name_en: "SEBON — Activities/Action", name_np: "नेपाल धितोपत्र बोर्ड — गतिविधि/कारबाही", url: "https://sebon.gov.np/activities-action", base: "https://sebon.gov.np", adapter: Adapter::SebonTable },
+
+    // One key for every PDMO_CATEGORIES listing.
+    Source { key: "pdmo", name_en: "Public Debt Management Office", name_np: "सार्वजनिक ऋण व्यवस्थापन कार्यालय", url: "https://pdmo.gov.np/category/", base: "https://pdmo.gov.np", adapter: Adapter::PdmoTable },
 
     // ---- Outliers -----------------------------------------------------------
     Source { key: "moha", name_en: "Ministry of Home Affairs", name_np: "गृह मन्त्रालय", url: "https://www.moha.gov.np/archive", base: "https://www.moha.gov.np", adapter: Adapter::MohaArchive },

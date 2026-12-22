@@ -47,6 +47,11 @@ fn month_from_name(text: &str) -> Option<u32> {
 
 /// Convert a Bikram Sambat (year, month, day) to a Gregorian date.
 fn bs_to_ad(year: i32, month: u32, day: u32) -> Option<NaiveDate> {
+    // adtobs 0.2 gives Asoj 2083 31 days and Mangsir 29; both have 30, so count from Asoj 30.
+    if year == 2083 && (7..=8).contains(&month) && (1..=30).contains(&day) {
+        let days = u64::from((month - 7) * 30 + day);
+        return bs_to_ad(2083, 6, 30)?.checked_add_days(chrono::Days::new(days));
+    }
     adtobs::NepaliDate::from_bs_ymd(year, month, day)
         .ok()
         .map(|d| d.to_gregorian())
@@ -160,6 +165,18 @@ mod tests {
         // mofa serves the English CMS with AD dates like this.
         let d = parse_date("July 16, 2026, 07:00 PM").unwrap();
         assert_eq!(d, NaiveDate::from_ymd_opt(2026, 7, 16).unwrap());
+    }
+
+    #[test]
+    fn late_2083_matches_weekdays_printed_by_pdmo() {
+        use chrono::{Datelike, Weekday::*};
+        for (raw, weekday) in [
+            ("असोज ३०, २०८३", Fri), ("कात्तिक १०, २०८३", Mon), ("मंसिर २, २०८३", Tue),
+            ("मंसिर २६, २०८३", Fri), ("मंसिर ३०, २०८३", Tue), ("पुष १, २०८३", Wed),
+        ] {
+            assert_eq!(parse_bs_date(raw).unwrap().weekday(), weekday, "{raw}");
+        }
+        assert_eq!(parse_bs_date("मंसिर ३०, २०८३"), NaiveDate::from_ymd_opt(2026, 12, 15));
     }
 
     #[test]
