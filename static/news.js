@@ -576,7 +576,7 @@
             try {
                 const res = await fetch(...request);
                 const d = await res.json();
-                day.script = res.ok ? d : {...day.script, state: 'failed', error: d.error};
+                day.script = res.ok && d.day === key ? d : {...day.script, state: 'failed', error: d.error || 'Another day\'s summary replaced this one. Press Daily summary to write it again.'};
             } catch (_) { day.script = {...day.script, state: 'failed'}; }
             const out = $('[data-day="' + key + '"] [data-day-script-out]', panel);
             if (!DAYS.includes(day)) return;

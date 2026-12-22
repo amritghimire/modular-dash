@@ -116,7 +116,7 @@ async function openingChecks(browser, unread) {
         await startInSections(page);
         const errors = [];
         const writes = [];
-        const scriptPart = { state: 'writing', text: 'Here is the news.', covered: 1, total: 2, missed: [], error: null };
+        const scriptPart = { day: '2025-01-01', state: 'writing', text: 'Here is the news.', covered: 1, total: 2, missed: [], error: null };
         page.on('pageerror', error => errors.push(error.message));
         let delayedResponse;
         let holdSectionRequest = false;

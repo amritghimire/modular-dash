@@ -43,6 +43,7 @@ struct Script {
     list: String,
     #[serde(skip)]
     ids: Vec<i32>,
+    day: NaiveDate,
     state: Progress,
     text: String,
     covered: usize,
@@ -84,7 +85,7 @@ fn running_order(mut stories: Vec<Story>) -> Vec<Story> {
 }
 
 /// Split a reply into its text and the story ids it marked, `[N12]` or `[N12, N14]`. The
-/// `REPEATS:` line only reports ids, so it is not part of the text.
+/// `REPEATS:` note only reports ids, so it is not part of the text.
 fn take_markers(reply: &str) -> (String, HashSet<i32>) {
     let mut ids = HashSet::new();
     let mut text = String::new();
@@ -109,8 +110,9 @@ fn take_markers(reply: &str) -> (String, HashSet<i32>) {
             rest = &rest[open + len + 1..];
         }
         kept.push_str(rest);
-        if !line.trim_start().starts_with("REPEATS:") {
-            text.push_str(kept.trim());
+        let told = kept.split("REPEATS").next().unwrap_or_default().trim();
+        if !told.is_empty() || line.trim().is_empty() {
+            text.push_str(told);
             text.push('\n');
         }
     }
@@ -171,13 +173,15 @@ async fn write(pool: &PgPool, uid: i32, day: &str, stories: Vec<Story>) -> Resul
             // No reasoning pass: on a long list it uses up the reply and comes back as the text.
             let reply = ollama_generate_raw(&url, &model, &prompt(day, &told, &last, &part), 300, Some(6_000)).await?;
             let (text, marked) = take_markers(&reply);
-            if marked.is_empty() {
-                missed.extend(part);
+            let (covered, left): (Vec<Story>, Vec<Story>) = part.into_iter().partition(|s| marked.contains(&s.id));
+            if covered.is_empty() {
+                missed.extend(left);
                 continue;
             }
-            let (covered, left): (Vec<Story>, Vec<Story>) = part.into_iter().partition(|s| marked.contains(&s.id));
             told.extend(covered.into_iter().map(|s| s.title));
-            last = text.rsplit("\n\n").next().unwrap_or_default().to_string();
+            if let Some(paragraph) = text.rsplit("\n\n").next().filter(|p| !p.is_empty()) {
+                last = paragraph.to_string();
+            }
             missed.extend(left);
             if let Some(script) = scripts().get_mut(&uid) {
                 for paragraph in text.split("\n\n") {
@@ -206,7 +210,8 @@ pub(crate) async fn start(state: &AppState, uid: i32, day: NaiveDate, list: Stri
     }
     let mut ids: Vec<i32> = stories.iter().map(|s| s.id).collect();
     ids.sort_unstable();
-    let day = day.format("%A, %-d %B %Y").to_string();
+    let date = day;
+    let day = date.format("%A, %-d %B %Y").to_string();
     let script = {
         let mut scripts = scripts();
         if let Some(last) = scripts.get(&uid) {
@@ -223,7 +228,7 @@ pub(crate) async fn start(state: &AppState, uid: i32, day: NaiveDate, list: Stri
             Err(busy) => return busy,
         };
         let script = Script {
-            list, ids, state: Progress::Writing, text: opening(&day),
+            list, ids, day: date, state: Progress::Writing, text: opening(&day),
             covered: 0, total: stories.len(), missed: Vec::new(), error: None,
         };
         scripts.insert(uid, script.clone());
@@ -270,9 +275,9 @@ mod tests {
 
     #[test]
     fn markers_are_counted_and_removed() {
-        let (text, ids) = take_markers("The House met [N1][N2]. Rain fell [N3, N4], [Nepal] said.\n\nनेपाल [N5]\nREPEATS: [N6]");
-        assert_eq!(text, "The House met. Rain fell, [Nepal] said.\n\nनेपाल");
-        assert_eq!(ids, HashSet::from([1, 2, 3, 4, 5, 6]));
+        let (text, ids) = take_markers("The House met [N1][N2]. Rain fell [N3, N4], [Nepal] said.\n\nनेपाल [N5]\nREPEATS: [N6]\nMore [N8]. REPEATS: [N9]");
+        assert_eq!(text, "The House met. Rain fell, [Nepal] said.\n\nनेपाल\nMore.");
+        assert_eq!(ids, HashSet::from([1, 2, 3, 4, 5, 6, 8, 9]));
         assert_eq!(take_markers("cut off [N7").0, "cut off [N7");
     }
 
