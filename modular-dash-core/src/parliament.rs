@@ -225,7 +225,7 @@ fn parse_committee(
     Some((id, title, chamber, members))
 }
 
-async fn fetch(client: &reqwest::Client, url: &str) -> Result<String> {
+pub(crate) async fn fetch(client: &reqwest::Client, url: &str) -> Result<String> {
     let response = client.get(url).send().await?.error_for_status()?;
     if response.content_length().is_some_and(|n| n > 5_000_000) {
         anyhow::bail!("parliament response is too large: {url}");
@@ -324,104 +324,7 @@ pub async fn refresh_official(pool: &PgPool) -> Result<(usize, usize)> {
             committee_count += 1;
         }
     }
-    rematch_official_members(pool).await;
     Ok((meeting_count, committee_count))
-}
-
-/// Outcome of resolving portal names against the roster, so callers can log coverage.
-pub struct RematchStats {
-    pub total: usize,
-    pub matched: usize,
-    pub unmatched: Vec<String>,
-}
-
-/// Resolve `member_name` on a portal-sourced table to a roster `member_id`.
-///
-/// The official portal keys rows by its own slug, which shares no namespace with the roster,
-/// so the only bridge is the Nepali name — carried with honorifics (`मा. डा. अन्जान शाक्य`)
-/// against a roster spelling like `खडक बहादुर वुढा`. `resolve_speaker` already handles both
-/// (honorific stripping plus the ब↔व fold), so this reuses it rather than matching again.
-async fn rematch_named_table(pool: &PgPool, table: &str) -> RematchStats {
-    let members = crate::handlers::load_members(pool).await;
-    let mut stats = RematchStats {
-        total: 0,
-        matched: 0,
-        unmatched: Vec::new(),
-    };
-    if members.is_empty() {
-        return stats;
-    }
-    let cabinet = crate::handlers::load_cabinet(pool).await;
-
-    // One pass per distinct name: the same MP appears across many meetings/committees.
-    let rows = sqlx::query(&format!(
-        "SELECT DISTINCT member_name FROM {table} WHERE member_name <> ''"
-    ))
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-
-    for row in &rows {
-        let name: String = row.get("member_name");
-        stats.total += 1;
-        match crate::handlers::resolve_speaker(&name, &members, &cabinet) {
-            Some((member_id, _)) => {
-                let updated = sqlx::query(&format!(
-                    "UPDATE {table} SET member_id = $1 WHERE member_name = $2"
-                ))
-                .bind(member_id)
-                .bind(&name)
-                .execute(pool)
-                .await;
-                if updated.is_ok() {
-                    stats.matched += 1;
-                }
-            }
-            None => {
-                // Left NULL on purpose — an unresolved name must not be scored, and the
-                // roster gap should stay visible rather than silently disappear.
-                let _ = sqlx::query(&format!(
-                    "UPDATE {table} SET member_id = NULL WHERE member_name = $1"
-                ))
-                .bind(&name)
-                .execute(pool)
-                .await;
-                stats.unmatched.push(name);
-            }
-        }
-    }
-    stats
-}
-
-pub async fn rematch_attendance(pool: &PgPool) -> RematchStats {
-    rematch_named_table(pool, "parliament_attendance").await
-}
-
-pub async fn rematch_committee_members(pool: &PgPool) -> RematchStats {
-    rematch_named_table(pool, "parliament_committee_members").await
-}
-
-/// Link both portal-sourced tables to the roster and report coverage.
-pub async fn rematch_official_members(pool: &PgPool) {
-    let attendance = rematch_attendance(pool).await;
-    let committees = rematch_committee_members(pool).await;
-    for (label, stats) in [
-        ("attendance", &attendance),
-        ("committee members", &committees),
-    ] {
-        tracing::info!(
-            "parliament {label}: matched {}/{} distinct names to the roster",
-            stats.matched,
-            stats.total
-        );
-        if !stats.unmatched.is_empty() {
-            tracing::info!(
-                "parliament {label}: {} unmatched (likely National Assembly or former members): {}",
-                stats.unmatched.len(),
-                stats.unmatched.join(", ")
-            );
-        }
-    }
 }
 
 pub async fn refresh_handler(State(state): State<AppState>) -> impl IntoResponse {
@@ -493,46 +396,6 @@ pub async fn meeting_handler(
     )
 }
 
-#[derive(Deserialize)]
-pub struct MemberQuery {
-    id: i32,
-}
-
-pub async fn member_handler(
-    State(state): State<AppState>,
-    Query(q): Query<MemberQuery>,
-) -> impl IntoResponse {
-    let member = sqlx::query(
-        "SELECT COALESCE(portal_slug,slug) AS slug FROM parliament_members WHERE id=$1",
-    )
-    .bind(q.id)
-    .fetch_optional(&state.database_pool)
-    .await
-    .ok()
-    .flatten();
-    let Some(slug) = member.and_then(|r| r.try_get::<String, _>("slug").ok()) else {
-        return Json(json!({"official": null}));
-    };
-    let counts = sqlx::query("SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE status='present') AS present FROM parliament_attendance WHERE member_slug=$1")
-        .bind(&slug).fetch_one(&state.database_pool).await.ok();
-    let total = counts
-        .as_ref()
-        .map(|r| r.get::<i64, _>("total"))
-        .unwrap_or(0);
-    let present = counts
-        .as_ref()
-        .map(|r| r.get::<i64, _>("present"))
-        .unwrap_or(0);
-    let recent = sqlx::query("SELECT m.id,m.title,m.meeting_date,a.status FROM parliament_attendance a JOIN parliament_meetings m ON m.id=a.meeting_id WHERE a.member_slug=$1 ORDER BY m.meeting_date DESC NULLS LAST LIMIT 12")
-        .bind(&slug).fetch_all(&state.database_pool).await.unwrap_or_default().iter().map(|r| json!({"id":r.get::<String,_>("id"),"title":r.get::<String,_>("title"),"date":r.try_get::<NaiveDate,_>("meeting_date").ok().map(|d|d.to_string()),"status":r.get::<String,_>("status")})).collect::<Vec<_>>();
-    let committees = sqlx::query("SELECT c.id,c.title,cm.role,c.source_url FROM parliament_committee_members cm JOIN parliament_committees c ON c.id=cm.committee_id WHERE cm.member_slug=$1 ORDER BY c.title")
-        .bind(&slug).fetch_all(&state.database_pool).await.unwrap_or_default().iter().map(|r| json!({"id":r.get::<String,_>("id"),"title":r.get::<String,_>("title"),"role":r.try_get::<String,_>("role").ok(),"source_url":r.get::<String,_>("source_url")})).collect::<Vec<_>>();
-    Json(
-        json!({"official":{"slug":slug,"total":total,"present":present,"absent":total-present,
-        "rate":if total>0 {Some((present as f64/total as f64*100.0).round() as i64)} else {None},"recent":recent,"committees":committees}}),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -577,11 +440,10 @@ mod tests {
         assert_eq!(members[0].role.as_deref(), Some("Chair"));
     }
 
-    /// Real name pairs taken from the live tables: portal attendance names carry the `मा.`
-    /// honorific and occasionally a different but equivalent spelling, while the roster stores
-    /// the bare name. These are the cases the roster link depends on.
+    /// Names with honorifics and spelling variants, as session captions can carry them, against
+    /// the bare names in the roster.
     #[test]
-    fn portal_names_resolve_to_roster_members() {
+    fn spoken_names_resolve_to_roster_members() {
         let roster: Vec<(i32, String, String)> = vec![
             (1, "अंकिता ठाकुर".into(), "Ankita Thakur".into()),
             (2, "अमृता बि.क.".into(), "Amrita BK".into()),
@@ -618,7 +480,7 @@ mod tests {
     }
 
     /// A name that is not on the roster must stay unresolved rather than latch onto the
-    /// nearest member — unmatched rows are excluded from scoring, and a wrong link is worse
+    /// nearest member: a wrong link is worse
     /// than a missing one.
     #[test]
     fn unknown_names_do_not_match() {

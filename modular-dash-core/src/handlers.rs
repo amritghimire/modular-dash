@@ -7170,7 +7170,7 @@ pub async fn fetch_parliament_members(pool: &sqlx::PgPool) {
 
 /// Fold characters that Nepali auto-captions routinely confuse, so name spellings line up:
 /// ब↔व, sibilants श/ष→स, ण→न, long↔short vowel signs, and drop ZW-joiners + virama.
-fn fold_np(s: &str) -> String {
+pub(crate) fn fold_np(s: &str) -> String {
     s.chars()
         .filter_map(|c| match c {
             '\u{200c}' | '\u{200d}' | '\u{094d}' => None, // ZWNJ / ZWJ / virama
@@ -7512,8 +7512,7 @@ fn match_minister(spoken: &str, cabinet: &[(i32, String, String)]) -> Option<i32
     best.map(|(id, _)| id)
 }
 
-/// Load the seeded cabinet as (member_id, role, portfolio) for portfolio matching.
-/// Roster rows as `(id, nepali_name, english_name)` — the shape the name matchers expect.
+/// Roster rows as `(id, nepali_name, english_name)`.
 pub(crate) async fn load_members(pool: &sqlx::PgPool) -> Vec<(i32, String, String)> {
     use sqlx::Row;
     sqlx::query("SELECT id, nepali_name, english_name FROM parliament_members")
@@ -7531,6 +7530,7 @@ pub(crate) async fn load_members(pool: &sqlx::PgPool) -> Vec<(i32, String, Strin
         .collect()
 }
 
+/// Load the seeded cabinet as (member_id, role, portfolio) for portfolio matching.
 pub(crate) async fn load_cabinet(pool: &sqlx::PgPool) -> Vec<(i32, String, String)> {
     use sqlx::Row;
     sqlx::query("SELECT id, gov_role, portfolio FROM parliament_members WHERE gov_role IS NOT NULL")
@@ -8327,59 +8327,8 @@ pub async fn parliament_members_handler(
     let key = (version, serde_json::to_string(&params).unwrap_or_default());
     let cache = CACHE.get_or_init(|| tokio::sync::Mutex::new(std::collections::HashMap::new()));
     if let Some(value) = cache.lock().await.get(&key).cloned() { return Json(value); }
-    // Per-member activity: how many analyzed sessions they were attributed in.
-    let counts: std::collections::HashMap<i32, i64> = sqlx::query(
-        "SELECT member_id, COUNT(DISTINCT video_id) AS c FROM parliament_contributions WHERE member_id IS NOT NULL GROUP BY member_id",
-    )
-    .fetch_all(&state.database_pool)
-    .await
-    .unwrap_or_default()
-    .iter()
-    .filter_map(|r| Some((r.try_get::<i32, _>("member_id").ok()?, r.try_get::<i64, _>("c").ok()?)))
-    .collect();
-    // Performance scores live alongside the roster so the Members tab can rank and explain
-    // without a second round trip.
-    let scores: std::collections::HashMap<i32, serde_json::Value> = sqlx::query(
-        "SELECT member_id, composite, engagement, participation, committee, percentile,
-                peer_group, speeches, meetings_present, meetings_total, committee_count
-         FROM mp_scores",
-    )
-    .fetch_all(&state.database_pool)
-    .await
-    .unwrap_or_default()
-    .iter()
-    .filter_map(|r| {
-        Some((
-            r.try_get::<i32, _>("member_id").ok()?,
-            json!({
-                "composite": r.try_get::<f64, _>("composite").ok()?,
-                "engagement": r.try_get::<f64, _>("engagement").ok()?,
-                "participation": r.try_get::<f64, _>("participation").ok()?,
-                "committee": r.try_get::<f64, _>("committee").ok()?,
-                "percentile": r.try_get::<f64, _>("percentile").ok()?,
-                "peer_group": r.try_get::<String, _>("peer_group").unwrap_or_default(),
-                "speeches": r.try_get::<i32, _>("speeches").unwrap_or(0),
-                "meetings_present": r.try_get::<i32, _>("meetings_present").unwrap_or(0),
-                "meetings_total": r.try_get::<i32, _>("meetings_total").unwrap_or(0),
-                "committee_count": r.try_get::<i32, _>("committee_count").unwrap_or(0),
-            }),
-        ))
-    })
-    .collect();
-    let score_meta: Option<serde_json::Value> = sqlx::query(
-        "SELECT effective_weights, data_availability FROM mp_scores LIMIT 1",
-    )
-    .fetch_optional(&state.database_pool)
-    .await
-    .ok()
-    .flatten()
-    .map(|r| {
-        json!({
-            "effective_weights": r.try_get::<serde_json::Value, _>("effective_weights").ok(),
-            "data_availability": r.try_get::<serde_json::Value, _>("data_availability").ok(),
-        })
-    });
-    let rows = sqlx::query("SELECT id, english_name, nepali_name, district, party, image_url, gov_role, portfolio FROM parliament_members ORDER BY english_name")
+    let rows = sqlx::query("SELECT m.id, m.english_name, m.nepali_name, m.district, m.party, m.image_url, r.post, r.house_attended, r.house_total
+         FROM parliament_members m LEFT JOIN parliament_member_records r ON r.member_id = m.id ORDER BY m.english_name")
         .fetch_all(&state.database_pool).await.unwrap_or_default();
     let party = q.get("party").map(|s| s.trim()).filter(|s| !s.is_empty());
     let district = q
@@ -8421,12 +8370,10 @@ pub async fn parliament_members_handler(
         }
         let image: Option<String> = r.try_get("image_url").ok();
         let mid = r.get::<i32, _>("id");
-        let gov_role: Option<String> = r.try_get("gov_role").ok();
-        let portfolio: Option<String> = r.try_get("portfolio").ok();
-        members.push(json!({ "id": mid, "english": en, "nepali": np, "district": dist, "party": pty, "image": image, "sessions": counts.get(&mid).copied().unwrap_or(0), "gov_role": gov_role, "portfolio": portfolio, "score": scores.get(&mid) }));
+        members.push(json!({ "id": mid, "english": en, "nepali": np, "district": dist, "party": pty, "image": image, "post": r.get::<Option<String>, _>("post"), "house_attended": r.get::<Option<i32>, _>("house_attended"), "house_total": r.get::<Option<i32>, _>("house_total") }));
     }
     let total = members.len();
-    let value = json!({ "members": members, "parties": parties.into_iter().collect::<Vec<_>>(), "districts": districts.into_iter().collect::<Vec<_>>(), "total": total, "scoring": score_meta });
+    let value = json!({ "members": members, "parties": parties.into_iter().collect::<Vec<_>>(), "districts": districts.into_iter().collect::<Vec<_>>(), "total": total });
     let mut cache = cache.lock().await;
     cache.retain(|(at, _), _| *at == version);
     if cache.len() < 64 { cache.insert(key, value.clone()); }
@@ -9079,108 +9026,6 @@ pub async fn parliament_session_get_handler(
         .collect();
     Json(
         json!({ "video_id": vid, "title": title, "status": status, "chunks_done": done, "chunks_total": total, "summary_html": summary, "topics": topics, "contributions": contributions, "error": error, "agenda": agenda, "validation": validation, "notice_url": notice_url }),
-    )
-}
-
-pub async fn parliament_mp_handler(
-    State(state): State<AppState>,
-    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
-) -> impl IntoResponse {
-    use sqlx::Row;
-    let id: i32 = params.get("id").and_then(|s| s.parse().ok()).unwrap_or(0);
-    let m = sqlx::query("SELECT english_name, nepali_name, district, party, image_url, gov_role, portfolio FROM parliament_members WHERE id=$1")
-        .bind(id).fetch_optional(&state.database_pool).await.ok().flatten();
-    let (en, np, dist, party, image, gov_role, portfolio) = match &m {
-        Some(r) => (
-            r.get::<String, _>("english_name"),
-            r.get::<String, _>("nepali_name"),
-            r.get::<String, _>("district"),
-            r.get::<String, _>("party"),
-            r.try_get::<String, _>("image_url").ok(),
-            r.try_get::<String, _>("gov_role").ok(),
-            r.try_get::<String, _>("portfolio").ok(),
-        ),
-        None => (
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-            None,
-            None,
-            None,
-        ),
-    };
-    let rows = sqlx::query(
-        "SELECT c.video_id, c.topics, c.summary, c.confidence, c.session_date, s.title
-         FROM parliament_contributions c LEFT JOIN parliament_sessions s ON s.video_id=c.video_id
-         WHERE c.member_id=$1 ORDER BY c.session_date DESC NULLS LAST",
-    )
-    .bind(id)
-    .fetch_all(&state.database_pool)
-    .await
-    .unwrap_or_default();
-    let spoke_in: std::collections::BTreeSet<String> = rows
-        .iter()
-        .map(|r| r.get::<String, _>("video_id"))
-        .collect();
-    let mut all_topics: Vec<String> = Vec::new();
-    // Collapse to one entry per session: legacy rows or a roster re-match can leave two
-    // contribution rows for the same member+video (different caption spellings). Merge them so
-    // the MP timeline shows each session once, with the union of its topics.
-    let mut order: Vec<String> = Vec::new();
-    let mut by_vid: std::collections::HashMap<String, serde_json::Value> =
-        std::collections::HashMap::new();
-    for r in &rows {
-        let vid: String = r.get("video_id");
-        let row_topics: Vec<String> = r
-            .try_get::<serde_json::Value, _>("topics")
-            .ok()
-            .and_then(|t| {
-                t.as_array().map(|a| {
-                    a.iter()
-                        .filter_map(|x| x.as_str().map(|s| s.to_string()))
-                        .collect()
-                })
-            })
-            .unwrap_or_default();
-        for s in &row_topics {
-            if !all_topics.iter().any(|e| e.eq_ignore_ascii_case(s)) {
-                all_topics.push(s.clone());
-            }
-        }
-        let entry = by_vid.entry(vid.clone()).or_insert_with(|| { order.push(vid.clone()); json!({
-            "video_id": vid,
-            "title": r.try_get::<String,_>("title").unwrap_or_default(),
-            "date": r.try_get::<chrono::NaiveDate,_>("session_date").ok().map(|d| d.to_string()),
-            "topics": json!([]),
-            "summary": r.try_get::<String,_>("summary").unwrap_or_default(),
-            "confidence": r.try_get::<String,_>("confidence").unwrap_or_default(),
-        }) });
-        // Union topics into the merged entry.
-        if let Some(arr) = entry.get_mut("topics").and_then(|t| t.as_array_mut()) {
-            for s in row_topics {
-                if !arr.iter().any(|e| {
-                    e.as_str()
-                        .map(|z| z.eq_ignore_ascii_case(&s))
-                        .unwrap_or(false)
-                }) {
-                    arr.push(json!(s));
-                }
-            }
-        }
-    }
-    let contributions: Vec<serde_json::Value> = order
-        .into_iter()
-        .filter_map(|v| by_vid.remove(&v))
-        .collect();
-    let done_sessions = sqlx::query("SELECT video_id, title FROM parliament_sessions WHERE status='done' ORDER BY updated_at DESC")
-        .fetch_all(&state.database_pool).await.unwrap_or_default();
-    let silent: Vec<serde_json::Value> = done_sessions.iter()
-        .filter(|r| !spoke_in.contains(&r.get::<String, _>("video_id")))
-        .map(|r| json!({ "video_id": r.get::<String,_>("video_id"), "title": r.try_get::<String,_>("title").unwrap_or_default() }))
-        .collect();
-    Json(
-        json!({ "english": en, "nepali": np, "district": dist, "party": party, "image": image, "gov_role": gov_role, "portfolio": portfolio, "topics": all_topics, "contributions": contributions, "silent_sessions": silent }),
     )
 }
 
