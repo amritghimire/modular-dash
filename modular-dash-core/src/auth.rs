@@ -331,7 +331,7 @@ pub fn access_for(method: &Method, path: &str, query: Option<&str>) -> Access {
         // Server-wide secret.
         ["api", "github", "token"] => true,
         // Anything that makes a model call.
-        ["api", "news", "ask"] => true,
+        ["api", "news", "ask"] | ["api", "news", "day-script"] => true,
         ["api", "nepse", "ask"] => true,
         ["api", "assistant", "stream"] => true,
         ["api", "assistant", "permissions"] => write,
@@ -707,6 +707,7 @@ mod tests {
     fn model_calls_are_admin_only() {
         for (method, path) in [
             (Method::POST, "/api/news/ask"),
+            (Method::POST, "/api/news/day-script"),
             (Method::POST, "/api/nepse/ask"),
             (Method::POST, "/api/assistant/stream"),
             (Method::POST, "/api/research"),

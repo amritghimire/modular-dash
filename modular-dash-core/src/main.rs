@@ -67,6 +67,7 @@ mod routines;
 mod assistant;
 mod research;
 mod backup;
+mod day_script;
 mod diagnostics;
 mod extract;
 mod load_shed;
@@ -896,6 +897,7 @@ async fn main() -> Result<()> {
         .route("/api/news/topics", get(news_topics_handler))
         .route("/api/news/days", get(news::news_days_handler))
         .route("/api/news/read-day", post(news::read_day_handler))
+        .route("/api/news/day-script", get(day_script::status_handler).post(news::day_script_handler))
         .route(
             "/api/news/classification-suggestions",
             get(news_classification_suggestions_handler),
