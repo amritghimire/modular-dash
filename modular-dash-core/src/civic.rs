@@ -149,6 +149,7 @@ fn parliament_body() -> String {
         ("official", r#"Official<span class="g-long"> activity</span>"#),
         ("sessions", r#"<span class="g-long">Session analysis</span><span class="g-short">Sessions</span>"#),
         ("bills", "Bills"),
+        ("amendments", "Amendments"),
         ("members", "Members"),
     ]
     .iter()

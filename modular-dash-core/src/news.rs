@@ -361,14 +361,14 @@ async fn analyzed_bills(pool: &PgPool) -> Result<std::collections::HashSet<Strin
         modular_dash_plugins::versioned_cache::VersionedCache::new();
     let value = CACHE.get_or_try_rebuild(modular_dash_plugins::versioned_cache::clock_version(60), || async {
     Ok::<std::collections::HashSet<String>, sqlx::Error>(sqlx::query(
-        "SELECT key FROM app_cache WHERE key LIKE 'bill_analysis_%'",
+        "SELECT key FROM app_cache WHERE key LIKE 'bill_analysis_v2_%'",
     )
     .fetch_all(pool)
     .await?
     .iter()
     .map(|r| {
         r.get::<String, _>("key")
-            .trim_start_matches("bill_analysis_")
+            .trim_start_matches("bill_analysis_v2_")
             .to_string()
     })
     .collect())

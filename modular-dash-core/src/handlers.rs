@@ -5384,6 +5384,9 @@ pub async fn refresh_one_handler(
             if let Err(error) = crate::parliament::refresh_official(&pool).await {
                 tracing::warn!("official parliament refresh failed: {error:#}");
             }
+            if let Err(error) = crate::amendments::refresh(&pool).await {
+                tracing::warn!("bill amendments refresh failed: {error:#}");
+            }
         }
         if plugin == "ird" {
             fetch_ird_prizes(&pool).await;
@@ -6671,11 +6674,17 @@ fn find_bill_pdf(page: &str) -> Option<String> {
     pick(true).or_else(|| pick(false))
 }
 
+/// The id a bill or amendment document is cached under: the last part of its URL.
+pub(crate) fn bill_code(url: &str) -> String {
+    url.rsplit('/').next().unwrap_or_default().chars().filter(|c| c.is_ascii_alphanumeric()).collect()
+}
+
 const BILL_UNREACHABLE: &str = "Couldn't reach the Parliament website for this bill. Try again later.";
 
 /// On-demand AI analysis of a parliament bill: fetch its PDF, extract text (poppler
 /// `pdftotext`), and summarize what it changes + which NEPSE sectors/holdings it affects.
 /// Cached per bill so the LLM runs at most once (unless `refresh=1`) — on-demand to save tokens.
+/// `url` can also be an amendment PDF from the saved list, which gets its own prompt.
 pub async fn bill_analyze_handler(
     State(state): State<AppState>,
     crate::auth::CurrentUser(user): crate::auth::CurrentUser,
@@ -6695,13 +6704,7 @@ pub async fn bill_analyze_handler(
         .get("refresh")
         .map(|v| v == "1" || v == "true")
         .unwrap_or(false);
-    let code: String = url
-        .rsplit('/')
-        .next()
-        .unwrap_or("bill")
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .collect();
+    let code = bill_code(&url);
     let key = format!("bill_analysis_v2_{code}");
     if !refresh || !user.is_admin() {
         if let Some((_d, text, model)) = read_cached_summary(&state.database_pool, &key).await {
@@ -6728,25 +6731,36 @@ pub async fn bill_analyze_handler(
             return Json(json!({ "error": BILL_UNREACHABLE })).into_response();
         }
     };
-    let page = match client.get(&url).send().await {
-        Ok(r) => crate::extract::download_text(r, crate::extract::MAX_PAGE_BYTES)
-            .await
-            .unwrap_or_default(),
-        Err(e) => {
-            error!("bill page {url}: {e}");
-            return Json(json!({ "error": BILL_UNREACHABLE })).into_response();
-        }
+    let amendment = crate::amendments::load(&state.database_pool).await.into_iter().find(|a| a.url == url);
+    let pdf_url = if amendment.is_some() {
+        url
+    } else {
+        let page = match client.get(&url).send().await {
+            Ok(r) => crate::extract::download_text(r, crate::extract::MAX_PAGE_BYTES)
+                .await
+                .unwrap_or_default(),
+            Err(e) => {
+                error!("bill page {url}: {e}");
+                return Json(json!({ "error": BILL_UNREACHABLE })).into_response();
+            }
+        };
+        let Some(pdf_url) = find_bill_pdf(&page) else {
+            return Json(json!({ "error": "No PDF attachment found on the bill page." }))
+                .into_response();
+        };
+        pdf_url
     };
-    let Some(pdf_url) = find_bill_pdf(&page) else {
-        return Json(json!({ "error": "No PDF attachment found on the bill page." }))
-            .into_response();
-    };
-    let bytes = match client.get(&pdf_url).send().await {
+    let bytes = match client.get(&pdf_url).send().await.and_then(|r| r.error_for_status()) {
         Ok(r) => match crate::extract::download(r, crate::extract::MAX_PDF_BYTES).await {
             Ok(bytes) => bytes,
             Err(e) => {
                 error!("bill pdf {pdf_url}: {e}");
-                return Json(json!({ "error": BILL_UNREACHABLE })).into_response();
+                let message = if e.starts_with("Response is larger") {
+                    "This PDF is too large to summarise. Read it on the Parliament website."
+                } else {
+                    BILL_UNREACHABLE
+                };
+                return Json(json!({ "error": message })).into_response();
             }
         },
         Err(e) => {
@@ -6754,34 +6768,56 @@ pub async fn bill_analyze_handler(
             return Json(json!({ "error": BILL_UNREACHABLE })).into_response();
         }
     };
-    // Extract the first 20 pages with pdftotext, bounded in time, output, and disk.
-    let text = match crate::extract::pdf_text(&bytes, "bill", Some(20), false).await {
+    // Extract the first pages with pdftotext, bounded in time, output, and disk. Amendments
+    // are a table, so they need the layout to keep members beside their proposals.
+    let pages = if amendment.is_some() { crate::amendments::MAX_PAGES } else { 20 };
+    let text = match crate::extract::pdf_text(&bytes, "bill", Some(pages), amendment.is_some()).await {
         Ok(text) => text,
         Err(e) => {
             error!("bill pdf text: {e}");
             return Json(json!({ "error": "Couldn't read the text of this bill's PDF." })).into_response();
         }
     };
-    let text: String = text.chars().take(12000).collect();
+    let (text, cut_at) = if amendment.is_some() {
+        crate::amendments::prompt_text(&text)
+    } else {
+        (text.chars().take(12000).collect(), None)
+    };
     if text.trim().chars().count() < 40 {
         return Json(json!({ "error": "The PDF had no extractable text (it may be a scan)." }))
             .into_response();
     }
     // The analysis is cached for every user, so it stays portfolio-neutral.
-    let prompt = bill_analysis_prompt(&nepal_today(), &text);
     let ourl = ollama_url();
     let model = resolved_model(&state.database_pool).await;
-    match ollama_generate_to(&ourl, &model, &prompt, OutputFormat::Markdown, 300, Some(1_500)).await {
-        Ok(analysis) => {
+    let result = if let Some(amendment) = &amendment {
+        let members = load_members(&state.database_pool).await;
+        let prompt = crate::amendments::prompt(&nepal_today(), &amendment.title, &members, &text);
+        // No reasoning pass: on a long table it uses up the token limit and cuts the answer short.
+        ollama_generate_raw(&ourl, &model, &prompt, 300, Some(4_000)).await.map(|text| crate::llm_guard::sanitize_html(&text))
+    } else {
+        let prompt = bill_analysis_prompt(&nepal_today(), &text);
+        ollama_generate_to(&ourl, &model, &prompt, OutputFormat::Markdown, 300, Some(1_500)).await
+    };
+    match result {
+        Ok(mut analysis) => {
+            if let Some(pages) = cut_at {
+                analysis.push_str(&format!("\n\nThis covers only the first {pages} pages. Read the PDF for the rest."));
+            }
             let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
             save_cached_summary(&state.database_pool, &key, &today, &analysis, &model).await;
             Json(json!({ "analysis": analysis, "cached": false, "model": model })).into_response()
         }
         Err(e) => {
             error!("bill analysis model: {e}");
+            let message = if e.starts_with(modular_dash_plugins::llm_budget::BUDGET_EXHAUSTED) {
+                "Today's AI limit is used up. Try again tomorrow."
+            } else {
+                "The AI server isn't reachable right now. Try again later."
+            };
             (
                 axum::http::StatusCode::BAD_GATEWAY,
-                Json(json!({ "error": "The AI server isn't reachable right now. Try again later." })),
+                Json(json!({ "error": message })),
             )
                 .into_response()
         }
@@ -8559,9 +8595,9 @@ pub async fn parliament_bills_handler(State(state): State<AppState>, Uid(uid): U
         modular_dash_plugins::versioned_cache::VersionedCache::new();
     let version = modular_dash_plugins::versioned_cache::clock_version(60);
     let since = parliament_bills_last_seen(&state.database_pool, uid).await;
-    // Bill codes that already have a cached AI analysis (`bill_analysis_<code>` keys).
+    // Bill codes that already have a cached AI analysis (`bill_analysis_v2_<code>` keys).
     let analyzed_codes = ANALYZED.get_or_rebuild(version, || async { sqlx::query(
-        "SELECT key FROM app_cache WHERE key LIKE 'bill_analysis_%'",
+        "SELECT key FROM app_cache WHERE key LIKE 'bill_analysis_v2_%'",
     )
     .fetch_all(&state.database_pool)
     .await
@@ -8569,7 +8605,7 @@ pub async fn parliament_bills_handler(State(state): State<AppState>, Uid(uid): U
     .iter()
     .map(|r| {
         r.get::<String, _>("key")
-            .trim_start_matches("bill_analysis_")
+            .trim_start_matches("bill_analysis_v2_")
             .to_string()
     })
     .collect() }).await;
@@ -8597,13 +8633,7 @@ pub async fn parliament_bills_handler(State(state): State<AppState>, Uid(uid): U
             "प्रतिनिधि सभा"
         };
         let url: String = r.get("url");
-        let code: String = url
-            .rsplit('/')
-            .next()
-            .unwrap_or("")
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric())
-            .collect();
+        let code = bill_code(&url);
         if code.is_empty() {
             continue;
         }
@@ -8665,12 +8695,17 @@ pub async fn parliament_bills_handler(State(state): State<AppState>, Uid(uid): U
         }
     }
     // Already ordered newest-first by published_at (all shown bills are dated).
-    let bills: Vec<serde_json::Value> = order.iter().filter_map(|k| map.remove(k)).collect();
+    let mut bills: Vec<serde_json::Value> = order.iter().filter_map(|k| map.remove(k)).collect();
+    let amendments = crate::amendments::attach(
+        &mut bills,
+        &crate::amendments::load(&state.database_pool).await,
+        &analyzed_codes,
+    );
     let new_count = bills
         .iter()
         .filter(|b| b.get("is_new").and_then(|v| v.as_bool()).unwrap_or(false))
         .count() as i64;
-    Json(json!({ "bills": bills, "new_count": new_count }))
+    Json(json!({ "bills": bills, "new_count": new_count, "amendments": amendments }))
 }
 
 /// Advance the Bills "seen" baseline (called when the user opens the Bills tab).
