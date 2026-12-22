@@ -55,7 +55,6 @@ mod today;
 mod onboarding;
 mod tts_assets;
 mod seo;
-mod mp_score;
 mod news;
 mod news_reader;
 mod news_page;
@@ -529,20 +528,6 @@ async fn main() -> Result<()> {
         });
     }
 
-    // MP Performance Index: recompute daily. Pure SQL plus arithmetic, so the cost is trivial;
-    // the inputs only move when a roster refresh or session analysis lands.
-    {
-        let state = state.clone();
-        tokio::spawn(async move {
-            let mut tick = tokio::time::interval(std::time::Duration::from_secs(86400));
-            tick.tick().await; // the startup task already scores once, after linking
-            loop {
-                tick.tick().await;
-                mp_score::recompute(&state.database_pool).await;
-            }
-        });
-    }
-
     // Ingest the parliament roster once if the table is empty (members serve 5 years).
     {
         let state = state.clone();
@@ -593,7 +578,6 @@ async fn main() -> Result<()> {
             if !refreshed {
                 parliament::rematch_official_members(&pool).await;
             }
-            mp_score::recompute(&pool).await;
         });
     }
 

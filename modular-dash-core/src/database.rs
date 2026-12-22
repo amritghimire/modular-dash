@@ -559,31 +559,6 @@ async fn create_plugin_tables(pool: &PgPool) -> Result<()> {
     .execute(pool)
     .await?;
 
-    // MP Performance Index: one row per scored roster member. `effective_weights` and
-    // `data_availability` are stored with the scores so a composite can always be explained.
-    sqlx::query(
-        r#"
-        CREATE TABLE IF NOT EXISTS mp_scores (
-            member_id          INTEGER PRIMARY KEY,
-            composite          DOUBLE PRECISION NOT NULL DEFAULT 0,
-            engagement         DOUBLE PRECISION NOT NULL DEFAULT 0,
-            participation      DOUBLE PRECISION NOT NULL DEFAULT 0,
-            committee          DOUBLE PRECISION NOT NULL DEFAULT 0,
-            percentile         DOUBLE PRECISION NOT NULL DEFAULT 0,
-            peer_group         TEXT NOT NULL DEFAULT '',
-            speeches           INTEGER NOT NULL DEFAULT 0,
-            meetings_present   INTEGER NOT NULL DEFAULT 0,
-            meetings_total     INTEGER NOT NULL DEFAULT 0,
-            committee_count    INTEGER NOT NULL DEFAULT 0,
-            effective_weights  JSONB NULL,
-            data_availability  JSONB NULL,
-            computed_at        TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
-        )
-    "#,
-    )
-    .execute(pool)
-    .await?;
-
     // Per-session analysis job/result (full transcript, chunked in the background).
     sqlx::query(
         r#"

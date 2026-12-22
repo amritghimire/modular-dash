@@ -468,48 +468,29 @@
     }
 
     // ── Members ──────────────────────────────────────────────────────────────
-    function scoringNote() {
-        const meta = MEMBERS && MEMBERS.scoring; if (!meta) return '';
-        const w = meta.effective_weights || {}, avail = meta.data_availability || {};
-        const parts = Object.keys(w).sort((a, b) => w[b] - w[a]).map(k => esc(k) + ' ' + Math.round(w[k] * 100) + '%');
-        if (!parts.length) return '';
-        const missing = Object.keys(avail).filter(k => avail[k] === false);
-        let note = 'The score weighs ' + parts.join(', ') + '.';
-        if (missing.length) note += ' There is no data yet for ' + missing.map(esc).join(', ') + ', so its weight goes to the others; missing data never counts against a member.';
-        note += ' The percentile ranks a member within their party; parties with fewer than 5 members are pooled. Engagement and committee scores are relative to the most active member; attendance is meetings present out of meetings recorded.';
-        return '<details class="g-how"><summary>How the score is worked out</summary><p>' + note + '</p></details>';
-    }
-
     async function renderMembers() {
         view.innerHTML = state('Loading members…');
         try { MEMBERS = await (await fetch('/api/parliament/members')).json(); }
         catch (_) { view.innerHTML = state('Couldn’t load the members. <button type="button" class="g-link" data-retry>Try again</button>', 'error'); return; }
         const partyOpts = '<option value="">All parties</option>' + MEMBERS.parties.map(p => '<option>' + esc(p) + '</option>').join('');
         const distOpts = '<option value="">All districts</option>' + MEMBERS.districts.map(p => '<option>' + esc(p) + '</option>').join('');
-        const scored = MEMBERS.members.some(m => m.score);
-        const sortSel = scored ? '<label class="g-sr" for="fs">Sort members</label><select class="g-input" id="fs"><option value="score">Highest score first</option><option value="sessions">Most sessions spoken</option><option value="name">By name</option></select>' : '';
         view.innerHTML = '<form class="g-filterbar g-filterbar-4" role="search" data-members-filter><div class="g-search-box">' + ico('search') + '<label class="g-sr" for="fq">Search members</label><input id="fq" type="search" placeholder="Search members"></div>' +
-            '<label class="g-sr" for="fp">Party</label><select class="g-input" id="fp">' + partyOpts + '</select><label class="g-sr" for="fd">District</label><select class="g-input" id="fd">' + distOpts + '</select>' + sortSel + '</form>' +
-            '<div class="g-listhead"><p class="g-meta" id="mcount" aria-live="polite"></p><button type="button" class="g-link" data-refresh-roster>' + ico('refresh-cw') + 'Update the member list</button></div>' + scoringNote() +
-            '<div class="g-scroll"><table class="g-table"><thead><tr><th scope="col">Member</th><th scope="col">District</th><th scope="col">Party</th>' + (scored ? '<th scope="col" class="n">Score</th>' : '') + '<th scope="col" class="n">Sessions spoken</th></tr></thead><tbody id="mbody"></tbody></table></div>';
-        ['fp', 'fd', 'fq', 'fs'].forEach(id => { const el = document.getElementById(id); if (el) el.addEventListener('input', drawMembers); });
+            '<label class="g-sr" for="fp">Party</label><select class="g-input" id="fp">' + partyOpts + '</select><label class="g-sr" for="fd">District</label><select class="g-input" id="fd">' + distOpts + '</select></form>' +
+            '<div class="g-listhead"><p class="g-meta" id="mcount" aria-live="polite"></p><button type="button" class="g-link" data-refresh-roster>' + ico('refresh-cw') + 'Update the member list</button></div>' +
+            '<div class="g-scroll"><table class="g-table"><thead><tr><th scope="col">Member</th><th scope="col">District</th><th scope="col">Party</th><th scope="col" class="n">Sessions spoken</th></tr></thead><tbody id="mbody"></tbody></table></div>';
+        ['fp', 'fd', 'fq'].forEach(id => { const el = document.getElementById(id); if (el) el.addEventListener('input', drawMembers); });
         view.querySelector('[data-members-filter]').addEventListener('submit', e => e.preventDefault());
         drawMembers();
     }
 
     function drawMembers() {
         const p = document.getElementById('fp').value, dist = document.getElementById('fd').value, s = (document.getElementById('fq').value || '').toLowerCase();
-        const sortEl = document.getElementById('fs'); const sort = sortEl ? sortEl.value : 'sessions';
-        const scored = !!sortEl;
         const list = MEMBERS.members.filter(m => (!p || m.party === p) && (!dist || m.district === dist) && (!s || m.english.toLowerCase().includes(s) || m.nepali.includes(s)));
-        if (sort === 'score') list.sort((a, b) => ((b.score && b.score.composite) || 0) - ((a.score && a.score.composite) || 0) || a.english.localeCompare(b.english));
-        else if (sort === 'name') list.sort((a, b) => a.english.localeCompare(b.english));
-        else list.sort((a, b) => (b.sessions || 0) - (a.sessions || 0) || a.english.localeCompare(b.english));
         document.getElementById('mcount').textContent = 'Showing ' + list.length + ' of ' + MEMBERS.total + ' members';
         document.getElementById('mbody').innerHTML = list.length ? list.map(m =>
             '<tr><td><a class="g-cell-t" href="?mp=' + esc(m.id) + '" data-go-mp="' + esc(m.id) + '">' + esc(m.english) + '</a><div class="g-cell-s" lang="ne">' + esc(m.nepali) + '</div>' + govTag(m) + '</td><td>' + esc(m.district) + '</td><td>' + esc(m.party) + '</td>' +
-            (scored ? '<td class="n">' + (m.score ? m.score.composite.toFixed(0) : '—') + '</td>' : '') + '<td class="n">' + (m.sessions || 0) + '</td></tr>'
-        ).join('') : '<tr><td colspan="' + (scored ? 5 : 4) + '">No members match. Clear the search or choose another party.</td></tr>';
+            '<td class="n">' + (m.sessions || 0) + '</td></tr>'
+        ).join('') : '<tr><td colspan="4">No members match. Clear the search or choose another party.</td></tr>';
     }
 
     async function refreshRoster(btn) {
@@ -520,7 +501,6 @@
 
     async function renderMp(id) {
         view.innerHTML = state('Loading the member…');
-        if (!MEMBERS) { try { MEMBERS = await (await fetch('/api/parliament/members')).json(); } catch (_) {} }
         let d, official;
         try {
             const results = await Promise.all([
@@ -532,17 +512,9 @@
         let html = back('Members', 'members');
         const img = d.image ? '<img class="g-avatar" src="' + esc(d.image) + '" alt="" width="64" height="64" loading="lazy" data-hide-broken>' : '';
         html += '<div class="g-detail-h g-person">' + img + '<div><h2>' + esc(d.english) + '</h2><p class="g-meta"><span lang="ne">' + esc(d.nepali) + '</span> · ' + esc(d.district) + ' · ' + esc(d.party) + '</p>' + govTag(d) + '</div></div>';
-        const sc = (MEMBERS && MEMBERS.members || []).find(m => String(m.id) === String(id));
         const figs = [];
-        if (sc && sc.score) figs.push('<div class="g-value" data-area="civic"><div class="g-value-label">Score</div><span class="g-fig">' + sc.score.composite.toFixed(0) + '</span><div class="g-value-note">' + Math.round(sc.score.percentile) + 'th percentile in ' + esc(sc.score.peer_group || 'their party') + '</div></div>');
         if (official && official.total) figs.push('<div class="g-value" data-area="civic"><div class="g-value-label"><span lang="ne">उपस्थिति</span> Attendance</div><span class="g-fig">' + esc(official.rate) + '%</span><div class="g-value-note">present at ' + esc(official.present) + ' of ' + esc(official.total) + ' recorded meetings</div></div>');
         if (figs.length) html += '<div class="g-values n2">' + figs.join('') + '</div>';
-        if (sc && sc.score) {
-            const s = sc.score, w = (MEMBERS.scoring && MEMBERS.scoring.effective_weights) || {};
-            const part = (label, value, weight) => '<div class="g-kv"><span>' + label + (weight ? ' <span class="g-meta">' + Math.round(weight * 100) + '% of the score</span>' : '') + '</span><b>' + value.toFixed(0) + '</b></div>';
-            html += '<section class="g-section"><h3 class="g-section-h">What the score is made of</h3><div class="g-kvs">' + part('Speeches', s.engagement, w.engagement) + part('Attendance', s.participation, w.participation) + part('Committee work', s.committee, w.committee) + '</div>' +
-                '<p class="g-meta">From ' + plural(s.speeches, 'attributed speech', 'attributed speeches') + ', ' + (s.meetings_total ? s.meetings_present + ' of ' + s.meetings_total + ' meetings attended' : 'no recorded meetings') + ' and ' + plural(s.committee_count, 'committee', 'committees') + '.</p>' + scoringNote() + '</section>';
-        }
         if (official && official.total && (official.recent || []).length) {
             html += '<section class="g-section"><h3 class="g-section-h">Recent meetings</h3><ul class="g-list">' + official.recent.map(m => '<li class="g-row"><a class="g-row-t g-row-t-sm" href="?meeting=' + esc(m.id) + '" data-go-meeting="' + esc(m.id) + '">' + esc(m.title) + '</a><span class="' + (m.status === 'present' ? 'g-row-n' : 'g-meta') + '">' + (m.status === 'present' ? 'Present' : 'Absent') + '</span></li>').join('') + '</ul></section>';
         }
@@ -556,10 +528,6 @@
                 (c.summary ? '<div class="g-row-s">' + esc(c.summary) + '</div>' : '') + ((c.topics || []).length ? '<div class="g-tags">' + chips(c.topics) + '</div>' : '') + '</div><span class="g-meta">' + esc(c.date || '') + '</span></li>').join('') + '</ul></section>';
         } else {
             html += state('No speeches matched to this member in the analysed sessions yet.', 'empty');
-        }
-        if (d.silent_sessions && d.silent_sessions.length) {
-            html += '<details class="g-disclose"><summary>Analysed sessions with no matched speech (' + d.silent_sessions.length + ')' + ico('chevron-down') + '</summary><p class="g-meta">This comes from matching names in captions. It is not an attendance record.</p><ul class="g-list">' +
-                d.silent_sessions.map(s => '<li class="g-row"><a class="g-row-t g-row-t-sm" href="?session=' + esc(s.video_id) + '" data-go-session="' + esc(s.video_id) + '">' + esc(s.title || s.video_id) + '</a><span></span></li>').join('') + '</ul></details>';
         }
         view.innerHTML = html;
     }
