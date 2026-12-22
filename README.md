@@ -38,7 +38,7 @@ cargo run --package modular-dash-core --bin modular-dash
 ### 📰 News, policy & parliament
 - **News aggregator** — ~13 RSS/Atom feeds (Nepali + world + tech), de-duplicated across outlets via multilingual embeddings, date-grouped, paginated, filterable by source.
 - **Government notices** — scraped from ~20 ministry sites, SEBON and the Public Debt Management Office, with BS + AD dates.
-- **Parliament** — the House of Representatives **YouTube sessions**, a **🔴 LIVE banner** when a session is streaming (embedded player), and **registered bills** with **on-demand AI analysis of the bill PDF** (extracts the text, summarizes changes/objectives, and maps the impact to your holdings).
+- **Parliament** — the House of Representatives **YouTube sessions**, a **🔴 LIVE banner** when a session is streaming (embedded player), and **registered bills** with **on-demand AI analysis of the bill PDF** (extracts the text, summarizes changes/objectives, and maps the impact to your holdings). **Amendments** members proposed come from the House of Representatives' list, on their bill and in their own tab, with an on-demand AI summary of each PDF.
 
 ### 🤖 AI / LLM (via Ollama)
 - **Daily Brief** — a cross-domain synthesis of news + notices + bills + market + forex + gold, connected to *your* holdings. Auto-generated every evening (8 PM NPT) and cached; collapsible on the homepage.
@@ -84,7 +84,7 @@ make health      # health check
 | `/` , `/nepse` , `/news` , `/gov-notices` | dashboard + detail pages |
 | `/api/nepse/brief` | daily brief (peek / `?refresh=1` to regenerate) |
 | `/api/nepse/ask` , `/api/news/ask` | LLM Q&A |
-| `/api/nepse/bill-analyze?url=…` | on-demand bill PDF analysis (cached) |
+| `/api/nepse/bill-analyze?url=…` | on-demand analysis of a bill, or of an amendments PDF from the saved list (cached) |
 | `/api/nepse/metrics` , `/api/nepse/index-history` | portfolio metrics + index chart |
 | `/api/nepse/lookup?kind=…` | stock/sector/thesis/portfolio/trim/rebalance (`&noloss=1`) |
 | `/api/refresh-all` | refresh every source |
