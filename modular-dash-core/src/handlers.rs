@@ -2188,8 +2188,9 @@ async fn check_parliament_live() -> anyhow::Result<Option<(bool, String, String)
 }
 
 /// What the channel's `/live` page says: `Some((video_id, title))` while a stream is on air,
-/// `None` when the page is the plain channel page. An error means the page was something else,
-/// such as a bot check, and the caller should ask yt-dlp instead.
+/// `None` when the page is the plain channel page. YouTube's sign-in check blanks the canonical
+/// link and `isLiveNow`, so there the visible title and viewer count are read instead. An error
+/// means the page was something else and the caller should ask yt-dlp.
 fn parse_live_page(html: &str) -> anyhow::Result<Option<(String, String)>> {
     let attribute = |prefix: &str| {
         html.split_once(prefix)
@@ -2198,6 +2199,10 @@ fn parse_live_page(html: &str) -> anyhow::Result<Option<(String, String)>> {
     };
     let canonical = attribute("<link rel=\"canonical\" href=\"")
         .ok_or_else(|| anyhow::anyhow!("YouTube live page had no canonical link"))?;
+    if canonical == "undefined" {
+        return parse_signed_out_live_page(html)
+            .ok_or_else(|| anyhow::anyhow!("YouTube sign-in page had no video details"));
+    }
     let Some(video_id) = canonical.split_once("watch?v=").map(|(_, id)| id.to_string()) else {
         return Ok(None);
     };
@@ -2208,6 +2213,16 @@ fn parse_live_page(html: &str) -> anyhow::Result<Option<(String, String)>> {
     Ok(Some((video_id, title)))
 }
 
+fn parse_signed_out_live_page(html: &str) -> Option<Option<(String, String)>> {
+    let (_, endpoint) = html.split_once("\"currentVideoEndpoint\":")?;
+    let (video_id, _) = endpoint.split_once("\"videoId\":\"")?.1.split_once('"')?;
+    let (_, info) = html.split_once("\"videoPrimaryInfoRenderer\":{\"title\":{\"runs\":[{\"text\":")?;
+    let title = serde_json::Deserializer::from_str(info).into_iter::<String>().next()?.ok()?;
+    let (info, _) = info.split_once("\"videoActions\"")?;
+    // A scheduled stream also has "isLive":true here, but its viewers are "waiting".
+    Some(info.contains("\" watching now\"").then(|| (video_id.to_string(), title)))
+}
+
 /// The cheap live check: one page fetch instead of starting yt-dlp. Returns false when the page
 /// could not be read, so the caller falls back to the full check.
 pub async fn refresh_parliament_live_page(pool: &sqlx::PgPool, client: &reqwest::Client) -> bool {
@@ -2216,6 +2231,7 @@ pub async fn refresh_parliament_live_page(pool: &sqlx::PgPool, client: &reqwest:
             .and_then(|f| f.url.split("/channel/").nth(1)?.split('/').next())
             .ok_or_else(|| anyhow::anyhow!("no Parliament channel configured"))?;
         let html = client.get(format!("https://www.youtube.com/channel/{channel}/live"))
+            .header(reqwest::header::ACCEPT_LANGUAGE, "en")
             .send().await?.error_for_status()?.text().await?;
         parse_live_page(&html)
     }.await;
@@ -10511,6 +10527,10 @@ mod parliament_live_page_tests {
         assert_eq!(parse_live_page(upcoming).unwrap(), None);
         let channel = r#"<link rel="canonical" href="https://www.youtube.com/channel/UCXzCi3nCbsp_8lmWLoaOnfA">"#;
         assert_eq!(parse_live_page(channel).unwrap(), None);
+        let signed_out = |viewers: &str| format!(r#"<link rel="canonical" href="undefined"><meta name="title" content="">"videoPrimaryInfoRenderer":{{"title":{{"runs":[{{"text":"बैठक \u0026 \"Q\""}}]}},"viewCount":{{"videoViewCountRenderer":{{"viewCount":{{"runs":[{{"text":"2,911"}},{{"text":" {viewers}"}}]}},"isLive":true}}}},"videoActions":{{}}}},"currentVideoEndpoint":{{"watchEndpoint":{{"videoId":"abc123"}}}}"#);
+        assert_eq!(parse_live_page(&signed_out("watching now")).unwrap(), Some(("abc123".into(), "बैठक & \"Q\"".into())));
+        assert_eq!(parse_live_page(&signed_out("waiting")).unwrap(), None);
+        assert!(parse_live_page(r#"<link rel="canonical" href="undefined">"#).is_err());
         assert!(parse_live_page("<html>Our systems have detected unusual traffic</html>").is_err());
     }
 }
