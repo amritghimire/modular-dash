@@ -6946,20 +6946,18 @@ fn parse_vtt(content: &str) -> String {
 
 /// Fetch a YouTube video's captions (auto or uploaded, Nepali preferred) via yt-dlp and
 /// return the de-rolled transcript. The child is bounded in time, output, and disk. When
-/// YouTube blocks this server, Supadata is asked instead if `SUPADATA_API_KEY` is set.
+/// yt-dlp fails for any reason, Supadata is asked instead if `SUPADATA_API_KEY` is set.
 async fn fetch_youtube_captions(id: &str) -> Result<String, String> {
-    match crate::extract::youtube_vtt(id).await {
-        Ok(vtt) => Ok(parse_vtt(&vtt)),
-        Err(e) if e == modular_dash_plugins::yt_dlp::BOT_CHECK_MESSAGE => {
-            match std::env::var("SUPADATA_API_KEY").map(|k| k.trim().to_string()) {
-                Ok(key) if !key.is_empty() => {
-                    info!("captions: YouTube blocked yt-dlp for {id}, asking Supadata");
-                    crate::extract::supadata_transcript(id, &key).await
-                }
-                _ => Err(e),
-            }
+    let error = match crate::extract::youtube_vtt(id).await {
+        Ok(vtt) => return Ok(parse_vtt(&vtt)),
+        Err(error) => error,
+    };
+    match std::env::var("SUPADATA_API_KEY").map(|k| k.trim().to_string()) {
+        Ok(key) if !key.is_empty() => {
+            warn!("captions: yt-dlp failed for {id}, asking Supadata: {error}");
+            crate::extract::supadata_transcript(id, &key).await
         }
-        Err(e) => Err(e),
+        _ => Err(error),
     }
 }
 

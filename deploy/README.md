@@ -314,7 +314,7 @@ YouTube treats Oracle's IP ranges as datacenter traffic and asks yt-dlp to sign 
 
 The fix is a cookies file from a signed-in YouTube session. The app copies the file into a fresh temp directory for every yt-dlp call, so yt-dlp's write-back never touches your file.
 
-For parliament captions, the simplest fix is a free [Supadata](https://supadata.ai) key: set `SUPADATA_API_KEY` in `deploy/.env` and run `up -d app`. The app asks Supadata only when YouTube blocks yt-dlp. Each sitting costs 1 of the 100 free credits a month. The channel listing still uses yt-dlp, so if that is blocked too, follow the steps below.
+For parliament captions, the simplest fix is a free [Supadata](https://supadata.ai) key: set `SUPADATA_API_KEY` in `deploy/.env` and run `up -d app`. The app asks Supadata only when yt-dlp can't get the captions. Each sitting costs 1 of the 100 free credits a month. The channel listing still uses yt-dlp, so if that is blocked too, follow the steps below.
 
 ### Export the cookies
 

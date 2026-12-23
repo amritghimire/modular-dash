@@ -101,7 +101,7 @@ RUN apt-get update && apt-get install -y \
 # yt-dlp (standalone binary — no Python needed) for parliament-session caption analysis.
 # Pick the binary matching the build arch (amd64 vs arm64). Pinned so a rebuild can't pull
 # in an untested release; bump YTDLP_VERSION when YouTube changes break caption fetching.
-ARG YTDLP_VERSION=2026.08.19
+ARG YTDLP_VERSION=2026.12.12
 RUN arch="$(uname -m)"; \
     case "$arch" in \
       aarch64|arm64) f=yt-dlp_linux_aarch64 ;; \
