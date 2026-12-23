@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use sqlx::{Postgres, QueryBuilder, Row};
 
 use crate::auth::Uid;
-use crate::article_extract::{extract, extract_nepalipaisa, FORMAT_VERSION};
+use crate::article_extract::{extract, extract_nepal_gov, extract_nepalipaisa, FORMAT_VERSION};
 use crate::AppState;
 
 const MAX_ARTICLE_BYTES: usize = 3 * 1024 * 1024;
@@ -125,8 +125,17 @@ fn nepalipaisa_api_url(url: &Url) -> Option<Url> {
     Some(api)
 }
 
+/// The updates page has no address per update, only a fragment; the API serves one by id.
+fn nepal_gov_api_url(url: &Url) -> Option<Url> {
+    if url.host_str() != Some("nepal.gov.np") || url.path() != "/updates" { return None; }
+    let id = url.fragment()?.strip_prefix("update-")?;
+    if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-') { return None; }
+    Url::parse(&format!("https://nepal.gov.np/api/updates/{id}")).ok()
+}
+
 async fn load_or_extract(state: &AppState, id: i32, retry: bool) -> Result<Value, Response> {
-    let (fallback_title, stored_url, _) = stored_item(state, id).await?;
+    let (fallback_title, stored_url, source_key) = stored_item(state, id).await?;
+    let nepal_gov = source_key == "nepal_gov";
     let mut previous_content = None;
     if let Ok(Some(row)) = sqlx::query("SELECT status,title,blocks,content_hash,error_category,fetched_at,extraction_method FROM news_article_content WHERE news_item_id=$1")
         .bind(id).fetch_optional(&state.database_pool).await {
@@ -134,7 +143,9 @@ async fn load_or_extract(state: &AppState, id: i32, retry: bool) -> Result<Value
         let method: String = row.get("extraction_method");
         if status == "ready" {
             let cached = json!({"success":true,"cached":true,"partial":method=="fallback","id":id,"title":row.get::<Option<String>,_>("title"),"blocks":row.get::<Value,_>("blocks"),"content_hash":row.get::<Option<String>,_>("content_hash"),"fetched_at":row.get::<chrono::DateTime<chrono::Utc>,_>("fetched_at"),"original_url":stored_url});
-            if !retry && method != "legacy" && cached["blocks"].as_array().is_some_and(|blocks| !blocks.is_empty() && blocks.iter().all(|block| block["format_version"] == FORMAT_VERSION)) { return Ok(cached); }
+            // Older nepal.gov.np copies hold the updates page, not the update.
+            let usable = method != "legacy" && (!nepal_gov || method == "publisher_api");
+            if !retry && usable && cached["blocks"].as_array().is_some_and(|blocks| !blocks.is_empty() && blocks.iter().all(|block| block["format_version"] == FORMAT_VERSION)) { return Ok(cached); }
             previous_content = Some(cached);
         } else if !retry {
             let category = row.get::<Option<String>,_>("error_category").unwrap_or_else(|| "unsupported_page".into());
@@ -166,7 +177,7 @@ async fn load_or_extract(state: &AppState, id: i32, retry: bool) -> Result<Value
                 "Could not start the article reader.",
             )
         })?;
-    let api_url = nepalipaisa_api_url(&url);
+    let api_url = if nepal_gov { nepal_gov_api_url(&url) } else { nepalipaisa_api_url(&url) };
     let original_url = url.to_string();
     let result: Result<(String, Vec<Value>, String, String, String, &'static str), String> = async {
         let response = client
@@ -200,7 +211,7 @@ async fn load_or_extract(state: &AppState, id: i32, retry: bool) -> Result<Value
         }
         let html = String::from_utf8_lossy(&bytes).into_owned();
         let (title, blocks, plain, hash, method) = tokio::task::spawn_blocking(move || {
-            if api_url.is_some() { extract_nepalipaisa(&html, &fallback_title) } else { extract(&html, &fallback_title) }
+            if api_url.is_none() { extract(&html, &fallback_title) } else if nepal_gov { extract_nepal_gov(&html, &fallback_title) } else { extract_nepalipaisa(&html, &fallback_title) }
         }).await.map_err(|_| "extraction_failed".to_string())?.map_err(str::to_string)?;
         Ok((title, blocks, plain, hash, final_url, method))
     }
@@ -400,7 +411,7 @@ pub async fn summary_handler(
 
 #[cfg(test)]
 mod tests {
-    use super::{extract, nepalipaisa_api_url, Url};
+    use super::{extract, nepal_gov_api_url, nepalipaisa_api_url, Url};
 
     #[test]
     fn nepali_paisa_api_uses_only_the_publishers_numeric_story_id() {
@@ -408,6 +419,15 @@ mod tests {
         assert_eq!(nepalipaisa_api_url(&url).unwrap().as_str(), "https://nepalipaisa.com/api/GetNews?newsId=96628");
         for url in ["https://nepalipaisa.com/news-detail/", "https://nepalipaisa.com/news-detail/1/other", "https://nepalipaisa.com/", "https://example.com/news-detail/96628", "https://nepalipaisa.com.evil.test/news-detail/96628"] {
             assert!(nepalipaisa_api_url(&Url::parse(url).unwrap()).is_none());
+        }
+    }
+
+    #[test]
+    fn nepal_gov_api_uses_only_the_update_id_in_the_fragment() {
+        let api = |url| nepal_gov_api_url(&Url::parse(url).unwrap()).map(|url| url.to_string());
+        assert_eq!(api("https://nepal.gov.np/updates#update-8d9dc4a9-3641").as_deref(), Some("https://nepal.gov.np/api/updates/8d9dc4a9-3641"));
+        for url in ["https://nepal.gov.np/updates", "https://nepal.gov.np/updates#update-", "https://nepal.gov.np/updates#update-../users", "https://nepal.gov.np/other#update-1", "https://nepal.gov.np.evil.test/updates#update-1"] {
+            assert!(api(url).is_none(), "{url}");
         }
     }
 

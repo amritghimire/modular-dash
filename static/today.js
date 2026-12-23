@@ -91,7 +91,7 @@
     // ── Civic: opening a notice marks it read ────────────────────────────────
     document.addEventListener('click', event => {
         const link = event.target.closest('[data-notice-url]');
-        if (link) send('/api/gov-notices/read', 'POST', { url: link.getAttribute('href') }).catch(() => {});
+        if (link) send('/api/gov-notices/read', 'POST', { url: link.dataset.noticeUrl }).catch(() => {});
     });
 
     // ── Gold: profit or loss against the purchase price saved in Settings ─────

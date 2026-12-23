@@ -6,7 +6,7 @@ const origin = process.env.NOTICES_TEST_URL || 'http://localhost:8087';
 const notice = (n, isRead = false) => ({
     ministry_key: 'mofaga', ministry_name: 'Ministry of Federal Affairs', title: 'Notice ' + n,
     url: 'https://example.com/notice/' + n, day: '2026-11-01', ad_date: '2026-11-01', bs_date: null,
-    is_new: false, is_read: isRead, attachment_url: n === 1 ? 'https://example.com/file.pdf?a=1&b=2' : null,
+    is_new: false, is_read: isRead, article_id: n === 2 ? 42 : null, attachment_url: n === 1 ? 'https://example.com/file.pdf?a=1&b=2' : null,
 });
 
 // NOTICES_TEST_COOKIE ("md_session=<token>") signs the page in, since /gov-notices needs an account.
@@ -40,6 +40,7 @@ async function readControls(browser) {
             if (failNext) { failNext = false; return route.fulfill({ status: 500, json: { error: 'down' } }); }
             return route.fulfill({ json: { success: true, unread: 7 } });
         }
+        if (url.pathname === '/api/news/items/42/content') return route.fulfill({ json: { success: true, title: 'Notice body', blocks: [{ type: 'paragraph', text: 'Full text' }] } });
         return route.fulfill({ json: {} });
     });
 
@@ -51,6 +52,13 @@ async function readControls(browser) {
     // Only the notice with an attachment links its document.
     assert.equal(await page.locator('.g-notice .g-row-s a').count(), 1);
     assert.equal(await page.locator('.g-notice .g-row-s a').getAttribute('href'), 'https://example.com/file.pdf?a=1&b=2');
+
+    // A notice with a stored story opens in the reader instead of a new tab.
+    await page.locator('.g-notice .g-row-t').nth(1).click();
+    await page.locator('#news-reader-overlay h1', { hasText: 'Notice body' }).waitFor();
+    assert.ok(await page.locator('.g-notice').nth(1).evaluate(el => el.classList.contains('read')));
+    await page.locator('[data-reader-close]').click();
+    assert.deepEqual(posts.splice(0), [['/api/gov-notices/read', { url: 'https://example.com/notice/2' }]]);
 
     // The Unread tile turns the filter on and the choice survives a reload.
     await page.locator('[data-notices-unread-link]').click();

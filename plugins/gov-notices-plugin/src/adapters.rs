@@ -92,7 +92,8 @@ fn nepal_gov_updates(raw: &str) -> Vec<RawNotice> {
             title,
             url: url.to_string(),
             date_raw: item.get("createdAt").and_then(serde_json::Value::as_str).map(str::to_string),
-            attachment: None,
+            attachment: item["attachments"][0]["id"].as_str()
+                .map(|file| format!("https://nepal.gov.np/api/updates/{id}/attachments/{file}")),
         })
     }).collect()
 }
@@ -104,13 +105,14 @@ mod nepal_gov_tests {
     #[test]
     fn parses_updates_and_skips_incomplete_entries() {
         let source = crate::sources::SOURCES.iter().find(|s| s.key == "nepal_gov").unwrap();
-        let raw = r#"{"items":[{"id":"update-1","title":"  New   government update ","createdAt":"2026-09-22T08:30:00Z"},{"id":"update-2","title":"Undated update"},{"id":"","title":"Missing ID"},{"id":"bad","title":" "},{"title":"No ID"}]}"#;
+        let raw = r#"{"items":[{"id":"update-1","title":"  New   government update ","createdAt":"2026-09-22T08:30:00Z","attachments":[{"id":"file-1"}]},{"id":"update-2","title":"Undated update"},{"id":"","title":"Missing ID"},{"id":"bad","title":" "},{"title":"No ID"}]}"#;
         let notices = parse(source, raw);
         assert_eq!(notices.len(), 2);
         assert_eq!(notices[0].title, "New government update");
         assert_eq!(notices[0].url, "https://nepal.gov.np/updates#update-update-1");
         assert_eq!(notices[0].date_raw.as_deref(), Some("2026-09-22T08:30:00Z"));
-        assert!(notices[1].date_raw.is_none());
+        assert_eq!(notices[0].attachment.as_deref(), Some("https://nepal.gov.np/api/updates/update-1/attachments/file-1"));
+        assert!(notices[1].date_raw.is_none() && notices[1].attachment.is_none());
     }
 
     #[test]

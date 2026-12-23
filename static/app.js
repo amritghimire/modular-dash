@@ -576,14 +576,19 @@ window.openNewsReader = async function(id, originalUrl, retry = false) {
             return element;
         };
         (data.blocks || []).forEach(block => {
-            if (block.formatted && typeof block.formatted === 'object') {
+            if (block.type === 'attachment') {
+                if (!/^https:\/\//.test(block.url)) return;
+                const line = document.createElement('p'), link = document.createElement('a');
+                link.href = block.url; link.target = '_blank'; link.rel = 'noopener'; link.className = 'g-link';
+                link.textContent = 'Open ' + block.text; line.appendChild(link); content.appendChild(line);
+            } else if (block.formatted && typeof block.formatted === 'object') {
                 content.appendChild(renderFormatted(block.formatted));
             } else {
                 const tag = block.type === 'heading' ? 'h2' : block.type === 'quote' ? 'blockquote' : block.type === 'list_item' ? 'li' : 'p';
                 const element = document.createElement(tag); element.textContent = block.text; content.appendChild(element);
             }
         });
-        const transcript = [data.title || 'Article', ...(data.blocks || []).map(block => block.text || '')];
+        const transcript = [data.title || 'Article', ...(data.blocks || []).filter(block => block.type !== 'attachment').map(block => block.text || '')];
         listen.onclick = () => readerSpeech.toggle(listen, transcript);
         background.onclick = () => readerSpeech.toggle(listen, transcript, {background:true});
         background.hidden = !readerSpeech.available;

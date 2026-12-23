@@ -46,7 +46,7 @@
             n.attachment_url ? '<a class="g-link" href="' + esc(n.attachment_url) + '" data-url="' + esc(n.url) + '" target="_blank" rel="noopener">Document</a>' : ''].filter(Boolean).join(' · ');
         return '<li class="g-row g-notice' + (n.is_read ? ' read' : '') + '">' +
             '<span class="g-unread"' + (n.is_read ? ' hidden' : ' title="Unread"') + '><span class="g-sr">Unread</span></span>' +
-            '<div><a class="g-row-t" href="' + esc(n.url) + '" data-url="' + esc(n.url) + '" target="_blank" rel="noopener">' + esc(n.title) + '</a>' +
+            '<div><a class="g-row-t" href="' + esc(n.url) + '" data-url="' + esc(n.url) + '"' + (n.article_id ? ' data-article="' + n.article_id + '"' : '') + ' target="_blank" rel="noopener">' + esc(n.title) + '</a>' +
             '<div class="g-row-s">' + meta + '<button type="button" class="g-link g-notice-toggle" data-notice-toggle="' + esc(n.url) + '">' + toggleLabel(n.is_read) + '</button></div></div>' +
             (n.is_new ? '<span class="g-row-n">New</span>' : '<span></span>') + '</li>';
     }
@@ -193,6 +193,7 @@
         }
         const link = e.target.closest('a[data-url]');
         const item = link?.closest('.g-notice');
+        if (link?.dataset.article) { e.preventDefault(); window.openNewsReader(Number(link.dataset.article), link.dataset.url); }
         if (!item || item.classList.contains('read')) return;
         mark(item, link.dataset.url, true);
     });

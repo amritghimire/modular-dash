@@ -23,6 +23,8 @@ const { chromium } = require('playwright');
                         {type:'paragraph', text:'Bold and italic.', formatted:{tag:'p',children:[{tag:'strong',children:[{text:'Bold'}]},{text:' and '},{tag:'em',children:[{text:'italic.'}]}]}},
                         {type:'list', text:'First\nNested\nSecond', formatted:{tag:'ol',start:3,children:[{tag:'li',children:[{text:'First'},{tag:'ul',children:[{tag:'li',children:[{text:'Nested'}]}]}]},{tag:'li',children:[{text:'Second'}]}]}},
                         {type:'quote',text:'A quote.',formatted:{tag:'blockquote',children:[{tag:'p',children:[{text:'A quote.'}]}]}},
+                        {type:'attachment',text:'Notice.pdf',url:'https://example.com/notice.pdf'},
+                        {type:'attachment',text:'bad',url:'javascript:alert(1)'},
                         {type:'paragraph',text:'Unsafe markup.',formatted:{tag:'script',onclick:'alert(1)',children:[{text:'Unsafe markup.'}]}},
                     ] : [{ type: 'paragraph', text: 'Available <script>text</script>.' }],
                 } });
@@ -59,6 +61,8 @@ const { chromium } = require('playwright');
         assert.equal(await content.locator('ol > li > ul > li').textContent(), 'Nested');
         assert.equal(await content.locator('blockquote p').textContent(), 'A quote.');
         assert.equal(await content.locator('script, [onclick]').count(), 0);
+        assert.equal(await content.locator('a').count(), 1);
+        assert.equal(await content.getByRole('link', { name: 'Open Notice.pdf' }).getAttribute('href'), 'https://example.com/notice.pdf');
         await page.locator('[data-reader-listen]').click();
         assert.deepEqual(await page.evaluate(() => window.narration), ['Short report', 'Bold and italic.', 'First\nNested\nSecond', 'A quote.', 'Unsafe markup.']);
         await page.evaluate(() => window.openNewsReader(4, 'https://example.com/unextractable'));

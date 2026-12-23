@@ -239,6 +239,26 @@ pub fn extract_nepalipaisa(
     Ok((title, blocks, plain, hash, "publisher_api"))
 }
 
+/// Nepal government updates come from the portal's JSON API as plain text, one paragraph per line.
+pub fn extract_nepal_gov(
+    raw: &str,
+    fallback_title: &str,
+) -> Result<(String, Vec<Value>, String, String, &'static str), &'static str> {
+    let value: Value = serde_json::from_str(raw).map_err(|_| "no_content")?;
+    let title = value["title"].as_str().map(clean_text).filter(|title| !title.is_empty()).unwrap_or_else(|| fallback_title.to_string());
+    let blocks = value["content"].as_str().ok_or("no_content")?.lines().map(clean_text).filter(|line| !line.is_empty())
+        .map(|line| json!({"type": "paragraph", "text": line})).collect();
+    let mut article = finish(title, blocks, "publisher_api")?;
+    // Added after `finish`, so file names stay out of the plain text used for summaries.
+    if let (Some(id), Some(files)) = (value["id"].as_str(), value["attachments"].as_array()) {
+        article.1.extend(files.iter().filter_map(|file| Some(json!({
+            "type": "attachment", "text": file["filename"].as_str()?, "format_version": FORMAT_VERSION,
+            "url": format!("https://nepal.gov.np/api/updates/{id}/attachments/{}", file["id"].as_str()?),
+        }))));
+    }
+    Ok(article)
+}
+
 pub fn extract(
     html: &str,
     fallback_title: &str,
@@ -421,6 +441,21 @@ mod tests {
         assert_eq!(method, "publisher_api");
         for raw in ["not JSON", "{}", r#"{"statusCode":500,"result":null}"#, r#"{"statusCode":200,"result":{"descriptions":[]}}"#] {
             assert!(extract_nepalipaisa(raw, "Fallback").is_err(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn nepal_gov_keeps_each_line_as_a_paragraph() {
+        let raw = r#"{"id":"u1","attachments":[{"id":"f1","filename":"Notice 1.pdf"},{"id":"f2"}],"title":" Snow  likely ","content":"First paragraph.\r\n\r\nTemperature < 5 degrees.\n"}"#;
+        let (title, blocks, text, _, method) = extract_nepal_gov(raw, "Fallback").unwrap();
+        assert_eq!(title, "Snow likely");
+        assert_eq!(text, "First paragraph.\n\nTemperature < 5 degrees.");
+        assert_eq!(blocks[2]["text"], "Notice 1.pdf");
+        assert_eq!(blocks[2]["url"], "https://nepal.gov.np/api/updates/u1/attachments/f1");
+        assert!(blocks.len() == 3 && blocks.iter().all(|block| block["format_version"] == FORMAT_VERSION));
+        assert_eq!(method, "publisher_api");
+        for raw in ["not JSON", "{}", r#"{"title":"Empty","content":" \n "}"#] {
+            assert!(extract_nepal_gov(raw, "Fallback").is_err(), "{raw}");
         }
     }
 

@@ -114,6 +114,8 @@ pub fn parse_index(line: &str) -> Option<(f64, Option<f64>)> {
 struct Notice {
     title: String,
     url: String,
+    /// The same update in News, for nepal.gov.np, which has no page per update.
+    article_id: Option<i32>,
     ministry: String,
     date: String,
 }
@@ -121,8 +123,9 @@ struct Notice {
 async fn newest_notice(pool: &sqlx::PgPool) -> Option<Notice> {
     use sqlx::Row;
     let row = sqlx::query(
-        "SELECT title, url, ministry_name, bs_date, ad_date FROM government_notices
-         ORDER BY first_seen_at DESC, id DESC LIMIT 1",
+        "SELECT n.title, n.url, a.id AS article_id, n.ministry_name, n.bs_date, n.ad_date FROM government_notices n
+         LEFT JOIN news_items a ON n.ministry_key = 'nepal_gov' AND a.url = n.url
+         ORDER BY n.first_seen_at DESC, n.id DESC LIMIT 1",
     )
     .fetch_optional(pool)
     .await
@@ -133,7 +136,7 @@ async fn newest_notice(pool: &sqlx::PgPool) -> Option<Notice> {
         .filter(|s| !s.trim().is_empty())
         .or_else(|| ad.and_then(bs_label))
         .unwrap_or_default();
-    Some(Notice { title: row.get("title"), url: row.get("url"), ministry: row.get("ministry_name"), date })
+    Some(Notice { title: row.get("title"), url: row.get("url"), article_id: row.get("article_id"), ministry: row.get("ministry_name"), date })
 }
 
 /// Bills registered in Parliament (either house) in the last seven days, newest first.
@@ -159,7 +162,7 @@ async fn recent_bills(pool: &sqlx::PgPool) -> RecentBills {
     let house = if row.get::<String, _>("source_key") == "bills_na" { "National Assembly" } else { "House of Representatives" };
     let date = at.and_then(|t| bs_label(t.with_timezone(&npt()).date_naive())).unwrap_or_default();
     RecentBills {
-        newest: Some(Notice { title: row.get("title"), url: row.get("url"), ministry: house.to_string(), date }),
+        newest: Some(Notice { title: row.get("title"), url: row.get("url"), article_id: None, ministry: house.to_string(), date }),
     }
 }
 
@@ -597,7 +600,8 @@ fn civic_section(notice: Option<&Notice>, bill: Option<&Notice>, live: &str) -> 
         Some(n) => {
             let meta = [esc(&n.ministry), esc(&n.date)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
             format!(
-                r#"<div class="g-civic-item"><p class="g-civic-t"><a href="{}" target="_blank" rel="noopener" data-notice-url>{}</a></p><p class="g-meta">{meta}</p></div>"#,
+                r#"<div class="g-civic-item"><p class="g-civic-t"><a href="{}" target="_blank" rel="noopener" data-notice-url="{}">{}</a></p><p class="g-meta">{meta}</p></div>"#,
+                n.article_id.map_or_else(|| esc(&n.url), |id| format!("/news?article={id}")),
                 esc(&n.url),
                 esc(&n.title)
             )
