@@ -332,6 +332,7 @@ body.md-overlay-open{overflow:hidden}
 .g-answer[hidden]{display:none}
 .g-answer>p{margin:0;max-width:var(--measure)}
 .g-answer .g-prose{font-size:var(--t-body)}
+.g-answer .g-disclose{margin:0;border:0}
 .g-answer .g-ai{margin-top:var(--s2)}
 .g-news-bar{display:flex;align-items:flex-end;gap:var(--s4);border-bottom:1px solid var(--rule);margin:var(--s5) 0 var(--s4);scroll-margin-top:calc(var(--shell-h) + var(--s3))}
 .g-news-bar .g-tabs{flex:1;min-width:0;border-bottom:0;margin:0}

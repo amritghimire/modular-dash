@@ -112,7 +112,7 @@ async function openingChecks(browser, unread) {
     const browser = await chromium.launch({ headless: true, executablePath: process.env.NEWS_BROWSER_EXECUTABLE });
     try {
         if (process.argv.includes('--audio-fixture')) { await require('./news-offline-tts.cjs').run(browser); return; }
-        const page = await newPage(browser);
+        const page = await newPage(browser, { serviceWorkers: 'block' });
         await startInSections(page);
         const errors = [];
         const writes = [];
@@ -158,6 +158,21 @@ async function openingChecks(browser, unread) {
             if (url.pathname === '/api/nepse/parliament-live') return route.fulfill({ body: '' });
             return send({});
         });
+
+        await page.route('**/static/tts/player.js*', route => route.fulfill({ contentType: 'application/javascript', body: `
+            export class NewsPlayer {
+                constructor(context, notify) { this.notify = notify; }
+                emit(state) { this.state = state; this.notify({ target: this.target, state, message: '' }); }
+                stop() { this.emit('idle'); }
+                dispose() {}
+                progress() { return null; }
+                toggle(target, text, options = {}) {
+                    if (target === this.target && !options.background) return this.emit(this.state === 'playing' ? 'paused' : 'playing');
+                    this.target = target;
+                    window.spoken = text.map(entry => entry.text);
+                    this.emit('playing');
+                }
+            }` }));
 
         // By section: days on the outside, each day's sections inside.
         await page.goto(origin + '/news?tab=all');
@@ -211,11 +226,33 @@ async function openingChecks(browser, unread) {
         await page.getByText('1 of 2 stories covered').waitFor();
         await page.getByText('AI summary of 2 of 2 stories.').waitFor();
         assert.equal(await page.locator('[data-day="2025-01-01"] [data-day-script-out] .g-prose').innerText(), 'Here is the news.\n\n<b>Parliament</b> met.');
+        // Listen reads the summary by paragraph; a stub stands in for the voice models.
+        const listen = page.locator('[data-day-listen="2025-01-01"]');
+        const listenSays = label => page.locator('[data-day-listen]', { hasText: label }).waitFor();
+        await page.evaluate(() => localStorage.setItem('ngListenQueue', 'kept'));
+        await listen.click();
+        await listenSays('Pause');
+        assert.deepEqual(await page.evaluate(() => window.spoken), ['Here is the news.', '<b>Parliament</b> met.']);
+        assert.ok(await page.locator('[data-g-player]').isVisible(), 'the mini-player controls the summary');
+        await listen.click();
+        await listenSays('Resume');
+        await listen.click();
+        await listenSays('Pause');
+        await page.locator('[data-g-player-close]').click();
+        await listenSays('Listen');
+        assert.equal(await page.evaluate(() => localStorage.getItem('ngListenQueue')), 'kept', 'closing it keeps the place in the story queue');
+        await page.evaluate(() => localStorage.removeItem('ngListenQueue'));
+        // The text folds away, stays folded when the day is drawn again, and Listen stays in reach.
+        const summaryText = page.locator('[data-day="2025-01-01"] [data-day-script-text] .g-prose');
+        await page.locator('[data-day-script-text] > summary').click();
+        await summaryText.waitFor({ state: 'hidden' });
+        assert.ok(await listen.isVisible());
         const scripted = writes.find(write => write.path === '/api/news/day-script');
         assert.equal(scripted.params.get('day'), '2025-01-01');
         assert.equal(scripted.params.get('status'), 'unread');
         await page.locator('.g-dayhead [data-day-read="2025-01-01"]').click();
         await page.locator('[data-day="2025-01-01"].done').waitFor();
+        assert.equal(await page.locator('[data-day="2025-01-01"] [data-day-script-text]').getAttribute('open'), null, 'the summary stays folded when the day is drawn again');
         assert.equal(await page.evaluate(() => document.activeElement.dataset.dayRead), '2024-12-31', 'focus moves to the next day');
         await filter(page, '[data-view="topics"]');
         await page.locator(SPORTS).waitFor();

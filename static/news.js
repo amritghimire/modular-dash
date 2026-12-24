@@ -292,18 +292,48 @@
             inner = storiesHtml(day.items) + '<div class="g-topic-foot"><span class="g-meta">Showing ' + cap(day.items.length) + ' of ' + cap(day.count) + '</span>' + more + mark + '</div>';
         }
         const body = '<div class="g-daybody" id="' + id + '"' + (day.open ? '' : ' hidden') + '>' +
-            '<div class="g-answer" data-day-script-out' + (day.script ? '' : ' hidden') + '>' + scriptHtml(day.script) + '</div>' + inner + error + '</div>';
+            '<div class="g-answer" data-day-script-out' + (day.script ? '' : ' hidden') + '>' + scriptHtml(day.script, day.scriptClosed) + '</div>' + inner + error + '</div>';
         return '<section class="g-dayblock' + (day.done ? ' done' : '') + '" data-day="' + day.day + '">' + head + body + '</section>';
     }
 
-    function scriptHtml(s) {
+    function scriptHtml(s, closed) {
         if (!s) return '';
         const text = (s.text || '').split(/\n{2,}/).map(p => '<p>' + esc(p) + '</p>').join('');
         const note = s.state === 'writing' ? 'Writing the summary, ' + (s.covered || 0) + ' of ' + s.total + ' stories covered. A busy day takes a few minutes.'
             : s.state === 'failed' ? (s.error || 'Couldn\'t reach the server. Press Daily summary to try again.')
             : 'AI summary of ' + (s.total - s.missed.length) + ' of ' + s.total + ' stories. Check the stories before relying on it.' +
                 (s.missed.length ? ' Left out: ' + s.missed.join('; ') + '.' : '');
-        return '<div class="g-prose">' + text + '</div><p class="' + (s.state === 'failed' ? 'g-state error' : 'g-ai') + '">' + esc(note) + '</p>';
+        const listen = s.state === 'done' && window.readerSpeech?.available
+            ? '<button type="button" class="g-btn sm" data-day-listen="' + s.day + '">' + icon('headphones') + '<span data-label>' + scriptAudioLabel(s) + '</span></button>' : '';
+        const noteHtml = '<p class="' + (s.state === 'failed' ? 'g-state error' : 'g-ai') + '">' + esc(note) + '</p>';
+        if (!s.text) return noteHtml;
+        // Progress and errors stay in view when the summary is collapsed.
+        const done = s.state === 'done';
+        return listen + '<details class="g-disclose" data-day-script-text' + (closed ? '' : ' open') + '><summary>Summary' + icon('chevron-down') + '</summary>' +
+            '<div class="g-prose">' + text + '</div>' + (done ? noteHtml : '') + '</details>' + (done ? '' : noteHtml);
+    }
+
+    // The script object is the audio's target, so playback survives the day being drawn again.
+    function scriptAudioState(s) {
+        const audio = window.readerSpeech.getState();
+        return audio.target === s ? audio.state : 'idle';
+    }
+    function scriptAudioLabel(s) {
+        return {loading: 'Preparing audio…', playing: 'Pause', paused: 'Resume', ready: 'Play', error: 'Couldn\'t play. Try again'}[scriptAudioState(s)] || 'Listen';
+    }
+    window.readerSpeech?.subscribe(() => $$('[data-day-listen]', panel).forEach(button => {
+        const day = DAYS.find(d => d.day === button.dataset.dayListen);
+        if (day?.script) $('[data-label]', button).textContent = scriptAudioLabel(day.script);
+    }));
+
+    function listenToScript(key) {
+        const script = DAYS.find(d => d.day === key)?.script;
+        const state = script && scriptAudioState(script);
+        if (!script || state === 'loading') return;
+        // Without `background` the player pauses or resumes the track it already has.
+        if (state === 'playing' || state === 'paused') { window.readerSpeech.toggle(script, []); return; }
+        const paragraphs = script.text.split(/\n{2,}/).map((text, i) => ({storyId: i, text}));
+        window.readerSpeech.toggle(script, paragraphs, {background: true, batchSize: 6, ramp: [2, 4], autoPlay: true});
     }
 
     function daysHtml() {
@@ -565,6 +595,7 @@
         const day = DAYS.find(d => d.day === key);
         if (!day || (day.script && day.script.state === 'writing')) return;
         day.script = {state: 'writing', total: day.count};
+        day.scriptClosed = false;
         day.open = true;
         renderDay(day);
         loadDayTopics(day);
@@ -580,7 +611,7 @@
             } catch (_) { day.script = {...day.script, state: 'failed'}; }
             const out = $('[data-day="' + key + '"] [data-day-script-out]', panel);
             if (!DAYS.includes(day)) return;
-            if (out) out.innerHTML = scriptHtml(day.script);
+            if (out) out.innerHTML = scriptHtml(day.script, day.scriptClosed);
             request = ['/api/news/day-script'];
             if (day.script.state === 'writing') await new Promise(resolve => setTimeout(resolve, 3000));
         } while (day.script.state === 'writing' && DAYS.includes(day));
@@ -856,6 +887,15 @@
         if (dayRead) { markDayRead(dayRead.dataset.dayRead); return; }
         const dayScript = t.closest('[data-day-script]');
         if (dayScript) { writeDayScript(dayScript.dataset.dayScript); return; }
+        const scriptText = t.closest('[data-day-script-text] > summary')?.parentElement;
+        if (scriptText) {
+            // The click comes before the toggle. Remembered because the day is drawn again as parts arrive.
+            const day = DAYS.find(d => d.day === scriptText.closest('[data-day]').dataset.day);
+            if (day) day.scriptClosed = scriptText.open;
+            return;
+        }
+        const dayListen = t.closest('[data-day-listen]');
+        if (dayListen) { listenToScript(dayListen.dataset.dayListen); return; }
         const dayMore = t.closest('[data-day-more]');
         if (dayMore) { loadDay(dayMore.dataset.dayMore); return; }
         if (t.closest('#news-retry')) { fetchPage(true); return; }

@@ -264,6 +264,8 @@
     }
 
     function close() {
+        const other = window.readerSpeech?.getState();
+        if (other?.target && other.target !== owner && other.state !== 'idle') { window.readerSpeech.stop(); return; }
         closing = true;
         stopBuilding();
         clearInterval(timer);
@@ -297,7 +299,7 @@
         if (article && article.target && article.target !== owner && article.state !== 'idle') {
             const s = article;
             root.hidden = false; next.hidden = true; toggleButton.disabled = s.state === 'loading';
-            title.innerHTML = '<b>Article audio</b><span>' + esc(s.message || {playing: 'Playing', paused: 'Paused', loading: 'Preparing audio…', ready: 'Ready. Press play.'}[s.state] || '') + '</span>';
+            title.innerHTML = '<b>News audio</b><span>' + esc(s.message || {playing: 'Playing', paused: 'Paused', loading: 'Preparing audio…', ready: 'Ready. Press play.'}[s.state] || '') + '</span>';
             setIcon(toggleButton, s.state === 'playing' ? 'pause' : 'play', s.state === 'playing' ? 'Pause' : 'Play');
             return;
         }
@@ -339,6 +341,7 @@
         else if (event.target.closest('[data-g-player-close]')) close();
     });
     const ready = () => {
+        if (window.readerSpeech) listen(window.readerSpeech);
         document.querySelectorAll('[data-listen-start]').forEach(button => { button.hidden = !window.readerSpeech?.available; });
         render(current());
     };
