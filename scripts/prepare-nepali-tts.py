@@ -17,11 +17,11 @@ INPUTS = {
     'espeak-source.zip': ('https://github.com/csukuangfj/espeak-ng/archive/ed530aa113046142eb5115cf2fc9157854d0ffe1.zip', 'e4e262cbe34f7fe21f91f1ba3397f2728e1f30eafbae7853f2b753a9ed13f0dd'),
     'phonemizer-source.zip': ('https://github.com/csukuangfj/piper-phonemize/archive/f3ff95afc03640bc1399e113e83361192a2fafb4.zip', 'd9cca4e2bdc7d6dd8dffb96a4668283dbd3f77a9c194a3e530c1e8eba9406a5d'),
     'runtime.tar.bz2': (RUNTIME, '86b3ba0f730a09cc0f301ae3072ffd1877055beaeebbf30b665417805295b461'),
-    'english-ljspeech-medium.tar.bz2': ('https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-ljspeech-medium-int8.tar.bz2', '24dc3bd77dd48c291e52c297878d3437c9492f245d823d7f6a06c4bbb67f4b6b'),
+    'english-nepali-medium.tar.bz2': ('https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-ne_NP-google-medium-int8.tar.bz2', 'ca1a5a1d6ec542198709b7b30b30e42a7695eea210344675bf7d99e1fc41e7b5'),
     'nepali.tar.bz2': (MODEL, '135690fa3b6d43fe8c5f270c7bbb3fa927eed0a98d6ac07494a7ec70e7607ede'),
 }
 MODEL_REVISION = 'c10ece1aade47bb51c153c893d14e5bf8e5b7117'
-VERSION = 'sherpa-1.13.8-shruti-0.9.0-2'
+VERSION = 'sherpa-1.13.8-shruti-0.9.0-3'
 # Files taken from the Shruti 0.9.0 Chrome extension (njdmeclhldchoimojpiecalebabdhcig).
 SHRUTI = ROOT / 'vendor/shruti-0.9.0.zip'
 SHRUTI_SHA256 = 'c244960ee33b12843a1e6749940746a8ca0d3713f9c07593572c0803cf6a6d4d'
@@ -86,7 +86,7 @@ def main():
     model_assets = {}
     for language, archive_name, model_name, speaker_ids, rate, voice in [
         ('ne', 'nepali.tar.bz2', 'ne_NP-google-x_low.onnx', list(range(18)), 16000, 'ne'),
-        ('en', 'english-ljspeech-medium.tar.bz2', 'en_US-ljspeech-medium.onnx', [0], 22050, 'en-us'),
+        ('en', 'english-nepali-medium.tar.bz2', 'ne_NP-google-medium.onnx', list(range(18)), 22050, 'en-us'),
     ]:
         with tarfile.open(args.downloads / archive_name) as archive:
             members = {Path(m.name).name: archive.extractfile(m).read() for m in archive
@@ -96,6 +96,8 @@ def main():
         model_assets[language + '-MODEL_CARD'] = members['MODEL_CARD']
         models[language] = {'file': language + '.data', 'modelBytes': len(weights), 'speakers': speaker_ids,
                             'sampleRate': rate, 'phonemeVoice': voice, 'name': model_name}
+    # A Nepali woman's voice reads English too: eSpeak's English sounds are mapped to Nepali ones in worker.js.
+    models['en'].update(speaker=16, modelLanguage='ne')
     if digest(args.shruti.read_bytes()) != SHRUTI_SHA256:
         raise SystemExit(f'Checksum mismatch: {args.shruti}')
     with zipfile.ZipFile(args.shruti) as archive:

@@ -2,7 +2,7 @@
 
 ## Behavior
 
-Article Listen reads the displayed headline and full body. Nepali articles show **🔊 समाचार सुन्नुहोस्**; English articles show **Listen**. The compact player provides pause/resume, stop, 0.75×/1×/1.25×/1.5× speed, and 20 Nepali voices. Nepali Voice 1–18 are the Piper `ne_NP-google-x_low` speakers; Voice 1 is the default. The last two are Shruti 0.9.0's News and Audiobook styles: clearer, but about five times slower to prepare, so they are opt-in. English uses a separate single-speaker Piper voice.
+Article Listen reads the displayed headline and full body. Nepali articles show **🔊 समाचार सुन्नुहोस्**; English articles show **Listen**. The compact player provides pause/resume, stop, 0.75×/1×/1.25×/1.5× speed, and 20 Nepali voices. Nepali Voice 1–18 are the Piper `ne_NP-google-x_low` speakers; Voice 1 is the default. The last two are Shruti 0.9.0's News and Audiobook styles: clearer, but about five times slower to prepare, so they are opt-in. English is read by a Nepali woman's voice: speaker 16 of Piper `ne_NP-google-medium`. eSpeak produces the English sounds and `worker.js` maps each to the nearest Nepali one (`NEPALI_SOUNDS`), which gives a Nepali accent.
 
 **Listen to unread** prepares and plays 20 stories at a time, while preparing at most the next 20. It collects sections in the existing server's Top order and stories in Top order within each section. It speaks **section name → source → title → excerpt**, paginating each section fully before advancing. Source, search and date filters remain active. It does not request full article bodies or mark unread stories read. This grouping/ranking applies even when the visible list uses Timeline or Latest.
 
@@ -10,7 +10,11 @@ Text is normalized without rewriting numbers, dates or abbreviations. Sentence b
 
 ## Nepali pronunciation labels
 
-`static/tts/pronunciation.js` holds editable speech-only mappings for every configured section and source. Nepali section narration uses Nepali labels, including the requested “Society and public services” → “सामाजिक तथा सर्वसाधारण सुबिधा”. Source names are pronounced in Nepali, including both “onlinekhabar” and “Online Khabar” → “अनलाईनखबर”. Matching ignores case and ordinary whitespace. Brand replacements match whole names rather than substrings of unrelated words. English narration bypasses these replacements. Displayed text, article storage, source attribution and language ordering are unchanged. Unknown labels remain intact. Tests check the configured registry so newly added labels require a pronunciation mapping.
+`static/tts/pronunciation.js` holds editable speech-only mappings for every configured section and source. Nepali section narration uses Nepali labels, including the requested “Society and public services” → “सामाजिक तथा सर्वसाधारण सुबिधा”. Source names are pronounced in Nepali, including both “onlinekhabar” and “Online Khabar” → “अनलाईनखबर”. Matching ignores case and ordinary whitespace. Brand replacements match whole names rather than substrings of unrelated words. English narration bypasses these replacements.
+
+In English stories, `ENGLISH_NAMES` in the same file lists common Nepali names, places, months and parties as they sound (`Ghimire ghimire`, `Kathmandu kaathmaandu`). `text.js` replaces each with the voice's own sounds inside `[[ ]]`, and the worker passes those through while eSpeak reads the words around them. Names not listed are still read by eSpeak's English rules; add a pair to fix one.
+
+Displayed text, article storage, source attribution and language ordering are unchanged. Unknown labels remain intact. Tests check the configured registry so newly added labels require a pronunciation mapping.
 
 ## Architecture and files
 
@@ -54,9 +58,9 @@ The default Nepali voice and English use Sherpa-ONNX with Piper models, pinned t
 | ONNX Runtime web (`ort*.mjs`, `ort-wasm-simd-threaded.wasm`) | 14,036,189 | Only with Shruti. |
 | Pyodide runtime and standard library | 13,848,106 | Only with Shruti. Runs its Nepali text frontend. |
 | First Shruti use | about 48.9 MB | Before compression. Does not need the Sherpa assets. |
-| English `en_US-ljspeech-medium` quantized ONNX and tokens (`en.data`) | 19,350,735 | Only when English is requested. 22.05 kHz. |
+| English `ne_NP-google-medium` quantized ONNX and tokens (`en.data`) | 22,101,906 | Only when English is requested. 22.05 kHz. |
 | Sherpa inference WASM, phonemizer WASM and eSpeak data | 31,800,606 | Shared by Piper Nepali and English. |
-| First English use | about 51.4 MB | Before compression. |
+| First English use | about 54.2 MB | Before compression. |
 | eSpeak and Piper phonemizer source archives | 27,817,463 | Served for redistribution/source access, never loaded for inference. |
 
 The manifest records every generated asset's size and hash. Shruti and Sherpa can both be resident in one worker when a Shruti voice reads Nepali and the queue then reads English.
@@ -146,7 +150,7 @@ The existing article display, escaping and Retry checks pass. Text/settings and 
 
 Packing reduced synthesis calls substantially but did not produce a meaningful overall speedup. The implementation uses 480 as a conservative bound, avoiding the larger individual buffers of 960. The main startup improvement is preparing only the first 20 stories, rather than every unread story. No server upgrade changes on-device inference time.
 
-The English row above is the earlier `en_US-ljspeech-high` voice, which was slower than playback. `en_US-ljspeech-medium`, from the same recordings, replaced it: the same text took 5.463 s, 5.532 s and 5.502 s at the three limits, for about 27 s of audio.
+The English row above is the earlier `en_US-ljspeech-high` voice, which was slower than playback. `en_US-ljspeech-medium`, from the same recordings, replaced it: the same text took 5.463 s, 5.532 s and 5.502 s at the three limits, for about 27 s of audio. `ne_NP-google-medium`, used now, runs at a similar speed: about 5.4 s of work for 26 s of audio.
 
 Real native playback across 20/20/5-story batches passed in Chromium and WebKit, including bounded prefetch, automatic source changes and final cleanup. Unit checks also cover failure/retry and cancellation while a next batch is pending. Physical iPhone lock-screen preparation and batch changes remain unverified and subject to iOS suspension.
 
@@ -158,4 +162,4 @@ Firefox synthesis was substantially slower than Chromium/WebKit in the proof of 
 
 ## Licenses and attribution
 
-See `static/tts/THIRD_PARTY_NOTICES.md` and the included full license texts. Nepali dataset/model attribution is Google/OpenSLR 43 under the model card's CC BY-SA 4.0 terms. English LJSpeech is public domain. Sherpa is Apache-2.0, ONNX Runtime and Piper phonemizer code include MIT notices, and eSpeak-NG is GPL-3.0-or-later. The prepared deployment includes the pinned phonemizer and eSpeak source archives alongside binaries; keep those and the notices when redistributing. Sherpa's pinned build scripts and this repository's asset preparation script document the loader/packaging changes.
+See `static/tts/THIRD_PARTY_NOTICES.md` and the included full license texts. Nepali dataset/model attribution is Google/OpenSLR 43 under the model card's CC BY-SA 4.0 terms. The English voice uses the same Google/OpenSLR 43 data and terms. Sherpa is Apache-2.0, ONNX Runtime and Piper phonemizer code include MIT notices, and eSpeak-NG is GPL-3.0-or-later. The prepared deployment includes the pinned phonemizer and eSpeak source archives alongside binaries; keep those and the notices when redistributing. Sherpa's pinned build scripts and this repository's asset preparation script document the loader/packaging changes.

@@ -27,6 +27,8 @@ const {pathToFileURL} = require('node:url');
     assert.equal(textChunks([{text:'myonlinekhabarword',language:'ne'}])[0].text,'myonlinekhabarword');
     assert.equal(textChunks([{text:'BBC Nepali र eKantipur।',language:'ne'}])[0].text,'बीबीसी नेपाली र ई कान्तिपुर।');
     const {nepaliSpeechText} = await import(pathToFileURL(path.resolve(__dirname,'../static/tts/pronunciation.js')));
+    assert.equal(textChunks('Nepal’s Ghimire met Mandalay officials.')[0].text,'[[nˈeːpaːl]]’s [[ɡʰˈɪmɪɾeː]] met Mandalay officials.');
+    assert.equal(textChunks([{text:'नेपालमा Ghimire',language:'ne'}])[0].text,'नेपालमा Ghimire');
     const sections = require('node:fs').readFileSync('plugins/news-plugin/src/sections.rs','utf8');
     for (const match of sections.matchAll(/label: "([^"]+)"/g)) assert.ok(!/[A-Za-z]/.test(nepaliSpeechText(match[1],'section')),match[1]);
     const sources = require('node:fs').readFileSync('plugins/news-plugin/src/sources.rs','utf8');

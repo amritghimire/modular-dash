@@ -116,7 +116,35 @@ async function languageModel(language, speaker) {
         offlineTtsModelConfig: {offlineTtsVitsModelConfig: {model:'./model.onnx', tokens:'./tokens.txt', noiseScale:0.667, noiseScaleW:0.8, lengthScale:1}, numThreads:1, debug:0, provider:'cpu'},
         ruleFsts:'', ruleFars:'', maxNumSentences:1
     });
-    if (!engine.handle || engine.numSpeakers !== config.speakers.length || engine.sampleRate !== config.sampleRate || engine.lang.split('-')[0] !== config.phonemeVoice.split('-')[0]) throw new Error('Unexpected TTS model configuration: ' + JSON.stringify({language, speakers:engine.numSpeakers, rate:engine.sampleRate, voice:engine.lang}));
+    if (!engine.handle || engine.numSpeakers !== config.speakers.length || engine.sampleRate !== config.sampleRate || engine.lang.split('-')[0] !== (config.modelLanguage || config.phonemeVoice)) throw new Error('Unexpected TTS model configuration: ' + JSON.stringify({language, speakers:engine.numSpeakers, rate:engine.sampleRate, voice:engine.lang}));
+}
+// The English voice is a Nepali speaker, so eSpeak's English sounds become the nearest Nepali ones.
+const NEPALI_SOUNDS = {
+    'ɑːɹ':'aːɾ', 'ɔːɹ':'oːɾ', 'ɜː':'ʌɾ', 'ɚ':'əɾ', 'aɪ':'aːɪ', 'aʊ':'aːʊ', 'ɔɪ':'oːɪ', 'eɪ':'eː', 'oʊ':'oː', 'iː':'iː', 'uː':'uː',
+    'ɑː':'ʌ', 'ɔː':'oː', 'ɔ':'oː', 'æ':'ɛː', 'ɛ':'eː', 'ɐ':'ə', 'ᵻ':'ɪ', 'ʊ':'u', 'tʃ':'c', 'dʒ':'ɟ', 'ʒ':'ɟ', 't':'ʈ', 'd':'ɖ',
+    'ɾ':'ʈ', 'ʔ':'ʈ', 'θ':'tʰ', 'ð':'d', 'ɹ':'ɾ', 'f':'pʰ', 'v':'bʰ', 'z':'s', '\u0329':'',
+};
+const NEPALI_SOUND = new RegExp(Object.keys(NEPALI_SOUNDS).join('|'), 'gu');
+const nepaliAccent = sounds => sounds.replace(/(^|[^\p{L}ˈˌ])([ˈˌ]?)æ/gu, '$1$2e').replace(NEPALI_SOUND, sound => NEPALI_SOUNDS[sound]);
+// Names marked [[…]] already hold the voice's sounds; eSpeak reads the text between them.
+function phonemesFor(text, voice) {
+    const codes = value => Array.from(value, char => char.codePointAt(0));
+    const sentences = [[]];
+    for (const piece of text.split(/(\[\[.*?\]\])/)) {
+        if (piece.startsWith('[[')) { sentences.at(-1).push(...codes(piece.slice(2, -2))); continue; }
+        const [, possessive, marks, rest] = piece.match(/^(['’]s(?!\p{L}))?([\s,.;:!?()"“”‘’—–-]*)([^]*)$/u);
+        if (possessive) sentences.at(-1).push(...codes('s'));
+        if (marks && sentences.at(-1).length) sentences.at(-1).push(...codes((marks.match(/[,.;:!?]/)?.[0] || '') + ' '));
+        if (/[.!?]["”’)]*(\s|$)/.test(marks)) sentences.push([]);
+        if (!/[\p{L}\p{N}]/u.test(rest)) continue;
+        (phonemizer.phonemize(rest.trim(), voice) || []).forEach((sentence, i) => {
+            if (i) sentences.push([]);
+            sentences.at(-1).push(...codes(nepaliAccent(String.fromCodePoint(...sentence))));
+        });
+        if (/[.!?]["”’)]*\s*$/.test(rest)) sentences.push([]);
+        else if (/[^\p{L}\p{N}]$/u.test(rest)) sentences.at(-1).push(32);
+    }
+    return sentences.filter(sentence => sentence.length);
 }
 async function handle(data) {
     if (data.type === 'init') {
@@ -126,7 +154,7 @@ async function handle(data) {
         await languageModel(data.language || 'ne', data.speaker);
         self.postMessage({type:'ready', models:manifest.models, version:manifest.version});
     } else if (data.type === 'synthesize') {
-        const speaker = data.language === 'ne' ? data.speaker : 0;
+        const speaker = data.language === 'ne' ? data.speaker : manifest.models.en.speaker;
         const model = await languageModel(data.language, speaker);
         const config = manifest.models[data.language];
         if (usesShruti(data.language, speaker)) {
@@ -135,8 +163,9 @@ async function handle(data) {
             return;
         }
         if (!config.speakers.includes(speaker)) throw new Error('Invalid speaker');
-        const phonemes = phonemizer.phonemize(data.text, config.phonemeVoice)?.filter(sentence => sentence.length);
-        if (!phonemes?.length) throw new Error('No phonemes');
+        const phonemes = data.language === 'en' ? phonemesFor(data.text, config.phonemeVoice)
+            : (phonemizer.phonemize(data.text, config.phonemeVoice) || []).filter(sentence => sentence.length);
+        if (!phonemes.length) throw new Error('No phonemes');
         const audio = engine.generateWithConfig('', {phonemeCodepoints:phonemes, sid:speaker, speed:1});
         if (!audio.samples.length || !audio.samples.every(Number.isFinite)) throw new Error('Invalid generated audio');
         self.postMessage({type:'audio', id:data.id, language:data.language, speaker, samples:audio.samples, sampleRate:audio.sampleRate}, [audio.samples.buffer]);

@@ -1,4 +1,4 @@
-import {nepaliSpeechText} from './pronunciation.js';
+import {englishSpeechText, nepaliSpeechText} from './pronunciation.js';
 
 // Choose once per story, so names and short embedded phrases keep the story's voice.
 export function storyLanguage(text) {
@@ -18,6 +18,7 @@ export function textChunks(input, limit = 240) {
         let text = String(entry && typeof entry === 'object' ? entry.text || '' : entry || '').normalize('NFC').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').replace(/\s+/gu,' ').trim();
         if (!text) continue;
         if (language === 'ne') text = nepaliSpeechText(text, entry?.kind);
+        else text = englishSpeechText(text);
         const sentences = [];
         let start = 0;
         for (let i = 0; i < text.length; i++) {
