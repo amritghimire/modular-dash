@@ -137,5 +137,55 @@
       "calls": 1,
       "meanMs": 43845
     }
+  ],
+  "ljspeechMedium": [
+    {
+      "language": "en",
+      "limit": 240,
+      "round": 0,
+      "calls": 8,
+      "ms": 5464,
+      "audioSeconds": 26.82
+    },
+    {
+      "language": "en",
+      "limit": 480,
+      "round": 0,
+      "calls": 1,
+      "ms": 5608,
+      "audioSeconds": 27.52
+    },
+    {
+      "language": "en",
+      "limit": 960,
+      "round": 0,
+      "calls": 1,
+      "ms": 5499,
+      "audioSeconds": 27.12
+    },
+    {
+      "language": "en",
+      "limit": 960,
+      "round": 1,
+      "calls": 1,
+      "ms": 5505,
+      "audioSeconds": 27.19
+    },
+    {
+      "language": "en",
+      "limit": 480,
+      "round": 1,
+      "calls": 1,
+      "ms": 5455,
+      "audioSeconds": 27.21
+    },
+    {
+      "language": "en",
+      "limit": 240,
+      "round": 1,
+      "calls": 8,
+      "ms": 5463,
+      "audioSeconds": 27.27
+    }
   ]
 }

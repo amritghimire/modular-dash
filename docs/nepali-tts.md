@@ -54,9 +54,9 @@ The default Nepali voice and English use Sherpa-ONNX with Piper models, pinned t
 | ONNX Runtime web (`ort*.mjs`, `ort-wasm-simd-threaded.wasm`) | 14,036,189 | Only with Shruti. |
 | Pyodide runtime and standard library | 13,848,106 | Only with Shruti. Runs its Nepali text frontend. |
 | First Shruti use | about 48.9 MB | Before compression. Does not need the Sherpa assets. |
-| English `en_US-ljspeech-high` quantized ONNX and tokens (`en.data`) | 38,108,057 | Only when English is requested. 22.05 kHz. |
+| English `en_US-ljspeech-medium` quantized ONNX and tokens (`en.data`) | 19,350,735 | Only when English is requested. 22.05 kHz. |
 | Sherpa inference WASM, phonemizer WASM and eSpeak data | 31,800,606 | Shared by Piper Nepali and English. |
-| First English use | about 70.2 MB | Before compression. |
+| First English use | about 51.4 MB | Before compression. |
 | eSpeak and Piper phonemizer source archives | 27,817,463 | Served for redistribution/source access, never loaded for inference. |
 
 The manifest records every generated asset's size and hash. Shruti and Sherpa can both be resident in one worker when a Shruti voice reads Nepali and the queue then reads English.
@@ -98,6 +98,8 @@ A previously downloaded model can work without network access. Reading an uncach
 Choose **Listen to unread** to prepare the first story, then play it while the next batches are prepared. Batches grow as 1, 3, 6 and 12 stories, then 20, and each plays as one uninterrupted WAV track. Playback starts automatically where the browser permits it; otherwise tap Play once when ready. During that track, the worker prepares only the next 20 stories. Batches advance in order automatically when the next track is ready, waiting if necessary. The final batch contains the remainder. Source, title and excerpt remain the only unread transcript content. Section headings repeat at batch boundaries for context and do not count toward the 20-story limit.
 
 An article's **Background** button still prepares its complete text as one track. Both modes use an HTML audio element with native seeking, duration and speed. Media Session handlers provide play, pause, stop and seeking where supported, and Audio Session requests the playback category where available. Each complete track can play without synthesis or JavaScript chunk handoffs within that track. Unread retains the current batch and one upcoming batch, with a 64 MiB PCM limit per batch (128 MiB total), rather than generating the entire feed before starting. Audio stays in memory and is released on Stop or navigation. Stop also cancels pending preparation. A failed next batch leaves the current track usable and offers retry at the boundary.
+
+The **Listen** button on a day's summary in News prepares the summary in batches of 2, 4 and then 6 paragraphs.
 
 The progress label names story ranges and a percentage rather than displaying ambiguous chunk fractions. Short sentences are combined into chunks of up to 480 Unicode characters without crossing voice boundaries; generation stays on one worker. Nepali stories still precede English, preserving section and rank order within each language.
 
@@ -142,7 +144,9 @@ The existing article display, escaping and Retry checks pass. Text/settings and 
 | Nepali | 8 / 2.715 s | 2 / 2.657 s | 1 / 2.674 s |
 | English | 8 / 43.741 s | 1 / 44.004 s | 1 / 43.845 s |
 
-Packing reduced synthesis calls substantially but did not produce a meaningful overall speedup. The implementation uses 480 as a conservative bound, avoiding the larger individual buffers of 960. The main startup improvement is preparing only the first 20 stories, rather than every unread story. English's current high-quality model is much slower than Nepali on this tested runtime; no server upgrade changes on-device inference time.
+Packing reduced synthesis calls substantially but did not produce a meaningful overall speedup. The implementation uses 480 as a conservative bound, avoiding the larger individual buffers of 960. The main startup improvement is preparing only the first 20 stories, rather than every unread story. No server upgrade changes on-device inference time.
+
+The English row above is the earlier `en_US-ljspeech-high` voice, which was slower than playback. `en_US-ljspeech-medium`, from the same recordings, replaced it: the same text took 5.463 s, 5.532 s and 5.502 s at the three limits, for about 27 s of audio.
 
 Real native playback across 20/20/5-story batches passed in Chromium and WebKit, including bounded prefetch, automatic source changes and final cleanup. Unit checks also cover failure/retry and cancellation while a next batch is pending. Physical iPhone lock-screen preparation and batch changes remain unverified and subject to iOS suspension.
 
