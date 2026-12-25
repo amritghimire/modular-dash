@@ -24,7 +24,7 @@ use crate::today::{bs_label, indian, signed_pct};
 use crate::AppState;
 
 const CSS: &str = include_str!("paper.css");
-const GUEST_HTML: &str = include_str!("guest_home.html");
+const FRAME: &str = include_str!("paper.html");
 
 const TOP: usize = 5;
 const LATEST: usize = 6;
@@ -1177,19 +1177,21 @@ fn is_member(user: Option<&Identity>) -> bool {
     user.is_some_and(|user| user.status == Status::Active && !user.must_change_password)
 }
 
-/// The whole document: the app shell for a member, the paper's own masthead for a guest.
+/// The whole document. The paper keeps its own masthead and navigation, apart from the
+/// app shell: a member gets one icon back to the dashboard, a guest the way to sign in.
 fn frame(title: &str, path: &str, member: bool, origin: &str, body: &str) -> String {
-    let style = format!("<style>{CSS}</style>");
-    if member {
-        let html = crate::shell::page(title, "paper", &style, body);
-        return crate::pwa::add_head_tags(&html).unwrap_or(html);
-    }
-    GUEST_HTML
+    let acts = if member {
+        format!(r#"<a class="g-tool" href="/" aria-label="Back to the dashboard" title="Dashboard">{}<span class="g-label">Dashboard</span></a>"#, icon("arrow-left", ""))
+    } else {
+        r#"<a href="/login?next=/">Sign in</a><a class="g-btn ghost" href="/signup">Request access</a>"#.to_string()
+    };
+    FRAME
         .replace("__ORIGIN__", origin)
         .replace("__ASSET__", crate::pwa::ASSET_VERSION)
         .replace("__PATH__", path)
         .replace("__TITLE__", &esc(title))
-        .replace("<!-- PAPER_STYLE -->", &style)
+        .replace("<!-- PAPER_STYLE -->", &format!("<style>{CSS}</style>"))
+        .replace("<!-- PAPER_ACTS -->", &acts)
         .replace("<!-- PAPER -->", body)
 }
 
@@ -1203,8 +1205,7 @@ fn respond(status: StatusCode, html: String) -> Response {
 pub async fn front(state: &AppState, member: bool, path: &str, headers: &HeaderMap) -> Response {
     let edition = edition(&state.database_pool).await;
     let now = Utc::now().with_timezone(&npt());
-    let title = if member { "Newspaper" } else { "Nepal Glance: Nepal, every day" };
-    respond(StatusCode::OK, frame(title, path, member, &crate::seo::origin(headers), &front_html(&edition, member, now)))
+    respond(StatusCode::OK, frame("Nepal Glance: Nepal, every day", path, member, &crate::seo::origin(headers), &front_html(&edition, member, now)))
 }
 
 pub async fn front_handler(State(state): State<AppState>, MaybeUser(user): MaybeUser, headers: HeaderMap) -> Response {
@@ -1465,6 +1466,18 @@ mod tests {
         assert!(!html.contains(r#"href="/news""#) && !html.contains(r#"href="/gov-notices""#) && !html.contains(r#"href="/nepse""#));
         assert_eq!(html.matches("<main").count(), 1);
         assert_eq!(html.matches("<h1").count(), 1);
+    }
+
+    #[test]
+    fn a_member_gets_the_same_frame_with_one_way_back() {
+        let html = frame("Nepal Glance: Nepal, every day", "/paper", true, "https://nepalglance.com", &front_html(&sample(), true, now()));
+        assert!(html.contains(r#"<a class="g-tool" href="/" aria-label="Back to the dashboard""#));
+        assert!(html.contains(r#"<a class="pp-name" href="/paper">"#));
+        assert!(!html.contains("/login") && !html.contains("/signup"));
+        assert!(!html.contains("static/app.js") && !html.contains("g-tabbar") && !html.contains("g-areas"));
+        assert_eq!(html.matches("<script").count(), html.matches(r#"<script type="application/ld+json">"#).count());
+        assert!(html.contains(r#"href="/gov-notices""#) && html.contains(r#"href="/news""#));
+        assert!(!html.contains("<!-- PAPER"));
     }
 
     #[test]

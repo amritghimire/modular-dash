@@ -35,7 +35,6 @@ const AREAS: &[(&str, Area, &str, &str)] = &[
 ];
 
 /// (href, page key, label) for each area's sub-nav.
-const NEWS: &[(&str, &str, &str)] = &[("/news", "news", "Stories"), ("/paper", "paper", "Newspaper")];
 const CIVIC: &[(&str, &str, &str)] = &[
     ("/gov-notices", "gov", "Notices"),
     ("/parliament", "parliament", "Parliament"),
@@ -58,7 +57,7 @@ const YOU: &[(&str, &str, &str)] = &[
 
 pub fn area_of(page: &str) -> Area {
     match page {
-        "news" | "paper" => Area::News,
+        "news" => Area::News,
         "gov" | "parliament" | "court" | "situation" => Area::Civic,
         "nepse" | "bank" | "ird" | "guide" => Area::Money,
         "settings" | "account" | "admin" | "personal" | "tv" | "currency" => Area::You,
@@ -68,11 +67,10 @@ pub fn area_of(page: &str) -> Area {
 
 fn subnav_items(area: Area) -> &'static [(&'static str, &'static str, &'static str)] {
     match area {
-        Area::News => NEWS,
         Area::Civic => CIVIC,
         Area::Money => MONEY,
         Area::You => YOU,
-        Area::Today => &[],
+        Area::Today | Area::News => &[],
     }
 }
 
@@ -143,7 +141,7 @@ pub fn nav_bar(page: &str) -> String {
     let slug = area.slug();
     format!(
         r##"<a class="g-skip" href="#main">Skip to content</a>
-<header class="g-shell"><div class="g-shell-in"><a class="g-brand" href="/"><img src="/static/icons/icon-32.png" alt="" width="24" height="24">Nepal Glance</a><nav class="g-areas" aria-label="Areas">{areas}</nav><div class="g-tools"><button type="button" class="g-tool" data-md-assistant-open aria-keyshortcuts="Control+K Meta+K">{search}<span class="g-label">Ask</span><kbd>⌘K</kbd></button><button type="button" class="g-tool" data-md-notifications aria-label="Notifications">{bell}<span class="g-count" data-md-notification-count hidden></span></button><a class="g-tool" href="/settings"{you_current}>{user}<span class="g-label">You</span></a></div></div>{subnav}</header>
+<header class="g-shell"><div class="g-shell-in"><a class="g-brand" href="/"><img src="/static/icons/icon-32.png" alt="" width="24" height="24">Nepal Glance</a><nav class="g-areas" aria-label="Areas">{areas}</nav><div class="g-tools"><button type="button" class="g-tool" data-md-assistant-open aria-keyshortcuts="Control+K Meta+K">{search}<span class="g-label">Ask</span><kbd>⌘K</kbd></button><button type="button" class="g-tool" data-md-notifications aria-label="Notifications">{bell}<span class="g-count" data-md-notification-count hidden></span></button><a class="g-tool" href="/paper" aria-label="Newspaper" title="Newspaper">{paper}</a><a class="g-tool" href="/settings"{you_current}>{user}<span class="g-label">You</span></a></div></div>{subnav}</header>
 <nav class="g-tabbar" aria-label="Areas">{tabs}</nav>
 <div class="g-player" data-g-player hidden><div class="g-player-t" data-g-player-title aria-live="polite"></div><button type="button" data-g-player-toggle aria-label="Play">{play}</button><button type="button" data-g-player-next aria-label="Next story">{next}</button><button type="button" data-g-player-close aria-label="Close player">{close}</button></div>
 <div class="md-overlay" data-md-assistant-overlay hidden><section class="md-dialog" role="dialog" aria-modal="true" aria-labelledby="md-assistant-title"><header><strong id="md-assistant-title">Ask Nepal Glance</strong><button type="button" data-md-overlay-close aria-label="Close">{close}</button></header><p>Ask about recent news, government records, the economy or your portfolio. Answers come from Nepal Glance's own data and are not saved.</p><textarea class="g-input" rows="4" data-md-assistant-input placeholder="What do you want to understand?"></textarea><div class="md-state" data-md-assistant-output hidden></div><div class="md-dialog-actions"><button type="button" class="g-btn ghost" data-md-overlay-close>Cancel</button><button type="button" class="g-btn ghost" data-md-research-submit disabled>Deep research</button><button type="button" class="g-btn" data-md-assistant-submit disabled>Ask</button></div></section></div>
@@ -153,6 +151,7 @@ pub fn nav_bar(page: &str) -> String {
 <script src="/static/listen.js?v={ASSET_VERSION}" defer></script>"##,
         search = icon("search", "sm"),
         bell = icon("bell", ""),
+        paper = icon("book-open", ""),
         user = icon("user", ""),
         play = icon("play", ""),
         next = icon("skip-forward", ""),
@@ -204,9 +203,7 @@ mod tests {
     #[test]
     fn pages_map_to_their_area() {
         assert_eq!(area_of("home"), Area::Today);
-        for p in ["news", "paper"] {
-            assert_eq!(area_of(p), Area::News, "{p}");
-        }
+        assert_eq!(area_of("news"), Area::News);
         for p in ["gov", "parliament", "court", "situation"] {
             assert_eq!(area_of(p), Area::Civic, "{p}");
         }
@@ -242,15 +239,16 @@ mod tests {
     }
 
     #[test]
-    fn today_has_no_subnav() {
-        assert!(!nav_bar("home").contains("g-subnav"));
+    fn the_newspaper_opens_from_an_icon_next_to_you() {
+        let html = nav_bar("home");
+        let paper = html.find(r#"<a class="g-tool" href="/paper" aria-label="Newspaper""#).expect("newspaper icon");
+        assert!(paper < html.find(r#"<a class="g-tool" href="/settings""#).unwrap());
+        assert!(!html.contains(r#"data-area-link="paper""#));
     }
 
     #[test]
-    fn the_newspaper_is_one_tap_from_news() {
-        let html = nav_bar("paper");
-        assert!(html.contains(r#"<a href="/paper" aria-current="page">Newspaper</a>"#), "{html}");
-        assert!(html.contains(r#"<a href="/news" data-area-link="news" aria-current="page">News</a>"#));
-        assert!(nav_bar("news").contains(r#"<a href="/news" aria-current="page">Stories</a>"#));
+    fn today_and_news_have_no_subnav() {
+        assert!(!nav_bar("home").contains("g-subnav"));
+        assert!(!nav_bar("news").contains("g-subnav"));
     }
 }
