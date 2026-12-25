@@ -304,7 +304,7 @@ pub fn access_for(method: &Method, path: &str, query: Option<&str>) -> Access {
     let write = !get;
 
     match s.as_slice() {
-        [] if get => return Access::Public,
+        [] | ["paper"] | ["paper", "story", _] if get => return Access::Public,
         ["health"] | ["login"] | ["signup"] | ["setup"] => return Access::Public,
         ["static", ..] | ["favicon.ico"] | ["apple-touch-icon.png"] => return Access::Public,
         ["manifest.webmanifest"] | ["sw.js"] => return Access::Public,
@@ -676,6 +676,10 @@ mod tests {
     fn open_routes_are_public() {
         assert_eq!(access_for(&Method::GET, "/", None), Access::Public);
         assert_eq!(access_for(&Method::HEAD, "/", None), Access::Public);
+        assert_eq!(access_for(&Method::GET, "/paper", None), Access::Public);
+        assert_eq!(access_for(&Method::GET, "/paper/story/42", None), Access::Public);
+        assert_eq!(access_for(&Method::POST, "/paper", None), Access::User);
+        assert_eq!(access_for(&Method::GET, "/paper/story/42/edit", None), Access::User);
         assert_eq!(access_for(&Method::GET, "/login", None), Access::Public);
         assert_eq!(access_for(&Method::POST, "/signup", None), Access::Public);
         assert_eq!(access_for(&Method::GET, "/static/app.js", None), Access::Public);

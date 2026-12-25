@@ -7,7 +7,7 @@
 web
 
 ## Users
-The owner plus a small group of invited friends and family. Accounts are approved by an admin (`pending` → `active`); this is not a public product. Users follow Nepal closely: its news, government, parliament and markets, and many of them hold NEPSE stocks.
+The owner plus a small group of invited friends and family. Accounts are approved by an admin (`pending` → `active`); this is not a public product. Users follow Nepal closely: its news, government, parliament and markets, and many of them hold NEPSE stocks. A visitor with no account sees the Newspaper and its story pages and nothing else. The site stays behind Cloudflare Access, and it opens to the public only after the outlets agree.
 
 ## Product Purpose
 Nepal Glance is a daily briefing on Nepal. It gathers news, government notices, parliament sessions and bills, court cases, forex, gold, bank rates and the NEPSE market into one place, then uses an LLM to write a daily brief and answer questions. Success is a user who feels informed about Nepal each day without visiting a dozen sites, and who can act on what matters to their own holdings.
@@ -28,7 +28,7 @@ Staying informed comes first; markets are one section of the briefing, not the c
 - Self-hosted on a single Oracle Cloud Always Free VM behind Caddy and Cloudflare.
 - Dates appear in both BS (Bikram Sambat) and AD. Money is in NPR.
 - Terminology: NEPSE, MIH, Daily Brief, Ask MIH, trim / rebalance / thesis, "no loss-taking" mode, XIRR, BS/AD.
-- The interface is English; content is bilingual (Nepali and English) and sits side by side. A Nepali interface is not planned.
+- The interface is English; content is bilingual (Nepali and English) and sits side by side. A Nepali interface is not planned. The Newspaper is the exception: its labels are Nepali first, with the English word second.
 
 ## Brand Commitments
 - Name: **Nepal Glance** (the repository is called modular-dash).

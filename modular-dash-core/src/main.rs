@@ -36,6 +36,7 @@ mod bank_rates;
 mod broker_import;
 mod dashboard_layout;
 mod page_layout;
+mod paper;
 mod config;
 mod database;
 mod economy;
@@ -624,6 +625,8 @@ async fn main() -> Result<()> {
         .route("/api/court/cases/:source/:id/pdf/:index", get(court::pdf))
         .route("/api/court/appearances/:source/:date/:id/pdf", get(court::appearance_pdf))
         .route("/news", get(news_page::handler))
+        .route("/paper", get(paper::front_handler))
+        .route("/paper/story/:id", get(paper::story_handler))
         .route("/shows", get(tv_shows_page_handler))
         .route("/nepse", get(money::nepse_page_handler))
         .route("/health", get(health_handler))

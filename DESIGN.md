@@ -245,13 +245,13 @@ A white paper ground, two inks for text, and four stamp inks that each belong to
 - **Title** (Martel 800, 22px): section headings (Daily Brief, Top stories).
 - **Title small** (Martel 800, 19px): side-column section heads, sub-sections, dialog titles, disclosure groups.
 - **Row** (Mukta 500, 18px, 1.35): every story, notice, bill and list-row title. One size for all.
-- **Lead** (Mukta 400, 19px, 1.5): the Daily Brief points, guest lead, reader body (at 1.75 line-height, 66ch).
+- **Lead** (Mukta 400, 19px, 1.5): the Daily Brief points, reader and Newspaper story body (at 1.75 line-height, 66ch).
 - **Body** (Mukta 400, 16px, 1.55): running text, buttons, inputs. Prose holds to 70ch.
 - **Small** (Mukta 400/700, 14px): meta lines, labels, table cells, section links (700).
 - **Label** (Mukta 700, 12px): counts, tags, keyboard hints. Sentence case.
 
 ### Named Rules
-**The One Title Size Rule.** Row and story titles all use the row size (18px) at weight 500. Importance is shown by order and outlet count, never by scaling a title up.
+**The One Title Size Rule.** Row and story titles all use the row size (18px) at weight 500. Importance is shown by order and outlet count, never by scaling a title up. One exception: the lead story of the Newspaper page is set at the page-title size (28px), one headline per page.
 
 **The Bilingual Label Rule.** A value label pairs the Nepali word (Martel 700, ink) with the English word (Mukta, second ink), Nepali first.
 

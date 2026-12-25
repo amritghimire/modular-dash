@@ -133,7 +133,7 @@ fn nepal_gov_api_url(url: &Url) -> Option<Url> {
     Url::parse(&format!("https://nepal.gov.np/api/updates/{id}")).ok()
 }
 
-async fn load_or_extract(state: &AppState, id: i32, retry: bool) -> Result<Value, Response> {
+pub(crate) async fn load_or_extract(state: &AppState, id: i32, retry: bool) -> Result<Value, Response> {
     let (fallback_title, stored_url, source_key) = stored_item(state, id).await?;
     let nepal_gov = source_key == "nepal_gov";
     let mut previous_content = None;

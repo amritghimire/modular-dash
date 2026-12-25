@@ -35,6 +35,7 @@ const AREAS: &[(&str, Area, &str, &str)] = &[
 ];
 
 /// (href, page key, label) for each area's sub-nav.
+const NEWS: &[(&str, &str, &str)] = &[("/news", "news", "Stories"), ("/paper", "paper", "Newspaper")];
 const CIVIC: &[(&str, &str, &str)] = &[
     ("/gov-notices", "gov", "Notices"),
     ("/parliament", "parliament", "Parliament"),
@@ -57,7 +58,7 @@ const YOU: &[(&str, &str, &str)] = &[
 
 pub fn area_of(page: &str) -> Area {
     match page {
-        "news" => Area::News,
+        "news" | "paper" => Area::News,
         "gov" | "parliament" | "court" | "situation" => Area::Civic,
         "nepse" | "bank" | "ird" | "guide" => Area::Money,
         "settings" | "account" | "admin" | "personal" | "tv" | "currency" => Area::You,
@@ -67,10 +68,11 @@ pub fn area_of(page: &str) -> Area {
 
 fn subnav_items(area: Area) -> &'static [(&'static str, &'static str, &'static str)] {
     match area {
+        Area::News => NEWS,
         Area::Civic => CIVIC,
         Area::Money => MONEY,
         Area::You => YOU,
-        Area::Today | Area::News => &[],
+        Area::Today => &[],
     }
 }
 
@@ -202,7 +204,9 @@ mod tests {
     #[test]
     fn pages_map_to_their_area() {
         assert_eq!(area_of("home"), Area::Today);
-        assert_eq!(area_of("news"), Area::News);
+        for p in ["news", "paper"] {
+            assert_eq!(area_of(p), Area::News, "{p}");
+        }
         for p in ["gov", "parliament", "court", "situation"] {
             assert_eq!(area_of(p), Area::Civic, "{p}");
         }
@@ -238,8 +242,15 @@ mod tests {
     }
 
     #[test]
-    fn today_and_news_have_no_subnav() {
+    fn today_has_no_subnav() {
         assert!(!nav_bar("home").contains("g-subnav"));
-        assert!(!nav_bar("news").contains("g-subnav"));
+    }
+
+    #[test]
+    fn the_newspaper_is_one_tap_from_news() {
+        let html = nav_bar("paper");
+        assert!(html.contains(r#"<a href="/paper" aria-current="page">Newspaper</a>"#), "{html}");
+        assert!(html.contains(r#"<a href="/news" data-area-link="news" aria-current="page">News</a>"#));
+        assert!(nav_bar("news").contains(r#"<a href="/news" aria-current="page">Stories</a>"#));
     }
 }
