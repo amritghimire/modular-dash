@@ -3,7 +3,7 @@
 // resume where you stopped. Audio itself comes from window.readerSpeech (app.js).
 (() => {
     const KEY = 'ngListenQueue';
-    const BATCH = 20, PER_SECTION = 20, MAX_STORIES = 300;
+    const BATCH = 20, PER_SECTION = 20, MAX_STORIES = 300, EARLIER = 3;
     // Play once the first story is ready; prepare the rest in growing batches meanwhile.
     const RAMP = [1, 3, 6, 12];
     const SCOPE_KEY = 'ngListenScope', DAY = 86400000;
@@ -45,23 +45,45 @@
         return recentStart(last);
     }
 
-    // Unread stories, top-ranked first within each section, Nepali before English.
+    const itemLanguage = item => storyLanguage((item.title || '') + ' ' + (item.excerpt || ''));
+
+    // Main stories first, one item per story: its newest report, then the headlines before it.
+    function storyItems(reports, language) {
+        const threads = new Map();
+        for (const report of reports) {
+            const key = report.thread_id ?? report.id;
+            threads.set(key, [...(threads.get(key) || []), report]);
+        }
+        return [...threads.values()].flatMap(thread => {
+            const lead = thread.find(report => language === 'both' || itemLanguage(report) === language);
+            if (!lead) return [];
+            const lang = itemLanguage(lead);
+            const earlier = thread.filter(report => report !== lead && itemLanguage(report) === lang).slice(0, EARLIER).map(report => report.title);
+            return [{...lead, earlier: earlier.length ? (lang === 'ne' ? 'यसअघि: ' : 'Earlier: ') + earlier.join('. ') : ''}];
+        });
+    }
+
+    // Unread stories: main stories, then single reports by section. Top-ranked first, Nepali before English.
     async function collect(fetchImpl, signal, language = settings().language || 'both', intro = [], from = '') {
         const params = new URLSearchParams({status: 'unread', sort: 'top', window: '30d', metadata: 'false'});
         if (from) params.set('from', from);
-        const response = await fetchImpl('/api/news/topics?' + params, {signal});
-        if (!response.ok) throw new Error('topics');
-        const sections = (await response.json()).topics || [];
-        const grouped = [], seen = new Set();
-        let count = 0;
+        const load = async (path, extra) => {
+            const response = await fetchImpl(path + '?' + new URLSearchParams([...params, ...Object.entries(extra)]), {signal});
+            if (!response.ok) throw new Error(path);
+            return response.json();
+        };
+        const [main, rest] = await Promise.all([
+            load('/api/news/threads', {coverage: 'main', limit: '100', offset: '0'}),
+            load('/api/news/topics', {coverage: 'rest'}),
+        ]);
+        const mainStories = storyItems(main.items || [], language), sections = rest.topics || [];
+        const grouped = [{section: {key: 'main', label: 'Main stories'}, stories: mainStories}], seen = new Set();
+        let count = mainStories.length;
         for (const section of sections) {
             if (count >= MAX_STORIES) break;
-            const query = new URLSearchParams(params);
-            query.set('section', section.key); query.set('limit', String(PER_SECTION)); query.set('offset', '0');
-            const reply = await fetchImpl('/api/news?' + query, {signal});
-            if (!reply.ok) throw new Error('section');
+            const reply = await load('/api/news', {coverage: 'rest', section: section.key, limit: String(PER_SECTION), offset: '0'});
             const stories = [];
-            for (const item of (await reply.json()).items || []) {
+            for (const item of reply.items || []) {
                 if (seen.has(item.id) || count >= MAX_STORIES) continue;
                 seen.add(item.id); stories.push(item); count++;
             }
@@ -76,10 +98,10 @@
             for (const {section, stories: items} of grouped) {
                 let announced = false;
                 for (const item of items) {
-                    if (storyLanguage((item.title || '') + ' ' + (item.excerpt || '')) !== lang) continue;
+                    if (itemLanguage(item) !== lang) continue;
                     const label = section.label || section.key;
                     if (!announced) { texts.push({text: label, language: lang, kind: 'section'}); announced = true; }
-                    const text = [item.source_name || item.source_key || '', item.title || '', item.excerpt || ''].filter(Boolean).join('. ');
+                    const text = [item.source_name || item.source_key || '', item.title || '', item.excerpt || '', item.earlier || ''].filter(Boolean).join('. ');
                     texts.push({storyId: item.id, text, language: lang});
                     stories.push({id: item.id, title: item.title || '', section: label, chars: text.length});
                 }
@@ -134,7 +156,7 @@
         const ids = queue.stories.slice(markedUpTo, upTo).map(s => s.id).filter(id => Number.isInteger(id));
         markedUpTo = Math.max(markedUpTo, upTo);
         if (!ids.length) return;
-        fetch('/api/news/read-topic', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ids})})
+        fetch('/api/news/read-topic', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ids, thread: true})})
             .then(() => document.dispatchEvent(new Event('news-state-changed'))).catch(() => {});
     }
 

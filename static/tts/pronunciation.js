@@ -14,6 +14,7 @@ export const NEPALI_SECTION_LABELS = {
     'travel and tourism':'यात्रा तथा पर्यटन',
     'world and diplomacy':'विश्व तथा कूटनीति',
     'politics and government':'राजनीति तथा सरकार',
+    'main stories':'मुख्य समाचार',
     'society and public service':'सामाजिक तथा सर्वसाधारण सुबिधा',
     'society and public services':'सामाजिक तथा सर्वसाधारण सुबिधा',
     'lifestyle and relationships':'जीवनशैली तथा सम्बन्ध',

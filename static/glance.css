@@ -417,6 +417,9 @@ body.md-overlay-open{overflow:hidden}
 @media (prefers-reduced-motion:reduce){.g-dayhead h3 button>.g-ico{transition:none}}
 .g-day{margin:var(--s4) 0 var(--s1);font-size:var(--t-small);font-weight:700;color:var(--ink-2)}
 .g-thread{margin:0 0 var(--s3) var(--s5);border-left:2px solid var(--rule-strong);padding-left:var(--s3)}
+.g-thread .g-story-x{display:none}
+.g-smaller{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s1) var(--s4);margin:var(--s5) 0 var(--s2)}
+.g-smaller .g-link{margin-left:auto;display:inline-flex;align-items:center;gap:var(--s1)}
 .g-thread>summary{cursor:pointer;font-size:var(--t-small);color:var(--ink-2);padding:var(--s1) 0}
 .g-done{display:flex;justify-content:center;padding:var(--s5) 0}
 .g-topic-foot{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s3) var(--s4);padding:var(--s3) 0 0}

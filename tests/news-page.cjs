@@ -32,7 +32,7 @@ async function newPage(browser, options = {}) {
     return context.newPage();
 }
 
-// The page opens on Timeline for a new browser; these checks start from Sections.
+// The page opens on main stories for a new browser; these checks start from Sections.
 const SPORTS = '.g-topic[data-section-day="2025-01-01"][data-section-key="sports"]';
 const startInSections = page => page.addInitScript(() => {
     if (!localStorage.getItem('mdNewsView')) localStorage.setItem('mdNewsView', 'topics');
@@ -45,7 +45,7 @@ const filter = async (page, selector, checked = true) => {
     await page.keyboard.press('Escape');
 };
 
-// Without ?tab= the page opens on the unread backlog by section, ranked, or on Top when
+// Without ?tab= the page opens on the unread backlog, main stories first, ranked, or on Top when
 // nothing is unread. Picking a desk narrows the All requests.
 async function openingChecks(browser, unread) {
     const page = await newPage(browser);
@@ -64,6 +64,7 @@ async function openingChecks(browser, unread) {
                 { key: 'setopati', name: 'Setopati', desk: 'nepal', opt_in: false, muted: false },
             ] });
         }
+        if (url.pathname === '/api/news/threads') return send({ items: unread ? [politics] : [], total: 1, has_more: false });
         if (['/api/news/topics', '/api/news/days', '/api/news'].includes(url.pathname)) {
             if (url.searchParams.get('limit') === '0') order.push('counts');
             else { deskRequests.push(url.searchParams.get('desk')); statuses.push(url.searchParams.get('status')); }
@@ -83,8 +84,8 @@ async function openingChecks(browser, unread) {
         return;
     }
     await page.locator('#tab-all[aria-selected="true"]').waitFor();
-    await page.locator(SPORTS + ' .g-story').waitFor();
-    assert.equal(await page.locator('[data-view="topics"]:checked').count(), 1);
+    await page.locator(SPORTS).waitFor();
+    assert.equal(await page.locator('[data-view="stories"]:checked').count(), 1);
     assert.equal(await page.locator('[data-sort="top"]:checked').count(), 1);
     assert.ok(await page.locator('#news-unread').isChecked());
     assert.equal(await page.evaluate(() => localStorage.getItem('mdNewsView')), null, 'the opening view is not saved');
@@ -97,13 +98,69 @@ async function openingChecks(browser, unread) {
     assert.equal(await page.locator('[data-desk-note] a').getAttribute('href'), '/settings#news-sources');
     await page.reload();
     await page.locator('[data-desk="business"][aria-pressed="true"]').waitFor();
-    await page.locator(SPORTS + ' .g-story').waitFor();
+    await page.locator(SPORTS).waitFor();
     assert.equal(deskRequests.at(-1), 'business', 'the desk is kept on the opening view');
     marketEmpty = true;
     statuses.length = 0;
     await page.reload();
     await page.getByText('No unread stories').waitFor();
     assert.deepEqual([...new Set(statuses)], ['unread'], 'a desk with nothing unread keeps Unread when other desks have some');
+    assert.deepEqual(errors, []);
+    await page.close();
+}
+
+// Main stories come first, one row per thread; single-outlet reports sit in closed sections below.
+async function storyChecks(browser) {
+    const page = await newPage(browser, { serviceWorkers: 'block' });
+    const errors = [], writes = [];
+    page.on('pageerror', error => errors.push(error.message));
+    const report = (id, hour, extra) => ({ ...story(id, 'politics', 'Madhesh government ' + id), thread_id: 10, thread_total: 3, published_at: `2025-01-01T${hour}:00:00+05:45`, ...extra });
+    const reports = [report(12, '12'), report(11, '11'), report(10, '10', { is_read: true })];
+    let mainRequests = 0;
+    await page.route('**/api/**', async route => {
+        const request = route.request(), url = new URL(request.url()), params = url.searchParams;
+        const send = value => route.fulfill({ json: value });
+        if (request.method() !== 'GET') { writes.push({ path: url.pathname, params, body: request.postDataJSON() }); return send({ success: true, updated: 3 }); }
+        if (url.pathname === '/api/news/days') return send({ ...payload([]), days: [{ day: '2025-01-01', count: 6, unread: 6, source_count: 1, has_more: true, items: [politics] }] });
+        if (url.pathname === '/api/news/threads') {
+            mainRequests++;
+            assert.equal(params.get('day'), '2025-01-01');
+            assert.equal(params.get('coverage'), params.get('q') ? null : 'main', 'a search looks through every story');
+            return send(params.get('offset') === '0' ? { items: reports.slice(0, 2), total: 21, has_more: true } : { items: [extra], total: 21, has_more: false });
+        }
+        if (url.pathname === '/api/news/topics') { assert.equal(params.get('coverage'), 'rest'); return send(payload([topics[1]])); }
+        if (params.has('thread')) { assert.equal(params.get('status'), 'all'); return send({ items: reports }); }
+        if (url.pathname === '/api/nepse/parliament-live') return route.fulfill({ body: '' });
+        return send({});
+    });
+    await page.goto(origin + '/news?tab=all');
+    const day = page.locator('#day-2025-01-01'), thread = day.locator('.g-thread');
+    await thread.waitFor();
+    assert.equal(await day.locator(':scope > .g-stories-list > .g-story').count(), 1, 'one row for the thread');
+    assert.equal(await page.locator(SPORTS).getAttribute('open'), null, 'smaller reports start closed');
+    assert.match(await page.locator('[data-day-toggle]').innerText(), /21 main stories · 3 smaller reports/);
+    assert.deepEqual(await page.evaluate(() => window.ngStoryList.map(n => n.id)), [12], 'Next story skips folded reports');
+    // Opening the thread brings in the report that was already read.
+    await thread.locator('> summary').click();
+    await page.waitForFunction(() => document.querySelectorAll('.g-thread .g-story').length === 2);
+    // Reading the middle report reads the ones before it, not the newest.
+    await page.evaluate(() => { window.openNewsReader = () => {}; });
+    await day.locator('[data-open-story="11"]').click();
+    assert.ok(await day.locator('[data-id="11"].read').count() && !await day.locator('[data-id="12"].read').count());
+    await day.locator('[data-open-story="12"]').click();
+    assert.equal(await day.locator('[data-id="12"].read').count(), 1);
+    await page.locator('[data-main-more]').click();
+    await day.locator('[data-id="302"]').waitFor();
+    assert.equal(mainRequests, 2);
+    await page.locator('[data-smaller-read]').click();
+    await page.locator(SPORTS).waitFor({ state: 'detached' });
+    const cleared = writes.find(write => write.path === '/api/news/read-day');
+    assert.equal(cleared.params.get('coverage'), 'rest', 'main stories stay unread');
+    await page.locator('[data-done]').click();
+    await page.waitForFunction(() => document.querySelector('.g-thread'));
+    assert.equal(writes.find(write => write.path === '/api/news/read-topic').body.thread, true);
+    await page.locator('#news-search').fill('budget');
+    await page.waitForFunction(() => document.querySelector('.g-stories-list') && !document.querySelector('.g-smaller'));
     assert.deepEqual(errors, []);
     await page.close();
 }
@@ -264,6 +321,8 @@ async function openingChecks(browser, unread) {
         assert.deepEqual(errors, []);
         await page.close();
         console.log('News page fixture checks passed: days with sections, section and day pagination, mark section and day read, stale responses, search, one list, mobile controls.');
+        await storyChecks(browser);
+        console.log('Story checks passed: one row per thread, whole story on demand, smaller reports apart, search across all.');
         await openingChecks(browser, 303);
         await openingChecks(browser, 0);
         console.log('Opening checks passed: unread opens All by day and section, ranked; none opens Top; desks narrow requests.');

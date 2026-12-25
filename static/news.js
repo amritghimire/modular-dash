@@ -18,7 +18,10 @@
     let ALL = [], SOURCES = [], DAYS = [], COUNTS = {all: 0, unread: 0, new: 0};
     let active = 'all', readFilter = 'unread', searchQ = '', newSince = '', newsWindow = '30d';
     let newsSort = store.get('mdNewsSort', 'latest') === 'top' ? 'top' : 'latest';
-    let viewMode = store.get('mdNewsView', 'timeline') === 'topics' ? 'topics' : 'timeline';
+    const VIEWS = ['stories', 'topics', 'timeline'];
+    let viewMode = VIEWS.includes(store.get('mdNewsView')) ? store.get('mdNewsView') : 'stories';
+    // A search or a single outlet lists every match, not main stories apart from smaller reports.
+    const splitDay = () => viewMode === 'stories' && !searchQ && active === 'all';
     let requestVersion = 0, pageController = null, firstLoad = true, tabVersion = 0;
     const pageCache = new Map();
     let cacheGeneration = 0;
@@ -44,7 +47,7 @@
         let counts = null;
         try {
             const d = await (await fetch('/api/news?limit=0&window=30d')).json();
-            if (d.counts) { counts = d.counts; setCount('new', d.counts.new); setCount('unread', d.counts.unread); }
+            if (d.counts) { counts = d.counts; setCount('new', d.counts.new); setCount('main', d.counts.main); }
             if (d.sources && !SOURCES.length) { SOURCES = d.sources; renderSources(); }
             if (!newSince && d.since) newSince = d.since;
         } catch (_) { /* the figures stay as dashes */ }
@@ -103,31 +106,49 @@
             ? '<ul class="g-outlets" hidden>' + others.map(a => '<li><a href="' + esc(a.url) + '" target="_blank" rel="noopener">' + esc(a.name || 'Source') + '</a>' + (a.title ? ' <span>' + esc(plain(a.title)) + '</span>' : '') + '</li>').join('') + '</ul>'
             : '';
         const unread = n.is_read === false;
-        return '<article class="g-story' + weight(names.length) + (n.is_read ? ' read' : '') + '" data-url="' + esc(n.url) + '" data-id="' + n.id + '">' +
+        return '<article class="g-story' + weight(names.length) + (n.is_read ? ' read' : '') + '" data-url="' + esc(n.url) + '" data-id="' + n.id + '" data-at="' + esc(n.published_at || '') + '">' +
             '<span class="g-unread"' + (unread ? ' title="Unread"' : ' hidden') + '><span class="g-sr">Unread</span></span>' +
             '<div class="g-story-b"><h3 class="g-story-t"><a href="' + esc(n.url) + '" data-open-story="' + n.id + '">' + hl(title) + '</a></h3>' +
             (n.excerpt ? '<p class="g-story-x">' + hl(n.excerpt) + '</p>' : '') + translation +
             '<div class="g-story-m">' + meta.join('') + '</div>' + reports + '</div></article>';
     }
-    // Related developments of one story sit under its first-listed story, collapsed.
+    // The other reports of one story sit under its first-listed one, collapsed. Those not in the
+    // list, such as earlier days' or read ones, load when it opens.
     function storiesHtml(items, note) {
         if (!items.length) return '';
         const threads = new Map();
         items.forEach(item => { if (item.thread_id) threads.set(item.thread_id, (threads.get(item.thread_id) || []).concat(item)); });
         const row = item => storyHtml(item, note ? note(item) : '');
         const html = items.map(item => {
-            const thread = item.thread_id && threads.get(item.thread_id);
-            if (!thread || thread.length < 2) return row(item);
+            const thread = item.thread_id ? threads.get(item.thread_id) : [item];
+            const total = Math.max(thread.length, item.thread_total || 0);
+            if (total < 2) return row(item);
             if (thread[0] !== item) return '';
-            const rest = thread.slice(1);
-            return row(item) + '<details class="g-thread"><summary>' + plural(rest.length, 'more development', 'more developments') + ' in this story</summary>' +
-                rest.map(row).join('') + '</details>';
+            return row(item) + '<details class="g-thread" data-thread="' + item.thread_id + '" data-lead="' + item.id + '"' + (thread.length < total ? ' data-partial' : '') + '>' +
+                '<summary>' + threadLabel(total - 1) + '</summary>' + thread.slice(1).map(row).join('') + '</details>';
         }).join('');
         return '<div class="g-stories-list">' + html + '</div>';
     }
+    const threadLabel = n => plural(n, 'more report', 'more reports') + ' in this story';
+    async function loadThread(details) {
+        if (!details.hasAttribute('data-partial')) return;
+        details.removeAttribute('data-partial');
+        try {
+            const d = await json('/api/news?status=all&window=all&sort=latest&metadata=false&limit=100&thread=' + details.dataset.thread);
+            const rest = (d.items || []).filter(n => n.id !== Number(details.dataset.lead));
+            details.innerHTML = '<summary>' + threadLabel(rest.length) + '</summary>' + rest.map(n => storyHtml(n)).join('');
+            $('summary', details).focus();
+        } catch (_) {
+            details.setAttribute('data-partial', '');
+            $('.g-state', details)?.remove();
+            details.insertAdjacentHTML('beforeend', '<p class="g-state error">Couldn\'t load the rest of this story. Close and open it to try again.</p>');
+        }
+        publishList();
+    }
+    const folded = el => el.parentElement.closest('details:not([open]), [hidden]');
     // The reader's "Next story" follows the list on screen.
     function publishList() {
-        window.ngStoryList = $$('.g-story', panel).map(el => ({id: Number(el.dataset.id), url: el.dataset.url, title: $('.g-story-t a', el)?.textContent || ''}));
+        window.ngStoryList = $$('.g-story', panel).filter(el => !folded(el)).map(el => ({id: Number(el.dataset.id), url: el.dataset.url, title: $('.g-story-t a', el)?.textContent || ''}));
     }
 
     // ── Tabs ─────────────────────────────────────────────────────────────────
@@ -269,7 +290,10 @@
         const id = 'day-' + day.day;
         const facts = date ? [date] : [];
         if (day.done) facts.push('Done, ' + plural(day.cleared, 'story', 'stories') + ' marked read');
-        else {
+        else if (day.main && day.topics && splitDay()) {
+            const small = smallerCount(day);
+            facts.push(day.main.total + (day.main.total === 1 ? ' main story' : ' main stories'), small + (small === 1 ? ' smaller report' : ' smaller reports'));
+        } else {
             facts.push(readFilter === 'all' ? plural(day.count, 'story', 'stories') + (day.unread ? ', ' + cap(day.unread) + ' unread' : '') : cap(day.count) + ' ' + readFilter);
             facts.push(plural(day.source_count, 'source', 'sources'));
         }
@@ -282,7 +306,10 @@
             '<span class="g-day-name">' + esc(name) + '</span><span class="g-meta">' + (day.done ? icon('check') : '') + esc(facts.join(' · ')) + '</span>' + icon('chevron-down') + '</button></h3>' + script + mark + '</div>';
         const error = day.error ? '<p class="g-state error">' + esc(day.error) + '</p>' : '';
         let inner;
-        if (viewMode === 'topics') {
+        if (viewMode === 'stories') {
+            inner = day.topicsError ? '<p class="g-state error">' + esc(day.topicsError) + ' <button type="button" class="g-link" data-day-sections="' + day.day + '">Try again</button></p>'
+                : !day.main ? '<p class="g-state">Loading stories…</p>' : mainStoriesHtml(day) + smallerHtml(day) + (mark ? '<div class="g-topic-foot">' + mark + '</div>' : '');
+        } else if (viewMode === 'topics') {
             inner = day.topicsError ? '<p class="g-state error">' + esc(day.topicsError) + ' <button type="button" class="g-link" data-day-sections="' + day.day + '">Try again</button></p>'
                 : !day.topics ? '<p class="g-state">Loading sections…</p>'
                 : day.topics.map(topic => topicGroupHtml(topic, day)).join('') + (mark ? '<div class="g-topic-foot">' + mark + '</div>' : '');
@@ -294,6 +321,21 @@
         const body = '<div class="g-daybody" id="' + id + '"' + (day.open ? '' : ' hidden') + '>' +
             '<div class="g-answer" data-day-script-out' + (day.script ? '' : ' hidden') + '>' + scriptHtml(day.script, day.scriptClosed) + '</div>' + inner + error + '</div>';
         return '<section class="g-dayblock' + (day.done ? ' done' : '') + '" data-day="' + day.day + '">' + head + body + '</section>';
+    }
+
+    const smallerCount = day => (day.topics || []).reduce((sum, topic) => sum + topic.count, 0);
+    // Stories several reports back up, one row each, however many sections they were filed under.
+    function mainStoriesHtml(day) {
+        const main = day.main;
+        if (!main.items.length) return '<p class="g-state empty">No main stories here. The smaller reports are below.</p>';
+        const more = main.has_more ? '<button type="button" class="g-btn ghost sm" data-main-more="' + day.day + '"' + (main.loading ? ' disabled' : '') + '>' + (main.loading ? 'Loading…' : 'More main stories') + '</button>' : '';
+        return storiesHtml(main.items) + '<div class="g-topic-foot"><span class="g-meta">Showing ' + Math.min(main.offset, main.total) + ' of ' + main.total + '</span>' + more + '</div>';
+    }
+    function smallerHtml(day) {
+        if (!day.topics?.length) return '';
+        const read = day.unread ? '<button type="button" class="g-link" data-smaller-read="' + day.day + '"' + (day.markingSmaller ? ' disabled' : '') + '>' + icon('check') + (day.markingSmaller ? 'Marking…' : 'Mark all smaller reports read') + '</button>' : '';
+        return '<div class="g-smaller"><h4 class="g-topic-t">Smaller reports</h4><p class="g-meta">Carried by one outlet, with no follow-up so far.</p>' + read + '</div>' +
+            day.topics.map(topic => topicGroupHtml(topic, day)).join('');
     }
 
     function scriptHtml(s, closed) {
@@ -404,7 +446,7 @@
         }
         let html = listHead() + daysHtml();
         // Done reads only what's on screen; stories behind "More in …" or a closed day or section stay unread.
-        if (viewMode === 'topics' && readFilter === 'unread' && DAYS.some(d => !d.done && d.unread)) {
+        if (viewMode !== 'timeline' && readFilter === 'unread' && DAYS.some(d => !d.done && d.unread)) {
             html += '<div class="g-done"><button type="button" class="g-btn sm" data-done>' + icon('check') + 'Done, mark shown stories read</button></div>';
         }
         panel.innerHTML = html;
@@ -463,21 +505,53 @@
         return [day, day && (day.topics || []).find(t => t.key === el.dataset.sectionKey)];
     };
 
-    async function loadDayTopics(day) {
-        if (viewMode !== 'topics' || day.topics || day.topicsLoading) return;
-        const version = requestVersion;
-        day.topicsLoading = true; day.topicsError = '';
+    // One day's sections: every story, or only the smaller reports when main stories are apart.
+    function sectionParams(day, topic) {
         const p = newsParams();
         p.set('day', day.day);
+        if (topic) p.set('section', topic.key);
+        if (splitDay()) p.set('coverage', 'rest');
+        return p;
+    }
+    async function fetchMain(day, offset) {
+        const p = newsParams();
+        p.set('day', day.day); p.set('limit', '20'); p.set('offset', String(offset));
+        if (splitDay()) p.set('coverage', 'main');
+        const d = await json('/api/news/threads?' + p);
+        return {...d, items: d.items || [], total: d.total || 0, offset: offset + 20, loading: false};
+    }
+    async function loadMore(day) {
+        const version = requestVersion, before = day.main;
+        if (!before || before.loading) return;
+        before.loading = true; day.error = '';
+        renderDay(day);
+        let next = null;
+        try { next = await fetchMain(day, before.offset); } catch (_) { day.error = 'Couldn\'t load more stories. Try again.'; }
+        if (version !== requestVersion) return;
+        before.loading = false;
+        const ids = new Set(before.items.map(n => n.id));
+        const added = next ? next.items.filter(n => !ids.has(n.id)) : [];
+        if (next) day.main = {...next, items: [...before.items, ...added]};
+        renderDay(day);
+        // Focus the first new story, not the button below them, so the page doesn't jump to the end.
+        (added.length && $('#day-' + day.day + ' [data-open-story="' + added[0].id + '"]', panel) || $('[data-main-more="' + day.day + '"]', panel))?.focus({preventScroll: true});
+    }
+
+    async function loadDayTopics(day) {
+        if (viewMode === 'timeline' || day.topics || day.topicsLoading) return;
+        const version = requestVersion;
+        day.topicsLoading = true; day.topicsError = '';
         try {
-            const res = await fetch('/api/news/topics?' + p);
-            if (!res.ok) throw new Error();
-            const d = await res.json();
+            const [main, d] = await Promise.all([
+                viewMode === 'stories' ? fetchMain(day, 0) : null,
+                viewMode === 'topics' || splitDay() ? json('/api/news/topics?' + sectionParams(day)) : {},
+            ]);
             if (version !== requestVersion) return;
-            day.topics = (d.topics || []).map((topic, i) => ({...topic, open: i < 3, offset: topic.items.length, loading: false, marking: false, error: ''}));
+            day.main = main;
+            day.topics = (d.topics || []).map((topic, i) => ({...topic, open: viewMode === 'topics' && i < 3, offset: topic.items.length, loading: false, marking: false, error: ''}));
         } catch (_) {
             if (version !== requestVersion) return;
-            day.topicsError = 'Couldn\'t load this day\'s sections.';
+            day.topicsError = 'Couldn\'t load this day\'s stories.';
         } finally {
             if (version === requestVersion) { day.topicsLoading = false; renderDay(day); }
         }
@@ -489,8 +563,8 @@
         const version = requestVersion;
         topic.loading = true; topic.error = ''; topic.open = true;
         renderDay(day);
-        const p = newsParams();
-        p.set('day', day.day); p.set('section', topic.key); p.set('limit', '20'); p.set('offset', String(topic.offset)); p.set('metadata', 'false');
+        const p = sectionParams(day, topic);
+        p.set('limit', '20'); p.set('offset', String(topic.offset)); p.set('metadata', 'false');
         let firstNew = null;
         try {
             const res = await fetch('/api/news?' + p);
@@ -518,7 +592,7 @@
     }
 
     function shownUnreadIds() {
-        return $$('.g-story', panel).filter(el => !$('.g-unread', el).hidden && !el.parentElement.closest('details:not([open]), [hidden]'))
+        return $$('.g-story', panel).filter(el => !$('.g-unread', el).hidden && !folded(el))
             .map(el => Number(el.dataset.id)).filter(Boolean);
     }
 
@@ -526,7 +600,7 @@
         btn.disabled = true; btn.textContent = 'Marking…';
         try {
             for (let i = 0; i < ids.length; i += 500) {
-                const res = await fetch('/api/news/read-topic', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ids: ids.slice(i, i + 500)})});
+                const res = await fetch('/api/news/read-topic', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ids: ids.slice(i, i + 500), thread: true})});
                 if (!res.ok) throw new Error();
             }
             await fetchPage(true);
@@ -540,8 +614,7 @@
         if (!topic || topic.marking) return;
         topic.marking = true; topic.error = '';
         renderDay(day);
-        const p = newsParams();
-        p.set('day', day.day); p.set('section', topic.key);
+        const p = sectionParams(day, topic);
         try {
             const res = await fetch('/api/news/read-day?' + p, {method: 'POST'});
             if (!res.ok) throw new Error();
@@ -562,6 +635,29 @@
             const next = $('#day-' + day.day + ' [data-section-read]', panel) || $('[data-day-toggle="' + day.day + '"]', panel);
             if (next) next.focus();
         }
+    }
+
+    async function markSmallerRead(key) {
+        const day = DAYS.find(d => d.day === key);
+        if (!day || day.markingSmaller) return;
+        day.markingSmaller = true; day.error = '';
+        renderDay(day);
+        try {
+            const res = await fetch('/api/news/read-day?' + sectionParams(day), {method: 'POST'});
+            if (!res.ok) throw new Error();
+            const n = (await res.json()).updated || 0;
+            day.cleared = (day.cleared || 0) + n;
+            day.unread = Math.max(0, day.unread - n);
+            day.count = readFilter === 'all' ? day.count : Math.max(0, day.count - n);
+            COUNTS.unread = Math.max(0, (COUNTS.unread || 0) - n);
+            if (readFilter === 'all') day.topics.forEach(topic => { topic.unread = 0; topic.items.forEach(item => { item.is_read = true; }); });
+            else day.topics = [];
+            if (!day.unread) { day.done = true; day.open = false; }
+            invalidateNewsCache();
+        } catch (_) { day.error = 'Couldn\'t mark these read. Try again.'; }
+        day.markingSmaller = false;
+        renderDay(day);
+        ($('[data-smaller-read="' + key + '"]', panel) || $('[data-day-toggle="' + key + '"]', panel))?.focus();
     }
 
     async function loadDay(key) {
@@ -689,7 +785,7 @@
             if (d.sources) { SOURCES = d.sources; renderSources(); }
             if (d.counts) {
                 COUNTS = d.counts;
-                if (desk === 'all' && active === 'all' && !searchQ && newsWindow === '30d') { setCount('new', COUNTS.new); setCount('unread', COUNTS.unread); }
+                if (desk === 'all' && active === 'all' && !searchQ && newsWindow === '30d') setCount('new', COUNTS.new);
             }
             if (!newSince && d.since) newSince = d.since;
             if (firstLoad && readFilter === 'unread' && (COUNTS.unread || 0) === 0 && d.counts) {
@@ -699,7 +795,7 @@
             }
             firstLoad = false;
             DAYS = (d.days || []).map((day, i) => ({...day, open: i === 0, offset: day.items.length, loading: false, marking: false, error: '',
-                topics: null, topicsLoading: false, topicsError: '', cleared: 0, done: false}));
+                main: null, topics: null, topicsLoading: false, topicsError: '', cleared: 0, done: false}));
             ALL = DAYS.flatMap(day => day.items);
             renderList();
             if (DAYS[0]) loadDayTopics(DAYS[0]);
@@ -836,6 +932,9 @@
                 story.classList.add('read');
                 const mark = $('.g-unread', story); if (mark) mark.hidden = true;
                 const item = ALL.find(n => n.url === story.dataset.url); if (item) item.is_read = true;
+                // The server reads the story up to this report; show the same here.
+                const thread = story.closest('.g-thread') || (story.nextElementSibling?.matches('.g-thread') && story.nextElementSibling);
+                if (thread) $$('.g-story', thread).filter(el => el.dataset.at <= story.dataset.at).forEach(el => { el.classList.add('read'); $('.g-unread', el).hidden = true; });
                 invalidateNewsCache();
                 fetch('/api/news/read', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({url: story.dataset.url})}).finally(invalidateNewsCache).catch(() => {});
             }
@@ -896,6 +995,10 @@
         }
         const dayListen = t.closest('[data-day-listen]');
         if (dayListen) { listenToScript(dayListen.dataset.dayListen); return; }
+        const mainMore = t.closest('[data-main-more]');
+        if (mainMore) { loadMore(DAYS.find(d => d.day === mainMore.dataset.mainMore)); return; }
+        const smallerRead = t.closest('[data-smaller-read]');
+        if (smallerRead) { markSmallerRead(smallerRead.dataset.smallerRead); return; }
         const dayMore = t.closest('[data-day-more]');
         if (dayMore) { loadDay(dayMore.dataset.dayMore); return; }
         if (t.closest('#news-retry')) { fetchPage(true); return; }
@@ -919,9 +1022,10 @@
     });
     panel.addEventListener('toggle', event => {
         const el = event.target;
-        if (!el.matches || !el.matches('.g-topic')) return;
-        const [, topic] = findTopic(el);
-        if (topic) topic.open = el.open;
+        if (!el.matches || !el.matches('.g-topic, .g-thread')) return;
+        if (el.matches('.g-topic')) { const [, topic] = findTopic(el); if (topic) topic.open = el.open; }
+        else if (el.open) loadThread(el);
+        publishList();
     }, true);
     panel.addEventListener('submit', event => {
         if (!event.target.matches('[data-saved-form]')) return;
@@ -992,11 +1096,11 @@
     if (urlTab) selectTab(urlTab);
     const openingVersion = tabVersion;
     // Count what is new first, then move "last visit" to now. Without ?tab=, open on the
-    // unread backlog by section, ranked, when there is one, and on Top when there isn't.
+    // unread backlog, main stories first, when there is one, and on Top when there isn't.
     loadOverview().then(counts => {
         fetch('/api/news/seen', {method: 'POST'}).catch(() => {});
         if (urlTab || tabVersion !== openingVersion) return;
-        if (counts && counts.unread > 0) { readFilter = 'unread'; newsSort = 'top'; viewMode = 'topics'; firstLoad = false; selectTab('all'); }
+        if (counts && counts.unread > 0) { readFilter = 'unread'; newsSort = 'top'; viewMode = 'stories'; firstLoad = false; selectTab('all'); }
         else selectTab('top');
     });
     const articleId = Number(params.get('article'));

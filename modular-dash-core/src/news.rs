@@ -45,6 +45,10 @@ pub struct NewsQuery {
     from: Option<String>,
     /// One Nepal day, `YYYY-MM-DD`.
     day: Option<String>,
+    /// `main` for stories with more than one report, `rest` for the others.
+    coverage: Option<String>,
+    /// Only the stories of this thread.
+    thread: Option<i32>,
 }
 
 struct Filter {
@@ -58,6 +62,8 @@ struct Filter {
     recent_after: Option<DateTime<Utc>>,
     from: Option<DateTime<Utc>>,
     day: Option<NaiveDate>,
+    main: Option<bool>,
+    thread: Option<i32>,
 }
 
 /// Where a Nepal day starts, in UTC.
@@ -115,9 +121,17 @@ impl Filter {
             None => None,
             Some(d) => Some(NaiveDate::parse_from_str(d, "%Y-%m-%d").map_err(|_| "Day must look like 2026-11-26")?),
         };
+        let main = match q.coverage.as_deref() {
+            None => None,
+            Some("main") => Some(true),
+            Some("rest") => Some(false),
+            _ => return Err("Unknown coverage; use main or rest"),
+        };
         Ok(Self {
             uid,
             day,
+            main,
+            thread: q.thread,
             source: selected(&q.source),
             desk,
             section,
@@ -168,7 +182,7 @@ impl Filter {
         self.push_read_expr(sql, true);
         sql.push(" AS is_read, ");
         self.push_update_expr(sql);
-        sql.push(" AS is_update");
+        sql.push(" AS is_update, (SELECT COUNT(*) FROM news_items t WHERE t.thread_id = news_items.thread_id AND t.is_primary) AS thread_total");
     }
 
     fn push_window<'a>(&self, sql: &mut QueryBuilder<'a, Postgres>) {
@@ -214,6 +228,12 @@ impl Filter {
         if let Some(section) = &self.section {
             sql.push(" AND section = ").push_bind(section);
         }
+        if let Some(main) = self.main {
+            sql.push(if main { " AND " } else { " AND NOT " }).push(MAIN);
+        }
+        if let Some(thread) = self.thread {
+            sql.push(" AND thread_id = ").push_bind(thread);
+        }
         if let Some(pattern) = &self.pattern {
             sql.push(" AND (title ILIKE ")
                 .push_bind(pattern)
@@ -241,6 +261,9 @@ impl Filter {
 }
 
 const FIELDS: &str = "id, source_key, source_name, title, url, published_at, first_seen_at, excerpt, translated_title, translated_excerpt, also_sources, comments_url, section, section_label, desk, thread_id";
+/// Another report of the story, or another development in its thread.
+const MAIN: &str = "(COALESCE(also_sources, '[]'::jsonb) <> '[]'::jsonb
+    OR EXISTS (SELECT 1 FROM news_items other WHERE other.thread_id = news_items.thread_id AND other.is_primary AND other.id <> news_items.id))";
 const ORDER: &str = " ORDER BY COALESCE(published_at, first_seen_at) DESC, id DESC";
 const NPT_DAY: &str = "(COALESCE(published_at, first_seen_at) AT TIME ZONE 'Asia/Kathmandu')::date";
 
@@ -280,6 +303,36 @@ async fn list_rows(
     Ok((rows, has_more))
 }
 
+/// The reports of one page of threads, each thread's newest report first, and how many threads
+/// match. More reports lift a thread the way more outlets lift a story.
+async fn thread_rows(pool: &PgPool, filter: &Filter, limit: i64, offset: i64, sort: Option<&str>) -> Result<(Vec<PgRow>, i64), sqlx::Error> {
+    let score = if sort == Some("top") { news_plugin::ranking::score(filter.uid) } else { "0".into() };
+    let mut sql = QueryBuilder::new(format!(
+        "WITH matched AS MATERIALIZED (SELECT id, COALESCE(thread_id, id) AS story, COALESCE(published_at, first_seen_at) AS story_at, {score} AS score FROM news_items"));
+    filter.push_where(&mut sql, true);
+    let rank = if sort == Some("top") { "MAX(score) + 5 * LN(COUNT(*))" } else { "0" };
+    sql.push(format!("), picked AS (SELECT story, {rank} AS story_rank, MAX(story_at) AS latest, COUNT(*) OVER () AS story_total
+        FROM matched GROUP BY story ORDER BY story_rank DESC, latest DESC, story LIMIT "))
+        .push_bind(limit).push(" OFFSET ").push_bind(offset).push(") SELECT ");
+    filter.push_fields(&mut sql);
+    sql.push(", story_total FROM news_items JOIN matched USING (id) JOIN picked USING (story) ORDER BY story_rank DESC, latest DESC, story, story_at DESC, id DESC");
+    let rows = sql.build().fetch_all(pool).await?;
+    let total = rows.first().map_or(0, |row| row.get("story_total"));
+    Ok((rows, total))
+}
+
+/// Unread main stories of the last 24 hours, each thread once.
+async fn main_unread(pool: &PgPool, uid: i32) -> Result<i64, sqlx::Error> {
+    let query = NewsQuery { coverage: Some("main".into()), ..Default::default() };
+    let mut filter = Filter::new(&query, Utc::now(), uid).unwrap();
+    filter.from = Some(Utc::now() - chrono::Duration::hours(24));
+    let mut sql = QueryBuilder::new("SELECT COUNT(DISTINCT COALESCE(thread_id, id)) FROM news_items");
+    filter.push_where(&mut sql, false);
+    sql.push(" AND NOT ");
+    filter.push_read_expr(&mut sql, true);
+    sql.build_query_scalar().fetch_one(pool).await
+}
+
 /// Everything the counts read besides the filter. Reading, unreading, "mark all read" and a
 /// source switch each change one of these. New stories arrive every few minutes, so they are
 /// left to the five-minute tick along with the rolling 30-day edge and reclustering.
@@ -305,8 +358,8 @@ async fn counts(pool: &PgPool, filter: &Filter) -> Result<Value, sqlx::Error> {
     static CACHE: std::sync::OnceLock<CountsCache> = std::sync::OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     let key = format!(
-        "{}|{:?}|{:?}|{:?}|{:?}|{}|{:?}|{:?}|{}",
-        filter.uid, filter.source, filter.desk, filter.section, filter.pattern,
+        "{}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{:?}|{:?}|{}",
+        filter.uid, (filter.main, filter.thread), filter.source, filter.desk, filter.section, filter.pattern,
         filter.recent_after.is_some(), filter.from, filter.day, filter.since.timestamp_micros()
     );
     let version = counts_version(pool, filter.uid).await?;
@@ -404,13 +457,14 @@ fn item_json(
         "language": sections::language(&title), "title": title, "url": url,
         "section": section, "section_label": label,
         "desk": row.get::<String, _>("desk"),
-        "day": effective.format("%Y-%m-%d").to_string(), "date": effective.format("%b %d, %H:%M NPT").to_string(),
+        "published_at": effective.to_rfc3339_opts(chrono::SecondsFormat::Secs, false), "day": effective.format("%Y-%m-%d").to_string(), "date": effective.format("%b %d, %H:%M NPT").to_string(),
         "excerpt": row.get::<Option<String>, _>("excerpt"), "also": row.get::<Option<Value>, _>("also_sources"),
         "translated_title": row.get::<Option<String>, _>("translated_title"),
         "translated_excerpt": row.get::<Option<String>, _>("translated_excerpt"),
         "comments": row.get::<Option<String>, _>("comments_url"),
         "is_read": row.get::<bool, _>("is_read"), "is_new": first_seen > since,
         "thread_id": row.get::<Option<i32>, _>("thread_id"), "is_update": row.get::<bool, _>("is_update"),
+        "thread_total": row.get::<i64, _>("thread_total"),
         "analyzed": matches!(source.as_str(), "bills" | "bills_na") && analyzed.contains(&code),
     })
 }
@@ -571,9 +625,12 @@ pub async fn news_list_handler(
     let pool = &state.database_pool;
     // The page header only needs the totals, and the story list is the costly part.
     if q.limit == Some(0) {
-        return match tokio::try_join!(counts(pool, &filter), sources(pool, &filter)) {
-            Ok((counts, sources)) => Json(json!({ "success": true, "items": [], "counts": counts, "sources": sources,
-                "has_more": false, "since": filter.since.to_rfc3339() })).into_response(),
+        return match tokio::try_join!(counts(pool, &filter), main_unread(pool, uid), sources(pool, &filter)) {
+            Ok((mut counts, main, sources)) => {
+                counts["main"] = main.into();
+                Json(json!({ "success": true, "items": [], "counts": counts, "sources": sources,
+                "has_more": false, "since": filter.since.to_rfc3339() })).into_response()
+            }
             Err(error) => failure(error),
         };
     }
@@ -610,6 +667,24 @@ pub async fn news_list_handler(
     }
 }
 
+/// A page of threads for the filters, as a flat list the page groups by `thread_id`.
+pub async fn news_threads_handler(State(state): State<AppState>, Uid(uid): Uid, Query(q): Query<NewsQuery>) -> Response {
+    let since = crate::handlers::news_last_seen(&state.database_pool, uid).await;
+    let filter = match Filter::new(&q, since, uid) {
+        Ok(filter) => filter,
+        Err(error) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))).into_response(),
+    };
+    let limit = q.limit.unwrap_or(20).clamp(1, 100);
+    let offset = q.offset.unwrap_or(0).max(0);
+    match tokio::try_join!(thread_rows(&state.database_pool, &filter, limit, offset, q.sort.as_deref()), analyzed_bills(&state.database_pool)) {
+        Ok(((rows, total), analyzed)) => {
+            let items: Vec<_> = rows.iter().map(|row| item_json(row, filter.since, &analyzed)).collect();
+            Json(json!({ "success": true, "items": items, "total": total, "has_more": total > offset + limit })).into_response()
+        }
+        Err(error) => failure(error),
+    }
+}
+
 /// The briefing always covers the last 24 hours, including stories already read.
 pub async fn news_briefing_handler(State(state): State<AppState>, Uid(uid): Uid) -> Response {
     let now = Utc::now();
@@ -632,8 +707,12 @@ async fn briefing_rows(pool: &PgPool, uid: i32, now: DateTime<Utc>) -> Result<Ve
     sql.push(" AND COALESCE(published_at, first_seen_at) > ")
         .push_bind(now - chrono::Duration::hours(24))
         .push(" AND COALESCE(published_at, first_seen_at) <= ").push_bind(now)
-        .push(order(Some("top"), false, uid)).push(" LIMIT 10");
-    sql.build().fetch_all(pool).await
+        .push(order(Some("top"), false, uid)).push(" LIMIT 60");
+    let mut rows = sql.build().fetch_all(pool).await?;
+    let mut threads = std::collections::HashSet::new();
+    rows.retain(|row| row.get::<Option<i32>, _>("thread_id").is_none_or(|thread| threads.insert(thread)));
+    rows.truncate(10);
+    Ok(rows)
 }
 
 /// A story on Today: the primary report and how many outlets carry it.
@@ -1118,6 +1197,43 @@ mod tests {
         // Another reader's read doesn't count.
         let (rows, _) = list_rows(&pool, &Filter::new(&query, Utc::now(), 2).unwrap(), 50, 0, Some("latest")).await.unwrap();
         assert_eq!(rows.len(), 3);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires NEWS_TEST_DATABASE_URL; creates only connection-local temporary tables"]
+    async fn threads_page_as_one_story_and_split_from_single_reports() {
+        let pool = fixture().await;
+        sqlx::query("INSERT INTO news_items(id, title, url, source_key, source_name, published_at, first_seen_at, is_primary, cluster_id, thread_id, also_sources) VALUES
+            (500, 'Government resigns', 'https://example.com/500', 'threadtest', 'A', NOW()-INTERVAL '5 hours', NOW(), TRUE, 500, 500, NULL),
+            (501, 'New government formed', 'https://example.com/501', 'threadtest', 'A', NOW()-INTERVAL '1 hour', NOW(), TRUE, 501, 500, '[]'),
+            (502, 'Two outlets', 'https://example.com/502', 'threadtest', 'A', NOW()-INTERVAL '3 hours', NOW(), TRUE, 502, 502, '[{\"name\":\"B\"}]'),
+            (503, 'One outlet', 'https://example.com/503', 'threadtest', 'A', NOW()-INTERVAL '2 hours', NOW(), TRUE, 503, 503, NULL),
+            (504, 'Not clustered yet', 'https://example.com/504', 'threadtest', 'A', NOW()-INTERVAL '2 hours', NOW(), TRUE, NULL, NULL, NULL),
+            (505, 'Three outlets', 'https://example.com/505', 'threadtest', 'A', NOW()-INTERVAL '4 hours', NOW(), TRUE, 505, 505, '[{\"name\":\"B\"},{\"name\":\"C\"}]')")
+            .execute(&pool).await.unwrap();
+        let filter = |coverage: &str| Filter::new(&NewsQuery { source: Some("threadtest".into()), status: Some("unread".into()), coverage: Some(coverage.into()), ..Default::default() }, Utc::now(), 1).unwrap();
+        let ids = |rows: &[PgRow]| rows.iter().map(|r| r.get::<i32, _>("id")).collect::<Vec<_>>();
+        let (rows, total) = thread_rows(&pool, &filter("main"), 2, 0, Some("latest")).await.unwrap();
+        assert_eq!((ids(&rows), total), (vec![501, 500, 502], 3));
+        assert_eq!(rows[0].get::<i64, _>("thread_total"), 2);
+        let (rows, _) = thread_rows(&pool, &filter("main"), 2, 2, Some("latest")).await.unwrap();
+        assert_eq!(ids(&rows), vec![505]);
+        let (rows, total) = thread_rows(&pool, &filter("main"), 10, 0, Some("top")).await.unwrap();
+        assert_eq!((rows.len(), total), (4, 3));
+        let (rest, _) = list_rows(&pool, &filter("rest"), 10, 0, None).await.unwrap();
+        assert_eq!(ids(&rest), vec![504, 503]);
+        // Reading the newest report reads the story up to there, and leaves other stories alone.
+        crate::handlers::mark_news_read(&pool, 1, &[501], true).await.unwrap();
+        let (rows, _) = thread_rows(&pool, &filter("main"), 10, 0, Some("latest")).await.unwrap();
+        assert_eq!(ids(&rows), vec![502, 505]);
+        assert_eq!(main_unread(&pool, 1).await.unwrap(), 2);
+        // An earlier report leaves the later one unread.
+        crate::handlers::mark_news_read(&pool, 2, &[500], true).await.unwrap();
+        let other = Filter::new(&NewsQuery { source: Some("threadtest".into()), status: Some("unread".into()), thread: Some(500), ..Default::default() }, Utc::now(), 2).unwrap();
+        let (rows, _) = list_rows(&pool, &other, 10, 0, None).await.unwrap();
+        assert_eq!(ids(&rows), vec![501]);
+        assert!(rows[0].get::<bool, _>("is_update"));
         pool.close().await;
     }
 

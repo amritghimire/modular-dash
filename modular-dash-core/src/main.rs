@@ -899,6 +899,7 @@ async fn main() -> Result<()> {
         .route("/api/notifications/settings", get(notifications::settings).put(notifications::save_settings))
         .route("/api/news/topics", get(news_topics_handler))
         .route("/api/news/days", get(news::news_days_handler))
+        .route("/api/news/threads", get(news::news_threads_handler))
         .route("/api/news/read-day", post(news::read_day_handler))
         .route("/api/news/day-script", get(day_script::status_handler).post(news::day_script_handler))
         .route(

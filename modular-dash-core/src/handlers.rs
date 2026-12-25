@@ -497,15 +497,11 @@ pub async fn news_read_handler(
     Uid(uid): Uid,
     Json(body): Json<MarkReadBody>,
 ) -> Response {
-    let res = sqlx::query(
-        "INSERT INTO news_item_reads (user_id, news_item_id)
-         SELECT $1, id FROM news_items WHERE url = $2
-         ON CONFLICT DO NOTHING",
-    )
-    .bind(uid)
-    .bind(&body.url)
-    .execute(&state.database_pool)
-    .await;
+    let ids = sqlx::query_scalar("SELECT id FROM news_items WHERE url = $1").bind(&body.url).fetch_all(&state.database_pool).await;
+    let res = match ids {
+        Ok(ids) => mark_news_read(&state.database_pool, uid, &ids, true).await,
+        Err(e) => Err(e),
+    };
     match res {
         Ok(_) => Json(json!({ "success": true })).into_response(),
         Err(e) => {
@@ -522,6 +518,27 @@ pub async fn news_read_handler(
 #[derive(Deserialize)]
 pub struct NewsTopicReadBody {
     ids: Vec<i32>,
+    #[serde(default)]
+    thread: bool,
+}
+
+/// Mark stories read. With `thread`, also the earlier reports in each one's thread.
+pub(crate) async fn mark_news_read(pool: &sqlx::PgPool, uid: i32, ids: &[i32], thread: bool) -> Result<u64, sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO news_item_reads (user_id, news_item_id)
+         SELECT $1, id FROM news_items WHERE id = ANY($2)
+         UNION
+         SELECT $1, earlier.id FROM news_items opened JOIN news_items earlier ON earlier.thread_id = opened.thread_id
+         WHERE $3 AND opened.id = ANY($2) AND earlier.is_primary
+           AND COALESCE(earlier.published_at, earlier.first_seen_at) <= COALESCE(opened.published_at, opened.first_seen_at)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(uid)
+    .bind(ids)
+    .bind(thread)
+    .execute(pool)
+    .await
+    .map(|result| result.rows_affected())
 }
 
 /// Mark the stories shown in one catch-up topic as read.
@@ -539,17 +556,8 @@ pub async fn news_read_topic_handler(
     if ids.is_empty() {
         return Json(json!({ "success": true, "updated": 0 })).into_response();
     }
-    match sqlx::query(
-        "INSERT INTO news_item_reads (user_id, news_item_id)
-         SELECT $1, id FROM news_items WHERE id = ANY($2)
-         ON CONFLICT DO NOTHING",
-    )
-    .bind(uid)
-    .bind(&ids)
-    .execute(&state.database_pool)
-    .await
-    {
-        Ok(r) => Json(json!({ "success": true, "updated": r.rows_affected() })).into_response(),
+    match mark_news_read(&state.database_pool, uid, &ids, body.thread).await {
+        Ok(updated) => Json(json!({ "success": true, "updated": updated })).into_response(),
         Err(e) => {
             error!("Failed to mark news topic read: {}", e);
             (

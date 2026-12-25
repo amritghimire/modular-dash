@@ -11,6 +11,15 @@ const json = data => ({ok: true, json: async () => data});
         assert.equal(parsed.searchParams.get('status'), 'unread');
         assert.equal(parsed.searchParams.get('sort'), 'top');
         assert.equal(parsed.searchParams.get('window'), '30d');
+        if (parsed.pathname.endsWith('/threads')) {
+            assert.equal(parsed.searchParams.get('coverage'), 'main');
+            return json({items: [
+                {id: 12, thread_id: 10, source_name: 'C', title: 'Flood aid arrives', excerpt: 'Today'},
+                {id: 11, thread_id: 10, source_name: 'D', title: 'बाढीमा उद्धार', excerpt: ''},
+                {id: 10, thread_id: 10, source_name: 'E', title: 'Flood hits valley', excerpt: 'Then'},
+            ]});
+        }
+        assert.equal(parsed.searchParams.get('coverage'), 'rest');
         if (parsed.pathname.endsWith('/topics')) return json({topics: [{key: 'economy', label: 'Economy'}, {key: 'sports', label: 'Sports'}]});
         const section = parsed.searchParams.get('section');
         assert.equal(parsed.searchParams.get('offset'), '0');
@@ -30,17 +39,21 @@ const json = data => ({ok: true, json: async () => data});
         {storyId: 4, text: 'Nepali Source. नेपालको आर्थिक समाचार. आज आर्थिक विकास र स्वास्थ्यबारे मुख्य समाचार।', language: 'ne'},
         {text: 'Sports', language: 'ne', kind: 'section'},
         {storyId: 3, text: 'नेपाली स्रोत. खेल समाचार. नेपालको खेल।', language: 'ne'},
+        {text: 'Main stories', language: 'en', kind: 'section'},
+        {storyId: 12, text: 'C. Flood aid arrives. Today. Earlier: Flood hits valley', language: 'en'},
         {text: 'Economy', language: 'en', kind: 'section'},
         {storyId: 1, text: 'A. Highest ranked. First', language: 'en'},
         {storyId: 2, text: 'B. Lower ranked. Second', language: 'en'},
     ]);
-    assert.deepEqual(stories.map(s => s.id), [4, 3, 1, 2]);
-    assert.equal(requests.length, 3);
+    assert.deepEqual(stories.map(s => s.id), [4, 3, 12, 1, 2]);
+    assert.equal(requests.length, 4);
 
     // Only the chosen language, with the Brief read first.
     const english = await listen.collect(respond, undefined, 'en', [{id: 'brief', title: 'Daily Brief', text: 'Tonight in brief.'}]);
-    assert.deepEqual(english.stories.map(s => s.id), ['brief', 1, 2]);
+    assert.deepEqual(english.stories.map(s => s.id), ['brief', 12, 1, 2]);
     assert.equal(english.texts[0].storyId, 'brief');
+    // A story whose newest report is in the other language is read from its newest Nepali one.
+    assert.deepEqual((await listen.collect(respond, undefined, 'ne')).stories.map(s => s.id), [11, 4, 3]);
 
     // Batches of twenty, each with a running time of at least a minute.
     const many = Array.from({length: 45}, (_, i) => ({id: i, title: 'Story ' + i, section: i < 30 ? 'Politics' : 'Sports', chars: 840}));
@@ -53,7 +66,7 @@ const json = data => ({ok: true, json: async () => data});
 
     // Resume starts at the saved story and keeps its section heading.
     assert.deepEqual(listen.from(texts, 2), [{text: 'Sports', language: 'ne', kind: 'section'}, ...texts.slice(3)]);
-    assert.deepEqual(listen.from(texts, 4), [texts[4], texts[6]]);
+    assert.deepEqual(listen.from(texts, 5), [texts[6], texts[8]]);
     assert.deepEqual(listen.from(texts, 9), []);
 
     // Recent listening: stories after the last listen, else the last 24 hours.

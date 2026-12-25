@@ -62,6 +62,8 @@ const HONEST_UA: &str = "NepalGlance/1.0 (+https://nepalglance.com)";
 pub const WIDGET_REFRESH_SECONDS: u64 = 60;
 /// Window (in days) we keep embedding + clustering fresh over.
 const WINDOW: &str = "3 days";
+/// How far back a story still being reported keeps its earlier reports in the same thread.
+const THREAD_WINDOW: &str = "14 days";
 /// Cap on embedding calls per scrape so a first run can't hammer Ollama forever.
 /// Max bytes we read from any single feed/page — a hostile or misbehaving upstream
 /// (or a redirect to a huge body) can't OOM the process. Feeds are tens of KB.
@@ -285,6 +287,20 @@ const TRANSLATE_IDLE: Duration = Duration::from_secs(300);
 const EMBED_EVERY: Duration = Duration::from_secs(60);
 const RECLUSTER_EVERY: Duration = Duration::from_secs(1800);
 const RECLUSTER_BATCH: usize = 20;
+/// Thread placements sent to the model after one regrouping, newest first.
+const DOUBTS_PER_PASS: usize = 100;
+
+/// Headlines in one review call.
+const REVIEW_BATCH: usize = 20;
+
+/// Cloud models count against the daily budget; a local one only costs CPU.
+fn metered(model: &str) -> bool {
+    let tag = model.rsplit(':').next().unwrap_or_default().to_ascii_lowercase();
+    tag == "cloud" || tag.ends_with("-cloud")
+}
+
+/// A story that may or may not belong in a thread.
+struct Doubt { story: i32, thread: i32, headline: String, reports: Vec<String> }
 
 /// Settings reads this to say why translation stopped.
 pub const TRANSLATION_LAST_ERROR_KEY: &str = "news_translation_last_error";
@@ -931,10 +947,7 @@ impl NewsPlugin {
             let title = bs_dates::rewrite(&title, context);
             let excerpt = excerpt.map(|e| bs_dates::rewrite(&e, context));
 
-            // A metered cloud model counts against the daily translation budget; a local
-            // model only costs CPU, so it runs freely.
-            let tag = model.rsplit(':').next().unwrap_or_default().to_ascii_lowercase();
-            if tag == "cloud" || tag.ends_with("-cloud") {
+            if metered(&model) {
                 let chars = title.chars().count() + excerpt.as_deref().map(|e| e.chars().count()).unwrap_or(0);
                 if let Err(reason) = llm_budget::try_spend(pool, llm_budget::Group::Translation, chars).await {
                     warn!("news: {reason} ({done} translated this batch)");
@@ -998,10 +1011,62 @@ impl NewsPlugin {
                 String::new()
             }
         );
-        if let Err(error) = Self::recluster(pool, sim_threshold()).await {
-            warn!("news: reclustering translated titles failed: {}", error);
+        match Self::recluster(pool, sim_threshold()).await {
+            Ok(doubts) => {
+                if let Err(error) = Self::review(pool, ollama, &model, &doubts).await {
+                    warn!("news: model review stopped: {error}");
+                }
+            }
+            Err(error) => warn!("news: reclustering translated titles failed: {}", error),
         }
         Translated::Some
+    }
+
+    /// Ask the translation model about placements too close to call, and for a section on stories
+    /// the keywords could not file. Each is asked once; the next regrouping uses the answers.
+    async fn review(pool: &PgPool, ollama: &ollama::Ollama, model: &str, doubts: &[Doubt]) -> Result<()> {
+        use sqlx::Row;
+        let spend = |chars: usize| async move {
+            if !metered(model) { return Ok(()); }
+            llm_budget::try_spend(pool, llm_budget::Group::Translation, chars).await.map_err(|reason| anyhow::anyhow!(reason))
+        };
+        for batch in doubts.chunks(REVIEW_BATCH) {
+            let pairs: Vec<(&str, &[String])> = batch.iter().map(|doubt| (doubt.headline.as_str(), doubt.reports.as_slice())).collect();
+            spend(pairs.iter().map(|(headline, reports)| headline.chars().count() + reports.iter().map(|r| r.chars().count()).sum::<usize>()).sum()).await?;
+            let same = match ollama.same_story(model, &pairs).await {
+                Err(ollama::LlmError::BadJson) => continue,
+                answer => answer?,
+            };
+            let mut query = QueryBuilder::<Postgres>::new("INSERT INTO news_thread_checks (story_id, thread_id, same) ");
+            query.push_values(batch.iter().zip(same), |mut row, (doubt, same)| {
+                row.push_bind(doubt.story).push_bind(doubt.thread).push_bind(same);
+            });
+            query.push(" ON CONFLICT (story_id, thread_id) DO UPDATE SET same = EXCLUDED.same, checked_at = NOW()");
+            query.build().execute(pool).await?;
+        }
+        sqlx::query("DELETE FROM news_thread_checks WHERE checked_at < NOW() - INTERVAL '30 days'").execute(pool).await?;
+
+        let rows = sqlx::query(&format!(
+            "SELECT id, COALESCE(NULLIF(translated_title, ''), title) AS title, COALESCE(NULLIF(translated_excerpt, ''), excerpt, '') AS excerpt
+             FROM news_items
+             WHERE section = $1 AND NOT section_locked AND is_primary AND first_seen_at > NOW() - INTERVAL '{WINDOW}'
+               AND (translated_at IS NOT NULL OR title !~ '[ऀ-ॿ]')
+             ORDER BY first_seen_at DESC, id DESC LIMIT $2"
+        )).bind(sections::UNCLASSIFIED).bind(REVIEW_BATCH as i64).fetch_all(pool).await?;
+        if rows.is_empty() { return Ok(()); }
+        let items: Vec<String> = rows.iter().map(|row| {
+            let excerpt: String = row.get::<String, _>("excerpt").chars().take(160).collect();
+            format!("{}. {excerpt}", row.get::<String, _>("title"))
+        }).collect();
+        spend(items.iter().map(|item| item.chars().count()).sum()).await?;
+        let filed = ollama.file_sections(model, &items).await?;
+        for (row, section) in rows.iter().zip(filed) {
+            let Some(section) = section.and_then(sections::section_by_key) else { continue };
+            sqlx::query("UPDATE news_items SET section = $2, section_label = $3, section_version = $4, section_locked = TRUE WHERE id = $1 AND NOT section_locked")
+                .bind(row.get::<i32, _>("id")).bind(section.key).bind(section.label).bind(sections::VERSION)
+                .execute(pool).await?;
+        }
+        Ok(())
     }
 
     async fn upsert(pool: &PgPool, it: &Item) -> Result<()> {
@@ -1137,20 +1202,23 @@ impl NewsPlugin {
 
     /// Recompute clusters over the recent window and store, on each primary, the
     /// list of other outlets that carried the same story.
-    async fn recluster(pool: &PgPool, threshold: f32) -> Result<()> {
+    /// Returns the thread placements too close to call.
+    async fn recluster(pool: &PgPool, threshold: f32) -> Result<Vec<Doubt>> {
         use sqlx::Row;
         let mut transaction = pool.begin().await?;
         let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(71462001)")
             .fetch_one(&mut *transaction).await?;
-        if !locked { return Ok(()); }
+        if !locked { return Ok(Vec::new()); }
+        let verdicts: std::collections::HashMap<(i32, i32), bool> = sqlx::query_as::<_, (i32, i32, bool)>("SELECT story_id, thread_id, same FROM news_thread_checks")
+            .fetch_all(&mut *transaction).await?.into_iter().map(|(story, thread, same)| ((story, thread), same)).collect();
         let rows = sqlx::query(&format!(
-            "WITH recent AS (SELECT id, cluster_id FROM news_items WHERE first_seen_at > NOW() - INTERVAL '{WINDOW}')
+            "WITH recent AS (SELECT id, thread_id FROM news_items WHERE first_seen_at > NOW() - INTERVAL '{WINDOW}')
              SELECT id, source_key, source_name, url, title, translated_title, embedding, section, lead_rank, COALESCE(published_at,first_seen_at) AS dated_at FROM news_items
              WHERE id IN (SELECT id FROM recent)
              UNION ALL
              SELECT id, source_key, source_name, url, title, translated_title, embedding, section, lead_rank, COALESCE(published_at,first_seen_at) AS dated_at FROM news_items
-             WHERE first_seen_at <= NOW() - INTERVAL '{WINDOW}'
-               AND cluster_id IN (SELECT cluster_id FROM recent WHERE cluster_id IS NOT NULL)
+             WHERE first_seen_at <= NOW() - INTERVAL '{WINDOW}' AND first_seen_at > NOW() - INTERVAL '{THREAD_WINDOW}'
+               AND thread_id IN (SELECT thread_id FROM recent WHERE thread_id IS NOT NULL)
              ORDER BY dated_at ASC, id ASC"
         ))
         .fetch_all(&mut *transaction)
@@ -1159,6 +1227,7 @@ impl NewsPlugin {
         // Keep the original report links and titles for each group.
         let mut info: std::collections::HashMap<i32, (String, String, String)> =
             std::collections::HashMap::new();
+        let mut headlines: std::collections::HashMap<i32, String> = std::collections::HashMap::new();
         let mut parsed: Vec<ollama::ClusterItem> = Vec::new();
         let mut lead_ranks: std::collections::HashMap<i32, i16> = std::collections::HashMap::new();
         for row in &rows {
@@ -1170,6 +1239,7 @@ impl NewsPlugin {
             let url: String = row.get("url");
             let title: String = row.get("title");
             let translated: Option<String> = row.get("translated_title");
+            headlines.insert(id, translated.clone().unwrap_or_else(|| title.clone()));
             let embedding: Option<Vec<f32>> = row.get("embedding");
             info.insert(id, (name, url.clone(), title.clone()));
             parsed.push(ollama::ClusterItem {
@@ -1181,11 +1251,18 @@ impl NewsPlugin {
             });
         }
 
-        let (assignments, threads) = tokio::task::spawn_blocking(move || {
+        let (assignments, placed, doubts) = tokio::task::spawn_blocking(move || {
             let assignments = ollama::cluster(&parsed, threshold);
-            let threads: std::collections::HashMap<i32, i32> = ollama::threads(&parsed, &assignments).into_iter().collect();
-            (assignments, threads)
+            let (placed, doubts) = ollama::threads(&parsed, &assignments, &verdicts);
+            (assignments, placed, doubts)
         }).await?;
+        let doubts = doubts.into_iter().rev().take(DOUBTS_PER_PASS).map(|(story, thread)| {
+            // How the thread began and its latest turns, without the story itself.
+            let reports: Vec<i32> = placed.iter().filter(|(id, t)| *t == thread && *id != story).map(|(id, _)| *id).collect();
+            let shown = reports.iter().take(1).chain(reports.iter().skip(1).rev().take(3));
+            Doubt { story, thread, headline: headlines[&story].clone(), reports: shown.map(|id| headlines[id].clone()).collect() }
+        }).collect();
+        let threads: std::collections::HashMap<i32, i32> = placed.into_iter().collect();
 
         // cluster_id -> member ids
         let mut members: std::collections::HashMap<i32, Vec<i32>> =
@@ -1245,7 +1322,7 @@ impl NewsPlugin {
         }
         transaction.commit().await?;
         info!("news: updated {} changed cluster rows", changed);
-        Ok(())
+        Ok(doubts)
     }
 
     async fn last_seen(pool: &PgPool, user_id: i32) -> DateTime<Utc> {

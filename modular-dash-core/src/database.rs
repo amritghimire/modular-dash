@@ -71,6 +71,8 @@ pub async fn run_migrations(pool: &PgPool) -> Result<()> {
         .execute(pool).await?;
     sqlx::raw_sql(include_str!("../../migrations/023_mp_records.sql"))
         .execute(pool).await?;
+    sqlx::raw_sql(include_str!("../../migrations/024_news_thread_checks.sql"))
+        .execute(pool).await?;
 
     // Create indexes for performance
     create_indexes(pool).await?;
