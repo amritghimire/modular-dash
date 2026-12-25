@@ -1170,7 +1170,7 @@ body.md-overlay-open{overflow:hidden}
 .g-story-m .g-more{margin:0 0 0 auto;align-self:center}
 .g-more>summary{display:inline-grid;place-items:center;width:32px;height:32px;margin:-6px 0;list-style:none;border-radius:var(--radius);color:var(--ink-2);cursor:pointer}
 .g-more>summary:hover,.g-more[open]>summary{background:var(--wash);color:var(--ink)}
-.g-menu{width:auto;min-width:180px;padding:var(--s1)}
+.g-menu{left:auto;right:0;width:auto;min-width:180px;padding:var(--s1)}
 .g-menu>button,.g-menu>.g-menu-note{display:flex;align-items:center;gap:var(--s2);width:100%;min-height:36px;padding:0 var(--s3);border:0;background:transparent;color:var(--ink);font:inherit;font-size:var(--t-small);text-align:left;border-radius:var(--radius);cursor:pointer;white-space:nowrap}
 .g-menu>button:hover{background:var(--wash)}
 .g-menu>.g-menu-note{color:var(--ink-2);cursor:default}

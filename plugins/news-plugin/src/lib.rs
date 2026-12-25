@@ -1084,7 +1084,8 @@ impl NewsPlugin {
                 "INSERT INTO news_items (source_key, source_name, title, url, excerpt, published_at, comments_url, section, section_version, section_label, desk, lead_rank)
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
                  ON CONFLICT (url) DO UPDATE SET scraped_at = NOW(),
-                     lead_rank = LEAST(news_items.lead_rank, EXCLUDED.lead_rank)",
+                     lead_rank = LEAST(news_items.lead_rank, EXCLUDED.lead_rank)
+                 WHERE news_items.lead_rank IS DISTINCT FROM LEAST(news_items.lead_rank, EXCLUDED.lead_rank)",
             )
             .bind(it.source_key)
             .bind(it.source_name)
@@ -1129,7 +1130,15 @@ impl NewsPlugin {
                  section = CASE WHEN news_items.section_locked THEN news_items.section ELSE EXCLUDED.section END,
                  section_version = CASE WHEN news_items.section_locked THEN news_items.section_version ELSE EXCLUDED.section_version END,
                  section_label = CASE WHEN news_items.section_locked THEN news_items.section_label ELSE EXCLUDED.section_label END,
-                 desk = EXCLUDED.desk",
+                 desk = EXCLUDED.desk
+             -- Most of a feed is unchanged. Rewriting those rows every 15 minutes made the news
+             -- page's index-only counts read the table instead.
+             WHERE (news_items.title, news_items.excerpt, news_items.desk, news_items.lead_rank, news_items.comments_url) IS DISTINCT FROM
+                   (EXCLUDED.title, EXCLUDED.excerpt, EXCLUDED.desk, LEAST(news_items.lead_rank, EXCLUDED.lead_rank), COALESCE(EXCLUDED.comments_url, news_items.comments_url))
+                OR (NOT news_items.section_locked AND (news_items.section, news_items.section_version, news_items.section_label) IS DISTINCT FROM
+                   (EXCLUDED.section, EXCLUDED.section_version, EXCLUDED.section_label))
+                OR CASE WHEN $8 THEN news_items.published_at IS NULL OR news_items.published_at = date_trunc('day', news_items.published_at)
+                        ELSE news_items.published_at IS DISTINCT FROM EXCLUDED.published_at END",
         )
         .bind(it.source_key)
         .bind(it.source_name)

@@ -1,7 +1,7 @@
 //! Database connection and migration management
 
 use anyhow::Result;
-use sqlx::{postgres::PgPoolOptions, PgPool};
+use sqlx::{postgres::{PgConnectOptions, PgPoolOptions}, PgPool};
 use tracing::info;
 
 /// Establish database connection pool
@@ -19,7 +19,8 @@ pub async fn connect(database_url: &str) -> Result<PgPool> {
     let pool = PgPoolOptions::new()
         .max_connections(max_connections)
         .acquire_timeout(std::time::Duration::from_millis(500))
-        .connect(database_url)
+        // Compiling the news queries took longer than running them: 420 of 510 ms for one page section.
+        .connect_with(database_url.parse::<PgConnectOptions>()?.options([("jit", "off")]))
         .await?;
 
     // Test the connection
@@ -997,6 +998,15 @@ mod embedding_trim_tests {
             tick.tick().await;
             assert_eq!(start.elapsed(), Duration::from_secs(60 + 24 * 3600));
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL"]
+    async fn connections_run_without_jit() {
+        let pool = connect(&std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL")).await.unwrap();
+        let jit: String = sqlx::query_scalar("SHOW jit").fetch_one(&pool).await.unwrap();
+        assert_eq!(jit, "off");
+        pool.close().await;
     }
 
     #[tokio::test]

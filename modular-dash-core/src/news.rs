@@ -64,6 +64,8 @@ struct Filter {
     day: Option<NaiveDate>,
     main: Option<bool>,
     thread: Option<i32>,
+    /// Stories matching `pattern`, once `find_matches` has looked them up.
+    matches: Option<std::sync::Arc<Vec<i32>>>,
 }
 
 /// Where a Nepal day starts, in UTC.
@@ -132,6 +134,7 @@ impl Filter {
             day,
             main,
             thread: q.thread,
+            matches: None,
             source: selected(&q.source),
             desk,
             section,
@@ -145,6 +148,35 @@ impl Filter {
                 .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
                 .map(|s| s.with_timezone(&Utc)),
         })
+    }
+
+    /// Look a search up once. Every part of the page filters by it, and each would otherwise read
+    /// the full text of 30 days of stories again. The last search is kept for the requests that follow.
+    async fn find_matches(&mut self, pool: &PgPool) -> Result<(), sqlx::Error> {
+        type Last = Option<(std::time::Instant, String, bool, std::sync::Arc<Vec<i32>>)>;
+        static LAST: std::sync::Mutex<Last> = std::sync::Mutex::new(None);
+        let Some(pattern) = self.pattern.clone() else { return Ok(()) };
+        let recent = self.recent_after.is_some();
+        if let Some((at, text, window, ids)) = &*LAST.lock().unwrap_or_else(|e| e.into_inner()) {
+            if at.elapsed() < std::time::Duration::from_secs(60) && *text == pattern && *window == recent {
+                self.matches = Some(ids.clone());
+                return Ok(());
+            }
+        }
+        let mut sql = QueryBuilder::new("SELECT id FROM news_items WHERE is_primary = TRUE");
+        if let Some(after) = self.recent_after {
+            sql.push(" AND COALESCE(published_at, first_seen_at) > ").push_bind(after);
+        }
+        sql.push(" AND (title");
+        for (index, field) in ["", "COALESCE(excerpt, '')", "COALESCE(translated_title, '')", "COALESCE(translated_excerpt, '')"].into_iter().enumerate() {
+            if index > 0 { sql.push(" OR ").push(field); }
+            sql.push(" ILIKE ").push_bind(&pattern);
+        }
+        sql.push(")");
+        let ids: std::sync::Arc<Vec<i32>> = std::sync::Arc::new(sql.build_query_scalar().fetch_all(pool).await?);
+        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), pattern, recent, ids.clone()));
+        self.matches = Some(ids);
+        Ok(())
     }
 
     /// Whether the caller has read a story: the cutoff plus later opens. Reading any report of
@@ -234,7 +266,9 @@ impl Filter {
         if let Some(thread) = self.thread {
             sql.push(" AND thread_id = ").push_bind(thread);
         }
-        if let Some(pattern) = &self.pattern {
+        if let Some(matches) = &self.matches {
+            sql.push(" AND news_items.id = ANY(").push_bind(matches.as_slice()).push(")");
+        } else if let Some(pattern) = &self.pattern {
             sql.push(" AND (title ILIKE ")
                 .push_bind(pattern)
                 .push(" OR COALESCE(excerpt, '') ILIKE ")
@@ -616,12 +650,15 @@ pub async fn news_list_handler(
 ) -> Response {
     crate::intelligence::refresh_affinity_soon(&state.database_pool, uid);
     let since = crate::handlers::news_last_seen(&state.database_pool, uid).await;
-    let filter = match Filter::new(&q, since, uid) {
+    let mut filter = match Filter::new(&q, since, uid) {
         Ok(filter) => filter,
         Err(error) => {
             return (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))).into_response()
         }
     };
+    if let Err(error) = filter.find_matches(&state.database_pool).await {
+        return failure(error);
+    }
     let pool = &state.database_pool;
     // The page header only needs the totals, and the story list is the costly part.
     if q.limit == Some(0) {
@@ -670,10 +707,13 @@ pub async fn news_list_handler(
 /// A page of threads for the filters, as a flat list the page groups by `thread_id`.
 pub async fn news_threads_handler(State(state): State<AppState>, Uid(uid): Uid, Query(q): Query<NewsQuery>) -> Response {
     let since = crate::handlers::news_last_seen(&state.database_pool, uid).await;
-    let filter = match Filter::new(&q, since, uid) {
+    let mut filter = match Filter::new(&q, since, uid) {
         Ok(filter) => filter,
         Err(error) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))).into_response(),
     };
+    if let Err(error) = filter.find_matches(&state.database_pool).await {
+        return failure(error);
+    }
     let limit = q.limit.unwrap_or(20).clamp(1, 100);
     let offset = q.offset.unwrap_or(0).max(0);
     match tokio::try_join!(thread_rows(&state.database_pool, &filter, limit, offset, q.sort.as_deref()), analyzed_bills(&state.database_pool)) {
@@ -762,20 +802,22 @@ pub async fn news_topics_handler(
 ) -> Response {
     crate::intelligence::refresh_affinity_soon(&state.database_pool, uid);
     let since = crate::handlers::news_last_seen(&state.database_pool, uid).await;
-    let filter = match Filter::new(&q, since, uid) {
+    let mut filter = match Filter::new(&q, since, uid) {
         Ok(filter) => filter,
         Err(error) => {
             return (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))).into_response()
         }
     };
+    if let Err(error) = filter.find_matches(&state.database_pool).await {
+        return failure(error);
+    }
     let pool = &state.database_pool;
-    match tokio::try_join!(
-        section_rows(pool, &filter, q.sort.as_deref()),
-        counts(pool, &filter),
-        sources(pool, &filter),
-        analyzed_bills(pool)
-    ) {
-        Ok(((groups, previews), counts, sources, analyzed)) => {
+    let totals = async {
+        if q.metadata == Some(false) { return Ok((Value::Null, Vec::new())); }
+        tokio::try_join!(counts(pool, &filter), sources(pool, &filter))
+    };
+    match tokio::try_join!(section_rows(pool, &filter, q.sort.as_deref()), totals, analyzed_bills(pool)) {
+        Ok(((groups, previews), (counts, sources), analyzed)) => {
             let mut total = 0i64;
             let topics: Vec<_> = groups
                 .iter()
@@ -835,10 +877,13 @@ async fn day_rows(pool: &PgPool, filter: &Filter, sort: Option<&str>) -> Result<
 pub async fn news_days_handler(State(state): State<AppState>, Uid(uid): Uid, Query(q): Query<NewsQuery>) -> Response {
     crate::intelligence::refresh_affinity_soon(&state.database_pool, uid);
     let since = crate::handlers::news_last_seen(&state.database_pool, uid).await;
-    let filter = match Filter::new(&q, since, uid) {
+    let mut filter = match Filter::new(&q, since, uid) {
         Ok(filter) => filter,
         Err(error) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))).into_response(),
     };
+    if let Err(error) = filter.find_matches(&state.database_pool).await {
+        return failure(error);
+    }
     let pool = &state.database_pool;
     match tokio::try_join!(day_rows(pool, &filter, q.sort.as_deref()), counts(pool, &filter), sources(pool, &filter), analyzed_bills(pool)) {
         Ok(((groups, previews), counts, sources, analyzed)) => {
@@ -1234,6 +1279,13 @@ mod tests {
         let (rows, _) = list_rows(&pool, &other, 10, 0, None).await.unwrap();
         assert_eq!(ids(&rows), vec![501]);
         assert!(rows[0].get::<bool, _>("is_update"));
+        // A search looked up beforehand finds the same stories as matching the text in place.
+        let mut search = Filter::new(&NewsQuery { source: Some("threadtest".into()), q: Some("OUTLET".into()), ..Default::default() }, Utc::now(), 2).unwrap();
+        let (in_place, _) = list_rows(&pool, &search, 10, 0, None).await.unwrap();
+        search.find_matches(&pool).await.unwrap();
+        assert!(search.matches.is_some());
+        let (looked_up, _) = list_rows(&pool, &search, 10, 0, None).await.unwrap();
+        assert_eq!((ids(&in_place), ids(&looked_up)), (vec![503, 502, 505], vec![503, 502, 505]));
         pool.close().await;
     }
 

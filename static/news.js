@@ -100,6 +100,7 @@
         const actions = [];
         if (hasTranslation) actions.push('<button type="button" data-translation-toggle aria-expanded="' + hit + '">' + icon('languages') + 'Show English</button>');
         else if (n.language === 'nepali') actions.push('<span class="g-menu-note">No English yet</span>');
+        if (n.is_read === false) actions.push('<button type="button" data-mark-read>' + icon('check') + 'Mark read</button>');
         if (n.section === 'uncategorized') actions.push('<button type="button" data-classify-id="' + n.id + '">Classify</button>');
         if (actions.length) meta.push('<details class="g-pop g-more"><summary aria-label="More actions">' + icon('ellipsis') + '</summary><div class="g-pop-panel g-menu">' + actions.join('') + '</div></details>');
         const reports = others.length
@@ -328,13 +329,14 @@
     function mainStoriesHtml(day) {
         const main = day.main;
         if (!main.items.length) return '<p class="g-state empty">No main stories here. The smaller reports are below.</p>';
+        const read = day.unread && splitDay() ? '<button type="button" class="g-link" data-main-read="' + day.day + '"' + (day.markingMain ? ' disabled' : '') + '>' + icon('check') + (day.markingMain ? 'Marking…' : 'Mark all main stories read') + '</button>' : '';
         const more = main.has_more ? '<button type="button" class="g-btn ghost sm" data-main-more="' + day.day + '"' + (main.loading ? ' disabled' : '') + '>' + (main.loading ? 'Loading…' : 'More main stories') + '</button>' : '';
-        return storiesHtml(main.items) + '<div class="g-topic-foot"><span class="g-meta">Showing ' + Math.min(main.offset, main.total) + ' of ' + main.total + '</span>' + more + '</div>';
+        return storiesHtml(main.items) + '<div class="g-topic-foot"><span class="g-meta">Showing ' + Math.min(main.offset, main.total) + ' of ' + main.total + '</span>' + more + read + '</div>';
     }
     function smallerHtml(day) {
         if (!day.topics?.length) return '';
         const read = day.unread ? '<button type="button" class="g-link" data-smaller-read="' + day.day + '"' + (day.markingSmaller ? ' disabled' : '') + '>' + icon('check') + (day.markingSmaller ? 'Marking…' : 'Mark all smaller reports read') + '</button>' : '';
-        return '<div class="g-smaller"><h4 class="g-topic-t">Smaller reports</h4><p class="g-meta">Carried by one outlet, with no follow-up so far.</p>' + read + '</div>' +
+        return '<div class="g-smaller"><h4 class="g-topic-t">Smaller reports</h4><p class="g-meta">Carried by one outlet, with no follow-up so far. Open a section to read them.</p>' + read + '</div>' +
             day.topics.map(topic => topicGroupHtml(topic, day)).join('');
     }
 
@@ -544,7 +546,7 @@
         try {
             const [main, d] = await Promise.all([
                 viewMode === 'stories' ? fetchMain(day, 0) : null,
-                viewMode === 'topics' || splitDay() ? json('/api/news/topics?' + sectionParams(day)) : {},
+                viewMode === 'topics' || splitDay() ? json('/api/news/topics?' + sectionParams(day) + '&metadata=false') : {},
             ]);
             if (version !== requestVersion) return;
             day.main = main;
@@ -637,27 +639,31 @@
         }
     }
 
-    async function markSmallerRead(key) {
-        const day = DAYS.find(d => d.day === key);
-        if (!day || day.markingSmaller) return;
-        day.markingSmaller = true; day.error = '';
+    // All of a day's main stories, or all of its smaller reports, including those not shown yet.
+    async function markCoverageRead(key, main) {
+        const day = DAYS.find(d => d.day === key), marking = main ? 'markingMain' : 'markingSmaller';
+        if (!day || day[marking]) return;
+        day[marking] = true; day.error = '';
         renderDay(day);
+        const p = sectionParams(day);
+        if (main) p.set('coverage', 'main');
         try {
-            const res = await fetch('/api/news/read-day?' + sectionParams(day), {method: 'POST'});
+            const res = await fetch('/api/news/read-day?' + p, {method: 'POST'});
             if (!res.ok) throw new Error();
             const n = (await res.json()).updated || 0;
             day.cleared = (day.cleared || 0) + n;
             day.unread = Math.max(0, day.unread - n);
             day.count = readFilter === 'all' ? day.count : Math.max(0, day.count - n);
             COUNTS.unread = Math.max(0, (COUNTS.unread || 0) - n);
-            if (readFilter === 'all') day.topics.forEach(topic => { topic.unread = 0; topic.items.forEach(item => { item.is_read = true; }); });
+            if (readFilter === 'all') (main ? [day.main] : day.topics).forEach(group => { group.unread = 0; group.items.forEach(item => { item.is_read = true; }); });
+            else if (main) day.main = {items: [], total: 0, offset: 0, has_more: false};
             else day.topics = [];
             if (!day.unread) { day.done = true; day.open = false; }
             invalidateNewsCache();
         } catch (_) { day.error = 'Couldn\'t mark these read. Try again.'; }
-        day.markingSmaller = false;
+        day[marking] = false;
         renderDay(day);
-        ($('[data-smaller-read="' + key + '"]', panel) || $('[data-day-toggle="' + key + '"]', panel))?.focus();
+        ($('[data-' + (main ? 'main' : 'smaller') + '-read="' + key + '"]', panel) || $('[data-day-toggle="' + key + '"]', panel))?.focus();
     }
 
     async function loadDay(key) {
@@ -922,22 +928,28 @@
         if (menu) { menu.open = false; $('summary', menu).focus(); }
     });
 
+    // The server reads the story up to this report; show the same here.
+    function readStory(story) {
+        if (!story || story.classList.contains('read')) return;
+        const thread = story.closest('.g-thread') || (story.nextElementSibling?.matches('.g-thread') && story.nextElementSibling);
+        [story, ...(thread ? $$('.g-story', thread).filter(el => el.dataset.at <= story.dataset.at) : [])].forEach(el => {
+            el.classList.add('read');
+            $('.g-unread', el).hidden = true;
+            const button = $('[data-mark-read]', el); if (button) button.hidden = true;
+        });
+        const item = ALL.find(n => n.url === story.dataset.url); if (item) item.is_read = true;
+        invalidateNewsCache();
+        fetch('/api/news/read', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({url: story.dataset.url})}).finally(invalidateNewsCache).catch(() => {});
+    }
+
     panel.addEventListener('click', async event => {
         const t = event.target;
+        const markRead = t.closest('[data-mark-read]');
+        if (markRead) { const menu = markRead.closest('details'); menu.open = false; $('summary', menu).focus(); readStory(markRead.closest('.g-story')); return; }
         const open = t.closest('[data-open-story]');
         if (open) {
             event.preventDefault();
-            const story = open.closest('.g-story');
-            if (story && !story.classList.contains('read')) {
-                story.classList.add('read');
-                const mark = $('.g-unread', story); if (mark) mark.hidden = true;
-                const item = ALL.find(n => n.url === story.dataset.url); if (item) item.is_read = true;
-                // The server reads the story up to this report; show the same here.
-                const thread = story.closest('.g-thread') || (story.nextElementSibling?.matches('.g-thread') && story.nextElementSibling);
-                if (thread) $$('.g-story', thread).filter(el => el.dataset.at <= story.dataset.at).forEach(el => { el.classList.add('read'); $('.g-unread', el).hidden = true; });
-                invalidateNewsCache();
-                fetch('/api/news/read', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({url: story.dataset.url})}).finally(invalidateNewsCache).catch(() => {});
-            }
+            readStory(open.closest('.g-story'));
             window.openNewsReader(Number(open.dataset.openStory), open.href);
             return;
         }
@@ -998,7 +1010,9 @@
         const mainMore = t.closest('[data-main-more]');
         if (mainMore) { loadMore(DAYS.find(d => d.day === mainMore.dataset.mainMore)); return; }
         const smallerRead = t.closest('[data-smaller-read]');
-        if (smallerRead) { markSmallerRead(smallerRead.dataset.smallerRead); return; }
+        if (smallerRead) { markCoverageRead(smallerRead.dataset.smallerRead, false); return; }
+        const mainRead = t.closest('[data-main-read]');
+        if (mainRead) { markCoverageRead(mainRead.dataset.mainRead, true); return; }
         const dayMore = t.closest('[data-day-more]');
         if (dayMore) { loadDay(dayMore.dataset.dayMore); return; }
         if (t.closest('#news-retry')) { fetchPage(true); return; }

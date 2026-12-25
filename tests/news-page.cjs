@@ -152,13 +152,21 @@ async function storyChecks(browser) {
     await page.locator('[data-main-more]').click();
     await day.locator('[data-id="302"]').waitFor();
     assert.equal(mainRequests, 2);
+    // One story can be marked read from its menu without opening it.
+    await day.locator('[data-id="302"] .g-more > summary').click();
+    await day.locator('[data-id="302"] [data-mark-read]').click();
+    assert.equal(await day.locator('[data-id="302"].read').count(), 1);
     await page.locator('[data-smaller-read]').click();
     await page.locator(SPORTS).waitFor({ state: 'detached' });
     const cleared = writes.find(write => write.path === '/api/news/read-day');
     assert.equal(cleared.params.get('coverage'), 'rest', 'main stories stay unread');
+    assert.ok(await page.locator('[data-main-read]').isVisible());
     await page.locator('[data-done]').click();
     await page.waitForFunction(() => document.querySelector('.g-thread'));
     assert.equal(writes.find(write => write.path === '/api/news/read-topic').body.thread, true);
+    await page.locator('[data-main-read]').click();
+    await page.getByText('No main stories here.').waitFor();
+    assert.equal(writes.filter(write => write.path === '/api/news/read-day').at(-1).params.get('coverage'), 'main', 'smaller reports stay unread');
     await page.locator('#news-search').fill('budget');
     await page.waitForFunction(() => document.querySelector('.g-stories-list') && !document.querySelector('.g-smaller'));
     assert.deepEqual(errors, []);
